@@ -210,6 +210,7 @@ const struct model_split_support ds41f_splits[GPU_SPLITS] = {
 				 .batch_sessions_most = STEP_BATCH_MOST_SLOTS,
 				 .engram_step_io_default = true,
 				 .parallel_launch_front = true,
+				 .image_prefixes = true,
 				 .fit_rungs = tp4_fitq_fit_rungs,
 				 .rung_over_context =
 					 TP4_FITQ_RUNG_OVER_CONTEXT,

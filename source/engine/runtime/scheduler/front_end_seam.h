@@ -105,6 +105,7 @@ struct answer_constraint {
 	uint32_t tokens; /* the answer's so far */
 	uint32_t redraws,
 		reruns; /* of them, those drawn again; of those, after their row ran again */
+	uint64_t redraw_ns; /* the stepping thread's time for them: the row's logits read, and the draws */
 };
 
 struct generation_command_record {

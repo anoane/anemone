@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-# Server profiles for Anemone v0.0.19-beta
+# Server profiles for Anemone v0.0.20-beta
 
 The default-off [Messages adapter](../../ANTHROPIC_MESSAGES.md) and shared HTTP
 `top_k` extension are newer than the `6b9e276` option-map snapshots and functional
@@ -9,7 +9,7 @@ enables nor exercises them.
 
 Use this page for the four release launch recipes: original exact, original
 balanced, EXL3 balanced and TP4_A4NX balanced (new in v0.0.10-beta). Each complete command below is checked with the
-real axis resolver and argument parser at source `d8aaf4cec726f32af7044b6a1630cae801e383e7` (v0.0.19-beta):
+real axis resolver and argument parser at source `c6df07ba2dd181ff215233eb3ffb5bf7bed940c0` (v0.0.20-beta):
 7 of 7 passed (the five arrays without data paths, and the two 1214 arrays of their section with the folder missing;
 the runs over prepared 1017 maps are not repeated); at source `519227b876b268abc206d9ac9838c420af19131d` (v0.0.13-beta)
 8 of 8 passed; at source `8b4d8a74aff8d86ab59c7e03980b33a5f31f5a52` (v0.0.12-beta) 8 of 8 passed; at source `8c2ea295124957f6f73c74ac45b0e001a61a1a95` (v0.0.11-beta) 8 of 8 passed; at source `f4d79d13d47e49d1c5f685193c662a03a7f47648` (v0.0.10-beta) each passed. Four separate functional
@@ -39,7 +39,7 @@ numerical controls when comparing a measurement.
 
 1. Follow [BUILD.md](../../../BUILD.md) from a fresh release export on Linux x86-64.
    The tested CUDA 13.5 V13.5.37 and GCC 14.2.0 release build needs neither Git nor Python nor
-   GPU devices. Check `./build/release/anemone --version` for `v0.0.19-beta`.
+   GPU devices. Check `./build/release/anemone --version` for `v0.0.20-beta`.
 2. Follow [MODEL_DATA.md](MODEL_DATA.md) for the separate CPU Python
    environment, all 112 pinned input files, SHA256 verification and every
    producer command. The official source is
@@ -725,7 +725,7 @@ serve takes `--session_slots=max` and 1M context when they are omitted.
 | [--tp_compact_scratch](SERVING.md#knob-tp_compact_scratch): 0..1. Share a TP card's chunk scratch between launches that never need it at once: the prefill and tail expert workspaces over the attention core's arrays, the chunk's exchange regions one slot of BF16 inboxes. TP4_FITQ's default is 1. | 0 | 0 (I) | 0 (I) | 0 |
 | [--tp_index_share](SERVING.md#knob-tp_index_share): 0..2. Share a thin step's full index scans over the four ranks, two rows a rank, and gather the selections; 2 a BATCH step's too. TP4_FITQ's default is 1. | 0 | 0 (I) | 0 (I) | 0 |
 | [--tp_ring_column_owners](SERVING.md#knob-tp_ring_column_owners): 0..1. Assign BF16 ring ownership by column quarter for batch-independent addition order. | 1 | 1 (I) | 1 (I) | 1 |
-| [--step_graphs](../../USAGE.md#knob-step_graphs): 0..1. Capture/replay prepared CUDA step graphs instead of eager launches. | 0 | 1 (R) | 1 | 1 |
+| [--step_graphs](../../USAGE.md#knob-step_graphs): 0..2. Capture/replay prepared CUDA step graphs instead of eager launches. | 0 | 1 (R) | 1 | 1 |
 | [--pipeline_steps](../../USAGE.md#knob-pipeline_steps): 1..8. Bound ordinary step pipeline depth. | 1 | 1 | 5 | 1 |
 
 ### Decode and scheduling
@@ -854,7 +854,7 @@ their resolved values. Its snapshot and complete command were checked separately
 
 ## Evidence and limits of this setup check
 
-At source `d8aaf4cec726f32af7044b6a1630cae801e383e7` (v0.0.19-beta), the release executable runs the same
+At source `c6df07ba2dd181ff215233eb3ffb5bf7bed940c0` (v0.0.20-beta), the release executable runs the same
 check over the five arrays without data paths and the two 1214 arrays with the folder missing: 7 of 7 passed (the
 runs over prepared 1017 maps are not repeated). At source `519227b876b268abc206d9ac9838c420af19131d` (v0.0.13-beta),
 the release executable ran it: 8 of 8 passed (the five arrays without data paths, and the EXL3 balanced, TP4_A4NX balanced and EXL3 guard

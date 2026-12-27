@@ -704,6 +704,14 @@
     "commands": "TAKEN_BY_SERVE"
   },
   {
+    "name": "driver_call_limit_seconds",
+    "variable": "&driver_call_limit_seconds",
+    "least": "0",
+    "most": "MOST_DRIVER_CALL_SECONDS",
+    "count": "1",
+    "commands": "TAKEN_BY_SERVE"
+  },
+  {
     "name": "session_directory_mib",
     "variable": "&session_directory_mib",
     "least": "1",
@@ -747,7 +755,7 @@
     "name": "step_graphs",
     "variable": "&step_graphs",
     "least": "0",
-    "most": "1",
+    "most": "STEP_GRAPHS_BESIDE",
     "count": "1",
     "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
   },

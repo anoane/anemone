@@ -94,8 +94,8 @@ struct engine_stats {
 	 * their pages to and from the host's memory */
 	uint64_t pool_extensions, pool_pauses, pool_resumes, pool_page_bytes,
 		pool_page_ns;
-	uint64_t constraint_redraws,
-		constraint_reruns; /* of ended commands (struct answer_constraint) */
+	uint64_t constraint_redraws, constraint_reruns,
+		constraint_redraw_ns; /* of ended commands (struct answer_constraint) */
 	uint64_t snapshots_saved, snapshots_loaded, snapshot_save_bytes,
 		snapshot_load_bytes;
 	uint64_t snapshot_save_ns, snapshot_load_ns;

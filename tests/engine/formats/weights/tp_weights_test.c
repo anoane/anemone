@@ -424,6 +424,8 @@ static void test_refusals(void)
 #define EXL3_TEST_OUTPUTS 512u
 #define EXL3_TEST_TRANSFORM 128u
 #define EXL3_TEST_TILE 16u
+#define WIDE_ROTATION_INPUTS 1024u /* FITQ's rot_in 1024 */
+#define WIDE_INPUTS (3u * WIDE_ROTATION_INPUTS)
 #define EXL3_TEST_BYTES_PER_TILE_BIT 32u
 #define EXL3_TEST_BITS_PER_BYTE 8u
 #define EXL3_TEST_MIN_BITS 2u
@@ -973,6 +975,49 @@ static void test_plain_rows(void)
 	       "a plain matrix names 16-bit elements");
 }
 
+/* A trellis is cut where its format's input rotation is: at any 128 inputs, but at 1,024 where H1024 mixes them, both
+ * at the slice's beginning and at its end */
+static void test_trellis_cuts(void)
+{
+	static const struct {
+		enum weight_format_code format;
+		uint32_t cut;
+	} formats[] = { { WEIGHT_FORMAT_EXL3, EXL3_TEST_TRANSFORM },
+			{ WEIGHT_FORMAT_EXL3_A4NX, EXL3_TEST_TRANSFORM },
+			{ WEIGHT_FORMAT_EXL3_FITQ, EXL3_TEST_TRANSFORM },
+			{ WEIGHT_FORMAT_EXL3_FITQ_H1024,
+			  WIDE_ROTATION_INPUTS } };
+	for (size_t entry = 0; entry < sizeof(formats) / sizeof(formats[0]);
+	     entry++)
+		for (uint32_t first = 0; first < WIDE_INPUTS;
+		     first += EXL3_TEST_TRANSFORM)
+			for (uint32_t count = EXL3_TEST_TRANSFORM;
+			     count <= WIDE_INPUTS - first;
+			     count += EXL3_TEST_TRANSFORM) {
+				const struct tensor_shard_description description = {
+					.format = formats[entry].format,
+					.source_shape = { .output_size =
+								  EXL3_TEST_OUTPUTS,
+							  .input_size =
+								  WIDE_INPUTS,
+							  .bits_per_weight =
+								  EXL3_TEST_MAX_BITS },
+					.output_count = EXL3_TEST_TRANSFORM,
+					.first_input = first,
+					.input_count = count
+				};
+				const bool whole =
+					first % formats[entry].cut == 0 &&
+					count % formats[entry].cut == 0;
+				struct tensor_shard_plan plan;
+				expect(tensor_shard_prepare(&description,
+							    &plan) ==
+					       (whole ? STATUS_OK :
+							STATUS_INVALID_ARGUMENT),
+				       "a trellis is cut at its format's inputs");
+			}
+}
+
 int main(void)
 {
 	test_plain_rows();
@@ -982,6 +1027,7 @@ int main(void)
 	test_exl3_rectangles();
 	test_exl3_refusals();
 	test_placed_input_scales();
+	test_trellis_cuts();
 	if (failures != 0) {
 		return 1;
 	}

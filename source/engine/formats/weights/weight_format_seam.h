@@ -17,7 +17,8 @@
  *     weight_format_reference.h; it is the oracle of its kernels and no part of the engine.
  *   - A pack stores the values of the enumeration: a value is never reused or renumbered; new formats are
  *     appended.
- * A new format is a new entry here, its kernels in every backend, and its reference decode among the tests.
+ * A new format is a new entry here, its kernels in every backend, and its reference decode among the tests. What the
+ * host asks of a format it reads in the entry; the original checkpoints' formats have theirs like every other.
  *
  * The two formats of the model's checkpoints, as the kernels read them. Both are in LANE ORDER: the 32 lanes of a
  * warp read 512 consecutive bytes and hold, with no bit moved across lanes, the 16-by-16 weight operand of the
@@ -85,6 +86,17 @@ struct matrix_shape_record {
 
 struct weight_format_operations {
 	const char *name;
+	/* An expert map's word for the format in its descriptor (exl3_descriptor.h; make_virtual_pack.py writes it), or
+	 * NULL: no map names it */
+	const char *map_word;
+	const char *
+		map_title; /* the codebook's name in the engine's messages, where a map names the format */
+	uint32_t codebook; /* enum exl3_codebook (exl3_storage.h); EXL3_CODEBOOKS: no EXL3 trellis */
+	/* The inputs a trellis' input rotation mixes where they are not the 128 of every trellis; else 0 */
+	uint32_t input_rotation;
+	/* A slice of a matrix that is copied byte for byte begins at a multiple of these outputs and inputs, and a
+	 * trellis' holds a multiple of them (tensor_shard_prepare) */
+	uint32_t output_cut, input_cut;
 	/* First users: the converter, and the loader's check of a pack index. A shape the format does not store (a
      * size of zero or one its blocks do not divide, a bits_per_weight that is not the format's, a reserved field
      * that is not zero, a byte count beyond 64 bits) is STATUS_INVALID_ARGUMENT; a bits_per_weight the format
@@ -95,7 +107,7 @@ struct weight_format_operations {
 };
 
 /* The table of a format, or NULL for WEIGHT_FORMAT_NONE, a value outside the enumeration or a format this
- * build does not carry (EXL3 mul1, E2M1_SCALED, E4M3_SCALED and EXL3 A4NX). */
+ * build does not carry (FLOAT16 and INT4_SCALED). */
 const struct weight_format_operations *
 weight_format_operations_of(enum weight_format_code format);
 

@@ -17,6 +17,9 @@
  * A chunk's hold (kernel_hold.cu) is run beside a second queue of the card: with its word 0, cleared while it waits,
  * and set for good, where the card's own clock shows how long it waited.
  *
+ * A queue filled behind a hold blocks a launch inside the driver: the watch on calls that do not return ends a process
+ * whose launch waits past its limit, and no other.
+ *
  * A process initialises the driver once, so a card that does not state the limits of a launch is asked for in a
  * child process, before the test's own first call of the backend.
  */
@@ -113,6 +116,15 @@
 #define HOLD_ROUNDS 8u
 #define HOLD_SOON_NANOSECONDS \
 	(HOLD_TEST_LONG / 2u) /* well before the clock would end it */
+#define QUEUE_FILLS \
+	4096u /* more launches than a stream of the driver takes unfinished */
+#define HOLD_WAITS_NANOSECONDS \
+	1000000000u /* a queue held up well within its watch's limit */
+#define HOLD_WAITS_LEAST \
+	(HOLD_WAITS_NANOSECONDS / 2u) /* of it, in the launch that waits */
+#define WAITS_WATCH_SECONDS 60u
+#define HUNG_WATCH_SECONDS 1u /* a quarter of HOLD_TEST_LONG */
+#define HUNG_STATUS 43
 #define NANOSECONDS_A_MICROSECOND 1000u
 #define NANOSECONDS_A_SECOND 1000000000ull
 #define CONTEXT_CAPACITY 160
@@ -314,8 +326,6 @@ static void upload_pattern(struct device_card *card)
     memcpy(mirror, pattern, ARENA_BYTE_COUNT);
 }
 
-#if CHECKING_HOOKS_ENABLED
-
 /* Runs a case in a child process, and fails unless the child ends with EXIT_SUCCESS. No call of the backend has been
  * made yet, so the child inherits nothing of the driver. */
 static void run_in_child(void (*test_case)(void), const char *what)
@@ -332,6 +342,8 @@ static void run_in_child(void (*test_case)(void), const char *what)
                WEXITSTATUS(wait_status) == EXIT_SUCCESS,
            what);
 }
+
+#if CHECKING_HOOKS_ENABLED
 
 /* A card that does not tell how large a grid may be: the driver is not initialised, as for any other attribute. */
 static void test_limits_unread(void)
@@ -1190,6 +1202,74 @@ static void test_hold(uint32_t card_index)
 	backend->card_close(card, WAIT_LIMIT_NANOSECONDS);
 }
 
+/* A queue filled behind a hold of held_nanoseconds, under a watch on calls that do not return: a launch that finds the
+ * queue full waits in the driver. The longest launch, in nanoseconds; 0 if something failed. */
+static uint64_t queue_filled(uint32_t held_nanoseconds, uint32_t watch_seconds)
+{
+	struct device_card *const card = open_card(0);
+	uint32_t hold = BACKEND_NO_KERNEL;
+	uint64_t longest = 0;
+	const uint32_t fill = card == NULL ? BACKEND_NO_KERNEL :
+					     prepare_fill(card);
+	if (fill == BACKEND_NO_KERNEL ||
+	    backend->kernel_prepare(card, KERNEL_FILE_HOLD, KERNEL_HOLD,
+				    HOLD_RECORD_BYTES, &hold) != STATUS_OK)
+		return 0;
+	const struct kernel_launch nothing =
+		fill_launch(fill, HOLD_FIRST_WORD, HOLD_AREA_WORDS, 0);
+	const struct kernel_launch enter =
+		fill_launch(fill, HOLD_FIRST_WORD, 1, 1);
+	const struct kernel_launch held =
+		hold_launch(hold, HOLD_WHOLE, held_nanoseconds);
+	run_launches(card, &nothing, 1);
+	run_launches(card, &enter, 1);
+	expect_status(backend->calls_watch(watch_seconds, HUNG_STATUS),
+		      STATUS_OK, "the watch starts");
+	backend->work_note(card, "a queue to fill", QUEUE_FILLS);
+	expect_status(backend->launch_run(card, &held, 1), STATUS_OK,
+		      "a hold is queued");
+	for (uint32_t index = 0; index < QUEUE_FILLS; index++) {
+		const uint64_t begun = host_nanoseconds();
+		expect_status(backend->launch_run(card, &nothing, 1), STATUS_OK,
+			      "a launch behind the hold is queued");
+		const uint64_t lasted = host_nanoseconds() - begun;
+		longest = lasted > longest ? lasted : longest;
+	}
+	expect_status(backend->launch_wait(card, WAIT_LIMIT_NANOSECONDS),
+		      STATUS_OK, "the queue ends");
+	expect(backend->card_close(card, WAIT_LIMIT_NANOSECONDS),
+	       "the card closes");
+	return longest;
+}
+
+/* A full queue that moves again within the limit is no hung card. */
+static void test_queue_waits(void)
+{
+	const uint64_t longest =
+		queue_filled(HOLD_WAITS_NANOSECONDS, WAITS_WATCH_SECONDS);
+	(void)printf(
+		"backend_cuda_launch_card_test: the longest launch into a full queue took %" PRIu64
+		" us\n",
+		longest / NANOSECONDS_A_MICROSECOND);
+	expect(longest > HOLD_WAITS_LEAST,
+	       "a launch into a full queue waits in the driver");
+}
+
+/* One that does not within the limit ends the process, though its thread waits in the driver with the card's mutex. */
+static void test_queue_hung(void)
+{
+	int status = 0;
+	const pid_t child = fork();
+	if (child == 0) {
+		(void)alarm(TEST_TIME_LIMIT_SECONDS);
+		(void)queue_filled(HOLD_TEST_LONG, HUNG_WATCH_SECONDS);
+		_exit(EXIT_FAILURE);
+	}
+	expect(child > 0 && waitpid(child, &status, 0) == child &&
+		       WIFEXITED(status) && WEXITSTATUS(status) == HUNG_STATUS,
+	       "a launch that does not return within the limit ends the process");
+}
+
 /* Everything the test does with one card. */
 static void test_card(uint32_t card_index)
 {
@@ -1329,6 +1409,9 @@ int main(void)
 #if CHECKING_HOOKS_ENABLED
     run_in_child(test_limits_unread, "a card that does not state the limits of a launch fails the initialisation");
 #endif
+    test_queue_hung();
+    run_in_child(test_queue_waits,
+		 "a full queue that moves again ends no process");
     expect_status(backend->card_count(&card_count), STATUS_OK,
 		  "the cards are counted");
     expect(card_count > 0 && card_count <= BACKEND_MAXIMUM_CARDS,

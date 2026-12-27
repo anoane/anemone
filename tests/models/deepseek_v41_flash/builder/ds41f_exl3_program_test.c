@@ -1295,12 +1295,25 @@ static void check_batch(const struct pack_record *pack, bool shards,
 		       "a BATCH program prepares");
 		struct sampler_logits_part parts[BACKEND_MAXIMUM_CARDS];
 		uint32_t part_count = 0;
-		expect(program == NULL ||
-			       sampler_logits_parts(
-				       program, DS41F_VOCABULARY_VALUE, parts,
-				       BACKEND_MAXIMUM_CARDS,
-				       &part_count) == STATUS_INVALID_ARGUMENT,
-		       "a BATCH program has no capture logits parts");
+		const bool has_parts =
+			program != NULL &&
+			sampler_logits_parts(program, DS41F_VOCABULARY_VALUE,
+					     parts, BACKEND_MAXIMUM_CARDS,
+					     &part_count) == STATUS_OK;
+		bool parts_hold = has_parts &&
+				  part_count == (shards ? EXL3_CARDS : 1u);
+		for (uint32_t part = 0; parts_hold && part < part_count; part++)
+			parts_hold =
+				parts[part].card == part &&
+				parts[part].offset ==
+					model->stages[part]
+						->batch_logits.byte_offset &&
+				parts[part].first_token == part * shard &&
+				parts[part].token_count ==
+					(shards ? shard :
+						  DS41F_VOCABULARY_VALUE);
+		expect(program == NULL || (wide ? parts_hold : !has_parts),
+		       "a BATCH program's wide head keeps every row's logits, one slab by slab none");
 		const uint32_t slabs =
 			(rows[index] + LINEAR_MAXIMUM_ROWS - 1u) /
 			LINEAR_MAXIMUM_ROWS;

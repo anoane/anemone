@@ -237,6 +237,8 @@ struct model_split_support {
 	/* under the reference CMP order a row's bits follow neither its launch's row count nor the rows beside it:
 	 * chunks may hold several prompts' rows (--prefill_shared_chunks, 1 there unless given) */
 	bool shares_chunks;
+	/* a tensor split whose kept prefixes with images are measured: --image_prefix is 1 there unless given */
+	bool image_prefixes;
 	/* the least context (tokens) at which --session_slots=max weighs the rung its ladder gives (fit_rungs, below)
 	 * also where the run's settings hold sessions, and takes it where it holds more than they do and than the
 	 * BATCH concurrency=balanced takes next (cli_fit.c rung_weighed, fit_rung_over,

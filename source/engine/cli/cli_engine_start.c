@@ -520,32 +520,45 @@ pool_attached(struct engine_description_record *description)
 	return status;
 }
 
-/* The step graphs (--step_graphs=1), with what they took of each card's memory, read before and after (the free
- * memory the fit counted from, card_describe): "step graphs: card free MiB 0: A -> B" a card. The fit counts the
- * sessions, not the graphs: a card whose graphs find no more memory (or fill its graph table) runs its later
- * segments eager (the same bits, slower; step.h), and a second line names such cards. */
-MUST_CHECK static result_status graphs_prepared(void)
+/* Each card's free memory, MiB (0: not read). */
+static void card_free_read(uint64_t free_mib[BACKEND_MAXIMUM_CARDS])
 {
-	uint64_t before[BACKEND_MAXIMUM_CARDS] = { 0 };
 	struct card_description_record now;
 	for (uint32_t card = 0; card < card_count; card++)
-		before[card] = backend_cuda_value.card_describe(
-				       card_order[card], &now) == STATUS_OK ?
-				       now.memory_free_bytes :
-				       0;
+		free_mib[card] = backend_cuda_value.card_describe(
+					 card_order[card], &now) == STATUS_OK ?
+					 (uint64_t)(now.memory_free_bytes /
+						    BYTES_PER_MIB) :
+					 0;
+}
+
+/* The step graphs (--step_graphs=1; 2: those of the second forms beside decoders too), with what they took of each
+ * card's memory, read before and after (the free memory the fit counted from, card_describe): "step graphs: card free
+ * MiB 0: A -> B" a card, with 2 "A -> B -> C", B before the second forms'. The fit counts the sessions, not the
+ * graphs: a card whose graphs find no more memory (or fill its graph table) runs its later segments eager (the same
+ * bits, slower; step.h), and a second line names such cards. */
+MUST_CHECK static result_status graphs_prepared(void)
+{
+	const bool has_beside = step_graphs == STEP_GRAPHS_BESIDE;
+	uint64_t before[BACKEND_MAXIMUM_CARDS] = { 0 },
+		 own[BACKEND_MAXIMUM_CARDS] = { 0 },
+		 after[BACKEND_MAXIMUM_CARDS] = { 0 };
+	card_free_read(before);
 	/* a TP split's second THIN program that the command did not give costs no other its graphs */
 	if (tensor_model != NULL && step_rows[1] != 0 && !second_rows_given)
 		step_spare_rows(driver, step_rows[1]);
-	const result_status status = step_graphs_prepare(driver);
+	result_status status = step_graphs_prepare(driver);
+	card_free_read(own);
+	if (status == STATUS_OK && has_beside)
+		status = step_beside_graphs_prepare(driver);
+	card_free_read(after);
 	(void)printf("step graphs: card free MiB");
-	for (uint32_t card = 0; card < card_count; card++)
+	for (uint32_t card = 0; card < card_count; card++) {
 		(void)printf(" %" PRIu32 ": %" PRIu64 " -> %" PRIu64, card,
-			     (uint64_t)(before[card] / BYTES_PER_MIB),
-			     backend_cuda_value.card_describe(
-				     card_order[card], &now) == STATUS_OK ?
-				     (uint64_t)(now.memory_free_bytes /
-						BYTES_PER_MIB) :
-				     0);
+			     before[card], own[card]);
+		if (has_beside)
+			(void)printf(" -> %" PRIu64, after[card]);
+	}
 	(void)putchar('\n');
 	const uint32_t full_cards = step_graph_full_cards(driver);
 	if (status == STATUS_OK && full_cards != 0) {

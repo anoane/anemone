@@ -186,7 +186,8 @@ void wrong_usage(void)
 		stderr,
 		" [--cmp_order=reference|relaxed (default reference;"
 		" relaxed changes CMP trunk/expert sums and state bits)]"
-		" --step_graphs=0|1 (default 0/eager) --pipeline_steps=1..%u"
+		" --step_graphs=0|1|2 (default 0/eager; 2: also the prompt chunks' second form beside decoders)"
+		" --pipeline_steps=1..%u"
 		" (default 5 for PP5 multi-session device THIN serving, 1 elsewhere)"
 		" [--tp_pipeline_overlap=0|1 (default 0; 1: original TP4_PRO prefix and native tail on"
 		" disjoint workers, depth>=2; per-flight downloads retire before prefix scratch reuse)]"
@@ -302,6 +303,8 @@ void wrong_usage(void)
 		" [--shared_prefix_tokens=N (default 0: off)]"
 		" [--session_idle_save_seconds=1..86400 (default 120)]"
 		" [--session_file_limit_seconds=1..3600 (default 10: a session file whose disk moves nothing)]"
+		" [--driver_call_limit_seconds=0..3600 (default 120: a driver call that does not return ends"
+		" the process; 0: off)]"
 		" [--session_directory_mib=N (default 262144: the snapshots' most MiB, the least needed go)]\n",
 		stderr);
 	(void)fputs(

@@ -82,49 +82,80 @@ static const char *const root_names[ROOT_MEMBERS] = {
 	"experts",	  "widths",    "widths_summary",
 	"quality",	  "codebooks", "original_layers"
 };
-/* the words of codebooks (the converter's), each a weight format's: a codebook and its input rotation */
-enum { CODEBOOK_WORDS = 4 };
-static const struct codebook_word {
-	enum weight_format_code format;
-	const char *name;
-} codebook_words[CODEBOOK_WORDS] = { { WEIGHT_FORMAT_EXL3, "mul1" },
-				     { WEIGHT_FORMAT_EXL3_A4NX, "a4nx" },
-				     { WEIGHT_FORMAT_EXL3_FITQ, "fitq" },
-				     { WEIGHT_FORMAT_EXL3_FITQ_H1024,
-				       "fitq_h1024" } };
 /* a weight format's bit in the formats a layer's matrices of one kind hold */
 static uint32_t format_bit(enum weight_format_code weight_format)
 {
 	return 1u << (uint32_t)weight_format;
 }
-/* a split's own codebook: the one its maps hold (an R&D split's, whose measured quality its help states), and the
- * GPU splits that serve it */
-struct split_codebook {
-	enum exl3_codebook codebook;
-	const char *name, *splits;
-};
-static const struct split_codebook split_codebooks[] = {
-	{ EXL3_CODEBOOK_A4NX, "A4NX", "tp4_a4nx or pp5_a4nx" },
-	{ EXL3_CODEBOOK_FITQ, "FITQ", "tp4_fitq" },
-};
-#define SPLIT_CODEBOOKS (sizeof(split_codebooks) / sizeof(split_codebooks[0]))
-/* the split codebook an admission opts into, or NULL (EXL3_MAP_RATED, EXL3_MAP_UNRATED) */
-static const struct split_codebook *
-split_codebook_of(enum exl3_map_admission admission)
+/* the one format of formats, the bits of a (layer, kind)'s matrices: its entry, or NULL where they hold more than one
+ * or a format no map names */
+static const struct weight_format_operations *map_format_of(uint32_t formats)
 {
-	return admission == EXL3_MAP_A4NX_SPLIT ||
-			       admission == EXL3_MAP_A4NX_PIPELINE ?
-		       &split_codebooks[0] :
-	       admission == EXL3_MAP_FITQ_SPLIT ? &split_codebooks[1] :
-						  NULL;
+	for (uint32_t code = 0; code < WEIGHT_FORMAT_COUNT; code++) {
+		const struct weight_format_operations *const entry =
+			weight_format_operations_of(
+				(enum weight_format_code)code);
+		if (formats == format_bit((enum weight_format_code)code))
+			return entry != NULL && entry->map_word != NULL ?
+				       entry :
+				       NULL;
+	}
+	return NULL;
 }
-/* the GPU split an admission names (a split codebook's), or NULL */
-static const char *split_of(enum exl3_map_admission admission)
+/* the format whose maps the admission's split opts into by its own choice, or NULL: the map's quality record decides */
+static const struct weight_format_operations *
+opted_format_of(struct exl3_map_admission admission)
 {
-	return admission == EXL3_MAP_A4NX_SPLIT	   ? "tp4_a4nx" :
-	       admission == EXL3_MAP_A4NX_PIPELINE ? "pp5_a4nx" :
-	       admission == EXL3_MAP_FITQ_SPLIT	   ? "tp4_fitq" :
-						     NULL;
+	return admission.split != NULL && admission.split->map_is_opt_in ?
+		       weight_format_operations_of(
+			       admission.split->map_format) :
+		       NULL;
+}
+/* the format of a code, when a GPU split of its own opts into its maps (no quality is established or recorded for them,
+ * whatever their descriptor says), or NULL */
+static const struct weight_format_operations *split_format_of(uint32_t code)
+{
+	for (uint32_t split = 0; split < GPU_SPLITS; split++)
+		if (gpu_splits[split].map_is_opt_in &&
+		    (uint32_t)gpu_splits[split].map_format == code)
+			return weight_format_operations_of(
+				(enum weight_format_code)code);
+	return NULL;
+}
+/* the splits that serve format's maps, or with NONE those that take a hybrid map, format by format: "a, b", the last
+ * behind joint */
+enum { SPLIT_NAMES_BYTES = 128 };
+static const char *split_names(char text[SPLIT_NAMES_BYTES],
+			       enum weight_format_code format,
+			       const char *joint)
+{
+	const char *names[GPU_SPLITS];
+	uint32_t count = 0;
+	size_t used = 0;
+	for (uint32_t code = 0; code < WEIGHT_FORMAT_COUNT; code++)
+		for (uint32_t split = 0; split < GPU_SPLITS; split++) {
+			const struct gpu_split *const row = &gpu_splits[split];
+			if ((uint32_t)row->map_format == code &&
+			    (format == WEIGHT_FORMAT_NONE ?
+				     row->original_layers !=
+					     ORIGINAL_LAYERS_REFUSED :
+				     row->map_format == format))
+				names[count++] = row->name;
+		}
+	text[0] = '\0';
+	for (uint32_t index = 0; index < count; index++) {
+		const int written = snprintf(text + used,
+					     SPLIT_NAMES_BYTES - used, "%s%s",
+					     index == 0		? "" :
+					     index + 1u < count ? ", " :
+								  joint,
+					     names[index]);
+		used += written > 0 && (size_t)written <
+						SPLIT_NAMES_BYTES - used ?
+				(size_t)written :
+				0u;
+	}
+	return text;
 }
 enum map_member {
 	MAP_LOGICAL_BYTES,
@@ -543,22 +574,19 @@ static bool codebooks_hold(struct reading *reading, struct json_value codebooks,
 			field, kinds, EXL3_DESCRIPTOR_MATRIX_KINDS, words))
 		return false;
 	for (uint32_t kind = 0; kind < EXL3_DESCRIPTOR_MATRIX_KINDS; kind++) {
-		uint32_t word = 0;
-		while (word < CODEBOOK_WORDS &&
-		       held[kind] != format_bit(codebook_words[word].format))
-			word++;
-		if (word == CODEBOOK_WORDS)
+		const struct weight_format_operations *const format =
+			map_format_of(held[kind]);
+		if (format == NULL)
 			return refuse(
 				reading, STATUS_UNSUPPORTED,
 				"%s.%s: the pack's matrices of one (layer, kind) hold more than one codebook",
 				field, kinds[kind]);
 		if (!json_string_is(&reading->scratch, words[kind],
-				    codebook_words[word].name))
+				    format->map_word))
 			return refuse(reading, STATUS_INVALID_ARGUMENT,
 				      "%s.%s is %.*s, the pack's \"%s\"", field,
 				      kinds[kind], shown_bytes(words[kind]),
-				      shown(words[kind]),
-				      codebook_words[word].name);
+				      shown(words[kind]), format->map_word);
 	}
 	return true;
 }
@@ -626,18 +654,12 @@ static bool widths_hold(struct reading *reading, struct json_value widths,
 				return false;
 			for (uint32_t slot = 0; slot < WIDTH_SLOTS; slot++) {
 				in_layer[slot] += held[slot];
-				for (uint32_t word = 0; word < CODEBOOK_WORDS;
-				     word++) {
-					const enum weight_format_code format =
-						codebook_words[word].format;
-					codebook_matrices[exl3_codebook_of_format(
-						format)] +=
-						held_formats[kind] ==
-								format_bit(
-									format) ?
-							held[slot] :
-							0u;
-				}
+				const struct weight_format_operations
+					*const format = map_format_of(
+						held_formats[kind]);
+				if (format != NULL)
+					codebook_matrices[format->codebook] +=
+						held[slot];
 			}
 		}
 		char layer_key[FIELD_BYTES];
@@ -853,7 +875,7 @@ MUST_CHECK static bool file_read(struct reading *reading, const char *path,
 /* quality: none (only with the opt-in), established by a reference, or recorded by a capture whose digest holds; its
  * words for the startup line */
 static bool quality_holds(struct reading *reading, struct json_value quality,
-			  const char *map, enum exl3_map_admission admission,
+			  const char *map, struct exl3_map_admission admission,
 			  char words[QUALITY_WORDS_BYTES])
 {
 	struct json_value values[QUALITY_MEMBERS] = { { NULL, 0, 0 } },
@@ -883,7 +905,8 @@ static bool quality_holds(struct reading *reading, struct json_value quality,
 	if (!members_of(reading, quality, "quality", quality_names[status],
 			status + 1u, values))
 		return false;
-	if (status == QUALITY_NONE && admission == EXL3_MAP_RATED)
+	const bool opted = opted_format_of(admission) != NULL;
+	if (status == QUALITY_NONE && !opted && !admission.unrated)
 		return refuse(
 			reading, STATUS_UNSUPPORTED,
 			"quality none: no NLL/PPL capture or qualification covers the map %s, which "
@@ -891,13 +914,12 @@ static bool quality_holds(struct reading *reading, struct json_value quality,
 			" (no quality claim)",
 			map);
 	if (status == QUALITY_NONE) {
-		const char *const split = split_of(admission);
-		if (split != NULL)
+		if (opted)
 			(void)snprintf(
 				words, QUALITY_WORDS_BYTES,
 				"none in the descriptor (GPU split %s's own choice: its measured quality "
 				"in anemone help axes)",
-				split);
+				admission.split->name);
 		else
 			(void)snprintf(words, QUALITY_WORDS_BYTES, "%s",
 				       "none (" EXL3_DESCRIPTOR_OPT_IN
@@ -940,7 +962,7 @@ static bool descriptor_holds(struct reading *reading,
 			     const struct pack_record *pack,
 			     const struct exl3_descriptor_model *model,
 			     const char *tables, uint64_t table_byte_count,
-			     enum exl3_map_admission admission)
+			     struct exl3_map_admission admission)
 {
 	struct json_value document = { NULL, 0, 0 }, key = { NULL, 0, 0 },
 			  value = { NULL, 0, 0 };
@@ -1074,47 +1096,62 @@ static bool descriptor_holds(struct reading *reading,
 	    !quality_holds(reading, root[ROOT_QUALITY], map, admission,
 			   quality_words))
 		return false;
-	/* A4NX and FITQ: no quality is established or recorded for them yet, whatever the descriptor says; each split
-	 * serves its own codebook's map only, of no matrix of the other */
-	const struct split_codebook *const split = split_codebook_of(admission);
-	for (uint32_t index = 0; index < SPLIT_CODEBOOKS; index++) {
-		const struct split_codebook *const own =
-			&split_codebooks[index];
-		const uint64_t held = codebook_matrices[own->codebook];
-		if (held != 0 && admission == EXL3_MAP_RATED)
+	/* a format with a split of its own is served there or on the opt-in; such a split serves its own format's maps
+	 * only, of no matrix of another's */
+	const struct weight_format_operations *const opted =
+		opted_format_of(admission);
+	char names[SPLIT_NAMES_BYTES];
+	for (uint32_t code = 0; code < WEIGHT_FORMAT_COUNT; code++) {
+		const struct weight_format_operations *const own =
+			split_format_of(code);
+		const uint64_t held =
+			own != NULL ? codebook_matrices[own->codebook] : 0;
+		if (held != 0 && opted == NULL && !admission.unrated)
 			return refuse(
 				reading, STATUS_UNSUPPORTED,
 				"the map holds %" PRIu64
 				" %s matrices, served only with " EXL3_DESCRIPTOR_OPT_IN
 				" (no quality claim yet) or on its own GPU split, --placement=%s",
-				held, own->name, own->splits);
-		if (split != NULL && split != own && held != 0)
+				held, own->map_title,
+				split_names(names,
+					    (enum weight_format_code)code,
+					    " or "));
+		if (held != 0 && opted != NULL && opted != own)
 			return refuse(
 				reading, STATUS_UNSUPPORTED,
 				"GPU split %s serves a %s map, and %s holds %" PRIu64
 				" %s matrices: serve it on --placement=%s",
-				split_of(admission), split->name, map, held,
-				own->name, own->splits);
+				admission.split->name, opted->map_title, map,
+				held, own->map_title,
+				split_names(names,
+					    (enum weight_format_code)code,
+					    " or "));
 	}
-	if (split != NULL && codebook_matrices[split->codebook] == 0)
+	if (opted != NULL && codebook_matrices[opted->codebook] == 0)
 		return refuse(
 			reading, STATUS_UNSUPPORTED,
 			"GPU split %s serves a %s map, and %s holds no %s matrix: serve it on "
-			"--placement=tp4_exl3",
-			split_of(admission), split->name, map, split->name);
-	/* original_layers: a hybrid map, served on the A4NX splits and tp4_fitq alone: pp5_a4nx's, whose PRO layers
-	 * (no A4NX kernels there) keep the original format and which takes no other map, tp4_a4nx's and tp4_fitq's
-	 * (the CMPs' original-weight experts on those layers) */
-	if ((original != 0 && split == NULL) ||
-	    (original == 0 && admission == EXL3_MAP_A4NX_PIPELINE))
+			"--placement=%s",
+			admission.split->name, opted->map_title, map,
+			opted->map_title,
+			split_names(names, WEIGHT_FORMAT_EXL3, " or "));
+	/* original_layers: a hybrid map, whose layers of the original format take the original weights' kernels: served
+	 * where the split's row takes it, and the only map of a split whose PRO has no kernels for the format */
+	const enum split_original_layers hybrid =
+		opted != NULL ? admission.split->original_layers :
+				ORIGINAL_LAYERS_REFUSED;
+	if (original != 0 && hybrid == ORIGINAL_LAYERS_REFUSED)
 		return refuse(
 			reading, STATUS_UNSUPPORTED,
-			original != 0 ?
-				"%s keeps the original format on some layers (original_layers): GPU splits tp4_a4nx, "
-				"pp5_a4nx and tp4_fitq alone serve such a hybrid map" :
-				"GPU split pp5_a4nx serves a hybrid map whose PRO layers keep the original format "
-				"(original_layers, make_virtual_pack.py --original-layers), and %s has none",
-			map);
+			"%s keeps the original format on some layers (original_layers): GPU splits %s alone serve such "
+			"a hybrid map",
+			map, split_names(names, WEIGHT_FORMAT_NONE, " and "));
+	if (original == 0 && hybrid == ORIGINAL_LAYERS_NEEDED)
+		return refuse(
+			reading, STATUS_UNSUPPORTED,
+			"GPU split %s serves a hybrid map whose PRO layers keep the original format "
+			"(original_layers, make_virtual_pack.py --original-layers), and %s has none",
+			admission.split->name, map);
 	char widths_words[WIDTHS_TEXT_BYTES] = "",
 	     sidecar_digest[DIGEST_DIGITS + 1u];
 	size_t used = 0;
@@ -1135,22 +1172,24 @@ static bool descriptor_holds(struct reading *reading,
 	digest_text(file->digest, sidecar_digest);
 	/* the A4NX or FITQ matrices, when any, and a hybrid map's original layers: a mul1 map's line as before */
 	char codebook_words_line[FIELD_BYTES] = "";
-	for (uint32_t index = 0; index < SPLIT_CODEBOOKS; index++) {
+	for (uint32_t code = 0; code < WEIGHT_FORMAT_COUNT; code++) {
+		const struct weight_format_operations *const own =
+			split_format_of(code);
 		const uint64_t held =
-			codebook_matrices[split_codebooks[index].codebook];
+			own != NULL ? codebook_matrices[own->codebook] : 0;
 		if (held != 0 && original != 0)
 			(void)snprintf(
 				codebook_words_line,
 				sizeof(codebook_words_line),
 				", %s matrices %" PRIu64
 				", %u layers in the original format",
-				split_codebooks[index].name, held,
+				own->map_title, held,
 				(unsigned)__builtin_popcountll(original));
 		else if (held != 0)
 			(void)snprintf(codebook_words_line,
 				       sizeof(codebook_words_line),
-				       ", %s matrices %" PRIu64,
-				       split_codebooks[index].name, held);
+				       ", %s matrices %" PRIu64, own->map_title,
+				       held);
 	}
 	(void)fprintf(
 		stderr,
@@ -1166,7 +1205,7 @@ static bool descriptor_holds(struct reading *reading,
 static bool absent_holds(struct reading *reading,
 			 const struct pack_header *header,
 			 const struct exl3_descriptor_model *model,
-			 enum exl3_map_admission admission)
+			 struct exl3_map_admission admission)
 {
 	const char *name = NULL;
 	for (uint32_t index = 0;
@@ -1176,16 +1215,18 @@ static bool absent_holds(struct reading *reading,
 		    model->established[index].file_byte_count ==
 			    header->file_byte_count)
 			name = model->established[index].name;
-	const struct split_codebook *const split = split_codebook_of(admission);
-	if (split != NULL)
+	const struct weight_format_operations *const opted =
+		opted_format_of(admission);
+	if (opted != NULL)
 		return refuse(
 			reading, STATUS_UNSUPPORTED,
 			"none here: GPU split %s serves a %s map by its descriptor, which counts its %s "
 			"matrices (the pack, header digest %" PRIu64
 			", is no %s map it knows)",
-			split_of(admission), split->name, split->name,
-			header->header_digest, split->name);
-	if (name == NULL && admission == EXL3_MAP_RATED)
+			admission.split->name, opted->map_title,
+			opted->map_title, header->header_digest,
+			opted->map_title);
+	if (name == NULL && !admission.unrated)
 		return refuse(
 			reading, STATUS_UNSUPPORTED,
 			"none here, and the pack (header digest %" PRIu64
@@ -1213,7 +1254,7 @@ result_status exl3_descriptor_check(const char *map_path,
 				    const struct exl3_descriptor_model *model,
 				    const char *tables,
 				    uint64_t table_byte_count,
-				    enum exl3_map_admission admission)
+				    struct exl3_map_admission admission)
 {
 	if (map_path == NULL || pack == NULL || model == NULL ||
 	    model->model_type == NULL || model->expert_tensor_name == NULL ||

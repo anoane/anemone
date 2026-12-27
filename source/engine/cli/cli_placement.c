@@ -89,13 +89,14 @@ bool tensor_placement_selected(void)
 	return split->shape == GPU_SPLIT_TENSOR && split->group_ranks != 0;
 }
 
-/* --image_prefix, by default 1; 0 on the tensor splits whose kept prefixes with images are not measured, all but that
- * of a FITQ map */
+/* --image_prefix, by default 1; 0 on the tensor splits whose kept prefixes with images are not measured */
 bool image_prefix_is_off(void)
 {
 	return image_prefix == IMAGE_PREFIX_AUTO ?
 		       tensor_placement_selected() &&
-			       !gpu_splits[execution_placement].fitq_map :
+			       !model_options()
+					->splits[execution_placement]
+					.image_prefixes :
 		       image_prefix == 0;
 }
 

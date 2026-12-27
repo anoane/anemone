@@ -1,6 +1,92 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Release notes
 
+## v0.0.20-beta
+
+Anemone v0.0.20-beta is about stability and correctness, as v0.0.19-beta was. Servers on BATCH serve answers held to a
+format and forced tool calls, a server that was stopped for a while goes on where it was, and a card whose driver call
+never returns ends the server instead of holding it. Inside, the parts that another model needs too (loading, weight
+formats, exchanges between cards) no longer belong to one model. Maps and packs are unchanged and need no new download.
+
+### Fixed in v0.0.20-beta
+
+- **Answers held to a format, and forced tool calls, on BATCH.** v0.0.19-beta answered `response_format`, `tool_choice`
+  with `required` or a name, `strict` tools and `parallel_tool_calls: false` with a 400 on every BATCH server, and
+  TP4_EXL3's default start at 1M is one. They are served now on every start that takes BATCH by itself. A token that does
+  not fit is drawn again before the next step, about 2.5 ms each, and the other sessions of the step wait for it. A
+  `--batch_rows` given by hand without `--batch_wide_head=1` still refuses them, and says so.
+- **A PP5 server that was stopped in the middle of an answer** (SIGSTOP; a debugger or a frozen container does the same)
+  goes on where it was. v0.0.19-beta took that time for a card that does not answer: stopped for 25 seconds, it cut the
+  answer off after 44 of 701 pieces, answered the next request with a 500 and ended. The TP splits are not covered: see
+  the limits. Reads of the Engram tables from the drives count only the time the process runs, too, on every split.
+- **A driver call that never returns ends the server.** Such a call held the process until a second signal, a limit that
+  v0.0.19-beta's notes name. A watch now looks at the open call of every card; after 120 seconds it prints the card, the
+  call and the work, and ends the process with status 3, so that a service manager starts it again. On a server with a
+  step pipeline (`--pipeline_steps` above 1, as PP5 starts by default) open answers end with an error first, after 10 to
+  16 seconds in our runs with a launch that never came back; on a BATCH server they break off with the process.
+  `--driver_call_limit_seconds` changes the limit, 0 turns the watch off. With four prompts of 281,000 tokens at once no
+  call took longer than a quarter of a second on PP5 and 15 ms on TP4_EXL3.
+- **The elastic pool gives all of a session's card memory back.** v0.0.19-beta gave it back in the pieces it was taken in
+  and kept some that nobody used (44 MiB a card in our test, 0 now).
+- **A failed read of the Engram tables** is asked for again by the clock and no longer by a sum of pauses that a busy
+  machine stretches: for as long as blocks of its step have been failing for less than 750 ms. The time between two short
+  errors does not count.
+
+### Faster in v0.0.20-beta
+
+- **Drawing a token again for an answer held to a format:** 2.6 ms instead of 167 ms at the beginning of an answer, where
+  few tokens fit (median of the draws we replayed). 3,320 replayed draws give the same token.
+
+### New in v0.0.20-beta
+
+- `--step_graphs=2` (PP5; the default stays 1) also captures the form that a prompt's chunks take beside decoders. Same
+  texts, 8 to 30 MiB a card, no difference in speed shown.
+- `/v1/anemone/stats`: `constraint_redraw_ms`, the time spent on drawing tokens again.
+- `make card_tests` goes on behind a failure and names what failed.
+
+### For developers
+
+- **Loading, weight formats and exchanges are the engine's, not the model's:** what a card holds at the end of a load, the
+  cards' job lists, the order of a trellis on a card, what the kernels of a codebook can do (one row a codebook), a
+  layer's groups of experts, the copies of an exchange, the rings' host side. The programs, the sessions and the bits are
+  v0.0.19-beta's: every plan has the same programs, and the logits are the same in every bit (release check, below).
+
+### Limits of v0.0.20-beta
+
+- **A TP4 server that is stopped for more than about 2 seconds in the middle of a step can end with a device error.** The
+  cards wait for each other by their own clock, which runs on. v0.0.19-beta has the same limit.
+- **A card that hangs while PP5 reads a prompt of several chunks** can leave the open answers without their error: they
+  then break off when the watch ends the process, after 120 seconds. Seen in tests on the host, not on cards.
+- **A slow start is still not explained.** One start of v0.0.19-beta took 203 seconds instead of about 65. Free memory that
+  is broken into small pieces makes a start slower; we have no fair comparison yet, and nothing changed here.
+- **No speed was measured for this release.** The README's speed tables are v0.0.18-beta's.
+- **Limits of v0.0.19-beta that stay:** eight users on TP4_FITQ's K3 map with `--concurrency=multiple` at 1M on the elastic
+  pool (17 sessions fit; `--session_slots=8` is faster there); TP4_EXL3 is unqualified on 1214 and needs
+  `--exl3_unrated_map=1`; on PP5 a long prompt read beside streams has its first token 4 to 5 % later than in v0.0.18-beta
+  (`--core_row_blocks=1` avoids it); and the limits of v0.0.18-beta that v0.0.19-beta's notes keep. Ended are: held answers
+  on BATCH, the elastic pool's pieces, the card that holds the server, and the drive whose late errors were asked for again.
+
+### Release check of v0.0.20-beta
+
+The release executable (SHA-256 `99d2c93f611d905ebf0b0153c53cd1b0c10d4443fcb8a1dca5ca62f842acc03e`, source
+`c6df07ba2dd181ff215233eb3ffb5bf7bed940c0`, which prints `Anemone v0.0.20-beta`) was built on the reference machine
+(`make -j32 release` in a clean export of that source, `env -i`, no visible GPU). The commits after that source change
+only documentation and two tests.
+
+- **CPU:** the whole `make check`: 230 host programs in each of the release, debug, thread and profile builds, 18 python
+  test programs, the lints, 1,095 header compilations, cppcheck and clang-tidy (0 findings), the second model's build and
+  the audit of 143 CUDA modules. The server-profile parser check passed 7 of 7 on the release executable.
+- **GPU, on the release executable:** logits equal to v0.0.19-beta's in every bit: golden 54 on PP5 and on TP4_EXL3, 7,969
+  positions each. Stability: PP5 at 1M, six sessions, 1 to 16 mixed users, 14.6 minutes, 1,294 requests, 1,028 of 1,028 compared
+  texts the same, 23 of 23 codes of the growing conversation right up to 536,659 tokens; TP4_EXL3 at 512K on BATCH (elastic
+  pool, 21 sessions), 1 to 16 mixed users, 14.7 minutes, 937 requests, 737 of 737 texts the same, 20 of 20 codes up to 166,660
+  tokens; TP4_EXL3 at 128K, four sessions on an elastic pool of 40,960 tokens that runs out, 11.2 minutes, 35 of 35 texts the
+  same, four sessions paused and all four back. No request failed in any of them. Stopped under load the servers left with
+  status 0 after 2.2, 13.3 and 2.3 seconds and told or finished every open request. Resident memory stood still: PP5 198.6 and
+  198.7 GiB, TP4_EXL3 198.4 GiB at the start and the end.
+- **GPU, on the source before the last two changes of text:** 108 runs of `make card_tests`: 100 passed, 8 had nothing to compare, none failed.
+- VALIDATION.md has the hung card's runs and what was checked on development executables.
+
 ## v0.0.19-beta
 
 Anemone v0.0.19-beta is about stability: a card that refuses a session memory, a drive that fails for a moment or a

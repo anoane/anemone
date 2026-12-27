@@ -6,24 +6,67 @@
 #include <stddef.h>
 
 #include "cli_row_logits.h"
+#include "common/hooks.h"
 #include "engine/library/sampling/sampler.h"
+
+static bool parts_are_same(const struct row_logits_parts *one,
+			   const struct row_logits_parts *other)
+{
+	bool same = one->part_count == other->part_count;
+	for (uint32_t part = 0; same && part < one->part_count; part++)
+		same = one->parts[part].offset == other->parts[part].offset &&
+		       one->parts[part].card == other->parts[part].card &&
+		       one->parts[part].first_token ==
+			       other->parts[part].first_token &&
+		       one->parts[part].token_count ==
+			       other->parts[part].token_count;
+	return same;
+}
 
 result_status
 row_logits_parts_choose(const struct execution_program *const *steps,
 			uint32_t step_count, uint32_t vocabulary_size,
 			struct row_logits_parts *parts_out)
 {
-	const struct execution_program *thin = NULL;
+	/* a driver of BATCH programs draws in no other */
+	enum program_kind kind = PROGRAM_THIN;
 	for (uint32_t index = 0; steps != NULL && index < step_count; index++)
-		if (steps[index]->kind == PROGRAM_THIN &&
-		    (thin == NULL || steps[index]->row_count > thin->row_count))
-			thin = steps[index];
-	if (thin == NULL || parts_out == NULL)
+		kind = steps[index]->kind == PROGRAM_BATCH ? PROGRAM_BATCH :
+							     kind;
+	struct row_logits_parts chosen = { .part_count = 0 };
+	result_status status = STATUS_OK;
+	for (uint32_t index = 0; steps != NULL && parts_out != NULL &&
+				 index < step_count && status == STATUS_OK;
+	     index++) {
+		const struct execution_program *const program = steps[index];
+		if (program->kind != kind ||
+		    (kind == PROGRAM_THIN &&
+		     program->row_count <= chosen.row_count))
+			continue;
+		if (program->cards[program->result_card].logits_offset ==
+		    PROGRAM_NOWHERE)
+			return STATUS_UNSUPPORTED;
+		struct row_logits_parts own = { .row_count =
+							program->row_count };
+		status = sampler_logits_parts(program, vocabulary_size,
+					      own.parts, BACKEND_MAXIMUM_CARDS,
+					      &own.part_count);
+		if (status == STATUS_OK && kind == PROGRAM_BATCH &&
+		    chosen.row_count != 0 && !parts_are_same(&own, &chosen)) {
+			LOG_ERROR(
+				"row logits: refused: two BATCH programs keep a row's logits in two places");
+			status = STATUS_INVALID_ARGUMENT;
+		}
+		own.row_count = own.row_count > chosen.row_count ?
+					own.row_count :
+					chosen.row_count;
+		chosen = own;
+	}
+	if (status == STATUS_OK && chosen.row_count == 0)
 		return STATUS_UNSUPPORTED;
-	parts_out->row_count = thin->row_count;
-	return sampler_logits_parts(thin, vocabulary_size, parts_out->parts,
-				    BACKEND_MAXIMUM_CARDS,
-				    &parts_out->part_count);
+	if (status == STATUS_OK)
+		*parts_out = chosen;
+	return status;
 }
 
 result_status row_logits_read(void *context, bool on_lane, uint32_t row,

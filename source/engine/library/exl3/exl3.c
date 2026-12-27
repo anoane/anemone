@@ -22,14 +22,6 @@ const char *exl3_width_name(uint32_t bits_x2)
 }
 #undef EXL3_WIDTH_NAME_CASE
 
-const char *exl3_codebook_part(uint32_t codebook)
-{
-	return codebook == EXL3_CODEBOOK_MUL1 ? "" :
-	       codebook == EXL3_CODEBOOK_A4NX ? "a4nx_" :
-	       codebook == EXL3_CODEBOOK_FITQ ? "fitq_" :
-						NULL;
-}
-
 result_status
 exl3_reconstruct_prepare(const struct exl3_reconstruct_record *record,
 			 uint64_t arena_byte_count, uint32_t kernel,

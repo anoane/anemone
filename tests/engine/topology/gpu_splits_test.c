@@ -49,11 +49,36 @@ int main(void)
 					WEIGHTS_EXL3 :
 					WEIGHTS_ORIGINAL),
 		       "TP4_EXL3, TP4_A4NX, TP4_FITQ and PP5_A4NX alone serve the EXL3 maps");
-		expect(row->a4nx_map == (split == GPU_SPLIT_TP4_A4NX ||
-					 split == GPU_SPLIT_PP5_A4NX),
-		       "TP4_A4NX and PP5_A4NX alone serve an A4NX map only");
-		expect(row->fitq_map == (split == GPU_SPLIT_TP4_FITQ),
-		       "TP4_FITQ alone serves a FITQ map only");
+		const enum weight_format_code map_format =
+			split == GPU_SPLIT_TP4_EXL3 ? WEIGHT_FORMAT_EXL3 :
+			split == GPU_SPLIT_TP4_FITQ ? WEIGHT_FORMAT_EXL3_FITQ :
+			split == GPU_SPLIT_TP4_A4NX ||
+					split == GPU_SPLIT_PP5_A4NX ?
+						      WEIGHT_FORMAT_EXL3_A4NX :
+						      WEIGHT_FORMAT_NONE;
+		expect(row->map_format == map_format,
+		       "TP4_EXL3 serves mul1 maps, TP4_A4NX and PP5_A4NX A4NX maps, TP4_FITQ FITQ maps, no other any");
+		expect((row->map_format != WEIGHT_FORMAT_NONE) ==
+			       (row->weights_family == WEIGHTS_EXL3),
+		       "the splits of the EXL3 family alone serve a map's format");
+		const struct weight_format_operations *const format =
+			weight_format_operations_of(row->map_format);
+		expect(map_format == WEIGHT_FORMAT_NONE ||
+			       (format != NULL && format->map_word != NULL &&
+				format->map_title != NULL &&
+				format->input_rotation == 0),
+		       "a split's map format is one a descriptor names, its codebook's own");
+		const bool opts_in = map_format != WEIGHT_FORMAT_NONE &&
+				     map_format != WEIGHT_FORMAT_EXL3;
+		expect(row->map_is_opt_in == opts_in &&
+			       (row->map_name != NULL) == opts_in,
+		       "the A4NX and FITQ splits' choice is their maps' opt-in, each with a map name of its own");
+		expect(row->original_layers ==
+			       (split == GPU_SPLIT_PP5_A4NX ?
+					ORIGINAL_LAYERS_NEEDED :
+				opts_in ? ORIGINAL_LAYERS_ADMITTED :
+					  ORIGINAL_LAYERS_REFUSED),
+		       "those splits take hybrid maps, PP5_A4NX no other");
 		expect(!row->tail_on_pro ||
 			       (row->shape == GPU_SPLIT_TENSOR &&
 				row->card_count == MACHINE_MOST_CARDS),

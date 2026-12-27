@@ -106,17 +106,15 @@ bool ds41f_tp2_program_exl3_all(
 	       description->stages[0]->description.exl3_all_targets;
 }
 
-/* a mixed-width layer's second width pair and its experts: the same on two plans */
-static bool tp2_program_second_pair_equal(const struct ds41f_plan *one,
-					  const struct ds41f_plan *other,
-					  uint32_t layer)
+/* a layer's order on the cards: the same on two plans */
+static bool tp2_program_order_equal(const struct ds41f_plan *one,
+				    const struct ds41f_plan *other,
+				    uint32_t layer)
 {
-	return one->exl3_second_bits[layer] == other->exl3_second_bits[layer] &&
-	       one->exl3_second_down_bits[layer] ==
-		       other->exl3_second_down_bits[layer] &&
-	       memcmp(one->exl3_second_experts[layer],
-		      other->exl3_second_experts[layer],
-		      sizeof(one->exl3_second_experts[layer])) == 0;
+	return one->exl3_order[layer].suh_last ==
+		       other->exl3_order[layer].suh_last &&
+	       one->exl3_order[layer].lane_stream ==
+		       other->exl3_order[layer].lane_stream;
 }
 
 static bool tp2_program_exl3_layer_is_valid(
@@ -128,15 +126,16 @@ static bool tp2_program_exl3_layer_is_valid(
 	const struct ds41f_plan *const canonical = description->canonical,
 				       *const view = description->views[card];
 	struct exl3_output_shard_plan expected;
-	const uint32_t bits = canonical->exl3_bits[layer],
-		       down_bits = canonical->exl3_down_bits[layer];
+	const struct exl3_width_pair first =
+		canonical->exl3_widths[layer].pairs[0];
 	const bool original = canonical->original_bf16[layer];
 	/* an EXL3 layer, or (the BF16 recipe) a hybrid map's original layer: the same on the canonical, the view and
 	 * the stage */
-	if ((bits == 0) != original || bits != view->exl3_bits[layer] ||
-	    bits != stage->model->exl3_bits[layer] ||
-	    down_bits != view->exl3_down_bits[layer] ||
-	    down_bits != stage->model->exl3_down_bits[layer] ||
+	if (ds41f_exl3_layer(canonical, layer) == original ||
+	    !exl3_layer_widths_equal(&canonical->exl3_widths[layer],
+				     &view->exl3_widths[layer]) ||
+	    !exl3_layer_widths_equal(&canonical->exl3_widths[layer],
+				     &stage->model->exl3_widths[layer]) ||
 	    original != view->original_bf16[layer] ||
 	    original != stage->model->original_bf16[layer] ||
 	    canonical->exl3_codebook[layer] != view->exl3_codebook[layer] ||
@@ -146,8 +145,8 @@ static bool tp2_program_exl3_layer_is_valid(
 		    view->exl3_input_rotation[layer] ||
 	    canonical->exl3_input_rotation[layer] !=
 		    stage->model->exl3_input_rotation[layer] ||
-	    !tp2_program_second_pair_equal(canonical, view, layer) ||
-	    !tp2_program_second_pair_equal(canonical, stage->model, layer))
+	    !tp2_program_order_equal(canonical, view, layer) ||
+	    !tp2_program_order_equal(canonical, stage->model, layer))
 		return false;
 	if (!stage->description.exact_output_shards) {
 		const struct exl3_output_shard_plan empty = { 0 };
@@ -157,9 +156,9 @@ static bool tp2_program_exl3_layer_is_valid(
 		       memcmp(&empty, &stage->exl3_shards[layer],
 			      sizeof(empty)) == 0;
 	}
-	if (original || down_bits != bits ||
-	    exl3_output_shard_prepare(DS41F_HIDDEN, DS41F_EXPERT_INNER, bits,
-				      DS41F_TP4_RANKS, card,
+	if (original || first.down != first.gate_up ||
+	    exl3_output_shard_prepare(DS41F_HIDDEN, DS41F_EXPERT_INNER,
+				      first.gate_up, DS41F_TP4_RANKS, card,
 				      stage->description.exl3_product_order,
 				      &expected) != DS41F_OK ||
 	    memcmp(&expected, &stage->exl3_shards[layer], sizeof(expected)) !=
@@ -426,9 +425,9 @@ static bool tp2_program_view_is_valid(
 		const struct ds41f_tensor *const tensors =
 			view->layer_tensors[layer];
 		if ((original_wide || ds41f_original_batch) &&
-		    (canonical->exl3_bits[layer] != 0 ||
-		     view->exl3_bits[layer] != 0 ||
-		     stage->model->exl3_bits[layer] != 0))
+		    (ds41f_exl3_layer(canonical, layer) ||
+		     ds41f_exl3_layer(view, layer) ||
+		     ds41f_exl3_layer(stage->model, layer)))
 			return false;
 		if (view->host_expert_count[layer] != 0 ||
 		    tensors[DS41F_TENSOR_ATTENTION_NORM].card != card ||

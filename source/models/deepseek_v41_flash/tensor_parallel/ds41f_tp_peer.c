@@ -248,40 +248,28 @@ peer_initialize(const struct ds41f_tp2_model *model,
 		const uint32_t card = first + rank;
 		const struct ordered_push_arguments *const args =
 			&model->stages[card]->channels[0].collective.arguments;
-		struct ordered_collective_peer *const peers =
-			(void *)scratch->metadata[rank];
-		const uint64_t table_bytes = ranks * sizeof(*peers);
+		const uint64_t table_bytes =
+			ranks * sizeof(struct ordered_collective_peer);
+		uint64_t regions[PEER_MAXIMUM_RANKS] = { 0 };
 		(void)memset(scratch->metadata[rank], 0, PEER_METADATA_BYTES);
-		for (uint32_t remote = 0; remote < ranks; remote++) {
-			const struct ds41f_tp2_stage_channel *const other =
-				&model->stages[first + remote]->channels[0];
-			peers[remote].region_offset =
-				other->collective.arguments.region_offset;
-			peers[remote].route = ORDERED_COLLECTIVE_DIRECT_ROUTE;
-		}
+		for (uint32_t remote = 0; remote < ranks; remote++)
+			regions[remote] =
+				model->stages[first + remote]
+					->channels[0]
+					.collective.arguments.region_offset;
 		status = backend->upload_begin(cards[card], args->region_offset,
 					       scratch->zero,
 					       ordered_push_region_bytes(args),
 					       &tickets[rank]);
 		if (status == STATUS_OK)
-			status = backend->upload_begin(cards[card],
-						       args->peer_table_offset,
-						       scratch->metadata[rank],
-						       table_bytes,
-						       &tickets[rank]);
-		if (status == STATUS_OK)
 			status = backend->upload_begin(
 				cards[card], args->step_offset,
 				scratch->metadata[rank] + table_bytes,
 				STEP_BLOCK_BYTES_VALUE, &tickets[rank]);
-		for (uint32_t remote = 0; remote < ranks && status == STATUS_OK;
-		     remote++)
-			status = backend->peer_connect(
-				cards[card], cards[first + remote], 0,
-				args->peer_table_offset +
-					remote * sizeof(peers[0]) +
-					offsetof(struct ordered_collective_peer,
-						 arena_address));
+		if (status == STATUS_OK)
+			status = ordered_push_peers_attach(
+				backend, &cards[first], args, regions,
+				scratch->metadata[rank], wait);
 	}
 	return peer_wait_pair(backend, cards, first, ranks, wait, tickets,
 			      status);

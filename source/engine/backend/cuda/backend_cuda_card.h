@@ -13,7 +13,9 @@
  *   - A card has failed once first_failed_ticket is not 0. Whoever gets a driver error on an open card sets it to
  *     last_ticket_finished + 1 and answers STATUS_DEVICE_ERROR; whoever is asked to begin work on a failed
  *     card answers that status and asks the driver for nothing.
- *   - Every driver call is a DRIVER_CALL or stands behind a fault point of the same name, backend_cuda_<function>.
+ *   - Every driver call is a DRIVER_CALL or stands behind a fault point of the same name, backend_cuda_<function>. One
+ *     that a card's queue or memory can hold up, and is no DRIVER_CALL, says cuda_call_begins itself: the watch on
+ *     calls that do not return (calls_watch) knows a call by that alone, between cuda_card_enter and cuda_card_leave.
  *   - The first modules of a card are those it holds; the first kernels are those it has prepared, and a kernel
  *     handle of backend_seam.h is an index among them. A card holds at most one module more than it has prepared
  *     kernels: the digest's, loaded when it is opened.
@@ -28,6 +30,8 @@
 #include <cuda.h>
 
 #include "engine/backend/backend_seam.h"
+#include "engine/backend/call_watch.h"
+#include "common/counted_wait.h"
 #include "common/hooks.h"
 #include "backend_cuda_kernel_images.h"
 
@@ -162,20 +166,36 @@ struct device_card {
 	uint32_t digest_most_blocks; /* the widest grid of the digest kernel */
 };
 
-/* A driver call that only succeeds or fails: true when it succeeded, and a fault point (see the top). */
-#define DRIVER_CALL(function_name, ...)                                   \
-	cuda_driver_succeeded(#function_name,                             \
-			      FAULT_POINT(backend_cuda_##function_name) ? \
-				      CUDA_ERROR_UNKNOWN :                \
-				      function_name(__VA_ARGS__))
+/* The calls of the card this thread has entered; NULL outside cuda_card_enter and cuda_card_leave. */
+extern _Thread_local struct watched_calls *cuda_entered_calls;
+static inline void cuda_call_begins(const char *name, const char *subject)
+{
+	if (cuda_entered_calls != NULL)
+		call_begins(cuda_entered_calls, name, subject);
+}
+
+/* A driver call that only succeeds or fails: true when it succeeded, and a fault point (see the top). DRIVER_CALL_OF
+ * also names what it launches. cuda.h defines many of the driver's names as versioned ones (cuMemFree as cuMemFree_v2),
+ * so # and ## take the name in the macro it is written in: one that is passed on to another macro is the versioned. */
+#define DRIVER_CALL_MADE(name, subject, fails, call) \
+	(cuda_call_begins(name, subject),            \
+	 cuda_driver_succeeded(name, (fails) ? CUDA_ERROR_UNKNOWN : (call)))
+#define DRIVER_CALL_OF(subject, function_name, ...)                 \
+	DRIVER_CALL_MADE(#function_name, subject,                   \
+			 FAULT_POINT(backend_cuda_##function_name), \
+			 function_name(__VA_ARGS__))
+#define DRIVER_CALL(function_name, ...)                             \
+	DRIVER_CALL_MADE(#function_name, NULL,                      \
+			 FAULT_POINT(backend_cuda_##function_name), \
+			 function_name(__VA_ARGS__))
 
 /* ---- backend_cuda.c ---- */
 
 /* Zero when the clock cannot be read. */
 uint64_t cuda_monotonic_nanoseconds(void);
 
-/* False at once when the limit since started_nanoseconds has passed (or no clock); else sleeps until the next look. */
-bool cuda_sleep_before_next_poll(uint64_t started_nanoseconds,
+/* False at once when the wait has lasted for the limit (or no clock); else sleeps until the next look. */
+bool cuda_sleep_before_next_poll(struct counted_wait *wait,
 				 uint64_t wait_limit_nanoseconds);
 
 /* True for a driver result that is success; otherwise one error line with the call and the driver's name of it. */

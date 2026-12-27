@@ -23,7 +23,9 @@
 enum program_status {
 	PROGRAM_SUCCEEDED = 0,
 	PROGRAM_FAILED = 1,
-	PROGRAM_WRONG_USAGE = 2
+	PROGRAM_WRONG_USAGE = 2,
+	PROGRAM_CARD_HUNG =
+		3 /* serve: a driver call did not return (--driver_call_limit_seconds) */
 };
 
 /* The options and the state as parsed and resolved, in cli_options.c's order. */

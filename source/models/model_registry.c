@@ -356,7 +356,7 @@ result_status model_instance_map_check(const struct model_instance *instance,
 				       const struct pack_record *pack,
 				       const char *tables,
 				       uint64_t table_byte_count,
-				       enum exl3_map_admission admission,
+				       struct exl3_map_admission admission,
 				       uint32_t tc_ranks, uint32_t rotation)
 {
 	if (instance == NULL || instance->map_path == NULL || pack == NULL)

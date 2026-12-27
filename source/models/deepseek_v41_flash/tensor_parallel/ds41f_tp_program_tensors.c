@@ -82,7 +82,7 @@ void ds41f_tp2_program_tensor_fill(
 	tensor->original_wide_experts =
 		stage->description.original_wide_experts;
 	tensor->exl3_shard =
-		build->plan->exl3_bits[layer] != 0 &&
+		ds41f_exl3_layer(build->plan, layer) &&
 				stage->description.exact_output_shards ?
 			&stage->exl3_shards[layer] :
 			NULL;

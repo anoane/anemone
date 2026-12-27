@@ -4,6 +4,8 @@
  * samplers' host reference (sampler_reference.h) over the tokens that fit, which the test finds one by one: greedy, the
  * race, and the race after top_k and top_p, at random logits, seeds and places of an answer. Where the token drawn over
  * the whole vocabulary fits, it is the token drawn here. Answers made of such draws alone are JSON of their schema. On
+ * some thousand tokens a draw with top_k or top_p, which leaves out what cannot begin there, is the draw that looks at
+ * every token: over flat logits, some shaped as a model's and many equal ones; and where few fit it has walked few. On
  * a vocabulary of the model's size, the draw that looks at most of it ends within its work (constrained_draw.h): with
  * a token under schemas as they come, without one under those made to cost the most.
  */
@@ -27,6 +29,17 @@
 #define LOGIT_RANGE 16.0f
 #define FAR_EVERY 4u /* rounds: the tokens that fit then lie FAR_BELOW */
 #define FAR_BELOW 400.0f /* exp of it is 0 in float32 and in the card's race */
+#define CUT_TOKENS 3000u /* pieces, then words */
+#define CUT_ROUNDS 500u
+#define CUT_SHAPES 3u /* flat, a model's, and a model's with many equal */
+/* a model's rows: golden 54's (checkpoint 1214 on a TP4_FITQ map) fall by about 4.5 for ten times the rank */
+#define CUT_FALL 1.95f /* the same for e times the rank */
+#define CUT_AHEAD 12u
+#define CUT_SPACED_TURN 2u
+#define CUT_FEW 100u /* tokens that fit */
+#define CUT_FITTING_TURN 2u /* of those ahead: every second one fits */
+#define CUT_EQUALS 4.0f /* logits in quarters */
+#define CUT_RANGE 23.0 /* constrained_draw.c's MASS_RANGE */
 #define WIDE_TOKENS 129280u /* the model's vocabulary */
 #define WIDE_TOKEN_BYTES 8u
 #define WIDE_SCHEMA_BYTES 16384u
@@ -284,12 +297,160 @@ static bool wide_bytes(const void *context, uint32_t token_id,
 	return true;
 }
 
+/* The same words, each behind a quotation mark. */
+static bool quoted_bytes(const void *context, uint32_t token_id,
+			 const char **bytes_out, uint32_t *byte_count_out)
+{
+	static char quoted[WIDE_TOKEN_BYTES + 1u] = "\"";
+	if (!wide_bytes(context, token_id, bytes_out, byte_count_out))
+		return false;
+	memcpy(&quoted[1], *bytes_out, *byte_count_out);
+	*bytes_out = quoted;
+	++*byte_count_out;
+	return true;
+}
+
+static uint32_t words_asked;
+
+/* The pieces, then words of letters, every second one behind a space. */
+static bool cut_bytes(const void *context, uint32_t token_id,
+		      const char **bytes_out, uint32_t *byte_count_out)
+{
+	static char spaced[WIDE_TOKEN_BYTES + 1u] = " ";
+	words_asked++;
+	if (token_id < TOKENS - CONTROL_TOKENS)
+		return piece_bytes(context, token_id, bytes_out,
+				   byte_count_out);
+	if (token_id + 1u >= CUT_TOKENS ||
+	    !wide_bytes(context, token_id, bytes_out, byte_count_out))
+		return false;
+	if (token_id % CUT_SPACED_TURN == 0) {
+		memcpy(&spaced[1], *bytes_out, *byte_count_out);
+		*bytes_out = spaced;
+		++*byte_count_out;
+	}
+	return true;
+}
+
+static const float *ordered_logits;
+
+static int by_logit(const void *first, const void *second)
+{
+	const uint32_t one = *(const uint32_t *)first,
+		       other = *(const uint32_t *)second;
+	const float left = ordered_logits[one], right = ordered_logits[other];
+	return left > right || (left == right && one < other) ? -1 : 1;
+}
+
+/* top_k, top_p and the race over the count tokens of kept, all that fit */
+static uint32_t whole_draw(const struct constrained_draw *draw, uint32_t *kept,
+			   uint32_t count)
+{
+	const double inverse = 1.0 / (double)draw->temperature;
+	double total = 0.0, before = 0.0, best = 0.0;
+	uint32_t token = CUT_TOKENS, taken = 0;
+	ordered_logits = draw->logits;
+	qsort(kept, count, sizeof(*kept), by_logit);
+	const double first = (double)draw->logits[kept[0]];
+	while (taken < count && (draw->top_k == 0 || taken < draw->top_k) &&
+	       (first - (double)draw->logits[kept[taken]]) * inverse <
+		       CUT_RANGE)
+		total += exp(((double)draw->logits[kept[taken++]] - first) *
+			     inverse);
+	for (uint32_t index = 0; index < taken; index++) {
+		const double below =
+			((double)draw->logits[kept[index]] - first) * inverse;
+		const double score =
+			below -
+			log(-log(test_sampler_uniform(
+				draw->seed, draw->position, kept[index])));
+		if (index != 0 && before >= (double)draw->top_p * total &&
+		    draw->logits[kept[index]] < draw->logits[kept[index - 1u]])
+			break;
+		if (index == 0 || score > best ||
+		    (score == best && kept[index] < token)) {
+			best = score;
+			token = kept[index];
+		}
+		before += exp(below);
+	}
+	return token;
+}
+
+static void test_cuts(struct json_walk *walk, struct json_walk *next)
+{
+	static const float temperatures[] = { 1.0f, 1.0f, 0.2f, 1.7f };
+	static const float shares[] = { 0.0f,  0.05f, 0.3f, 0.9f,
+					0.95f, 0.99f, 1.0f };
+	static const uint32_t counts[] = { 0, 0, 0, 40u, 500u };
+	static const struct constrained_vocabulary words = {
+		.token_bytes = cut_bytes, .end_token_id = CUT_TOKENS - 1u
+	};
+	static float logits[CUT_TOKENS];
+	static uint32_t fitting[CUT_TOKENS];
+	uint32_t few = 0,
+		 walked =
+			 0; /* the draws where few fit, and the tokens they walked */
+	for (uint32_t round = 0; round < CUT_ROUNDS; round++) {
+		const uint32_t shape = round % CUT_SHAPES;
+		uint32_t count = 0, token = CUT_TOKENS;
+		walk_somewhere(walk, next);
+		for (uint32_t index = 0; index < CUT_TOKENS; index++) {
+			logits[index] =
+				shape == 0 ?
+					random_number(LOGIT_RANGE) :
+					-CUT_FALL * logf(random_number(1.0f) +
+							 1.0f / RANDOM_VALUES);
+			if (constrained_token_fits(&words, walk, next, index))
+				fitting[count++] = index;
+		}
+		for (uint32_t ahead = 0; shape != 0 && ahead < CUT_AHEAD;
+		     ahead++)
+			logits[ahead % CUT_FITTING_TURN == 0 && count != 0 ?
+				       fitting[random_index(count)] :
+				       random_index(CUT_TOKENS)] +=
+				random_number(LOGIT_RANGE);
+		for (uint32_t index = 0;
+		     shape == CUT_SHAPES - 1u && index < CUT_TOKENS; index++)
+			logits[index] =
+				floorf(logits[index] * CUT_EQUALS) / CUT_EQUALS;
+		if (count == 0)
+			continue;
+		const struct constrained_draw draw = {
+			.logits = logits,
+			.vocabulary_size = CUT_TOKENS,
+			.temperature = temperatures[random_index(
+				sizeof(temperatures) / sizeof(temperatures[0]))],
+			.top_p = shares[random_index(sizeof(shares) /
+						     sizeof(shares[0]))],
+			.top_k = counts[random_index(sizeof(counts) /
+						     sizeof(counts[0]))],
+			.position = (int32_t)round,
+			.seed = random_state
+		};
+		words_asked = 0;
+		expect(constrained_token_drawn(&draw, &words, walk, next,
+					       &token) == STATUS_OK,
+		       "a cut draw where a token fits");
+		expect(token == whole_draw(&draw, fitting, count),
+		       "a cut draw is the one that looks at every token");
+		/* each token's bytes are asked for once, and again where it is walked */
+		few += count < CUT_FEW ? 1u : 0u;
+		walked += count < CUT_FEW ? words_asked - CUT_TOKENS : 0u;
+	}
+	printf("constrained draw: %u draws where few of %u tokens fit walked %u in all\n",
+	       few, CUT_TOKENS, walked);
+	expect(few != 0 && walked < few * CUT_FEW,
+	       "where few tokens fit few are walked");
+}
+
 /* One draw behind levels times opening and then last. The schema: head, choices times piece with its index in place of
  * each %, tail. */
 struct wide_case {
 	const char *name, *head, *piece, *tail, *opening, *last;
 	uint32_t choices, levels;
 	result_status expected;
+	bool is_quoted; /* the words begin with a quotation mark */
 };
 
 #define FOUR_DEEP "{\"anyOf\":[{\"anyOf\":[{\"anyOf\":[{\"anyOf\":["
@@ -338,6 +499,16 @@ static const struct wide_case wide_cases[] = {
 	  .last = "\"",
 	  .choices = JSON_CONSTRAINT_MOST_PLACES,
 	  .levels = JSON_CONSTRAINT_MOST_DEPTH - 1u },
+	{ .name = "the same where values begin, whose beginnings alone cost more than their part of the work",
+	  .head = "{\"anyOf\":[",
+	  .piece =
+		  "{\"type\":[\"array\",\"string\"],\"title\":\"%\",\"items\":{\"$ref\":\"#\"}}",
+	  .tail = "]}",
+	  .opening = "[",
+	  .last = "",
+	  .choices = JSON_CONSTRAINT_MOST_PLACES,
+	  .levels = JSON_CONSTRAINT_MOST_DEPTH - 1u,
+	  .is_quoted = true },
 	{ .name = "every alternative, different at the first depth alone",
 	  .head = "{\"anyOf\":[",
 	  .piece =
@@ -362,8 +533,9 @@ static const struct wide_case wide_cases[] = {
 
 static void wide_draw(const struct wide_case *work)
 {
-	static const struct constrained_vocabulary wide = {
-		.token_bytes = wide_bytes, .end_token_id = WIDE_TOKENS - 1u
+	const struct constrained_vocabulary wide = {
+		.token_bytes = work->is_quoted ? quoted_bytes : wide_bytes,
+		.end_token_id = WIDE_TOKENS - 1u
 	};
 	char *const schema = malloc(WIDE_SCHEMA_BYTES);
 	float *const logits = malloc(WIDE_TOKENS * sizeof(*logits));
@@ -463,6 +635,7 @@ int main(void)
 		expect(walk != NULL && next != NULL, "a schema's walks");
 		if (walk != NULL && next != NULL) {
 			test_draws(walk, next);
+			test_cuts(walk, next);
 			test_answers(walk, next);
 		}
 		json_walk_destroy(walk);

@@ -47,10 +47,12 @@
 #ifndef ENGRAM_STEP_H
 #define ENGRAM_STEP_H
 
+#include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
 
 #include "engram_disk.h"
+#include "common/counted_wait.h"
 #include "engine/storage/io/storage_flight.h"
 
 #define ENGRAM_STEP_SLOTS \
@@ -114,11 +116,19 @@ bool engram_disk_cache_rows(struct engram_disk *disk, uint32_t table,
 			    unsigned char *const *outputs, uint32_t count);
 void engram_disk_cache_store(struct engram_disk *disk, uint32_t table,
 			     uint64_t block, const unsigned char *bytes);
-/* shared_pauses_ns: 0 at first, then the pauses of every block fetched with it, which one sum bounds; NULL: this block
- * alone. */
+/* How long blocks have been failing, for all that are fetched with it, whatever their threads: from when a block that
+ * every copy failed was first asked for until it came or was given up. Blocks that fail side by side count once, and
+ * the time between two errors, when none is failing, does not count. It is the time that the process runs
+ * (common/counted_wait.h). The caller readies the lock and starts with zeros. */
+struct engram_retry_span {
+	pthread_mutex_t lock;
+	struct counted_wait wait;
+	uint32_t failing_blocks;
+};
+/* shared: the span this block shares; NULL: this block alone. */
 MUST_CHECK result_status engram_disk_block_fetch(
 	struct engram_disk *disk, uint32_t table, uint64_t block,
-	unsigned char *destination, _Atomic uint64_t *shared_pauses_ns);
+	unsigned char *destination, struct engram_retry_span *shared);
 uint32_t engram_disk_failed_copies(const struct engram_disk *disk);
 void engram_disk_copy_state(struct engram_disk *disk, uint32_t copy,
 			    bool failed);

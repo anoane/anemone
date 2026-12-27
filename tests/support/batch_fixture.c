@@ -35,9 +35,11 @@
 #define CHECKPOINT_ROWS (TEST_MODEL_WINDOW - 1u)
 #define DRAFT_STATE_OFFSET \
 	(CHECKPOINT_OFFSET + TEST_BATCH_MOST_SLOTS * CHECKPOINT_ROWS)
-#define ARENA_BYTES           \
+#define LOGITS_OFFSET         \
 	(DRAFT_STATE_OFFSET + \
 	 TEST_BATCH_MOST_SLOTS * TEST_BATCH_STATE_POSITIONS)
+#define LOGITS_ROW_BYTES (TEST_BATCH_VOCABULARY * sizeof(float))
+#define ARENA_BYTES (LOGITS_OFFSET + TEST_BATCH_MOST_ROWS * LOGITS_ROW_BYTES)
 #define STEP_OFFSET 0u
 #define SESSION_OFFSET 4096u
 #define RESULT_OFFSET 8192u
@@ -131,6 +133,7 @@ static uint32_t copy_period;
 static uint32_t function_end_position = UINT32_MAX;
 static uint32_t ring_positions = TEST_BATCH_STATE_POSITIONS,
 		model_window = TEST_BATCH_WINDOW;
+static bool row_logits_given; /* test_batch_set_row_logits's, for the next open */
 static bool device_draft;
 static uint32_t device_block = TEST_MODEL_DRAFT_BLOCK;
 static uint32_t device_rejected_position = TEST_MODEL_DRAFT_BLOCK;
@@ -182,7 +185,7 @@ static uint32_t function_drawn(const unsigned char *state,
 	    position == BATCH_END_POSITION) {
 		return TEST_BATCH_END_TOKEN;
 	}
-	if (is_batch) {
+	if (is_batch && copy_period == 0) {
 		/* Equal-weight sampler race on a state-dependent quarter of the byte vocabulary.
          * The integer counter and23-bit uniform key are the production sampler's; no schedule state. */
 		const uint32_t bias = state[position % ring_positions] &
@@ -524,6 +527,17 @@ static bool model_stand_in(const struct kernel_launch *launch,
 		if (draws && (uint32_t)step_row.position ==
 				     atomic_load(&numberless_position))
 			result = (struct step_row_result){ 0, NAN };
+		/* the head: the draw's logit the row's position, every other below, the lowest token first */
+		for (uint32_t column = 0; draws && row_logits_given &&
+					  column < TEST_BATCH_VOCABULARY;
+		     column++) {
+			const float logit = column == token ?
+						    result.logit :
+						    -(float)(column + 1u);
+			memcpy(arena + LOGITS_OFFSET + row * LOGITS_ROW_BYTES +
+				       column * sizeof(logit),
+			       &logit, sizeof(logit));
+		}
 		script_cursor += draws ? 1u : 0u;
 		memcpy(arena + result_row_offset(row), &result, sizeof(result));
 	}
@@ -533,6 +547,18 @@ static bool model_stand_in(const struct kernel_launch *launch,
 		atomic_store(&step_slots[step], slots_seen);
 	atomic_fetch_add(&steps, 1u);
 	return true;
+}
+
+/* engine_row_logits over the stand-in model's head */
+MUST_CHECK static result_status row_logits_read(void *context, bool on_lane,
+						uint32_t row, float *logits_out)
+{
+	(void)context;
+	return on_lane || row >= TEST_BATCH_MOST_ROWS ?
+		       STATUS_INVALID_ARGUMENT :
+		       step_arena_read(driver, 0,
+				       LOGITS_OFFSET + row * LOGITS_ROW_BYTES,
+				       LOGITS_ROW_BYTES, logits_out);
 }
 
 result_status test_batch_open(uint32_t context_tokens,
@@ -559,7 +585,8 @@ result_status test_batch_open(uint32_t context_tokens,
 		.lookup_ngram_least = NGRAM_LEAST,
 		.draft_policy = configured_policy,
 		.draft_session_acceptance = configured_session_acceptance,
-		.hybrid_lookup_min = configured_lookup_min
+		.hybrid_lookup_min = configured_lookup_min,
+		.row_logits = row_logits_given ? row_logits_read : NULL
 	};
 	memcpy(description.batch_step_us, configured_step_costs,
 	       sizeof(description.batch_step_us));
@@ -785,6 +812,11 @@ void test_batch_close(void)
 	engine = NULL;
 	driver = NULL;
 	atomic_store(&steps, 0);
+}
+
+void test_batch_set_row_logits(bool given)
+{
+	row_logits_given = given;
 }
 
 void test_batch_set_interleaved(uint32_t depth)

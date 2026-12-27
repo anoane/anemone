@@ -808,7 +808,16 @@ result_status ds41f_tp_program_prepare(
 				description->stages[card]
 					->batch_results.byte_offset :
 				arrays[DS41F_ARRAY_RESULT],
-			arrays[DS41F_ARRAY_LOGITS], arrays[DS41F_ARRAY_STREAMS],
+			/* likewise the wide head's rows; slab by slab a head writes over the one before */
+			!description->stages[0]->description.batch ||
+					kind == PROGRAM_THIN ?
+				arrays[DS41F_ARRAY_LOGITS] :
+			description->stages[card]->batch_logits.byte_count !=
+					0 ?
+				description->stages[card]
+					->batch_logits.byte_offset :
+				PROGRAM_NOWHERE,
+			arrays[DS41F_ARRAY_STREAMS],
 			arrays[DS41F_ARRAY_CARRIED_PRE],
 			arrays[DS41F_ARRAY_ENGRAM_ROWS], planned->engram_tables,
 			0, has_views ? made->views[card] : NULL,

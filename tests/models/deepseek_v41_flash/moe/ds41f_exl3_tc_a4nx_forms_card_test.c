@@ -319,17 +319,13 @@ static bool case_run(struct test_linear_card *card,
 				.activation_limit = ACTIVATION_LIMIT
 			};
 			const struct exl3_tc_entries entries = {
-				call == 0 ? EXL3_CODEBOOK_MUL1 :
-					    EXL3_CODEBOOK_A4NX,
-				call == 0 ? EXL3_TC_FORM_F16 : forms[call - 1u],
-				0,
-				EXL3_TC_FRAGMENT_ORDER,
-				0,
-				0,
-				call == POINTER_CALL ? 1u : 0u,
-				0,
-				call >= F16_WARP_CALL ? 1u : 0u,
-				0u
+				.codebook = call == 0 ? EXL3_CODEBOOK_MUL1 :
+							EXL3_CODEBOOK_A4NX,
+				.form = call == 0 ? EXL3_TC_FORM_F16 :
+						    forms[call - 1u],
+				.pointer_passes = call == POINTER_CALL ? 1u :
+									 0u,
+				.warp_combine = call >= F16_WARP_CALL ? 1u : 0u
 			};
 			passed =
 				test_linear_expect_status(

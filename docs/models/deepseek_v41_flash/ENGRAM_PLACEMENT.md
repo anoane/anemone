@@ -98,12 +98,17 @@ When every copy fails a block, all of them are read again after pauses of 50,
 later read gives the block, one line on stderr says after how long; if none
 does, the gather returns failure with one error line there naming the table,
 the block and the status, and never uses partial output. Both lines are in
-every build. The blocks of one step share those pauses, 750 ms in all, and
-once one of them has failed the step reads no other, so a drive that is gone
-and says so at once ends a step within a second; one whose errors come late
-takes as long as its reads do. On PP5 two cards wait for their tables at the
-same time and spend the pauses together: about 350 ms there. A read that ran into its own time limit is not
-asked for again.
+every build. A block is asked for again only while blocks of its step have been
+failing for less than 750 ms, for all blocks of the step and all cards that wait
+together, and once one of them has failed the step reads no other. The time runs
+from when a block that every copy failed was first asked for until it came or
+was given up; blocks that fail side by side count once, and the time between two
+such errors, or in which the process was stopped, does not count. So a drive
+that fails twice for a moment, a second apart, ends no step; a drive that is
+gone and says so at once ends a step within a second; and one whose errors come
+late is asked for each block once (two reads a copy), and again only while the
+750 ms last. A read that ran into its own time limit is not asked for again.
+Without step I/O (`--engram_step_io=0`) each block has 750 ms of its own.
 The cache uses fixed direct-mapped slots with sixteen locks; cache metadata and
 block digests are additional to its byte limit. Eight io_uring buffer lanes use
 1 MiB total; a gather uses at most 128 KiB of stack, and at most 64 requested

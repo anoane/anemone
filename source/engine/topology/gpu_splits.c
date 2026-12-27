@@ -42,31 +42,42 @@ const struct gpu_split gpu_splits[GPU_SPLITS] = {
 				 .shape = GPU_SPLIT_TENSOR,
 				 .card_count = MACHINE_CMP_CARDS,
 				 .group_ranks = GPU_SPLIT_TP4_RANKS,
-				 .weights_family = WEIGHTS_EXL3 },
+				 .weights_family = WEIGHTS_EXL3,
+				 .map_format = WEIGHT_FORMAT_EXL3 },
 	[GPU_SPLIT_TP4_A4NX] = { .name = "tp4_a4nx",
 				 .shape = GPU_SPLIT_TENSOR,
 				 .card_count = MACHINE_CMP_CARDS,
 				 .group_ranks = GPU_SPLIT_TP4_RANKS,
 				 .weights_family = WEIGHTS_EXL3,
-				 .a4nx_map = true },
+				 .map_format = WEIGHT_FORMAT_EXL3_A4NX,
+				 .map_name = "a4nx",
+				 .map_is_opt_in = true,
+				 .original_layers = ORIGINAL_LAYERS_ADMITTED },
 	[GPU_SPLIT_TP4_FITQ] = { .name = "tp4_fitq",
 				 .shape = GPU_SPLIT_TENSOR,
 				 .card_count = MACHINE_CMP_CARDS,
 				 .group_ranks = GPU_SPLIT_TP4_RANKS,
 				 .weights_family = WEIGHTS_EXL3,
-				 .fitq_map = true },
+				 .map_format = WEIGHT_FORMAT_EXL3_FITQ,
+				 .map_name = "fitq",
+				 .map_is_opt_in = true,
+				 .original_layers = ORIGINAL_LAYERS_ADMITTED },
 	/* PP5 over a hybrid map: the CMPs' layers A4NX, the PRO's in the original format (its original_layers) */
 	[GPU_SPLIT_PP5_A4NX] = { .name = "pp5_a4nx",
 				 .shape = GPU_SPLIT_PIPELINE,
 				 .card_count = MACHINE_MOST_CARDS,
 				 .weights_family = WEIGHTS_EXL3,
-				 .a4nx_map = true },
+				 .map_format = WEIGHT_FORMAT_EXL3_A4NX,
+				 .map_name = "pp5_a4nx",
+				 .map_is_opt_in = true,
+				 .original_layers = ORIGINAL_LAYERS_NEEDED },
 };
 
 bool gpu_split_tp4_exl3_engine(enum gpu_split_code split)
 {
-	return split == GPU_SPLIT_TP4_EXL3 || split == GPU_SPLIT_TP4_A4NX ||
-	       split == GPU_SPLIT_TP4_FITQ;
+	return split < GPU_SPLITS &&
+	       gpu_splits[split].shape == GPU_SPLIT_TENSOR &&
+	       gpu_splits[split].map_format != WEIGHT_FORMAT_NONE;
 }
 
 const struct gpu_split *gpu_split_named(const char *name)

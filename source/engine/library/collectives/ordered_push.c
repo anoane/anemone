@@ -60,6 +60,46 @@ ordered_push_kernel_prepare(const struct backend_operations *backend,
 				       ORDERED_PUSH_ARGUMENT_BYTES, kernel_out);
 }
 
+result_status
+ordered_push_peers_attach(const struct backend_operations *backend,
+			  struct device_card *const *cards,
+			  const struct ordered_push_arguments *arguments,
+			  const uint64_t *region_offsets, void *staging,
+			  uint64_t wait_limit_nanoseconds)
+{
+	if (backend == NULL || backend->upload_begin == NULL ||
+	    backend->upload_wait == NULL || backend->peer_connect == NULL ||
+	    backend->launch_wait == NULL || cards == NULL ||
+	    arguments == NULL || region_offsets == NULL || staging == NULL ||
+	    arguments->rank_count > ORDERED_COLLECTIVE_MAXIMUM_RANKS ||
+	    arguments->rank >= arguments->rank_count)
+		return STATUS_INVALID_ARGUMENT;
+	struct ordered_collective_peer *const peers = staging;
+	struct device_card *const card = cards[arguments->rank];
+	const uint32_t ranks = arguments->rank_count;
+	uint64_t ticket = 0;
+	for (uint32_t rank = 0; rank < ranks; rank++)
+		peers[rank] = (struct ordered_collective_peer){
+			.region_offset = region_offsets[rank],
+			.route = ORDERED_COLLECTIVE_DIRECT_ROUTE
+		};
+	result_status status =
+		backend->upload_begin(card, arguments->peer_table_offset,
+				      staging, ranks * sizeof(*peers), &ticket);
+	if (status == STATUS_OK)
+		status = backend->upload_wait(card, ticket,
+					      wait_limit_nanoseconds);
+	for (uint32_t rank = 0; rank < ranks && status == STATUS_OK; rank++)
+		status = backend->peer_connect(
+			card, cards[rank], 0,
+			arguments->peer_table_offset + rank * sizeof(*peers) +
+				offsetof(struct ordered_collective_peer,
+					 arena_address));
+	return status == STATUS_OK ?
+		       backend->launch_wait(card, wait_limit_nanoseconds) :
+		       status;
+}
+
 result_status ordered_push_prepare_capacity(
 	const struct ordered_push_description *description, uint32_t kernel,
 	uint32_t maximum_elements, struct kernel_launch *launch_out)

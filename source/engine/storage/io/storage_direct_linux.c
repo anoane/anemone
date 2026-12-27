@@ -26,6 +26,7 @@
 #include <unistd.h>
 #include <time.h>
 
+#include "common/counted_lock.h"
 #include "common/hooks.h"
 #include "storage_file_bounds.h"
 
@@ -335,8 +336,10 @@ direct_reader_read(const struct storage_reader *reader, uint32_t copy_index,
 	    clock_gettime(CLOCK_MONOTONIC, &started) != 0)
 		return STATUS_TIMED_OUT;
 	TIMER_BEGIN(storage_read);
-	while (delivered_byte_count < byte_count) {
-		if (reader->table_count != 0) {
+	/* the limit is for what is left behind a first answer: a process that stood still before it asked still asks */
+	for (bool is_first = true; delivered_byte_count < byte_count;
+	     is_first = false) {
+		if (!is_first && reader->table_count != 0) {
 			struct timespec now;
 			if (clock_gettime(CLOCK_MONOTONIC, &now) != 0 ||
 			    now.tv_sec - started.tv_sec >=
@@ -440,8 +443,19 @@ storage_direct_tables_join(struct storage_reader *const *singles,
 #include <sys/syscall.h>
 
 #define BATCH_LANES 8u
-#define BATCH_POLL_MILLISECONDS 1000
+#define BATCH_POLL_MILLISECONDS 1000 /* at most a look of counted_wait.h */
 #define NANOSECONDS_PER_SECOND 1000000000ull
+#define READ_LIMIT_NANOSECONDS \
+	((uint64_t)STORAGE_READ_LIMIT_SECONDS * NANOSECONDS_PER_SECOND)
+
+static uint64_t monotonic_nanoseconds(void)
+{
+	struct timespec now;
+	return clock_gettime(CLOCK_MONOTONIC, &now) == 0 ?
+		       (uint64_t)now.tv_sec * NANOSECONDS_PER_SECOND +
+			       (uint64_t)now.tv_nsec :
+		       UINT64_MAX;
+}
 
 struct batch_lane {
 	int descriptor;
@@ -601,19 +615,15 @@ batch_submit(struct batch_lane *lane, const uint32_t *copies,
 		array[slot] = slot;
 		local_tail++;
 	}
-	struct timespec start;
-	if (clock_gettime(CLOCK_MONOTONIC, &start) != 0)
-		return STATUS_TIMED_OUT;
+	struct counted_wait wait = counted_wait_begun(monotonic_nanoseconds());
 	__atomic_store_n(tail, local_tail, __ATOMIC_RELEASE);
 	for (uint32_t submitted = 0; submitted < count;) {
 		const long result = syscall(__NR_io_uring_enter,
 					    lane->descriptor, count - submitted,
 					    0, 0, NULL, 0);
 		if (result < 0 && errno == EINTR) {
-			struct timespec now;
-			if (clock_gettime(CLOCK_MONOTONIC, &now) != 0 ||
-			    now.tv_sec - start.tv_sec >=
-				    STORAGE_READ_LIMIT_SECONDS) {
+			if (counted_wait_look(&wait, monotonic_nanoseconds()) >=
+			    READ_LIMIT_NANOSECONDS) {
 				lane->quarantined = true;
 				return STATUS_TIMED_OUT;
 			}
@@ -656,17 +666,16 @@ batch_submit(struct batch_lane *lane, const uint32_t *copies,
 		__atomic_store_n(head, local_head, __ATOMIC_RELEASE);
 		if (done == count)
 			break;
-		struct timespec now;
-		if (clock_gettime(CLOCK_MONOTONIC, &now) != 0 ||
-		    now.tv_sec - start.tv_sec >= STORAGE_READ_LIMIT_SECONDS) {
+		if (counted_wait_look(&wait, monotonic_nanoseconds()) >=
+		    READ_LIMIT_NANOSECONDS) {
 			lane->quarantined = true;
 			return STATUS_TIMED_OUT;
 		}
-		struct pollfd wait = { .fd = lane->descriptor,
-				       .events = POLLIN };
-		if ((poll(&wait, 1, BATCH_POLL_MILLISECONDS) < 0 &&
+		struct pollfd ready = { .fd = lane->descriptor,
+					.events = POLLIN };
+		if ((poll(&ready, 1, BATCH_POLL_MILLISECONDS) < 0 &&
 		     errno != EINTR) ||
-		    (wait.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+		    (ready.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
 			lane->quarantined = true;
 			return STATUS_INPUT_OUTPUT_ERROR;
 		}
@@ -694,11 +703,7 @@ result_status storage_batch_read(struct storage_batch *batch,
 		&batch->lanes[atomic_fetch_add_explicit(&batch->next_lane, 1,
 							memory_order_relaxed) %
 			      BATCH_LANES];
-	struct timespec deadline;
-	if (clock_gettime(CLOCK_REALTIME, &deadline) != 0)
-		return STATUS_TIMED_OUT;
-	deadline.tv_sec += STORAGE_READ_LIMIT_SECONDS;
-	if (pthread_mutex_timedlock(&lane->mutex, &deadline) != 0)
+	if (!counted_lock(&lane->mutex, READ_LIMIT_NANOSECONDS))
 		return STATUS_TIMED_OUT;
 	result_status status =
 		lane->quarantined ? STATUS_INPUT_OUTPUT_ERROR :

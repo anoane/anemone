@@ -63,6 +63,7 @@
 #include <sys/prctl.h>
 #include <time.h>
 
+#include "common/counted_wait.h"
 #include "common/hooks.h"
 #include "step_driver.h"
 #include "engine/engram/engram_step.h"
@@ -182,30 +183,43 @@ static uint64_t monotonic_nanoseconds(void)
 		       0;
 }
 
+/* A waiter's view of the pipeline: its moves so far, and how long it has not moved. */
+struct progress {
+	uint64_t moves;
+	struct counted_wait still;
+};
+
+static struct progress progress_begun(const struct step_pipeline *pipeline)
+{
+	return (struct progress){ .moves = pipeline->moves,
+				  .still = counted_wait_begun(
+					  monotonic_nanoseconds()) };
+}
+
 /* With the lock held: waits for the pipeline to move; fails it with STATUS_TIMED_OUT once it has not moved for
  * the driver's wait limit while the waiter had work outstanding. */
-static void progress_wait(struct step_driver *driver, uint64_t *seen,
-			  uint64_t *since, bool has_work)
+static void progress_wait(struct step_driver *driver, struct progress *seen,
+			  bool has_work)
 {
 	struct step_pipeline *const pipeline = driver->pipeline;
 	const uint64_t now = monotonic_nanoseconds(),
 		       limit = driver->wait_limit_nanoseconds;
-	*since = pipeline->moves != *seen || *since > now ? now : *since;
-	*seen = pipeline->moves;
-	if (has_work && now - *since >= limit) {
+	if (pipeline->moves != seen->moves)
+		*seen = (struct progress){ .moves = pipeline->moves,
+					   .still = counted_wait_begun(now) };
+	const uint64_t still = counted_wait_look(&seen->still, now);
+	if (has_work && still >= limit) {
 		pipeline->failure = pipeline->failure == OK ? STATUS_TIMED_OUT :
 							      pipeline->failure;
 		(void)pthread_cond_broadcast(&pipeline->changed);
 		return;
 	}
-	const uint64_t from = has_work ? *since : now;
-	uint64_t until = from > UINT64_MAX - limit ? UINT64_MAX : from + limit;
-	until = has_work &&
-				(pipeline->polls_arrival ||
-				 pipeline->retires_by_mark) &&
-				now + ARRIVAL_POLL_NANOSECONDS < until ?
-			now + ARRIVAL_POLL_NANOSECONDS :
-			until;
+	const bool polls = has_work && (pipeline->polls_arrival ||
+					pipeline->retires_by_mark);
+	uint64_t pause = polls ? ARRIVAL_POLL_NANOSECONDS :
+				 COUNTED_LOOK_NANOSECONDS;
+	pause = has_work && limit - still < pause ? limit - still : pause;
+	const uint64_t until = now + pause;
 	const struct timespec deadline = {
 		.tv_sec = (time_t)(until / NANOSECONDS_PER_SECOND),
 		.tv_nsec = (long)(until % NANOSECONDS_PER_SECOND)
@@ -411,7 +425,7 @@ static bool sent_wait(struct step_driver *driver,
 {
 	struct step_pipeline *const pipeline = driver->pipeline;
 	(void)pthread_mutex_lock(&pipeline->lock);
-	uint64_t seen = pipeline->moves, since = monotonic_nanoseconds();
+	struct progress seen = progress_begun(pipeline);
 	while (slot->sent[index] == 0 && pipeline->failure == OK &&
 	       !pipeline->is_ending) {
 		const result_status status =
@@ -421,7 +435,7 @@ static bool sent_wait(struct step_driver *driver,
 		pipeline->failure = pipeline->failure == OK ? status :
 							      pipeline->failure;
 		if (slot->sent[index] == 0)
-			progress_wait(driver, &seen, &since, true);
+			progress_wait(driver, &seen, true);
 	}
 	const bool is_sent = slot->sent[index] != 0;
 	(void)pthread_mutex_unlock(&pipeline->lock);
@@ -437,10 +451,10 @@ MUST_CHECK static result_status mirrors_synced(struct step_driver *driver,
 	(void)pthread_mutex_lock(&pipeline->lock);
 	pipeline->borrowed = cards;
 	moved(pipeline);
-	uint64_t seen = pipeline->moves, since = monotonic_nanoseconds();
+	struct progress seen = progress_begun(pipeline);
 	while ((pipeline->parked & cards) != cards && pipeline->failure == OK &&
 	       !pipeline->is_ending) {
-		progress_wait(driver, &seen, &since, true);
+		progress_wait(driver, &seen, true);
 	}
 	result_status status = pipeline->failure != OK ? pipeline->failure :
 			       pipeline->is_ending     ? STATUS_DEVICE_ERROR :
@@ -615,7 +629,7 @@ static void *card_worker(void *argument)
 		PR_SET_TIMERSLACK, WORKER_TIMER_SLACK_NANOSECONDS, 0, 0,
 		0); /* its waits' sleeps end when asked, not up to 50 us late */
 	(void)pthread_mutex_lock(&pipeline->lock);
-	uint64_t seen = pipeline->moves, since = monotonic_nanoseconds();
+	struct progress seen = progress_begun(pipeline);
 	while (pipeline->failure == OK && !pipeline->is_ending) {
 		bool has_work = false;
 		const bool is_borrowed = (pipeline->borrowed & bit) != 0;
@@ -641,7 +655,7 @@ static void *card_worker(void *argument)
 			continue; /* the lock was away: a step that came meanwhile is seen before it sleeps */
 		if (slot == NULL) {
 			/* a borrowed worker has no deadline: its borrower's wait has */
-			progress_wait(driver, &seen, &since,
+			progress_wait(driver, &seen,
 				      has_work ||
 					      (retires &&
 					       is_retiring(pipeline, card)));
@@ -732,7 +746,9 @@ static void *group_worker(void *argument)
 	const struct worker_start *const start = argument;
 	struct step_driver *const driver = start->driver;
 	struct step_pipeline *const pipeline = driver->pipeline;
-	uint64_t next = 1u, seen = 0, since = monotonic_nanoseconds();
+	uint64_t next = 1u;
+	struct progress seen = { .still = counted_wait_begun(
+					 monotonic_nanoseconds()) };
 	if (driver->schedule.group_slack == STEP_GROUP_SLACK_FINE)
 		(void)prctl(
 			PR_SET_TIMERSLACK, WORKER_TIMER_SLACK_NANOSECONDS, 0, 0,
@@ -740,7 +756,7 @@ static void *group_worker(void *argument)
 	(void)pthread_mutex_lock(&pipeline->lock);
 	while (!pipeline->is_ending && pipeline->failure == OK) {
 		if (next > pipeline->submitted) {
-			progress_wait(driver, &seen, &since, false);
+			progress_wait(driver, &seen, false);
 			continue;
 		}
 		struct pipeline_slot *const slot =
@@ -831,20 +847,22 @@ static void *overlap_worker(void *argument)
 	struct step_pipeline *const pipeline = driver->pipeline;
 	const bool tail = start->card != 0;
 	const uint32_t cards = tail ? 1u << PREFIX_CARDS : PREFIX_MASK;
-	uint64_t next = 1u, seen = 0, since = monotonic_nanoseconds();
+	uint64_t next = 1u;
+	struct progress seen = { .still = counted_wait_begun(
+					 monotonic_nanoseconds()) };
 	if (driver->schedule.group_slack == STEP_GROUP_SLACK_FINE)
 		(void)prctl(PR_SET_TIMERSLACK, WORKER_TIMER_SLACK_NANOSECONDS,
 			    0, 0, 0); /* as group_worker's */
 	(void)pthread_mutex_lock(&pipeline->lock);
 	while (!pipeline->is_ending && pipeline->failure == OK) {
 		if (next > pipeline->submitted) {
-			progress_wait(driver, &seen, &since, false);
+			progress_wait(driver, &seen, false);
 			continue;
 		}
 		struct pipeline_slot *const slot =
 			&pipeline->slots[next % pipeline->depth];
 		if (tail && (slot->done_cards & PREFIX_MASK) != PREFIX_MASK) {
-			progress_wait(driver, &seen, &since, true);
+			progress_wait(driver, &seen, true);
 			continue;
 		}
 		(void)pthread_mutex_unlock(&pipeline->lock);
@@ -1585,10 +1603,10 @@ result_status step_finish(struct step_driver *driver,
 	const struct pipeline_slot *const slot =
 		&pipeline->slots[sequence % pipeline->depth];
 	(void)pthread_mutex_lock(&pipeline->lock);
-	uint64_t seen = pipeline->moves, since = monotonic_nanoseconds();
+	struct progress seen = progress_begun(pipeline);
 	while (slot->done_cards != pipeline->every_card &&
 	       pipeline->failure == OK) {
-		progress_wait(driver, &seen, &since, true);
+		progress_wait(driver, &seen, true);
 	}
 	result_status status = pipeline->failure;
 	(void)pthread_mutex_unlock(&pipeline->lock);

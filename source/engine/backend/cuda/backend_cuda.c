@@ -79,6 +79,8 @@ static result_status backend_status =
 	STATUS_DEVICE_ERROR; /* written once, inside the initialisation */
 static uint32_t backend_card_count = 0;
 static struct device_card cards[RECORD_COUNT];
+static struct watched_calls card_calls[RECORD_COUNT]; /* of cards, by index */
+_Thread_local struct watched_calls *cuda_entered_calls;
 struct staging_block {
 	void *address;
 	uint64_t byte_count;
@@ -104,18 +106,16 @@ uint64_t cuda_monotonic_nanoseconds(void)
 	       (uint64_t)now.tv_nsec;
 }
 
-bool cuda_sleep_before_next_poll(uint64_t started_nanoseconds,
+bool cuda_sleep_before_next_poll(struct counted_wait *wait,
 				 uint64_t wait_limit_nanoseconds)
 {
 	const uint64_t now = cuda_monotonic_nanoseconds();
-	const uint64_t left =
-		wait_limit_nanoseconds -
-		(now - started_nanoseconds); /* if the limit has not passed */
+	const uint64_t waited = counted_wait_look(wait, now);
 	struct timespec interval = { 0 };
-	if (now == 0 || now < started_nanoseconds ||
-	    now - started_nanoseconds >= wait_limit_nanoseconds) {
+	if (now == 0 || waited >= wait_limit_nanoseconds) {
 		return false;
 	}
+	const uint64_t left = wait_limit_nanoseconds - waited;
 	interval.tv_nsec = (long)(left < POLL_INTERVAL_NANOSECONDS ?
 					  left :
 					  POLL_INTERVAL_NANOSECONDS);
@@ -338,6 +338,14 @@ MUST_CHECK static result_status backend_start(void)
 		       STATUS_DEVICE_ERROR;
 }
 
+/* The end of the calls of the card this thread has entered, then of its hold on the card. */
+static void card_unlock(struct device_card *card)
+{
+	calls_end(&card_calls[card - cards]);
+	cuda_entered_calls = NULL;
+	(void)pthread_mutex_unlock(&card->mutex);
+}
+
 struct open_card_state *cuda_card_enter(struct device_card *card,
 					bool must_be_open,
 					result_status *status_out)
@@ -362,6 +370,7 @@ struct open_card_state *cuda_card_enter(struct device_card *card,
 	if (pthread_mutex_lock(&card->mutex) != 0) {
 		return NULL;
 	}
+	cuda_entered_calls = &card_calls[record_index];
 	if (must_be_open && !card->state.is_open) {
 		*status_out = STATUS_INVALID_ARGUMENT;
 	} else if (DRIVER_CALL(cuCtxPushCurrent, card->context)) {
@@ -371,7 +380,7 @@ struct open_card_state *cuda_card_enter(struct device_card *card,
 		card->state.first_failed_ticket =
 			card->state.last_ticket_finished + 1;
 	}
-	(void)pthread_mutex_unlock(&card->mutex);
+	card_unlock(card);
 	return NULL;
 }
 
@@ -379,12 +388,13 @@ void cuda_card_leave(struct device_card *card)
 {
 	CUcontext popped_context = NULL;
 	(void)DRIVER_CALL(cuCtxPopCurrent, &popped_context);
-	(void)pthread_mutex_unlock(&card->mutex);
+	card_unlock(card);
 }
 
 MUST_CHECK result_status cuda_event_poll(struct open_card_state *state,
 					 CUevent event)
 {
+	cuda_call_begins("cuEventQuery", NULL);
 	const CUresult result = FAULT_POINT(backend_cuda_cuEventQuery) ?
 					CUDA_ERROR_UNKNOWN :
 					cuEventQuery(event);
@@ -473,6 +483,7 @@ MUST_CHECK static result_status run_back(struct open_card_state *state,
 		state->arena_address + first * backing->granule_bytes;
 	const size_t byte_count = (size_t)(count * backing->granule_bytes);
 	CUmemGenericAllocationHandle handle = 0;
+	cuda_call_begins("cuMemCreate", NULL);
 	const CUresult created =
 		FAULT_POINT(backend_cuda_cuMemCreate) ?
 			CUDA_ERROR_OUT_OF_MEMORY :
@@ -1446,7 +1457,8 @@ MUST_CHECK static result_status upload_wait(struct device_card *card,
 					    uint64_t ticket,
 					    uint64_t wait_limit_nanoseconds)
 {
-	const uint64_t started_nanoseconds = cuda_monotonic_nanoseconds();
+	struct counted_wait wait =
+		counted_wait_begun(cuda_monotonic_nanoseconds());
 	result_status status = STATUS_OK;
 	bool reclaim = false;
 	do {
@@ -1476,8 +1488,7 @@ MUST_CHECK static result_status upload_wait(struct device_card *card,
 		}
 		cuda_card_leave(card);
 	} while (status == STATUS_TIMED_OUT &&
-		 cuda_sleep_before_next_poll(started_nanoseconds,
-					     wait_limit_nanoseconds));
+		 cuda_sleep_before_next_poll(&wait, wait_limit_nanoseconds));
 	if (status == STATUS_OK && reclaim) {
 		staging_reclaim();
 	}
@@ -1563,6 +1574,7 @@ streams_poll(const struct open_card_state *state)
 	     index++) {
 		if (streams[index] == NULL)
 			continue;
+		cuda_call_begins("cuStreamQuery", NULL);
 		const CUresult result =
 			FAULT_POINT(backend_cuda_cuStreamQuery) ?
 				CUDA_ERROR_UNKNOWN :
@@ -1606,7 +1618,8 @@ static void card_failed(struct device_card *card)
 static bool card_close(struct device_card *card,
 		       uint64_t wait_limit_nanoseconds)
 {
-	const uint64_t started_nanoseconds = cuda_monotonic_nanoseconds();
+	struct counted_wait wait =
+		counted_wait_begun(cuda_monotonic_nanoseconds());
 	const uintptr_t place = ((uintptr_t)card - (uintptr_t)cards) /
 				sizeof(cards[0]); /* wraps below them */
 	const uint32_t index = place < RECORD_COUNT ? (uint32_t)place :
@@ -1628,8 +1641,7 @@ static bool card_close(struct device_card *card,
 		}
 		cuda_card_leave(card);
 	} while (status == STATUS_TIMED_OUT &&
-		 cuda_sleep_before_next_poll(started_nanoseconds,
-					     wait_limit_nanoseconds));
+		 cuda_sleep_before_next_poll(&wait, wait_limit_nanoseconds));
 	if (status == STATUS_OK) {
 		staging_reclaim();
 		return true;
@@ -1665,7 +1677,8 @@ MUST_CHECK static result_status digest(struct device_card *card,
 				       uint64_t wait_limit_nanoseconds,
 				       uint64_t *digest_out)
 {
-	const uint64_t started_nanoseconds = cuda_monotonic_nanoseconds();
+	struct counted_wait wait =
+		counted_wait_begun(cuda_monotonic_nanoseconds());
 	unsigned long long word_count = byte_count / PACK_DIGEST_WORD_BYTES;
 	const uint64_t blocks_needed =
 		(word_count + (DIGEST_THREADS_PER_BLOCK - 1)) /
@@ -1760,8 +1773,7 @@ MUST_CHECK static result_status digest(struct device_card *card,
 		}
 		cuda_card_leave(card);
 	} while (status == STATUS_TIMED_OUT &&
-		 cuda_sleep_before_next_poll(started_nanoseconds,
-					     wait_limit_nanoseconds));
+		 cuda_sleep_before_next_poll(&wait, wait_limit_nanoseconds));
 	if (status == STATUS_TIMED_OUT && owns_the_kernel &&
 	    cuda_card_enter(card, true, &give_up_status) != NULL) {
 		card->state.digest_has_a_waiter =
@@ -2081,7 +2093,8 @@ timer_cuda_measure_elapsed_us(struct device_card *card,
 {
 	if (microseconds_out == NULL)
 		return STATUS_INVALID_ARGUMENT;
-	const uint64_t started_nanoseconds = cuda_monotonic_nanoseconds();
+	struct counted_wait wait =
+		counted_wait_begun(cuda_monotonic_nanoseconds());
 	result_status status = STATUS_OK;
 	do {
 		struct open_card_state *const state =
@@ -2116,8 +2129,7 @@ timer_cuda_measure_elapsed_us(struct device_card *card,
 		}
 		cuda_card_leave(card);
 	} while (status == STATUS_TIMED_OUT &&
-		 cuda_sleep_before_next_poll(started_nanoseconds,
-					     wait_limit_nanoseconds));
+		 cuda_sleep_before_next_poll(&wait, wait_limit_nanoseconds));
 	return status;
 }
 #endif
@@ -2189,6 +2201,36 @@ card_open_elastic(uint32_t card_index, uint64_t arena_byte_count,
 	return status;
 }
 
+/* The names of the cards and their queues for the watch's last words, then its start: call_watch.h. */
+MUST_CHECK static result_status calls_watch(uint32_t limit_seconds,
+					    int exit_status)
+{
+	const result_status status = backend_start();
+	if (status != STATUS_OK)
+		return status;
+	for (uint32_t index = 0; index < RECORD_COUNT; index++) {
+		const uint32_t card = index < NO_CARD_INDEX ?
+					      index :
+					      (index - NO_CARD_INDEX - 1u) %
+						      BACKEND_MAXIMUM_CARDS;
+		(void)snprintf(card_calls[index].owner,
+			       sizeof(card_calls[index].owner),
+			       "cuda: %scard %" PRIu32 " (%s)",
+			       index > NO_CARD_INDEX ? "a queue of " : "", card,
+			       cards[card].description.bus_address);
+	}
+	return call_watch_start(card_calls, RECORD_COUNT, limit_seconds,
+				exit_status);
+}
+
+static void work_note(struct device_card *card, const char *work, uint32_t rows)
+{
+	const uintptr_t place = ((uintptr_t)card - (uintptr_t)cards) /
+				sizeof(cards[0]); /* wraps below them */
+	if (place < RECORD_COUNT)
+		call_work_note(&card_calls[place], work, rows);
+}
+
 const struct backend_operations backend_cuda_value = {
 	.name = "cuda",
 	.card_count = card_count,
@@ -2221,6 +2263,9 @@ const struct backend_operations backend_cuda_value = {
 	.card_open_elastic = card_open_elastic,
 	.arena_hold = arena_hold,
 	.arena_drop = arena_drop,
+	.calls_watch = calls_watch,
+	.calls_watch_last = call_watch_last,
+	.work_note = work_note,
 #if TIMING_HOOKS_ENABLED
 	.measure_begin = timer_cuda_measure_begin,
 	.measure_end = timer_cuda_measure_end,

@@ -9,13 +9,25 @@
 #include <stdlib.h>
 
 #include "engine/runtime/step/step_driver.h"
+#include "support/arena_runs.h"
 
 #define CARDS 2u
 #define SLOTS 3u
 #define GRANULE (2ull << 20u)
-#define GRANULES_MOST 256u
+#define GRANULES_MOST ARENA_RUNS_GRANULES
 #define CONTEXT_TOKENS 640u
 #define AHEAD_TOKENS 64u
+/* a session that comes in one call, a load's, then a command that keeps a block less; a prompt's first chunk of a
+ * block, then one that keeps a few of its tokens; one call for a checkpoint, one for all, then a cut to the first */
+#define CUT_SLOT 1u
+#define CUT_WHOLE 500u
+#define CUT_BLOCK_LESS 440u
+#define CUT_CHUNK 64u
+#define CUT_CHUNK_KEPT 10u
+#define CUT_CHECKPOINT 100u
+/* a session that comes back: a checkpoint of 100 tokens reaches 192, the session of 150 held 256 as it went out */
+#define BACK_TOKENS 150u
+#define BACK_REACH 256u
 /* card 0: a token's 64 KiB from 4 KiB into a granule, a slot 40 MiB (its end shares a granule with the next slot) */
 #define TOKEN_OFFSET 4096u /* 4 KiB */
 #define TOKEN_UNIT_BYTES 65536u /* 64 KiB */
@@ -74,6 +86,7 @@
 
 static int failures;
 static uint32_t holds[CARDS][GRANULES_MOST];
+static struct arena_runs runs[CARDS];
 /* the host copy's downloads and uploads, as the counting backend saw them; its blocks, never written */
 struct download_record {
 	uint64_t arena, into, bytes;
@@ -119,6 +132,7 @@ MUST_CHECK static result_status counted_hold(struct device_card *card,
 		return STATUS_INVALID_ARGUMENT;
 	for (uint64_t granule = first; granule < first + count; granule++)
 		holds[card_of(card)][granule]++;
+	arena_runs_held(&runs[card_of(card)], first, count);
 	return STATUS_OK;
 }
 
@@ -137,6 +151,8 @@ MUST_CHECK static result_status counted_drop(struct device_card *card,
 			return STATUS_INVALID_ARGUMENT;
 	for (uint64_t granule = first; granule < first + count; granule++)
 		holds[card_of(card)][granule]--;
+	arena_runs_dropped(&runs[card_of(card)], holds[card_of(card)], first,
+			   count);
 	return STATUS_OK;
 }
 
@@ -383,6 +399,68 @@ static void test_mirrors(struct step_driver *driver,
 	step_pool_destroy(driver);
 }
 
+/* Whether a slot that grew to tokens, by a first call for checkpoint of them if that is not 0, and is cut back to kept
+ * leaves no granule backed that nobody holds, on either card */
+static bool cut_leaves_nothing(struct step_driver *driver, uint32_t checkpoint,
+			       uint32_t tokens, uint32_t kept)
+{
+	bool is_right =
+		(checkpoint == 0 ||
+		 step_pool_grow(driver, CUT_SLOT, checkpoint) == STATUS_OK) &&
+		step_pool_grow(driver, CUT_SLOT, tokens) == STATUS_OK;
+	const uint32_t whole = step_pool_held(driver, CUT_SLOT);
+	is_right = is_right &&
+		   step_pool_trim(driver, CUT_SLOT, kept) == STATUS_OK &&
+		   step_pool_held(driver, CUT_SLOT) < whole;
+	for (uint32_t card = 0; card < CARDS; card++) {
+		const uint32_t unheld =
+			arena_runs_unheld(&runs[card], holds[card]);
+		(void)printf(
+			"step_pool_test: %u tokens cut to %u: card %u backs %u granules that nobody holds\n",
+			tokens, kept, card, unheld);
+		is_right = is_right && unheld == 0;
+	}
+	return step_pool_trim(driver, CUT_SLOT, 0) == STATUS_OK && is_right;
+}
+
+/* A slot that holds for its checkpoint holds as far as it held before, though its tokens lie within the checkpoint's
+ * reach; a cut to the checkpoint then gives back all behind that. */
+static void test_hold_again(struct step_driver *driver)
+{
+	expect(step_pool_grow(driver, CUT_SLOT, CUT_CHECKPOINT) == STATUS_OK &&
+		       step_pool_grow(driver, CUT_SLOT, BACK_TOKENS) ==
+			       STATUS_OK &&
+		       step_pool_held(driver, CUT_SLOT) < BACK_REACH,
+	       "the checkpoint's reach covers the session's tokens");
+	const uint32_t before = step_pool_held(driver, CUT_SLOT);
+	hold_answer = STATUS_OUT_OF_MEMORY;
+	expect(step_pool_hold(driver, CUT_SLOT, BACK_REACH) ==
+			       STATUS_OUT_OF_MEMORY &&
+		       step_pool_held(driver, CUT_SLOT) == before,
+	       "a reach that is refused changes nothing");
+	hold_answer = STATUS_OK;
+	expect(step_pool_hold(driver, CUT_SLOT, BACK_REACH) == STATUS_OK &&
+		       step_pool_held(driver, CUT_SLOT) == BACK_REACH &&
+		       holds_are(0, token_first(CUT_SLOT),
+				 token_end(CUT_SLOT, BACK_REACH), 1),
+	       "the slot holds that reach and nothing ahead of it");
+	expect(step_pool_hold(driver, CUT_SLOT, before) == STATUS_OK &&
+		       step_pool_held(driver, CUT_SLOT) == BACK_REACH,
+	       "a reach it has holds nothing more");
+	expect(step_pool_hold(driver, CUT_SLOT, CONTEXT_TOKENS + 1u) ==
+			       STATUS_INVALID_ARGUMENT &&
+		       step_pool_hold(driver, SLOTS, 1u) ==
+			       STATUS_INVALID_ARGUMENT &&
+		       step_pool_held(driver, CUT_SLOT) == BACK_REACH,
+	       "a reach past the context is refused, and a slot past the capacity");
+	expect(step_pool_trim(driver, CUT_SLOT, CUT_CHECKPOINT) == STATUS_OK &&
+		       step_pool_held(driver, CUT_SLOT) == before &&
+		       arena_runs_unheld(&runs[0], holds[0]) == 0 &&
+		       arena_runs_unheld(&runs[1], holds[1]) == 0 &&
+		       step_pool_trim(driver, CUT_SLOT, 0) == STATUS_OK,
+	       "a cut to the checkpoint gives back all behind its reach");
+}
+
 int main(void)
 {
 	const struct session_range ranges[] = {
@@ -445,6 +523,15 @@ int main(void)
 	expect(step_pool_attach(&driver, granules, budgets, AHEAD_TOKENS) ==
 		       STATUS_INVALID_ARGUMENT,
 	       "a second attach is refused");
+
+	expect(cut_leaves_nothing(&driver, 0, CUT_WHOLE, CUT_BLOCK_LESS),
+	       "a load's session cut by less than a block gives back what it lets go");
+	expect(cut_leaves_nothing(&driver, 0, CUT_CHUNK, CUT_CHUNK_KEPT),
+	       "so does a prompt whose first chunk was a block");
+	expect(cut_leaves_nothing(&driver, CUT_CHECKPOINT, CUT_WHOLE,
+				  CUT_CHECKPOINT),
+	       "and one that came back for its checkpoint first");
+	test_hold_again(&driver);
 
 	/* one token reaches (1 / 64 + 2) x 64 = 128: card 0 8 MiB from 4 KiB, card 1 one 4 MiB tile */
 	const uint32_t first_reach = STEP_POOL_REACH_BLOCKS * AHEAD_TOKENS;

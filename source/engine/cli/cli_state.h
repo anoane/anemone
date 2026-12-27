@@ -95,6 +95,8 @@ extern const char *engram_sources_text;
 extern uint32_t card_memory_kept_free_mib;
 extern uint32_t kernel_stack_release;
 extern bool pipeline_steps_defaulted;
+/* --step_graphs: the graphs of the second forms beside decoders too */
+#define STEP_GRAPHS_BESIDE 2u
 extern uint32_t session_slots, step_graphs, pipeline_steps, prefill_cone;
 extern bool session_slots_max;
 extern uint32_t tp_pipeline_overlap;
@@ -378,7 +380,7 @@ MUST_CHECK result_status plan_grown(struct model_plan *grown_plan);
 
 /* REUSE-IgnoreStart: the tag below is the printed notice's, not this file's */
 #define PROGRAM_ATTRIBUTION_NOTICE                                                               \
-	"Anemone v0.0.19-beta\nCopyright (C) 2026 Fabiano Anemone <fabiano.anemone@gmail.com>\n" \
+	"Anemone v0.0.20-beta\nCopyright (C) 2026 Fabiano Anemone <fabiano.anemone@gmail.com>\n" \
 	"SPDX-License-Identifier: AGPL-3.0-or-later\n" /* REUSE-IgnoreEnd */
 #define NANOSECONDS_PER_SECOND 1e9
 #define DECIMAL_BASE 10
@@ -460,6 +462,9 @@ extern uint32_t session_load_tokens;
 extern uint32_t shared_prefix_tokens;
 extern uint32_t session_idle_save_seconds;
 extern uint32_t session_file_limit_seconds;
+#define DRIVER_CALL_SECONDS \
+	120u /* a driver call may hold the process so long: while it serves (the knob's default), at a failed end */
+extern uint32_t driver_call_limit_seconds;
 #define CLI_MILLISECONDS_PER_SECOND 1000u
 extern uint32_t session_directory_mib;
 extern uint32_t prefill_margin;

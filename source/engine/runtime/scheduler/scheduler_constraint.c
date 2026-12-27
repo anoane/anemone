@@ -71,6 +71,7 @@ result_status engine_constraint_redrawn(struct inference_engine *engine,
 		return STATUS_UNSUPPORTED;
 	}
 	uint32_t token = 0;
+	const uint64_t began = engine_now_ns();
 	result_status status = engine->description.row_logits(
 		engine->description.row_logits_context, on_lane, row,
 		engine->constraint_logits);
@@ -81,6 +82,8 @@ result_status engine_constraint_redrawn(struct inference_engine *engine,
 			 constrained_token_drawn(&draw, constraint->vocabulary,
 						 constraint->walk,
 						 constraint->next, &token);
+	const uint64_t ended = engine_now_ns();
+	constraint->redraw_ns += ended >= began ? ended - began : 0;
 	if (status != OK) {
 		LOG_ERROR("engine: no token drawn for slot %" PRIu32
 			  " within its constraint at position %" PRId32 ": %s",

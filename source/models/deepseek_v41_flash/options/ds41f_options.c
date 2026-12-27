@@ -11,6 +11,7 @@
 
 #include "engine/library/bf16_linear/dense_linear_records.h"
 #include "engine/library/block_scaled_linear/expert_relaxed.h"
+#include "engine/library/exl3/exl3_codebooks.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_stage.h"
 #include "ds41f_option_texts.h"
 #include "ds41f_options.h"
@@ -513,6 +514,30 @@ const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS] = {
 		sizeof(rows) / sizeof((rows)[0]) <= MODEL_GROUP_MOST_REFUSALS, \
 		"a refusal group has room in the cli (model_options.h)")
 
+/* what the command's split serves (gpu_splits.h): the pipeline over the cards, the maps of that format, and both: a
+ * pipeline of a map, whose CMPs' layers run on the tensor cores at the full intermediate */
+static bool is_pipeline(const struct engine_option_values *values)
+{
+	return gpu_splits[values->split].shape == GPU_SPLIT_PIPELINE;
+}
+static bool serves_map(const struct engine_option_values *values,
+		       enum weight_format_code format)
+{
+	return gpu_splits[values->split].map_format == format;
+}
+/* the split's map holds a codebook whose kernels have the lane orders (exl3_codebooks.h) */
+static bool map_has_lane_orders(const struct engine_option_values *values)
+{
+	const struct exl3_codebook_kernels *const kernels =
+		exl3_codebook_kernels_of(exl3_codebook_of_format(
+			gpu_splits[values->split].map_format));
+	return kernels != NULL && kernels->lane_orders;
+}
+static bool is_pipeline_of_map(const struct engine_option_values *values)
+{
+	return is_pipeline(values) && !serves_map(values, WEIGHT_FORMAT_NONE);
+}
+
 /* The rows of a group written out: its count, or MODEL_GROUP_NO_ROOM when refusals_out has no room for them */
 static uint32_t refusals_written(const struct parse_refusal *refusals,
 				 size_t count,
@@ -757,36 +782,29 @@ uint32_t ds41f_staging_refusals(const struct engine_option_values *values,
 		{ ds41f_head_screen != 0 && values->split != GPU_SPLIT_PP5,
 		  "--head_screen",
 		  "PP5's alone: the TP splits cut the target's head over their cards" },
-		{ values->draft_sampled_block != 0 &&
-			  values->split != GPU_SPLIT_PP5 &&
-			  values->split != GPU_SPLIT_PP5_A4NX,
+		{ values->draft_sampled_block != 0 && !is_pipeline(values),
 		  "--draft_sampled_block",
 		  "PP5's and PP5_A4NX's: the TP splits cut the draft's rows over their cards" },
 		{ ds41f_decode_lane != 0 && values->batch_rows[0] != 0,
 		  "--decode_lane",
 		  "not with --batch_rows, whose steps take a prompt's rows beside the decoders'" },
 		/* without a lane (--decode_lane=0) it has no effect: --focus=decode gives it whatever the lane is */
-		{ ds41f_decode_lane_hold != 0 &&
-			  gpu_splits[values->split].shape != GPU_SPLIT_PIPELINE,
+		{ ds41f_decode_lane_hold != 0 && !is_pipeline(values),
 		  "--decode_lane_hold",
 		  "PP5's and PP5_A4NX's: a TP split's prompt steps leave the lane its share of the cards by "
 		  "--prefill_decode_share" },
 		/* a TP split's lane zeroes the pool's new granules on its own queue, which the card's waits for,
 		 * loads modules of its own (the FITQ operands' barrier, the glue's tickets) and shares one channel a
 		 * site; run on cards on TP4_FITQ alone */
-		{ ds41f_decode_lane != 0 &&
-			  gpu_splits[values->split].shape !=
-				  GPU_SPLIT_PIPELINE &&
-			  values->split != GPU_SPLIT_TP4_FITQ,
+		{ ds41f_decode_lane != 0 && !is_pipeline(values) &&
+			  !serves_map(values, WEIGHT_FORMAT_EXL3_FITQ),
 		  "--decode_lane",
 		  "PP5's, PP5_A4NX's and TP4_FITQ's: the other TP splits take decode rounds between a prompt's chunks "
 		  "instead (--prefill_decode_share)" },
 		/* the pool's FP4 records: their kernels are the reference order's on the cards' own arithmetic */
 		{ ds41f_attention_pool_fp4 != 0 &&
 			  values->split != GPU_SPLIT_PP5 &&
-			  values->split != GPU_SPLIT_TP4_EXL3 &&
-			  values->split != GPU_SPLIT_TP4_A4NX &&
-			  values->split != GPU_SPLIT_TP4_FITQ,
+			  !gpu_split_tp4_exl3_engine(values->split),
 		  "--attention_pool_fp4",
 		  "PP5 and the TP4 splits of a map (tp4_exl3, tp4_a4nx, tp4_fitq): the others keep FP16 pool "
 		  "entries" },
@@ -803,9 +821,7 @@ uint32_t ds41f_staging_refusals(const struct engine_option_values *values,
 		  "--attention_pool_fp4",
 		  "not with --official_reference=1: the official reference keeps FP16 pool entries" },
 		{ ds41f_index_keys_fp4 != 0 && values->split != GPU_SPLIT_PP5 &&
-			  values->split != GPU_SPLIT_TP4_EXL3 &&
-			  values->split != GPU_SPLIT_TP4_A4NX &&
-			  values->split != GPU_SPLIT_TP4_FITQ,
+			  !gpu_split_tp4_exl3_engine(values->split),
 		  "--index_keys_fp4",
 		  "PP5 and the TP4 splits of a map (tp4_exl3, tp4_a4nx, tp4_fitq): the others keep FP16 index "
 		  "keys" },
@@ -840,9 +856,7 @@ uint32_t ds41f_recipe_refusals(const struct engine_option_values *values,
 	if (values == NULL)
 		return 0;
 	const struct parse_refusal refusals[] = {
-		{ ds41f_draft_quantized_embedding != 0 &&
-			  values->split != GPU_SPLIT_PP5 &&
-			  values->split != GPU_SPLIT_PP5_A4NX,
+		{ ds41f_draft_quantized_embedding != 0 && !is_pipeline(values),
 		  "--draft_quantized_embedding",
 		  "PP5's and PP5_A4NX's: the TP splits' stages copy embed.weight in bfloat16" },
 		{ values->tp_pipeline_overlap != 0 &&
@@ -1039,7 +1053,7 @@ uint32_t ds41f_tensor_refusals(const struct engine_option_values *values,
 		  "--exl3_expert_rotation",
 		  "needs TP4_EXL3 with the BF16 wire, --exl3_tc_moe=1 and the reference expert parts" },
 		{ ds41f_exl3_prefill_form != EXL3_TC_FORM_F16 &&
-			  values->split != GPU_SPLIT_TP4_EXL3,
+			  !serves_map(values, WEIGHT_FORMAT_EXL3),
 		  "--exl3_prefill_form",
 		  "1 (INT8 prompts) is TP4_EXL3's alone: its map's mul1 layers read it" },
 		{ ds41f_exl3_prefill_form != EXL3_TC_FORM_F16 &&
@@ -1057,7 +1071,7 @@ uint32_t ds41f_tensor_refusals(const struct engine_option_values *values,
 		  "a call" },
 		/* PP5_A4NX's routed experts run at the full intermediate, where the TC MoE takes FP16 or I8X2 alone
 		 * (exl3_tc.c): refused here, never at the program build after the load */
-		{ values->split == GPU_SPLIT_PP5_A4NX &&
+		{ is_pipeline_of_map(values) &&
 			  ds41f_exl3_tc_form != EXL3_TC_FORM_F16 &&
 			  ds41f_exl3_tc_form != EXL3_TC_FORM_I8X2,
 		  "--exl3_tc_form",
@@ -1139,8 +1153,8 @@ prefill_planes_unmet(const struct engine_option_values *values)
 uint32_t ds41f_fitq_k_order(const struct engine_option_values *values)
 {
 	const bool stream = ds41f_fitq_decode_k_order == EXL3_TC_LANE_STREAM;
-	if (stream && (!gpu_splits[values->split].fitq_map ||
-		       lane_stream_unmet(values) != NULL))
+	if (stream &&
+	    (!map_has_lane_orders(values) || lane_stream_unmet(values) != NULL))
 		return EXL3_TC_LANE_TILES;
 	return ds41f_fitq_decode_k_order;
 }
@@ -1273,8 +1287,9 @@ static bool startup_status(const struct engine_option_values *values, FILE *out,
 				" decode rows<=8 and DSpark\n");
 		return false;
 	}
-	/* the lane stream on a FITQ split: an explicit 3 it cannot meet refuses, the default names what it misses */
-	const bool stream_asked = split->fitq_map &&
+	/* the lane stream where the map's codebook has it: an explicit 3 it cannot meet refuses, the default names what
+	 * it misses */
+	const bool stream_asked = map_has_lane_orders(values) &&
 				  ds41f_fitq_decode_k_order ==
 					  EXL3_TC_LANE_STREAM;
 	const char *const stream_unmet =
@@ -1294,7 +1309,7 @@ static bool startup_status(const struct engine_option_values *values, FILE *out,
 			stream_unmet);
 	/* a form of 1 that misses a condition was given: the default is 0 there (knob_defaults) */
 	const char *const planes_unmet =
-		split->fitq_map &&
+		map_has_lane_orders(values) &&
 				ds41f_fitq_prefill_form == EXL3_TC_FORM_I8X2 ?
 			prefill_planes_unmet(values) :
 			NULL;
@@ -1334,8 +1349,8 @@ static bool bounded_batch_recipe(const struct engine_option_values *values)
  * (--tp_decode_round_once=1) are not a prompt's, whose tail runs in full steps */
 static bool thin_prefix_qualified(const struct engine_option_values *values)
 {
-	return (gpu_splits[values->split].fitq_map ||
-		(values->split == GPU_SPLIT_TP4_EXL3 &&
+	return (serves_map(values, WEIGHT_FORMAT_EXL3_FITQ) ||
+		(serves_map(values, WEIGHT_FORMAT_EXL3) &&
 		 ds41f_exl3_expert_rotation ==
 			 DS41F_EXL3_TC_ROTATION_LAYERS)) &&
 	       ds41f_tp_decode_round_once == 0 && bounded_batch_recipe(values);
@@ -1435,10 +1450,37 @@ static void scheduling_defaults(const struct engine_option_values *values,
  * weights on three prompt sets lower or within its 95 % interval) */
 static bool rotation_by_layer_applies(const struct engine_option_values *values)
 {
-	return values->split == GPU_SPLIT_TP4_EXL3 &&
+	return serves_map(values, WEIGHT_FORMAT_EXL3) &&
 	       values->numerics != NUMERICS_EXACT &&
 	       tensor_core_moe_selected(values) &&
 	       ds41f_exl3_expert_parts == DS41F_EXL3_EXPERT_REFERENCE_PARTS;
+}
+
+/* The defaults a split's map format moves, for an option the command does not give: the number, the formats (bits
+ * 1 << enum weight_format_code) and their value */
+#define MAP_FORMAT(format) (1u << WEIGHT_FORMAT_##format)
+static const struct map_format_default {
+	uint32_t *number;
+	uint32_t formats, value;
+} map_format_defaults[] = {
+	/* the decode TC MoE operand of codebooks whose values are integers: I8X2 (A4NX, 1 Dec 2026: release54 at R=6
+	 * equal to FP16's, C1 +1.6..6.9 %, C8 +7..13 %) */
+	{ &ds41f_exl3_tc_form, MAP_FORMAT(EXL3_A4NX) | MAP_FORMAT(EXL3_FITQ),
+	  EXL3_TC_FORM_I8X2 },
+	{ &ds41f_tp_compact_scratch, MAP_FORMAT(EXL3_FITQ), 1u },
+	{ &ds41f_tp_exchange_priority, MAP_FORMAT(EXL3_FITQ) | MAP_FORMAT(EXL3),
+	  1u },
+	{ &ds41f_tp_index_share, MAP_FORMAT(EXL3_FITQ), DS41F_INDEX_SHARE_THIN }
+};
+static void map_format_default_set(uint32_t *number,
+				   enum weight_format_code format)
+{
+	for (size_t row = 0;
+	     row < sizeof(map_format_defaults) / sizeof(map_format_defaults[0]);
+	     row++)
+		if (map_format_defaults[row].number == number &&
+		    (map_format_defaults[row].formats >> format & 1u) != 0)
+			*number = map_format_defaults[row].value;
 }
 
 /* --original_wide_experts: the measured wide expert pass, by default only where its admission allows it; an
@@ -1457,32 +1499,13 @@ static void knob_defaults(const struct engine_option_values *values,
 			    &ds41f_original_wide_experts &&
 		    given_counts[row] == 0 && wide_experts_recipe(values))
 			ds41f_original_wide_experts = 1;
-		/* the A4NX splits' own decode TC MoE operand: I8X2 (1 Dec 2026: release54 at R=6 equal to FP16's,
-		 * C1 +1.6..6.9 %, C8 +7..13 %), unless given; TP4_FITQ's the same (its codes integers as A4NX's) */
-		if (ds41f_number_options[row].numbers == &ds41f_exl3_tc_form &&
-		    given_counts[row] == 0 &&
-		    (gpu_splits[values->split].a4nx_map ||
-		     gpu_splits[values->split].fitq_map))
-			ds41f_exl3_tc_form = EXL3_TC_FORM_I8X2;
+		if (given_counts[row] == 0)
+			map_format_default_set(
+				ds41f_number_options[row].numbers,
+				gpu_splits[values->split].map_format);
 		if (ds41f_number_options[row].numbers ==
 		    &ds41f_fitq_prefill_form)
 			prefill_form_given = given_counts[row] != 0;
-		if (ds41f_number_options[row].numbers ==
-			    &ds41f_tp_compact_scratch &&
-		    given_counts[row] == 0 &&
-		    gpu_splits[values->split].fitq_map)
-			ds41f_tp_compact_scratch = 1;
-		if (ds41f_number_options[row].numbers ==
-			    &ds41f_tp_exchange_priority &&
-		    given_counts[row] == 0 &&
-		    (gpu_splits[values->split].fitq_map ||
-		     values->split == GPU_SPLIT_TP4_EXL3))
-			ds41f_tp_exchange_priority = 1;
-		if (ds41f_number_options[row].numbers ==
-			    &ds41f_tp_index_share &&
-		    given_counts[row] == 0 &&
-		    gpu_splits[values->split].fitq_map)
-			ds41f_tp_index_share = DS41F_INDEX_SHARE_THIN;
 		if (ds41f_number_options[row].numbers ==
 		    &ds41f_fitq_decode_k_order)
 			ds41f_fitq_decode_k_order_given = given_counts[row];
@@ -1513,7 +1536,7 @@ static void knob_defaults(const struct engine_option_values *values,
 	 * now), but FP16 for DIAG_MOE_STATS, whose sums read FP16 rows: a prompt's bits follow the value, and it names
 	 * the saved sessions' folder (model_knobs_salt). This split's alone, as the variable's own default would move
 	 * every split's folder */
-	if (!prefill_form_given && gpu_splits[values->split].fitq_map &&
+	if (!prefill_form_given && map_has_lane_orders(values) &&
 	    prefill_planes_unmet(values) == NULL &&
 	    getenv("DIAG_MOE_STATS") == NULL)
 		ds41f_fitq_prefill_form = EXL3_TC_FORM_I8X2;
@@ -1526,7 +1549,7 @@ static void knob_defaults(const struct engine_option_values *values,
 		ds41f_head_screen = 1;
 	/* PP5_A4NX: its A4NX layers' routed experts on the tensor cores at the full intermediate, with that operand */
 	ds41f_pp_exl3_tc =
-		values->split == GPU_SPLIT_PP5_A4NX ?
+		is_pipeline_of_map(values) ?
 			(1u + ds41f_exl3_tc_form) |
 				(ds41f_exl3_tc_group_combine != 0 ?
 					 0u :

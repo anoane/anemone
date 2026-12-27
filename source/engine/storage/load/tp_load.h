@@ -158,6 +158,18 @@ struct tp_load_result {
 	uint64_t card_receipts[BACKEND_MAXIMUM_CARDS];
 };
 
+/* A card's jobs in the order they are read in: by source extent, then tensor */
+struct tp_load_job_list {
+	const struct tp_load_job *jobs;
+	uint32_t count;
+};
+/* The cards' lists as the one a description takes: by source extent, tensor and card. *jobs_out is the caller's to
+ * free; no job at all, or one of no tensor of the pack, is STATUS_INVALID_ARGUMENT, and a failure leaves both results
+ * as they were. */
+MUST_CHECK result_status
+tp_load_jobs_merge(const struct pack_record *pack,
+		   const struct tp_load_job_list *lists, uint32_t card_count,
+		   struct tp_load_job **jobs_out, uint32_t *job_count_out);
 MUST_CHECK result_status
 tp_load_prepare(const struct tp_load_description *description,
 		struct tp_load_plan *plan_out);

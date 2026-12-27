@@ -88,7 +88,7 @@ bool ds41f_card_has_exl3(const struct ds41f_plan *plan, uint32_t card)
 {
 	for (uint32_t layer = 0; layer < DS41F_LAYERS; layer++) {
 		if ((plan->cards[card].layers >> layer & 1u) != 0 &&
-		    plan->exl3_bits[layer] != 0)
+		    ds41f_exl3_layer(plan, layer))
 			return true;
 	}
 	return false;

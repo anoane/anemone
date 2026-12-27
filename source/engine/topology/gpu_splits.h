@@ -12,6 +12,7 @@
 
 #include "common/status.h"
 #include "engine/backend/backend_seam.h"
+#include "engine/formats/weights/weight_format_seam.h"
 
 enum gpu_split_code {
 	GPU_SPLIT_PP5,
@@ -31,6 +32,14 @@ enum gpu_split_code {
 #define GPU_SPLIT_TP2_RANKS 2u /* a TP2 group's ranks */
 #define GPU_SPLIT_TP4_RANKS 4u /* a TP4 group's ranks */
 
+/* What a split does with a hybrid map, whose original_layers keep the original format: refuse it (the splits of the
+ * original pack too), take it, or take no other map (its PRO has no kernels for the map's format) */
+enum split_original_layers {
+	ORIGINAL_LAYERS_REFUSED,
+	ORIGINAL_LAYERS_ADMITTED,
+	ORIGINAL_LAYERS_NEEDED
+};
+
 /* The pack family a split serves (--weights; unset: the split's own): the original pack, or the EXL3 maps */
 enum weights_family { WEIGHTS_UNSET, WEIGHTS_ORIGINAL, WEIGHTS_EXL3 };
 
@@ -44,14 +53,20 @@ struct gpu_split {
 	uint32_t group_ranks;
 	bool tail_on_pro; /* a tail stage, the head and the draft on the PRO card */
 	enum weights_family weights_family; /* WEIGHTS_ORIGINAL or WEIGHTS_EXL3 */
-	bool a4nx_map; /* it serves an A4NX map only, and that map's choice is its opt-in (tp4_a4nx, pp5_a4nx) */
-	bool fitq_map; /* it serves a FITQ map only, and that map's choice is its opt-in (tp4_fitq) */
+	/* of the EXL3 family: the format of the maps it serves (its codebook's entry, weight_format_seam.h) and of no
+	 * other codebook; WEIGHT_FORMAT_NONE on the original pack's splits */
+	enum weight_format_code map_format;
+	/* its map's name in the model folder without an --exl3_map, before the suffix; NULL: --exl3_map's default */
+	const char *map_name;
+	/* its choice is the map's opt-in (its help states the measured quality); false: the map's own record decides */
+	bool map_is_opt_in;
+	enum split_original_layers original_layers;
 };
 
 extern const struct gpu_split gpu_splits[GPU_SPLITS];
 
-/* Whether split runs TP4_EXL3's engine (its TP plan, programs and recipes): tp4_exl3, and tp4_a4nx and tp4_fitq,
- * the same engine on an A4NX or a FITQ map. */
+/* Whether split runs TP4_EXL3's engine (its TP plan, programs and recipes): a tensor split of a map, whatever its
+ * format: tp4_exl3, tp4_a4nx and tp4_fitq. */
 bool gpu_split_tp4_exl3_engine(enum gpu_split_code split);
 
 /* The split --placement names, or NULL for a name no split has (and for NULL). */

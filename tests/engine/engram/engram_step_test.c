@@ -8,15 +8,18 @@
  * the thread is busy, the waiter reads its block from another copy, a later step skips the copy, a block bad on the
  * last live copy goes to the waiter, every copy retired leaves the blocks to the waiters), recovery (a verified read
  * or the backoff, then the probe, one a copy; damping), a late completion that gives its slot back, the ring cap and
- * its refused ask, a ring retired with reads in its inbox, and a destroy that keeps a step before the close. */
+ * its refused ask, a ring retired with reads in its inbox, and a destroy that keeps a step before the close. In a
+ * process of its own: one that is stopped for longer than every limit, with a read under way, and goes on. */
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "engine/engram/engram_disk.h"
@@ -42,17 +45,28 @@
 #define SPOILED_BYTE 200u /* flipped in every block of the drive that is away */
 #define AWAY_BLOCKS 3u /* the test pack's blocks, all in one step */
 #define READS_A_TURN 2u /* a block's reads on one copy before a pause */
-/* the first turn, and one behind each pause */
-#define GONE_READS (5ull * READS_A_TURN)
+/* The most reads: what a machine without any delay of its own gives, for a pause is never shorter than asked for. The
+ * first turn, and one behind each pause */
+#define GONE_READS (5u * READS_A_TURN)
+/* and the least: every such block is asked for again once */
+#define AGAIN_READS (2u * READS_A_TURN)
 /* a block that comes behind its third pause, after 350 ms */
-#define LATE_READS (3ull * READS_A_TURN)
+#define LATE_READS (3u * READS_A_TURN)
 /* two such blocks, and a third that 50 ms are left for */
-#define LATE_STEP_READS (2ull * (LATE_READS + 1u) + 2ull * READS_A_TURN)
+#define LATE_STEP_READS (2u * (LATE_READS + 1u) + 2u * READS_A_TURN)
+#define SLOW_ERROR_NANOSECONDS \
+	400000000ull /* a turn of such reads outlasts the 750 ms in which a block is asked for again */
+/* a block that comes behind its last pause, after 750 ms: two waiters side by side both get there */
+#define LAST_READS (4u * READS_A_TURN)
+#define SIDE_WAITERS 2u
+#define BETWEEN_ERRORS_NANOSECONDS \
+	800000000l /* more than the 750 ms in which blocks are asked for again */
 #define FAULT_CALLS 3u
 #define SOME_THREADS_PER_COPY 2u
 #define SOME_SLOTS 4u
-#define SHORT_READ_LIMIT_NANOSECONDS \
-	50000000ull /* a read's deadline in the retirement cases: 50 ms */
+/* A read's deadline in the retirement cases: 250 ms. A read that a busy machine or a slow drive holds up stays below
+ * it, so that only a held one retires its ring (at 50 ms others did). */
+#define SHORT_READ_LIMIT_NANOSECONDS 250000000ull
 #define CONCURRENT_ROUNDS 100u
 #define CONCURRENT_WAITERS 2u /* two cards wait on one step's tables */
 #define NANOSECONDS_PER_SECOND 1000000000ull
@@ -79,8 +93,8 @@
 #define CLOSE_DRAIN_LIMITS \
 	2u /* the flight's close waits this many read limits */
 #define CLOSE_SLACK_NANOSECONDS 300000000ull
-#define RECOVERY_ROUNDS_MOST 4000u /* rounds a copy may take to come back */
-#define BUSY_ROUNDS_MOST 100000u
+#define RECOVERY_LIMIT_NANOSECONDS \
+	10000000000ull /* a copy may take so long to come back, however fast the rounds are */
 #define BUSY_ROUNDS_LIMIT_NANOSECONDS \
 	2000000000ull /* the busy step stops by then, retired or not */
 #define BUSY_RETIRE_LIMITS \
@@ -92,6 +106,18 @@
 #define ASK_COUNT_CALL \
 	1000000000ull /* armed beyond reach: the point only counts the asks */
 #define COUNTED_ROUNDS 30u
+/* A process that is stopped: 4 s, past a read's deadline (1.5 s) and the waiter's limit with one copy (3 s) */
+#define STOPPED_READ_LIMIT_NANOSECONDS 1500000000ull
+#define STOPPED_SECONDS 4
+#define MOMENT_NANOSECONDS \
+	100000000l /* the others get to their waits before the stop, and to their clocks behind it */
+#define APART_NANOSECONDS 10000000l
+#define STOP_ROUNDS 200u /* until a waiter reads another table's block */
+#if CHECKING_HOOKS_ENABLED
+#define STOPS 3u
+#else
+#define STOPS 2u
+#endif
 
 static unsigned failures;
 
@@ -320,16 +346,24 @@ struct waiter {
 	struct engram_step *step;
 	uint32_t first, tables, stride;
 	bool right;
+	long later_ns; /* before its first wait */
 };
+
+static _Thread_local uint32_t waited_table;
 
 static void *waiter_run(void *argument)
 {
 	struct waiter *const waiter = argument;
+	const struct timespec later = { 0, waiter->later_ns };
+	if (waiter->later_ns != 0)
+		(void)nanosleep(&later, NULL);
 	for (uint32_t table = waiter->first; table < waiter->tables;
-	     table += waiter->stride)
+	     table += waiter->stride) {
+		waited_table = table;
 		waiter->right = waiter->right &&
 				engram_step_wait(waiter->step, table) ==
 					STATUS_OK;
+	}
 	return NULL;
 }
 
@@ -368,8 +402,8 @@ static bool round_once(struct fixture *fixture, struct engram_step *step,
 	bool started[ENGRAM_MAXIMUM_TABLES] = { false };
 	bool right = true;
 	for (uint32_t index = 0; index < waiter_count; index++) {
-		waiters[index] = (struct waiter){ step, index, tables,
-						  waiter_count, true };
+		waiters[index] = (struct waiter){ step,		index, tables,
+						  waiter_count, true,  0 };
 		started[index] = index != 0 &&
 				 pthread_create(&threads[index], NULL,
 						waiter_run,
@@ -473,11 +507,30 @@ static void refusals(struct fixture *fixture)
 }
 
 /* A drive that is away: every block of its file is spoiled, so the flight's own reads fail their digest and go to the
- * waiter, whose reads fail failing_reads times a block and then deliver it whole. */
+ * waiters, whose reads fail failing_reads times a block, each after error_ns, and then deliver it whole. */
 static struct {
-	uint64_t failing_reads, reads, block_offset, block_reads;
+	uint64_t error_ns, offsets[AWAY_BLOCKS];
+	uint32_t failing_reads, block_count;
+	_Atomic uint32_t reads, block_reads[AWAY_BLOCKS];
+	uint32_t tables[AWAY_BLOCKS];
 	bool is_away;
+	/* the process stops inside the next read; with stops_beside only in one of a table that its thread does not
+	 * wait for, but the other waiter does */
+	_Atomic bool stops;
+	bool stops_beside;
 } drive;
+
+/* The process stops here, with this read under way, until its parent lets it go on; the read ends a moment later. */
+static void process_stopped(uint32_t block)
+{
+	const struct timespec moment = { 0, MOMENT_NANOSECONDS };
+	if ((drive.stops_beside && drive.tables[block] == waited_table) ||
+	    !atomic_exchange(&drive.stops, false))
+		return;
+	(void)nanosleep(&moment, NULL);
+	(void)raise(SIGSTOP);
+	(void)nanosleep(&moment, NULL);
+}
 
 MUST_CHECK static result_status drive_read(const struct storage_reader *reader,
 					   uint32_t copy, uint64_t byte_offset,
@@ -485,13 +538,20 @@ MUST_CHECK static result_status drive_read(const struct storage_reader *reader,
 					   uint64_t byte_count)
 {
 	if (drive.is_away) {
-		drive.reads++;
-		drive.block_reads = drive.block_offset == byte_offset ?
-					    drive.block_reads + 1u :
-					    1u;
-		drive.block_offset = byte_offset;
-		if (drive.block_reads <= drive.failing_reads)
+		uint32_t block = 0;
+		while (block + 1u < drive.block_count &&
+		       drive.offsets[block] != byte_offset)
+			block++;
+		(void)atomic_fetch_add(&drive.reads, 1u);
+		process_stopped(block);
+		if (atomic_fetch_add(&drive.block_reads[block], 1u) <
+		    drive.failing_reads) {
+			const struct timespec late = {
+				.tv_nsec = (long)drive.error_ns
+			};
+			(void)nanosleep(&late, NULL);
 			return STATUS_INPUT_OUTPUT_ERROR;
+		}
 	}
 	const result_status status = storage_direct.reader_read(
 		reader, copy, byte_offset, destination, byte_count);
@@ -528,12 +588,23 @@ static bool blocks_turned(const struct fixture *fixture,
 	return turned;
 }
 
-/* One step that needs every block of a one-copy store whose drive is away: as many reads as expected, and the failure
- * from at least failing_tables tables' waits. A table whose blocks all came before one failed says STATUS_OK and has
- * its rows; which table that is depends on the order in which the flight gave the blocks to the waiter. */
+/* The drive is away from now on: a block's first failing_reads reads fail, each after error_ns. */
+static void drive_leaves(uint32_t failing_reads, uint64_t error_ns)
+{
+	drive.failing_reads = failing_reads;
+	drive.error_ns = error_ns;
+	atomic_store(&drive.reads, 0);
+	for (uint32_t block = 0; block < AWAY_BLOCKS; block++)
+		atomic_store(&drive.block_reads[block], 0);
+}
+
+/* One step that needs every block of a one-copy store whose drive is away: from least_reads to most_reads reads, and
+ * the failure from at least failing_tables tables' waits. A table whose blocks all came before one failed says
+ * STATUS_OK and has its rows; which table that is depends on the order in which the flight gave the blocks to the
+ * waiter. */
 static void away_step(struct engram_step *step, struct engram_disk *disk,
-		      uint32_t tables, uint64_t failing_reads,
-		      uint64_t expected_reads, uint32_t failing_tables,
+		      uint32_t tables, uint32_t least_reads,
+		      uint32_t most_reads, uint32_t failing_tables,
 		      const char *what)
 {
 	uint64_t row_ids[ROWS_MOST * ENGRAM_MAXIMUM_TABLES] = { 0 };
@@ -551,8 +622,6 @@ static void away_step(struct engram_step *step, struct engram_disk *disk,
 	}
 	expect(blocks == AWAY_BLOCKS, "the step needs three blocks");
 	memset(staging, 0, sizeof(staging));
-	drive.failing_reads = failing_reads;
-	drive.reads = drive.block_offset = drive.block_reads = 0;
 	bool right = engram_step_issue(step, row_ids, ROWS_MOST,
 				       destinations) == STATUS_OK;
 	uint32_t failed = 0;
@@ -568,17 +637,112 @@ static void away_step(struct engram_step *step, struct engram_disk *disk,
 				table, row_ids[row * tables + table],
 				staging[table] + row * ENGRAM_ROW_BYTES);
 	}
-	expect(right && failed >= failing_tables &&
-		       drive.reads == expected_reads,
+	const uint32_t reads = atomic_load(&drive.reads);
+	expect(right && failed >= failing_tables && reads >= least_reads &&
+		       reads <= most_reads,
 	       what);
-	if (drive.reads != expected_reads)
-		(void)fprintf(stderr, "  %llu reads, not %llu\n",
-			      (unsigned long long)drive.reads,
-			      (unsigned long long)expected_reads);
+	(void)printf("engram_step_test: %s: %u reads (%u to %u)\n", what, reads,
+		     least_reads, most_reads);
 }
 
-/* A drive that is away holds a step for one sum of pauses, however many of its blocks are missing. */
-static void away_cases(struct fixture *fixture)
+/* Two threads wait for a table each of one step, as two cards do, the waiter last apart_ns after the other: true when
+ * both get their rows. */
+MUST_CHECK static bool side_by_side(struct engram_step *step, uint32_t tables,
+				    uint32_t last, long apart_ns)
+{
+	uint64_t row_ids[ENGRAM_MAXIMUM_TABLES] = { 0 };
+	static unsigned char staging[SIDE_WAITERS][ENGRAM_ROW_BYTES];
+	unsigned char *destinations[ENGRAM_MAXIMUM_TABLES] = { staging[0],
+							       staging[1] };
+	memset(staging, 0, sizeof(staging));
+	bool right = tables >= SIDE_WAITERS &&
+		     engram_step_issue(step, row_ids, 1, destinations) ==
+			     STATUS_OK;
+	struct waiter waiters[SIDE_WAITERS];
+	pthread_t other;
+	for (uint32_t index = 0; index < SIDE_WAITERS; index++)
+		waiters[index] = (struct waiter){ step,		index,
+						  SIDE_WAITERS, SIDE_WAITERS,
+						  right,	apart_ns };
+	waiters[last].later_ns += apart_ns;
+	const bool started = right && pthread_create(&other, NULL, waiter_run,
+						     &waiters[1]) == 0;
+	if (right)
+		(void)waiter_run(&waiters[0]);
+	if (started)
+		(void)pthread_join(other, NULL);
+	for (uint32_t index = 0; index < SIDE_WAITERS; index++)
+		right = right && started && waiters[index].right &&
+			row_is_right(index, 0, staging[index]);
+	return right;
+}
+
+/* Each table's one block comes only behind the last pause: the waiters share the time, not the pauses, so both get
+ * their rows. */
+static void away_side_by_side(struct engram_step *step, uint32_t tables)
+{
+	expect(side_by_side(step, tables, 0, 0),
+	       "two waiters of one step share the time to ask again: both blocks come behind the last pause");
+	(void)printf("engram_step_test: two waiters side by side: %u reads\n",
+		     atomic_load(&drive.reads));
+}
+
+/* Two blocks of one step fail for a moment each (three turns, 350 ms), further apart than all the time to ask again:
+ * nothing failed between them, so the second is asked for again as the first was. A waiter may read the other table's
+ * block beside its own; the step is then taken anew, the other table first. */
+static void away_twice(struct engram_step *step, uint32_t tables)
+{
+	const struct timespec between = { 0, BETWEEN_ERRORS_NANOSECONDS };
+	uint64_t row_ids[ENGRAM_MAXIMUM_TABLES] = { 0 };
+	static unsigned char staging[SIDE_WAITERS][ENGRAM_ROW_BYTES];
+	unsigned char *destinations[ENGRAM_MAXIMUM_TABLES] = { staging[0],
+							       staging[1] };
+	bool right = tables >= SIDE_WAITERS, is_apart = false;
+	for (uint32_t round = 0; right && !is_apart && round < STOP_ROUNDS;
+	     round++) {
+		const uint32_t first = round % SIDE_WAITERS;
+		drive_leaves(LATE_READS, 0);
+		memset(staging, 0, sizeof(staging));
+		right = engram_step_issue(step, row_ids, 1, destinations) ==
+				STATUS_OK &&
+			engram_step_wait(step, first) == STATUS_OK;
+		is_apart = atomic_load(&drive.reads) == LATE_READS + 1u;
+		if (right && is_apart)
+			(void)nanosleep(&between, NULL);
+		right = engram_step_wait(step, SIDE_WAITERS - 1u - first) ==
+				STATUS_OK &&
+			right && row_is_right(0, 0, staging[0]) &&
+			row_is_right(1, 0, staging[1]);
+	}
+	expect(right,
+	       "two moments of errors far apart in one step: both blocks are asked for again");
+	expect(is_apart, "a waiter leaves the other table's block");
+}
+
+static void away_cases(struct engram_step *step, struct engram_disk *disk,
+		       uint32_t tables)
+{
+	drive_leaves(UINT32_MAX, 0);
+	away_step(
+		step, disk, tables, AGAIN_READS, GONE_READS, tables,
+		"a gone drive: one block is asked for again, the others are left unread");
+	drive_leaves(LATE_READS, 0);
+	away_step(
+		step, disk, tables, AGAIN_READS, LATE_STEP_READS, 1u,
+		"a drive that comes back for each block: the blocks share one span of time");
+	drive_leaves(UINT32_MAX, SLOW_ERROR_NANOSECONDS);
+	away_step(
+		step, disk, tables, READS_A_TURN, READS_A_TURN, tables,
+		"a drive whose errors come late: no block is asked for again");
+	drive_leaves(LAST_READS, 0);
+	away_side_by_side(step, tables);
+	away_twice(step, tables);
+}
+
+/* A one-copy store whose drive is away, a read's deadline (0: the default), and what is asked of it. */
+static void away_store(struct fixture *fixture, uint64_t read_limit,
+		       void (*cases)(struct engram_step *step,
+				     struct engram_disk *disk, uint32_t tables))
 {
 	struct storage_operations_record storage = storage_direct;
 	storage.reader_read = drive_read;
@@ -587,7 +751,8 @@ static void away_cases(struct fixture *fixture)
 	struct engram_disk *disk = NULL;
 	struct engram_steps *steps = NULL;
 	struct engram_step *step = NULL;
-	const struct engram_steps_options options = options_of(1, SOME_SLOTS);
+	struct engram_steps_options options = options_of(1, SOME_SLOTS);
+	options.read_limit_nanoseconds = read_limit;
 	const struct engram_description *const description =
 		engram_description_of(fixture->engram);
 	const bool opened =
@@ -601,15 +766,20 @@ static void away_cases(struct fixture *fixture)
 		blocks_turned(fixture, disk, description->table_count);
 	expect(opened, "a one-copy store whose drive can be away opens");
 	if (opened) {
+		const uint32_t tables = description->table_count;
+		drive.block_count = 0;
+		for (uint32_t table = 0; table < tables; table++)
+			for (uint64_t block = 0;
+			     block < engram_disk_block_count(disk, table) &&
+			     drive.block_count < AWAY_BLOCKS;
+			     block++) {
+				drive.tables[drive.block_count] = table;
+				drive.offsets[drive.block_count++] =
+					engram_disk_block_offset(disk, table,
+								 block);
+			}
 		drive.is_away = true;
-		away_step(
-			step, disk, description->table_count, UINT64_MAX,
-			GONE_READS, description->table_count,
-			"a gone drive: one block is asked for again, the others are left unread");
-		away_step(
-			step, disk, description->table_count, LATE_READS,
-			LATE_STEP_READS, 1u,
-			"a drive that comes back for each block: the blocks share one sum of pauses");
+		cases(step, disk, tables);
 		drive.is_away = false;
 		expect(blocks_turned(fixture, disk, description->table_count),
 		       "the drive's file is as it was");
@@ -686,7 +856,7 @@ static void store_close(struct store *store)
 	storage_direct.reader_close(store->reader);
 }
 
-/* Steps over a store: one thread a copy, a read deadline of 50 ms and the backoff given. */
+/* Steps over a store: one thread a copy, the short read deadline and the backoff given. */
 static bool steps_open(struct engram_disk *disk, uint64_t backoff,
 		       struct engram_steps **steps, struct engram_step **step)
 {
@@ -710,29 +880,30 @@ static bool any_retired(struct engram_steps *steps, uint32_t copies)
 	return copies_retired(steps, copies) != 0;
 }
 
-/* Rounds until done holds (at most RECOVERY_ROUNDS_MOST); true when it held and every row was right. */
+/* Rounds until done holds (for at most RECOVERY_LIMIT_NANOSECONDS); true when it held and every row was right. */
 static bool rounds_until(struct fixture *fixture, struct engram_step *step,
 			 uint64_t *state, struct engram_steps *steps,
 			 uint32_t copies,
 			 bool (*done)(struct engram_steps *, uint32_t))
 {
 	bool right = true;
-	for (uint32_t round = 0;
-	     right && round < RECOVERY_ROUNDS_MOST && !done(steps, copies);
-	     round++)
+	struct timespec start;
+	(void)clock_gettime(CLOCK_MONOTONIC, &start);
+	while (right && !done(steps, copies) &&
+	       elapsed_since(&start) < RECOVERY_LIMIT_NANOSECONDS)
 		right = round_once(fixture, step, state, 1);
 	return right && done(steps, copies);
 }
 
-/* Review findings 4, 5, 6 and the missed items on retirement, over a store without a cache (every block is read), a
- * read deadline of 50 ms, one thread a copy and a backoff longer than the test. */
+/* Review findings 4, 5, 6 and the missed items on retirement, over a store without a cache (every block is read), the
+ * short read deadline, one thread a copy and a backoff longer than the test. */
 static void retirement_cases(struct fixture *fixture)
 {
 	struct engram_steps *steps = NULL;
 	struct engram_step *step = NULL;
 	const bool opened = steps_open(fixture->disk, LONG_BACKOFF_NANOSECONDS,
 				       &steps, &step);
-	expect(opened, "a flight with a 50 ms read deadline opens");
+	expect(opened, "a flight with a short read deadline opens");
 	if (!opened) {
 		engram_steps_close(steps);
 		return;
@@ -820,11 +991,8 @@ static void busy_thread_case(struct fixture *fixture)
 	opened = opened &&
 		 engram_step_issue(held, row_ids, 1, destinations) == STATUS_OK;
 	uint64_t retired_after = UINT64_MAX;
-	for (uint32_t round = 0;
-	     opened && round < BUSY_ROUNDS_MOST &&
-	     retired_after == UINT64_MAX &&
-	     elapsed_since(&start) < BUSY_ROUNDS_LIMIT_NANOSECONDS;
-	     round++) {
+	while (opened && retired_after == UINT64_MAX &&
+	       elapsed_since(&start) < BUSY_ROUNDS_LIMIT_NANOSECONDS) {
 		expect(round_once(fixture, busy, &state, 1),
 		       "the busy step's rows are right");
 		if (copies_retired(steps, 1) != 0)
@@ -1290,9 +1458,118 @@ static void faults(struct fixture *fixture)
 #endif
 }
 
+/* One waiter reads the block that the other waits for, and the process stops meanwhile: nobody waited then, so both get
+ * their rows. The first waiter finds both blocks and takes one; when that is its own, the other waiter is the first in
+ * the next round. Then an error comes, and the process stops before the block is asked for again: it is asked for
+ * again. */
+static void stopped_waits(struct engram_step *step, struct engram_disk *disk,
+			  uint32_t tables)
+{
+	(void)disk;
+	bool right = true;
+	drive_leaves(0, 0);
+	drive.stops_beside = true;
+	atomic_store(&drive.stops, true);
+	for (uint32_t round = 0;
+	     right && round < STOP_ROUNDS && atomic_load(&drive.stops); round++)
+		right = side_by_side(step, tables, round % SIDE_WAITERS,
+				     APART_NANOSECONDS);
+	expect(right,
+	       "a process stopped for longer than the waiter's limit: both waiters get their rows");
+	expect(!atomic_load(&drive.stops),
+	       "a waiter reads the block that the other waits for");
+	drive.stops_beside = false;
+	drive_leaves(READS_A_TURN, 0);
+	atomic_store(&drive.stops, true);
+	uint64_t row_ids[ENGRAM_MAXIMUM_TABLES] = { 0 };
+	static unsigned char staging[ENGRAM_ROW_BYTES];
+	unsigned char *destinations[ENGRAM_MAXIMUM_TABLES] = { staging };
+	expect(engram_step_issue(step, row_ids, 1, destinations) == STATUS_OK &&
+		       engram_step_wait(step, 0) == STATUS_OK &&
+		       row_is_right(0, 0, staging) &&
+		       atomic_load(&drive.reads) > READS_A_TURN,
+	       "a process stopped behind an error: the block is asked for again");
+}
+
+#if CHECKING_HOOKS_ENABLED
+/* The process stops between a read's clock and its hand-off to the ring: the drive has had no time to answer, and its
+ * ring stays. */
+static void stopped_flight(struct fixture *fixture)
+{
+	struct store store;
+	struct engram_steps *steps = NULL;
+	struct engram_step *step = NULL;
+	struct engram_steps_options options = options_of(1, SOME_SLOTS);
+	options.read_limit_nanoseconds = STOPPED_READ_LIMIT_NANOSECONDS;
+	uint64_t state = SEED_FLIGHT;
+	const bool opened = store_open(fixture, fixture->names, 1, &store) &&
+			    engram_steps_open(store.disk, &options, &steps) ==
+				    STATUS_OK &&
+			    engram_step_create(steps, &step) == STATUS_OK;
+	expect(opened, "a store of one copy opens");
+	if (opened) {
+		expect(fault_arm("storage_flight_stopped", 1), "the stop arms");
+		expect(round_once(fixture, step, &state, 1),
+		       "a process stopped with a read in flight: every row right");
+		expect(fault_disarm() != 0, "the process stopped there");
+		struct storage_flight_counts counts;
+		storage_flight_counts(engram_steps_flight(steps), &counts);
+		expect(counts.deadline_retirements == 0u &&
+			       copies_retired(steps, 1) == 0u,
+		       "no ring retires for the time the process stood still");
+	}
+	expect(engram_step_destroy(step), "the step is destroyed");
+	engram_steps_close(steps);
+	store_close(&store);
+}
+#endif
+
+static void stopped_cases(void)
+{
+	(void)alarm(TEST_SECONDS);
+	struct fixture fixture;
+	memset(&fixture, 0, sizeof(fixture));
+	const bool opened = fixture_open(&fixture);
+	expect(opened, "the stopped process has a store of its own");
+	if (opened) {
+		away_store(&fixture, STOPPED_READ_LIMIT_NANOSECONDS,
+			   stopped_waits);
+#if CHECKING_HOOKS_ENABLED
+		stopped_flight(&fixture);
+#endif
+	}
+	fixture_close(&fixture);
+}
+
+/* Before this process has a thread: a child that stops itself, and this one that lets it go on. */
+static void test_stopped_process(void)
+{
+	const struct timespec stop = { STOPPED_SECONDS, 0 };
+	uint32_t stops = 0;
+	int status = 0;
+	(void)fflush(NULL);
+	const pid_t child = fork();
+	if (child == 0) {
+		stopped_cases();
+		(void)fflush(NULL);
+		_exit(failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE);
+	}
+	bool runs = child > 0;
+	while (runs && waitpid(child, &status, WUNTRACED) == child &&
+	       WIFSTOPPED(status)) {
+		stops++;
+		(void)nanosleep(&stop, NULL);
+		runs = kill(child, SIGCONT) == 0;
+	}
+	expect(runs && WIFEXITED(status) &&
+		       WEXITSTATUS(status) == EXIT_SUCCESS && stops == STOPS,
+	       "a process that is stopped with reads under way goes on where it was");
+}
+
 int main(void)
 {
 	(void)alarm(TEST_SECONDS);
+	test_stopped_process();
 	struct fixture fixture;
 	memset(&fixture, 0, sizeof(fixture));
 	const bool opened = fixture_open(&fixture);
@@ -1308,7 +1585,7 @@ int main(void)
 				ROWS_MOST, "the most threads a copy");
 		concurrent_waits(&fixture);
 		refusals(&fixture);
-		away_cases(&fixture);
+		away_store(&fixture, 0, away_cases);
 		faults(&fixture);
 	}
 	fixture_close(&fixture);

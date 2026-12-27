@@ -13,6 +13,7 @@
 #include "engine/library/exl3/exl3.h"
 #include "engine/formats/exl3/exl3_format.h"
 #include "engine/formats/weights/exl3_storage.h"
+#include "engine/library/exl3/exl3_tc_choices.h"
 #include "engine/library/exl3/exl3_tc.h"
 #include "exl3_reference.h"
 
@@ -431,7 +432,9 @@ static void tensor_core_check(void)
 	 * that check: unsupported), and no statistics of them; mul1's run in the prefill forms' card test */
 	struct exl3_tc_entries int8 = { .codebook = EXL3_CODEBOOK_FITQ,
 					.form = EXL3_TC_FORM_I8X2,
-					.k_order = EXL3_TC_LANE_STREAM };
+					.k_order = EXL3_TC_LANE_STREAM,
+					.order = exl3_card_order_of(
+						EXL3_CODEBOOK_FITQ, true) };
 	struct exl3_tcp_record shared = prefill;
 	shared.shared_gate_up_rows = 1u;
 	expect(exl3_tcp_prepare_entries(&shared, int8, EXL3_TCP_DEFAULT_FORM,
@@ -446,6 +449,7 @@ static void tensor_core_check(void)
 		       STATUS_INVALID_ARGUMENT,
 	       "the INT8 prefill refuses an operand a pair", EXL3_K4);
 	int8.k_order = EXL3_TC_LANE_TILES;
+	int8.order = exl3_card_order_of(EXL3_CODEBOOK_FITQ, false);
 	expect(exl3_tcp_prepare_entries(&shared, int8, EXL3_TCP_DEFAULT_FORM,
 					&exl3_moe_geometry, SENTINEL, &backend,
 					card, launches, &launch_count) ==
@@ -453,6 +457,13 @@ static void tensor_core_check(void)
 	       "the INT8 prefill refuses words outside the lane stream",
 	       EXL3_K4);
 	int8.k_order = EXL3_TC_LANE_STREAM;
+	expect(exl3_tcp_prepare_entries(&shared, int8, EXL3_TCP_DEFAULT_FORM,
+					&exl3_moe_geometry, SENTINEL, &backend,
+					card, launches, &launch_count) ==
+		       STATUS_INVALID_ARGUMENT,
+	       "a lane stream call over words the load did not repack",
+	       EXL3_K4);
+	int8.order = exl3_card_order_of(EXL3_CODEBOOK_FITQ, true);
 	expect(exl3_tcp_stats_prepare(&shared, int8, 0u, 0u, 0u,
 				      &exl3_moe_geometry, SENTINEL, &backend,
 				      card, launches) == STATUS_UNSUPPORTED,

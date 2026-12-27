@@ -406,17 +406,9 @@ static bool case_run(struct test_linear_card *card,
 				.activation_limit = ACTIVATION_LIMIT
 			};
 			const struct exl3_tc_entries entries = {
-				EXL3_CODEBOOK_A4NX,
-				call > CHUNKS ? EXL3_TC_FORM_I8X2 :
-						EXL3_TC_FORM_F16,
-				0,
-				EXL3_TC_FRAGMENT_ORDER,
-				0,
-				0,
-				0,
-				0,
-				0,
-				0u
+				.codebook = EXL3_CODEBOOK_A4NX,
+				.form = call > CHUNKS ? EXL3_TC_FORM_I8X2 :
+							EXL3_TC_FORM_F16
 			};
 			counts[call] = EXL3_TC_LAUNCHES;
 			passed = test_linear_expect_status(
@@ -446,10 +438,8 @@ static bool case_run(struct test_linear_card *card,
 				exl3_tcp_prepare_entries(
 					&record,
 					(struct exl3_tc_entries){
-						EXL3_CODEBOOK_A4NX,
-						EXL3_TC_FORM_F16, 0,
-						EXL3_TC_FRAGMENT_ORDER, 0, 0, 0,
-						0, 0, 0u },
+						.codebook = EXL3_CODEBOOK_A4NX,
+						.form = EXL3_TC_FORM_F16 },
 					EXL3_TCP_DEFAULT_FORM,
 					&exl3_moe_geometry,
 					card->arena_byte_count,

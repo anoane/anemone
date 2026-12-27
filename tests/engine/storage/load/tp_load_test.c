@@ -1193,8 +1193,72 @@ static void host_arena_kinds(void)
 	tp_host_arena_release(&empty);
 }
 
+/* The fixture's jobs dealt to their cards and merged: the one list again, by extent, tensor and card. */
+static void jobs_merged(void)
+{
+	struct fixture fixture = { 0 };
+	struct tp_load_job own[TEST_CARDS][TEST_JOB_COUNT];
+	struct tp_load_job_list lists[TEST_CARDS] = { { 0 } };
+	struct tp_load_job *merged = NULL;
+	uint32_t count = 0, given[TEST_CARDS] = { 0 };
+	if (fixture_open(&fixture)) {
+		for (uint32_t job = 0; job < TEST_JOB_COUNT; job++) {
+			const uint32_t card = fixture.jobs[job].card;
+			own[card][given[card]++] = fixture.jobs[job];
+		}
+		for (uint32_t card = 0; card < TEST_CARDS; card++)
+			lists[card] = (struct tp_load_job_list){ own[card],
+								 given[card] };
+		expect(tp_load_jobs_merge(fixture.pack, lists, TEST_CARDS,
+					  &merged, &count) == STATUS_OK &&
+			       count == TEST_JOB_COUNT &&
+			       memcmp(merged, fixture.jobs,
+				      sizeof(fixture.jobs)) == 0,
+		       "the cards' lists merge into the read order");
+		free(merged);
+		merged = NULL;
+		count = 0;
+		lists[0].count = 0;
+		expect(tp_load_jobs_merge(fixture.pack, lists, TEST_CARDS,
+					  &merged, &count) == STATUS_OK &&
+			       count == given[1] &&
+			       memcmp(merged, own[1],
+				      count * sizeof(*merged)) == 0,
+		       "a card of no jobs leaves the other's list");
+		free(merged);
+		merged = NULL;
+		/* a job's tensor is read in the merge, before tp_load_prepare checks the jobs */
+		lists[0].count = given[0];
+		count = TEST_JOB_COUNT;
+		struct tp_load_job *const last = &own[1][given[1] - 1u];
+		const uint32_t tensor = last->tensor_index;
+		last->tensor_index = pack_header_of(fixture.pack)->tensor_count;
+		expect(tp_load_jobs_merge(fixture.pack, lists, TEST_CARDS,
+					  &merged,
+					  &count) == STATUS_INVALID_ARGUMENT &&
+			       merged == NULL && count == TEST_JOB_COUNT,
+		       "a job of no tensor of the pack is refused");
+		last->tensor_index = tensor;
+		lists[0].jobs = NULL;
+		expect(tp_load_jobs_merge(fixture.pack, lists, TEST_CARDS,
+					  &merged,
+					  &count) == STATUS_INVALID_ARGUMENT &&
+			       merged == NULL && count == TEST_JOB_COUNT,
+		       "a card's jobs without their list are refused");
+		lists[0].count = 0;
+		lists[1].count = 0;
+		expect(tp_load_jobs_merge(fixture.pack, lists, TEST_CARDS,
+					  &merged,
+					  &count) == STATUS_INVALID_ARGUMENT &&
+			       merged == NULL && count == TEST_JOB_COUNT,
+		       "no job at all is refused");
+	}
+	fixture_close(&fixture);
+}
+
 static void suite(void)
 {
+	jobs_merged();
 	successful_load(false, false);
 	successful_load(true, false);
 	successful_load(false, true);

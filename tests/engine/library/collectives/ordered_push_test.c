@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* Push-launch admission, overflow/disjointness fuzzing and qualified writer-route fallback. */
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -262,11 +263,139 @@ static void routes_admission(void)
 		       "no historical read-policy preference applied");
 }
 
+/* A backend that notes the calls of ordered_push_peers_attach and fails the one of fail_at (0: none). It tells its
+ * cards apart by their addresses alone. */
+struct device_card {
+	uint32_t rank;
+};
+#define PUSH_TEST_OWN_RANK 2u
+#define PUSH_TEST_TABLE_CALLS 2u /* the table's upload and its wait */
+#define PUSH_TEST_ATTACH_CALLS                     \
+	(PUSH_TEST_TABLE_CALLS + PUSH_TEST_RANKS + \
+	 1u) /* a connect a rank, the last wait */
+static struct device_card card_places[PUSH_TEST_RANKS];
+static unsigned char
+	table_sent[PUSH_TEST_RANKS * sizeof(struct ordered_collective_peer)];
+static uint32_t calls, fail_at;
+static bool calls_hold;
+
+static struct device_card *card_of(uint32_t rank)
+{
+	return &card_places[rank];
+}
+
+MUST_CHECK static result_status called(bool holds)
+{
+	calls_hold = calls_hold && holds;
+	calls++;
+	return calls == fail_at ? STATUS_DEVICE_ERROR : STATUS_OK;
+}
+
+MUST_CHECK static result_status table_upload(struct device_card *card,
+					     uint64_t offset,
+					     const void *source, uint64_t bytes,
+					     uint64_t *ticket_out)
+{
+	const bool holds = calls == 0 && card == card_of(PUSH_TEST_OWN_RANK) &&
+			   offset == PUSH_TEST_TABLE_OFFSET &&
+			   bytes == sizeof(table_sent);
+	if (holds)
+		memcpy(table_sent, source, sizeof(table_sent));
+	*ticket_out = PUSH_TEST_HANDLE;
+	return called(holds);
+}
+
+MUST_CHECK static result_status table_wait(struct device_card *card,
+					   uint64_t ticket, uint64_t limit)
+{
+	return called(calls == 1u && card == card_of(PUSH_TEST_OWN_RANK) &&
+		      ticket == PUSH_TEST_HANDLE &&
+		      limit == PUSH_TEST_DEADLINE);
+}
+
+MUST_CHECK static result_status table_connect(struct device_card *card,
+					      struct device_card *owner,
+					      uint64_t owner_offset,
+					      uint64_t word)
+{
+	const uint32_t rank = calls < PUSH_TEST_TABLE_CALLS ?
+				      0u :
+				      calls - PUSH_TEST_TABLE_CALLS;
+	return called(
+		rank < PUSH_TEST_RANKS && card == card_of(PUSH_TEST_OWN_RANK) &&
+		owner == card_of(rank) && owner_offset == 0 &&
+		word == PUSH_TEST_TABLE_OFFSET +
+				rank * sizeof(struct ordered_collective_peer) +
+				offsetof(struct ordered_collective_peer,
+					 arena_address));
+}
+
+MUST_CHECK static result_status table_launch_wait(struct device_card *card,
+						  uint64_t limit)
+{
+	return called(calls + 1u == PUSH_TEST_ATTACH_CALLS &&
+		      card == card_of(PUSH_TEST_OWN_RANK) &&
+		      limit == PUSH_TEST_DEADLINE);
+}
+
+static void peers_attach(void)
+{
+	const struct backend_operations backend = {
+		.upload_begin = table_upload,
+		.upload_wait = table_wait,
+		.peer_connect = table_connect,
+		.launch_wait = table_launch_wait
+	};
+	struct ordered_push_arguments arguments = {
+		.peer_table_offset = PUSH_TEST_TABLE_OFFSET,
+		.rank_count = PUSH_TEST_RANKS,
+		.rank = PUSH_TEST_OWN_RANK
+	};
+	struct device_card *cards[PUSH_TEST_RANKS];
+	uint64_t regions[PUSH_TEST_RANKS];
+	struct ordered_collective_peer staging[PUSH_TEST_RANKS], sent;
+	for (uint32_t rank = 0; rank < PUSH_TEST_RANKS; rank++) {
+		cards[rank] = card_of(rank);
+		regions[rank] = PUSH_TEST_REGION_OFFSET * (rank + 1ull);
+	}
+	for (fail_at = 0; fail_at <= PUSH_TEST_ATTACH_CALLS; fail_at++) {
+		calls = 0;
+		calls_hold = true;
+		memset(staging, PUSH_TEST_POISON, sizeof(staging));
+		const result_status status = ordered_push_peers_attach(
+			&backend, cards, &arguments, regions, staging,
+			PUSH_TEST_DEADLINE);
+		expect(calls_hold &&
+			       status == (fail_at == 0 ? STATUS_OK :
+							 STATUS_DEVICE_ERROR) &&
+			       calls == (fail_at == 0 ? PUSH_TEST_ATTACH_CALLS :
+							fail_at),
+		       "a peer table's calls, in their order up to the one that fails");
+	}
+	for (uint32_t rank = 0; rank < PUSH_TEST_RANKS; rank++) {
+		memcpy(&sent, table_sent + rank * sizeof(sent), sizeof(sent));
+		expect(sent.region_offset == regions[rank] &&
+			       sent.route == ORDERED_COLLECTIVE_DIRECT_ROUTE &&
+			       sent.arena_address == 0 &&
+			       sent.host_address == 0 &&
+			       sent.reserved_zero == 0,
+		       "a rank's record: its region, a direct route, no address yet");
+	}
+	calls = 0;
+	arguments.rank = PUSH_TEST_RANKS;
+	expect(ordered_push_peers_attach(&backend, cards, &arguments, regions,
+					 staging, PUSH_TEST_DEADLINE) ==
+			       STATUS_INVALID_ARGUMENT &&
+		       calls == 0,
+	       "a rank past the group's attaches nothing");
+}
+
 int main(void)
 {
 	launch_admission();
 	one_slot_admission();
 	routes_admission();
+	peers_attach();
 	(void)printf("ordered_push_test: %s\n",
 		     failures == 0 ? "passed" : "FAILED");
 	return failures == 0 ? 0 : 1;

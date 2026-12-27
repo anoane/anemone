@@ -23,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "common/checked_size.h"
 #include "common/hooks.h"
 
 #define BISECTION_PARTS 2
@@ -53,12 +54,6 @@ struct statement {
 	bool is_kept;
 };
 
-/* The sum, or UINT64_MAX when it is beyond 64 bits. */
-static uint64_t sum_or_most(uint64_t sum, uint64_t amount)
-{
-    return amount > UINT64_MAX - sum ? UINT64_MAX : sum + amount;
-}
-
 /* What a stage unit asks of its card: its own bytes and those of the first on-demand units it owns, which lie
  * between it and the next stage unit. UINT64_MAX when that is beyond 64 bits. */
 static uint64_t bytes_asked_by_stage(const struct pack_unit_record_2 *units,
@@ -73,8 +68,8 @@ static uint64_t bytes_asked_by_stage(const struct pack_unit_record_2 *units,
 	 units[unit_index].unit_kind != PLACEMENT_UNIT_STAGE;
 	 unit_index++) {
 	    if (units[unit_index].unit_kind == PLACEMENT_UNIT_ON_DEMAND) {
-		    bytes_asked = sum_or_most(bytes_asked,
-					      units[unit_index].byte_count);
+		    bytes_asked =
+			    size_add(bytes_asked, units[unit_index].byte_count);
 		    units_counted++;
 	    }
     }
@@ -108,10 +103,10 @@ walk_units(const struct pack_unit_record_2 *units, uint32_t unit_count,
 				    weight_budget_bytes_of_card[card_index];
 		    }
 		    /* past the last card the walk goes on only to add up what is lacking */
-		    bytes_lacking = sum_or_most(
-			    bytes_lacking, bytes_asked > bytes_left ?
-						   bytes_asked - bytes_left :
-						   0);
+		    bytes_lacking = size_add(bytes_lacking,
+					     bytes_asked > bytes_left ?
+						     bytes_asked - bytes_left :
+						     0);
 		    bytes_left = bytes_asked > bytes_left ?
 					 0 :
 					 bytes_left - bytes_asked;
@@ -426,8 +421,8 @@ placement_from_layout_text(const struct pack_record *pack, const char *text,
 					unit->layer_index);
 			status = STATUS_INVALID_ARGUMENT;
 		} else if (*card < card_count) {
-			bytes_of_card[*card] = sum_or_most(bytes_of_card[*card],
-							   unit->byte_count);
+			bytes_of_card[*card] = size_add(bytes_of_card[*card],
+							unit->byte_count);
 		}
 	}
 	for (uint32_t card = 0; card < card_count && status == STATUS_OK;

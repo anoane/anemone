@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "common/checked_size.h"
 #include "common/hooks.h"
 #include "engine/backend/copy_records.h"
 #include "engine/formats/digest/pack_digest.h"
@@ -255,9 +256,9 @@ uint32_t ds41f_placed_range(const struct ds41f_placed_layout *placed,
 			EXPERT_SCALE_SAVED_BYTES(EXPERT_VALUES, placed->form) :
 			0u;
 	*stored_out = (struct linear_range){
-		ds41f_sum(start, tensor->byte_offset_in_extent -
-					 tensor->byte_offset_in_extent /
-						 MATRIX_BYTES * saved),
+		size_add(start, tensor->byte_offset_in_extent -
+					tensor->byte_offset_in_extent /
+						MATRIX_BYTES * saved),
 		tensor->byte_count - saved
 	};
 	return is_packed ? placed->form : (uint32_t)EXPERT_SCALE_BYTES;

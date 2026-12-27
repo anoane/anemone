@@ -8,13 +8,14 @@
 
 #include "common/hooks.h"
 #include "engine/formats/weights/exl3_storage.h"
+#include "engine/library/exl3/exl3_tc_choices.h"
 #include "models/deepseek_v41_flash/plan/ds41f_plan.h"
 #include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
 
 #define SCALES_BYTES ((uint64_t)DS41F_HIDDEN * EXL3_HALF_BYTES)
 #define SAMPLED_EXPERTS 4u /* a layer's first and last and two between */
 
-/* The place of a FITQ gate or up matrix's suh in the pack's file; false for a layer of another format */
+/* The place of a gate or up matrix's suh in the pack's file; false for a layer whose suh does not lie last on a card */
 static bool scales_place(const struct pack_record *pack, uint32_t layer,
 			 uint32_t expert, uint32_t matrix, uint64_t *place_out)
 {
@@ -30,9 +31,12 @@ static bool scales_place(const struct pack_record *pack, uint32_t layer,
 	if (found == PACK_NOT_FOUND)
 		return false;
 	const struct pack_tensor *const tensor = &pack_tensors_of(pack)[found];
-	if (exl3_codebook_of_format(
-		    (enum weight_format_code)tensor->weight_format) !=
-		    EXL3_CODEBOOK_FITQ ||
+	/* only a suh that a card keeps last can be left out of the other matrices */
+	if (exl3_card_order_of(
+		    exl3_codebook_of_format(
+			    (enum weight_format_code)tensor->weight_format),
+		    false)
+			    .suh_last == 0 ||
 	    tensor->dimension_count != DS41F_MATRIX_DIMENSIONS ||
 	    tensor->dimensions[1] != DS41F_HIDDEN)
 		return false;

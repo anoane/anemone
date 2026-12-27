@@ -103,6 +103,9 @@ void test_serving_set_engine(uint32_t slot_count, uint32_t depth, uint32_t rows,
  * Refused (INVALID_ARGUMENT) interleaved or with a context past the state's positions. */
 void test_serving_set_pool(uint64_t granule_bytes, uint64_t budget_bytes,
 			   uint32_t ahead_tokens);
+/* Before an open over the pool, kept until set again: its host copy (step_pool_host_attach), a download every
+ * flush_tokens tokens of a slot; 0, the default: none. */
+void test_serving_set_pool_host_copy(uint32_t flush_tokens);
 /* Before an open, kept until set again: the description's pool_growth_tokens (0, the default: no growing reserve). */
 void test_serving_set_pool_growth(uint32_t tokens);
 /* Before an open, kept until set again: the description's session_file_limit_ms (0: the engine's own). */
@@ -115,6 +118,8 @@ uint64_t test_serving_pool_peak(void);
 /* After an open over the pool: another process holds so many granules of card 0's memory, which its budget still counts
  * on; a hold past what they leave is refused (OUT_OF_MEMORY). Each open begins with 0. */
 void test_serving_set_pool_foreign(uint64_t granules);
+/* The granules of the pool that are backed though no slot holds them: a run goes back only whole (arena_runs.h) */
+uint32_t test_serving_pool_unheld(void);
 /* The holds taken since the open, a granule given back and taken again counted each time */
 uint64_t test_serving_pool_taken(void);
 /* The calls for a hold since the open that came once the engine had failed */

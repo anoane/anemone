@@ -405,6 +405,16 @@ static const struct dump_case knob_cases[] = {
 	  false,
 	  false,
 	  0 },
+	/* the prompts' INT8 products on a mul1 map */
+	{ "tp4_exl3_int8_prompts",
+	  { "--placement=tp4_exl3", "--exl3_prefill_form=1" },
+	  DS41F_TEST_MODEL_V41_CHANGE_EXL3,
+	  false,
+	  false,
+	  DUMP_FOLDS_REFUSED,
+	  false,
+	  false,
+	  0 },
 };
 
 /* TP4_FITQ's cases of one suh a layer (--fitq_layer_input_scales=1, the default): the published maps' forms (K3
@@ -580,7 +590,12 @@ static void plan_dump(const char *label, uint32_t index,
 	PUT(own, own_plan->expert_tables);
 	PUT(own, own_plan->host_expert_offsets);
 	PUT(own, own_plan->host_expert_count);
-	PUT(own, own_plan->exl3_bits);
+	uint32_t gate_bits
+		[DS41F_WALK_LAYERS]; /* the canonical text's: a layer's first pair, 0 for no map's */
+	for (uint32_t layer = 0; layer < DS41F_WALK_LAYERS; layer++)
+		gate_bits[layer] = ds41f_exl3_pair_bits(own_plan, layer, 0,
+							DS41F_TENSOR_GATE);
+	PUT(own, gate_bits);
 	PUT(own, own_plan->expert_folds_admitted);
 	PUT(own, own_plan->pool_session_bytes);
 	PUT(own, own_plan->key_session_bytes);
@@ -872,7 +887,7 @@ static void folds_admit(void)
 					RELAXED_FOLD_REFERENCE;
 	for (uint32_t layer = 0; layer < DS41F_WALK_LAYERS; layer++)
 		made_plan->expert_folds_admitted[layer] =
-			made_plan->exl3_bits[layer] == 0 &&
+			!ds41f_exl3_layer(made_plan, layer) &&
 			made_plan->experts[layer].byte_count != 0 &&
 			made_plan->host_expert_count[layer] == 0;
 }
@@ -1098,15 +1113,25 @@ static const struct storage_operations_record one_byte_storage = {
 	.reader_read = one_byte_read
 };
 
+/* Whether a plan has a layer's order on the cards: a FITQ layer's suh last and its trellis repacked (the lane stream,
+ * the split's default); every other layer's as the source */
+static bool order_is(const struct ds41f_plan *own, uint32_t layer,
+		     bool quantized)
+{
+	return own->exl3_order[layer].suh_last == (quantized ? 1u : 0u) &&
+	       own->exl3_order[layer].lane_stream == (quantized ? 1u : 0u);
+}
+
 /* The plan of a one_suh case: every EXL3 layer keeps its suh once a card, at its own place on a card (not all cards
- * the same); the layers marked as the load marks those whose suh all match */
+ * the same), and has its order on the cards on every plan; the layers marked as the load marks those whose suh all
+ * match */
 static void suh_plan_check(void)
 {
 	struct ds41f_tp2_model *const model = (void *)tensor_model;
 	struct ds41f_plan *const canonical = model->canonical;
 	uint32_t kept = 0, apart = 0;
 	for (uint32_t layer = 0; layer < DS41F_LAYERS; layer++) {
-		const bool quantized = canonical->exl3_bits[layer] != 0;
+		const bool quantized = ds41f_exl3_layer(canonical, layer);
 		const uint64_t first =
 			canonical->cards[0].layer_scales_offset[layer];
 		for (uint32_t card = 0; card < card_count; card++) {
@@ -1115,6 +1140,12 @@ static void suh_plan_check(void)
 					.layer_scales_offset[layer];
 			if ((place != 0) != quantized)
 				failed("a FITQ layer keeps one suh on every card, no other layer does",
+				       STATUS_INVALID_ARGUMENT);
+			if (!order_is(canonical, layer, quantized) ||
+			    !order_is(model->views[card], layer, quantized) ||
+			    !order_is(model->stages[card]->model, layer,
+				      quantized))
+				failed("a FITQ layer's order on the cards, every plan's",
 				       STATUS_INVALID_ARGUMENT);
 			kept += place != 0 ? 1u : 0u;
 			apart += place != first ? 1u : 0u;

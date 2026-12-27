@@ -9,9 +9,6 @@
 #include <string.h>
 
 #define OUTPUTS_PER_TILE 16u
-#define FP8_OUTPUTS_PER_SCALE 32u
-#define FP8_INPUTS_PER_GROUP 32u
-#define MXFP4_INPUTS_PER_GROUP 64u
 #define BYTE_BITS 8u
 #define CODE_BYTES_PER_GROUP 512ull
 #define MXFP4_SCALE_BYTES_PER_GROUP 32ull
@@ -101,17 +98,23 @@ tensor_shard_prepare(const struct tensor_shard_description *description,
 		if (status != STATUS_OK) {
 			return status;
 		}
-		if (sizes.source_bytes != prepared.source_byte_count) {
+		/* a cut inside the inputs that the format's rotation mixes: the shard could not be rotated back */
+		if (sizes.source_bytes != prepared.source_byte_count ||
+		    description->first_output % format->output_cut != 0 ||
+		    description->output_count % format->output_cut != 0 ||
+		    description->first_input % format->input_cut != 0 ||
+		    description->input_count % format->input_cut != 0) {
 			return STATUS_INVALID_ARGUMENT;
 		}
 		prepared.shard_byte_count = sizes.packed_bytes;
 		*plan_out = prepared;
 		return STATUS_OK;
 	}
-	const uint32_t input_granule =
-		description->format == WEIGHT_FORMAT_E2M1_SCALED ?
-			MXFP4_INPUTS_PER_GROUP :
-			FP8_INPUTS_PER_GROUP;
+	/* the lane groups of the original checkpoints' two formats, all that the copy below cuts */
+	if (description->format != WEIGHT_FORMAT_E2M1_SCALED &&
+	    description->format != WEIGHT_FORMAT_E4M3_SCALED) {
+		return STATUS_UNSUPPORTED;
+	}
 	if (description->first_output > description->source_shape.output_size ||
 	    description->output_count == 0 ||
 	    description->output_count > description->source_shape.output_size -
@@ -121,7 +124,7 @@ tensor_shard_prepare(const struct tensor_shard_description *description,
 	    description->input_count > description->source_shape.input_size -
 					       description->first_input ||
 	    description->first_output % OUTPUTS_PER_TILE != 0 ||
-	    description->first_input % input_granule != 0) {
+	    description->first_input % format->input_cut != 0) {
 		return STATUS_INVALID_ARGUMENT;
 	}
 	status = format->stored_byte_count(&prepared.shard_shape,
@@ -131,8 +134,7 @@ tensor_shard_prepare(const struct tensor_shard_description *description,
 	}
 	/* An FP8 block shares one scale between two output tiles. Moving an odd tile to output zero would combine
 	 * different source scales inside one destination block; a byte copy cannot represent that rectangle. */
-	if (description->format == WEIGHT_FORMAT_E4M3_SCALED &&
-	    description->first_output % FP8_OUTPUTS_PER_SCALE != 0) {
+	if (description->first_output % format->output_cut != 0) {
 		return STATUS_UNSUPPORTED;
 	}
 	*plan_out = prepared;
@@ -197,8 +199,12 @@ tensor_shard_extract(const struct tensor_shard_plan *plan, const void *source,
 			(size_t)checked.shard_byte_count);
 	}
 	const bool mxfp4 = description.format == WEIGHT_FORMAT_E2M1_SCALED;
-	const uint32_t input_granule = mxfp4 ? MXFP4_INPUTS_PER_GROUP :
-					       FP8_INPUTS_PER_GROUP;
+	const struct weight_format_operations *const format =
+		weight_format_operations_of(description.format);
+	if (format == NULL) {
+		return STATUS_UNSUPPORTED;
+	}
+	const uint32_t input_granule = format->input_cut;
 	const uint64_t source_groups =
 		description.source_shape.input_size / input_granule;
 	const uint64_t shard_groups = description.input_count / input_granule;
@@ -233,11 +239,11 @@ tensor_shard_extract(const struct tensor_shard_plan *plan, const void *source,
 	}
 	if (!mxfp4) {
 		const uint64_t first_block =
-			description.first_output / FP8_OUTPUTS_PER_SCALE;
+			description.first_output / format->output_cut;
 		const uint64_t block_count =
 			((uint64_t)description.output_count +
-			 FP8_OUTPUTS_PER_SCALE - 1) /
-			FP8_OUTPUTS_PER_SCALE;
+			 format->output_cut - 1) /
+			format->output_cut;
 		for (uint64_t block = 0; block < block_count; block++) {
 			memcpy(destination_bytes + shard_codes +
 				       block * shard_groups,

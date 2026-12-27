@@ -67,20 +67,49 @@ e4m3_scaled_stored_byte_count(const struct matrix_shape_record *shape,
 /* By the values a pack stores. The entry of a format this build does not carry is empty: it has no function. */
 static const struct weight_format_operations carried_operations[WEIGHT_FORMAT_COUNT] = {
 	[WEIGHT_FORMAT_EXL3] = { .name = "exl3_mul1",
+				 .map_word = "mul1",
+				 .map_title = "mul1",
+				 .codebook = EXL3_CODEBOOK_MUL1,
+				 .output_cut = EXL3_TRANSFORM,
+				 .input_cut = EXL3_TRANSFORM,
 				 .stored_byte_count = exl3_stored_byte_count },
 	[WEIGHT_FORMAT_E2M1_SCALED] = { .name = "e2m1_scaled",
+					.codebook = EXL3_CODEBOOKS,
+					.output_cut = OUTPUTS_PER_TILE,
+					.input_cut = E2M1_INPUTS_PER_LOAD,
 					.stored_byte_count =
 						e2m1_scaled_stored_byte_count },
 	[WEIGHT_FORMAT_E4M3_SCALED] = { .name = "e4m3_scaled",
+					.codebook = EXL3_CODEBOOKS,
+					.output_cut = E4M3_OUTPUTS_PER_SCALE,
+					.input_cut = INPUTS_PER_SCALE,
 					.stored_byte_count =
 						e4m3_scaled_stored_byte_count },
 	[WEIGHT_FORMAT_EXL3_A4NX] = { .name = "exl3_a4nx",
+				      .map_word = "a4nx",
+				      .map_title = "A4NX",
+				      .codebook = EXL3_CODEBOOK_A4NX,
+				      .output_cut = EXL3_TRANSFORM,
+				      .input_cut = EXL3_TRANSFORM,
 				      .stored_byte_count =
 					      exl3_a4nx_stored_byte_count },
 	[WEIGHT_FORMAT_EXL3_FITQ] = { .name = "exl3_fitq",
+				      .map_word = "fitq",
+				      .map_title = "FITQ",
+				      .codebook = EXL3_CODEBOOK_FITQ,
+				      .output_cut = EXL3_TRANSFORM,
+				      .input_cut = EXL3_TRANSFORM,
 				      .stored_byte_count =
 					      exl3_fitq_stored_byte_count },
 	[WEIGHT_FORMAT_EXL3_FITQ_H1024] = { .name = "exl3_fitq_h1024",
+					    .map_word = "fitq_h1024",
+					    .map_title = "FITQ",
+					    .codebook = EXL3_CODEBOOK_FITQ,
+					    .input_rotation =
+						    EXL3_FITQ_WIDE_ROTATION,
+					    .output_cut = EXL3_TRANSFORM,
+					    .input_cut =
+						    EXL3_FITQ_WIDE_ROTATION,
 					    .stored_byte_count =
 						    exl3_fitq_stored_byte_count },
 };

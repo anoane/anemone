@@ -3,11 +3,12 @@
  * kernel_exl3_tcp_moe.cuh: the routed experts of one EXL3 layer on the tensor cores for prefill-sized calls (more than
  * 64 rows), from the router's picks, one TP rank's intermediate slice (exl3_tc_records.h; arithmetic:
  * kernel_exl3_tcp.cuh, Morrowmake's `moe_out_prefill_try`, GNmac's prefill MoE). Device code only, sm_80: the body of a
- * model's module, whose unit defines EXL3_TC_MOE_ROUTES_PER_ROW, EXL3_TC_MOE_EXPERTS, EXL3_TC_MOE_ROUTE_EXPERTS (an
- * expert a half: twice the experts), EXL3_TC_MOE_CONE_FIRST_LAYER (a row's cone counts from it) and
- * EXL3_TC_MOE_WIDTH_OF(intermediate, rotation, expert) and includes it once (a generic body); its required traps:
- * EXL3_TCP_REQUIRED_TRAPS. The GEMMs keep one block a multiprocessor (255 registers), or (_b2, --exl3_tcp_two_blocks)
- * two (128 registers, the k16 steps not unrolled): no spill, each output's MMA and add order the same. Kernels:
+ * model's module, whose unit defines EXL3_TC_MOE_HIDDEN (these kernels' TC_MOE_HIDDEN, or the build stops),
+ * EXL3_TC_MOE_ROUTES_PER_ROW, EXL3_TC_MOE_EXPERTS, EXL3_TC_MOE_ROUTE_EXPERTS (an expert a half: twice the experts),
+ * EXL3_TC_MOE_CONE_FIRST_LAYER (a row's cone counts from it) and EXL3_TC_MOE_WIDTH_OF(intermediate, rotation, expert)
+ * and includes it once (a generic body); its required traps: EXL3_TCP_REQUIRED_TRAPS. The GEMMs keep one block a
+ * multiprocessor (255 registers), or (_b2, --exl3_tcp_two_blocks) two (128 registers, the k16 steps not unrolled): no
+ * spill, each output's MMA and add order the same. Kernels:
  *   route: one block, the pairs grouped by local expert into 64-row tiles, the experts by decreasing rows;
  *   retile (half_rows, split_overlap mode 7): one block, the route's tiles a half each for the down GEMMs;
  *   operands: a block a (sorted position, projection) task, or (FITQ, exl3_tcp_record.shared_gate_up_rows) a row;
@@ -34,9 +35,10 @@
  * down_i{640,512,<full>}_d<width> place the down suh at that width (the record's bits_x2 the gate and up matrices');
  * the down GEMM and the combine take records of the down width.
  */
-#if !defined(EXL3_TC_MOE_ROUTES_PER_ROW) || !defined(EXL3_TC_MOE_EXPERTS) || \
-	!defined(EXL3_TC_MOE_ROUTE_EXPERTS) ||                               \
-	!defined(EXL3_TC_MOE_CONE_FIRST_LAYER) ||                            \
+#if !defined(EXL3_TC_MOE_HIDDEN) || !defined(EXL3_TC_MOE_ROUTES_PER_ROW) || \
+	!defined(EXL3_TC_MOE_EXPERTS) ||                                    \
+	!defined(EXL3_TC_MOE_ROUTE_EXPERTS) ||                              \
+	!defined(EXL3_TC_MOE_CONE_FIRST_LAYER) ||                           \
 	!defined(EXL3_TC_MOE_WIDTH_OF)
 #error "an EXL3 TCP MoE instance defines its geometry before this body"
 #endif
@@ -53,12 +55,15 @@
 #define TCP_BITS_X2_A_BYTE 16u /* a byte's 8 bits, twice (bits_x2) */
 #define TCP_WIDE_INTERMEDIATE 640 /* a rank's intermediate slice (the 640/640/512/512 split) */
 #define TCP_NARROW_INTERMEDIATE 512
-static_assert(EXL3_TCP_TILE_ROWS == TCP_TILE_ROWS &&
+static_assert(EXL3_TC_MOE_HIDDEN == TC_MOE_HIDDEN &&
+		      EXL3_TCP_TILE_ROWS == TCP_TILE_ROWS &&
 		      EXL3_TCP_JOINT_ROWS == TCP_JOINT_ROWS &&
 		      EXL3_TCP_CHUNK_ROWS == TCP_CHUNK_ROWS &&
 		      EXL3_TCP_GEMM_THREADS == TCP_GEMM_THREADS &&
 		      EXL3_TCP_OPERAND_THREADS ==
-			      TC_MOE_WARP * (TC_MOE_HIDDEN / (TCP_SPANS_PER_WARP * TCP_SPAN_VALUES)) &&
+			      TC_MOE_WARP *
+				      (TC_MOE_HIDDEN / (TCP_SPANS_PER_WARP *
+							TCP_SPAN_VALUES)) &&
 		      EXL3_TCP_DOWN_THREADS == TC_MOE_WARP * TCP_DOWN_WARPS,
 	      "one geometry");
 

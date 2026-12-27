@@ -505,10 +505,16 @@ bool step_pool_need(const struct step_driver *driver, uint32_t token_count,
 uint32_t step_pool_sessions_backed(const struct step_driver *driver,
 				   uint32_t whole_tokens);
 /* Holds what session_slot's growing ranges need for token_count tokens (and the reach ahead); OK without a pool; a
- * failed driver's failure, its cards left alone. */
+ * failed driver's failure, its cards left alone. Each call's granules are runs of their own, and so is the last block
+ * of the reach: a trim to an earlier call's tokens, or by less than a block of this one's, gives back all it lets go (a
+ * run goes back only whole). */
 MUST_CHECK result_status step_pool_grow(struct step_driver *driver,
 					uint32_t session_slot,
 					uint32_t token_count);
+/* Likewise for a reach itself, nothing ahead of it: what a slot held before (step_pool_held), held again, also where an
+ * earlier call's tokens lie below it. INVALID_ARGUMENT past the context. */
+MUST_CHECK result_status step_pool_hold(struct step_driver *driver,
+					uint32_t session_slot, uint32_t reach);
 /* Drops what session_slot holds past token_count tokens and the reach ahead (0: everything). No step of the slot
  * may be in flight; the cards finish their queued work before memory goes back. OK without a pool; a failed driver's
  * failure, its cards left alone. */
@@ -518,12 +524,13 @@ MUST_CHECK result_status step_pool_trim(struct step_driver *driver,
 /* A running session out of the elastic pool and back into its slot (the request's is_load), the whole move in this
  * call, with no step in flight. Out: what the slot holds for its token_count tokens in the ranges that grow (each
  * identity once) goes through move, *held_tokens says how far that reached, and the holds go back to the pool. In: the
- * slot holds for token_count tokens again and *held_tokens, as the way out left it, says how much comes back, the same
- * bytes in every range of each identity; what the slot holds past that no step had written. (A step grows its slot for
- * its own rows, so the last token may not be held yet.) Everything else of the session stays in its slot on the cards
- * and in the driver, so its next step is the one it would have taken: the same bits. A failed move is
- * STATUS_INPUT_OUTPUT_ERROR; a slot it was to take out keeps its tokens and their holds. With the pool's host copy
- * (step_pool_host_attach) the growing ranges go to the copy and come back from it instead, move unused.
+ * slot, whatever it holds by then, holds for token_count tokens again and as far as *held_tokens, which the way out
+ * left: how much comes back, the same bytes in every range of each identity; what the slot holds past that no step had
+ * written. (A step grows its slot for its own rows, so the last token may not be held yet.) Everything else of the
+ * session stays in its slot on the cards and in the driver, so its next step is the one it would have taken: the same
+ * bits. A failed move is STATUS_INPUT_OUTPUT_ERROR; a slot it was to take out keeps its tokens and their holds. With
+ * the pool's host copy (step_pool_host_attach) the growing ranges go to the copy and come back from it instead, move
+ * unused.
  * *moved_bytes_out: what went through move, 0 of a move that failed. The context is context_free's from this call on,
  * whatever it answers. */
 MUST_CHECK result_status step_session_page(

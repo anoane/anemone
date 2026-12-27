@@ -113,7 +113,8 @@ ds41f_tensor_create(const struct model_tensor_request *request,
 		.elastic_first_kept_bytes = request->elastic_first_kept_bytes,
 		.thin_graphs = request->step_graphs &&
 			       (request->elastic_sessions ||
-				gpu_splits[values->split].fitq_map),
+				gpu_splits[values->split].map_format ==
+					WEIGHT_FORMAT_EXL3_FITQ),
 		.second_thin = request->second_thin,
 		.wire_format = ds41f_tp_wire_bf16,
 		.exact_output_shards = exl3 ? ds41f_tp_wire_bf16 == 0 :
@@ -444,7 +445,7 @@ ds41f_tensor_load(struct ds41f_tp2_model *model,
 		uint32_t mul1_layers = 0;
 		for (uint32_t layer = 0; layer < DS41F_LAYERS; layer++)
 			mul1_layers +=
-				model->views[0]->exl3_bits[layer] != 0 &&
+				ds41f_exl3_layer(model->views[0], layer) &&
 						model->views[0]->exl3_codebook
 								[layer] ==
 							EXL3_CODEBOOK_MUL1 ?

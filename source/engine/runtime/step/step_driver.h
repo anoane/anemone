@@ -70,6 +70,7 @@ struct step_driver {
 	struct step_images *images;
 	unsigned char *staging;
 	uint32_t *run_graphs; /* [program][segment]: graph handle + 1, or eager */
+	uint32_t *beside_graphs; /* the same of beside_programs' text forms, a NULL one without segments; NULL: eager */
 	uint32_t graph_full_cards; /* step_graphs_prepare's cards whose graphs filled (BUSY): later segments eager */
 	uint32_t spare_program; /* step_spare_rows' program + 1; 0: none */
 	uint32_t left_out_program; /* that one where a card did not hold its graphs: no step takes it; 0: none */
@@ -206,6 +207,15 @@ static inline uint64_t step_clock_ns(void)
 		       0;
 }
 
+/* What a card is given next, for the last words of the watch on driver calls (backend_seam.h's calls_watch). */
+static inline void step_work_note(const struct step_driver *driver,
+				  uint32_t card, const char *work,
+				  uint32_t rows)
+{
+	if (driver->backend->work_note != NULL)
+		driver->backend->work_note(driver->cards[card], work, rows);
+}
+
 /* Waits for copies and work not proven complete by a later copy ticket. */
 MUST_CHECK static inline result_status card_wait(struct step_driver *driver,
 						 uint32_t card)
@@ -285,6 +295,10 @@ void step_snapshots_stop(struct step_driver *driver);
 MUST_CHECK result_status step_snapshot_move(
 	struct step_driver *driver, const struct step_move_request *request,
 	bool is_growing_only, uint64_t *moved_bytes_out);
+
+/* step_beside_graphs_prepare's graphs of program, a text step's second form; NULL: it runs eager, or it is none. */
+const uint32_t *step_beside_graphs_of(const struct step_driver *driver,
+				      const struct execution_program *program);
 
 /* step.c's parts of a step, which step_pipeline.c shares (block: a staging block of the driver's layout). */
 /* Side copies for the driver's row hand-offs (step.c), once, before any step: a hand-off whose staging holds at least

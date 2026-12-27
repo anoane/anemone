@@ -539,18 +539,12 @@ static bool case_run(struct test_linear_card *card, const struct test_case *test
 			.two_blocks = form == TWO_BLOCKS_FORM ? 1u : 0u
 		};
 		const struct exl3_tc_entries entries = {
-			test->codebook,
-			is_int8(form) ? EXL3_TC_FORM_I8X2 : EXL3_TC_FORM_F16,
-			test->down_bits != test->bits ?
-				exl3_bits_x2(test->down_bits) :
-				0u,
-			EXL3_TC_FRAGMENT_ORDER,
-			0,
-			0,
-			0,
-			0,
-			0,
-			0u
+			.codebook = test->codebook,
+			.form = is_int8(form) ? EXL3_TC_FORM_I8X2 :
+						EXL3_TC_FORM_F16,
+			.down_bits_x2 = test->down_bits != test->bits ?
+						exl3_bits_x2(test->down_bits) :
+						0u
 		};
 		passed = test_linear_expect_status(
 				 exl3_tcp_prepare_entries(

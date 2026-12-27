@@ -7,6 +7,8 @@
 #include "engine/runtime/step/step_runs.h"
 #include "step_draft_cases.h"
 
+#include <signal.h>
+#include <sys/wait.h>
 #include <time.h>
 
 #include "support/test_geometry.h"
@@ -92,6 +94,11 @@ enum mixed_case {
 #define LONG_PIPELINE_WAIT \
 	20000000000ull /* the wait limit of a pipeline whose worker must look again long before it */
 #define LOOKED_AGAIN_NANOSECONDS 5000000000ull
+#define STOPPED_PIPELINE_WAIT \
+	10000000000ull /* the wait limit of a process that is stopped for longer */
+#define STOPPED_SECONDS 12
+#define BEHIND_THE_STOP_NANOSECONDS \
+	200000000l /* the card's part of the step ends so long after the process goes on */
 #define STEPS_BESIDE_A_WAIT 2u /* the one waited for, then the one that comes */
 #define OTHERS_QUIET_NANOSECONDS \
 	100000000l /* the other cards end their part of a step within it */
@@ -2021,6 +2028,70 @@ static void test_pipeline_step_beside_a_wait(void)
 	cards_close();
 }
 
+static _Atomic bool stops_here;
+
+/* Card 0's first wait: this process stops, and the wait ends a moment after it goes on. */
+MUST_CHECK static result_status stopping_upload_wait(struct device_card *card,
+						     uint64_t upload_ticket,
+						     uint64_t limit)
+{
+	const struct timespec moment = { 0, BEHIND_THE_STOP_NANOSECONDS };
+	if (card == cards[0] && atomic_exchange(&stops_here, false)) {
+		(void)raise(SIGSTOP);
+		(void)nanosleep(&moment, NULL);
+	}
+	return test_host_memory_backend.upload_wait(card, upload_ticket, limit);
+}
+
+/* A step in flight while its process stands still for longer than the driver's wait limit: nobody waited then, so the
+ * step lands. In a process of its own, before this one has threads. */
+static void stopped_step(void)
+{
+	struct fixture fixture;
+	struct step_row_record rows[PIPELINE_ROWS];
+	struct step_row_result results[ROW_CAPACITY];
+	struct step_driver *driver = NULL;
+	struct backend_operations stopping = test_host_memory_backend;
+	stopping.upload_wait = stopping_upload_wait;
+	fixture_build(&fixture, cards_open());
+	expect_status(step_driver_create(&stopping, cards, fixture.pointers,
+					 PROGRAMS, engram,
+					 &test_step_model_numbers,
+					 STOPPED_PIPELINE_WAIT, &driver),
+		      STATUS_OK, "a driver");
+	expect_status(step_pipeline_start(driver, PIPELINE_DEPTH), STATUS_OK,
+		      "a pipeline starts");
+	pipeline_rows(0, rows);
+	atomic_store(&stops_here, true);
+	expect_status(step_submit(driver, rows, PIPELINE_ROWS), STATUS_OK,
+		      "a step goes in flight");
+	expect_status(step_finish(driver, results), STATUS_OK,
+		      "it lands though its process stood still meanwhile");
+	expect(!atomic_load(&stops_here), "the process stood still");
+	step_driver_destroy(driver);
+	cards_close();
+}
+
+static void test_stopped_process(void)
+{
+	const struct timespec stop = { STOPPED_SECONDS, 0 };
+	int status = 0;
+	context_text = "a process that stands still";
+	const pid_t child = fork();
+	if (child == 0) {
+		stopped_step();
+		_exit(failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE);
+	}
+	expect(child > 0 && waitpid(child, &status, WUNTRACED) == child &&
+		       WIFSTOPPED(status),
+	       "the process stops inside a step");
+	(void)nanosleep(&stop, NULL);
+	expect(child > 0 && kill(child, SIGCONT) == 0 &&
+		       waitpid(child, &status, 0) == child &&
+		       WIFEXITED(status) && WEXITSTATUS(status) == EXIT_SUCCESS,
+	       "and ends its work once it goes on");
+}
+
 /* The interleaved plan one step at a time; then a mirror sync that fails: card 0's upload of it never seen finished
  * within a short wait. The step fails with STATUS_TIMED_OUT, and so does the driver from then on. */
 static void test_interleaved_steps(void)
@@ -3133,6 +3204,7 @@ int main(void)
 	}
 	expect_status(test_engram_pack_open(&engram_pack, &engram), STATUS_OK,
 		      "the n-gram tables open");
+	test_stopped_process();
 	test_steps();
 	test_create_refusals();
 	test_row_refusals();

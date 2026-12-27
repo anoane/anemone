@@ -13,6 +13,17 @@
 #define MASS_RANGE 23.0 /* exp(-23) 2^32 rounds to 0 */
 #define HALF 0.5
 #define HEAP_CHILDREN 2u
+#define BYTE_VALUES 256u
+#define SET_BITS 64u
+/* first bytes that may come, up to which the second ones are walked too: behind a value or at one's beginning few may,
+ * inside a string nearly every one */
+#define BEGINNINGS_MOST 32u
+/* first bytes that may come, past which every token is taken: inside a string 147 of the 256 may, and nearly every
+ * token begins with one */
+#define BEGINNINGS_NEARLY_ALL 128u
+#define BEGINNINGS_MOST_WORK          \
+	(CONSTRAINED_DRAW_MOST_WORK / \
+	 16u) /* past it every byte passes for one that may come */
 
 struct score_heap {
 	double *scores; /* [vocabulary]: by token */
@@ -47,12 +58,9 @@ static void sifted_down(struct score_heap *heap, uint32_t at)
 	heap->tokens[at] = token;
 }
 
-static void heap_made(struct score_heap *heap, uint32_t count)
+static void heap_made(struct score_heap *heap)
 {
-	heap->count = count;
-	for (uint32_t token = 0; token < count; token++)
-		heap->tokens[token] = token;
-	for (uint32_t at = count / HEAP_CHILDREN; at-- > 0;)
+	for (uint32_t at = heap->count / HEAP_CHILDREN; at-- > 0;)
 		sifted_down(heap, at);
 }
 
@@ -148,6 +156,71 @@ static bool cut_and_drawn(const struct constrained_draw *draw, double inverse,
 	return constrained_token_fits(vocabulary, walk, next, *token_out);
 }
 
+struct byte_set {
+	uint64_t bits[BYTE_VALUES / SET_BITS];
+};
+
+static bool set_holds(const struct byte_set *set, unsigned char byte)
+{
+	return (set->bits[byte / SET_BITS] >> byte % SET_BITS & 1u) != 0;
+}
+
+/* The bytes that may come where the walk stands, behind the byte first where it is not NULL; their count. */
+static uint32_t bytes_found(const struct json_walk *walk,
+			    struct json_walk *next, const unsigned char *first,
+			    uint64_t work_end, struct byte_set *set)
+{
+	uint32_t count = 0;
+	for (uint32_t value = 0; value < BYTE_VALUES; value++) {
+		const unsigned char byte = (unsigned char)value;
+		bool may_come = json_walk_work(next) >= work_end;
+		if (!may_come) {
+			json_walk_copy(next, walk);
+			may_come = (first == NULL ||
+				    json_walk_bytes(next, first, 1u)) &&
+				   json_walk_bytes(next, &byte, 1u);
+		}
+		set->bits[value / SET_BITS] |= (uint64_t)may_come
+					       << value % SET_BITS;
+		count += may_come ? 1u : 0u;
+	}
+	return count;
+}
+
+/* The heap's tokens: the end token and those whose first two bytes may come, for no other fits. A walk of each would
+ * cost many times as much: where a value begins or has ended, nearly none of the vocabulary does. */
+static void candidates_found(struct score_heap *heap, uint32_t vocabulary_size,
+			     const struct constrained_vocabulary *vocabulary,
+			     const struct json_walk *walk,
+			     struct json_walk *next)
+{
+	const uint64_t work_end = json_walk_work(next) + BEGINNINGS_MOST_WORK;
+	struct byte_set first = { { 0 } }, second[BYTE_VALUES] = { { { 0 } } };
+	const uint32_t beginnings =
+		bytes_found(walk, next, NULL, work_end, &first);
+	const bool has_second = beginnings <= BEGINNINGS_MOST;
+	for (uint32_t value = 0; has_second && value < BYTE_VALUES; value++) {
+		const unsigned char byte = (unsigned char)value;
+		if (set_holds(&first, byte))
+			(void)bytes_found(walk, next, &byte, work_end,
+					  &second[value]);
+	}
+	heap->count = 0;
+	for (uint32_t token = 0; token < vocabulary_size; token++) {
+		const char *bytes = NULL;
+		uint32_t byte_count = 0;
+		if (beginnings > BEGINNINGS_NEARLY_ALL ||
+		    token == vocabulary->end_token_id ||
+		    (vocabulary->token_bytes(vocabulary->context, token, &bytes,
+					     &byte_count) &&
+		     set_holds(&first, (unsigned char)bytes[0]) &&
+		     (!has_second || byte_count == 1u ||
+		      set_holds(&second[(unsigned char)bytes[0]],
+				(unsigned char)bytes[1]))))
+			heap->tokens[heap->count++] = token;
+	}
+}
+
 result_status
 constrained_token_drawn(const struct constrained_draw *draw,
 			const struct constrained_vocabulary *vocabulary,
@@ -169,7 +242,9 @@ constrained_token_drawn(const struct constrained_draw *draw,
 	result_status status = STATUS_OUT_OF_MEMORY;
 	if (!FAULT_POINT(constrained_draw_memory) && heap.scores != NULL &&
 	    heap.tokens != NULL && kept != NULL) {
-		for (uint32_t token = 0; token < count; token++) {
+		candidates_found(&heap, count, vocabulary, walk, next);
+		for (uint32_t index = 0; index < heap.count; index++) {
+			const uint32_t token = heap.tokens[index];
 			const double logit = isnan(draw->logits[token]) ?
 						     -INFINITY :
 						     draw->logits[token];
@@ -179,7 +254,7 @@ constrained_token_drawn(const struct constrained_draw *draw,
 					logit * inverse +
 						race_term(draw, token);
 		}
-		heap_made(&heap, count);
+		heap_made(&heap);
 		const bool is_drawn =
 			is_cut ? cut_and_drawn(draw, inverse, &heap, vocabulary,
 					       walk, next, kept, token_out) :

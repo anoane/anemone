@@ -45,7 +45,7 @@
 #include "models/deepseek_v41_flash/hyper_connection/ds41f_site_front.h"
 #include "engine/library/tensor_parallel/tp_join.h"
 #include "engine/library/moe/ep_filter.h"
-#include "engine/library/rings/exact_ring_records.h"
+#include "engine/library/rings/exact_ring.h"
 #include "engine/library/wire_codecs/quantized_wire_records.h"
 #include "engine/library/tensor_parallel/tp_exchange.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_exchange_phases.h"
@@ -164,30 +164,24 @@ static uint32_t exchange_phase(const struct ds41f_builder *b)
 			0u);
 }
 
-/* A copy engine's copy of bytes from the card's arena to a place in it (word EXCHANGE_OWN_ARENA) or in the
- * arena a peer_connect address word names (backend_seam.h). */
-MUST_CHECK static result_status copy_put(struct ds41f_builder *b,
-					 uint64_t source, uint64_t word,
-					 uint64_t offset, uint64_t bytes,
-					 uint32_t branch)
+/* An exchange's copies in their order (tp_exchange_copies_prepare), then the launch behind them, which joins those that
+ * ran beside one another. */
+#define EXCHANGE_MOST_COPIES (2u * DS41F_TP4_RANKS) /* two ranges */
+MUST_CHECK static result_status
+copies_put(struct ds41f_builder *b,
+	   const struct ordered_push_arguments *arguments,
+	   const struct tp_exchange_range *ranges, uint32_t range_count,
+	   bool is_forked, struct kernel_launch *behind)
 {
-	const struct exchange_copy_arguments copy = {
-		{ EXCHANGE_OWN_ARENA, source }, { word, offset }, bytes
-	};
-	struct kernel_launch launch = { .kernel = BACKEND_COPY,
-					.argument_byte_count = sizeof(copy),
-					.branch = branch };
-	memcpy(launch.argument, &copy, sizeof(copy));
-	return ds41f_put(b, &launch);
-}
-
-/* The branch of the step-th of an exchange's copies (rank + 1, rank + 2, ..., the rank's own last): the peers' side
- * runs at once (SIDE, then SIDE_MORE), the last on the main run (RESUME); the barrier behind them JOINs. */
-static uint32_t copy_branch(uint32_t step, uint32_t steps)
-{
-	return step + 1u == steps ? LAUNCH_RESUME :
-	       step == 0	  ? LAUNCH_SIDE :
-				    LAUNCH_SIDE_MORE;
+	struct kernel_launch copies[EXCHANGE_MOST_COPIES];
+	uint32_t count = 0;
+	result_status status = tp_exchange_copies_prepare(
+		arguments, ranges, range_count, is_forked, EXCHANGE_MOST_COPIES,
+		copies, &count);
+	for (uint32_t index = 0; index < count && status == DS41F_OK; index++)
+		status = ds41f_put(b, &copies[index]);
+	behind->branch = is_forked && count > 1u ? LAUNCH_JOIN : LAUNCH_CHAIN;
+	return DS41F_THEN(ds41f_put(b, behind));
 }
 
 /* split_overlap's pipeline's gathers apply to the selected half: copy-engine sums (direct routes, four ranks,
@@ -244,7 +238,7 @@ wide_prepare(const struct ds41f_builder *b,
  * rank holds every rank's rows. */
 MUST_CHECK result_status
 ds41f_rows_gather(struct ds41f_builder *b, uint32_t site, uint32_t phase,
-		  const struct ds41f_gather_range *ranges, uint32_t range_count)
+		  const struct tp_exchange_range *ranges, uint32_t range_count)
 {
 	const struct ds41f_tp2_layer_plan *const tensor = b->tensor_layer;
 	struct ordered_push_description collective = tensor->collectives[site];
@@ -255,26 +249,8 @@ ds41f_rows_gather(struct ds41f_builder *b, uint32_t site, uint32_t phase,
 	result_status status =
 		wide_prepare(b, &collective, phase, b->tensor_ce_kernels,
 			     TP_EXCHANGE_FORM_CE_OWNER_SUMS, wide);
-	const uint64_t word_of_rank =
-		arguments->peer_table_offset +
-		offsetof(struct ordered_collective_peer, arena_address);
-	for (uint32_t step = 1; step < DS41F_TP4_RANKS && status == DS41F_OK;
-	     step++) {
-		const uint32_t rank = (tensor->rank + step) % DS41F_TP4_RANKS;
-		for (uint32_t range = 0;
-		     range < range_count && status == DS41F_OK; range++)
-			status =
-				ranges[range].bytes == 0 ?
-					DS41F_OK :
-					copy_put(
-						b, ranges[range].own,
-						word_of_rank +
-							rank * sizeof(struct ordered_collective_peer),
-						ranges[range].peers[rank],
-						ranges[range].bytes,
-						LAUNCH_CHAIN);
-	}
-	status = DS41F_THEN(ds41f_put(b, &wide[WIDE_EXCHANGE_READY]));
+	status = DS41F_THEN(copies_put(b, arguments, ranges, range_count, false,
+				       &wide[WIDE_EXCHANGE_READY]));
 	return DS41F_THEN(ds41f_put(b, &wide[WIDE_EXCHANGE_DONE]));
 }
 
@@ -358,27 +334,31 @@ MUST_CHECK result_status ds41f_pool_rows_gather(struct ds41f_builder *b,
 	static const enum ds41f_array arrays[] = {
 		DS41F_ARRAY_COMPRESSOR_KV, DS41F_ARRAY_COMPRESSOR_SCORE
 	};
-	struct ds41f_gather_range ranges[sizeof(arrays) / sizeof(arrays[0])];
+	struct tp_exchange_range ranges[sizeof(arrays) / sizeof(arrays[0])] = {
+		0
+	};
 	for (uint32_t range = 0; range < sizeof(arrays) / sizeof(arrays[0]);
 	     range++) {
 		const uint64_t row_bytes =
 			range == 0 ? kv_row_bytes :
 				     ds41f_array_bytes[arrays[range]].row_bytes;
 		const uint64_t into = (uint64_t)first * row_bytes;
-		ranges[range] = (struct ds41f_gather_range){
-			b->plan->cards[b->card].array_offset[arrays[range]] +
-				into,
-			range == 0 || scores ? (uint64_t)rows * row_bytes : 0u,
-			{ 0 }
-		};
 		for (uint32_t rank = 0; rank < DS41F_TP4_RANKS; rank++) {
 			const uint32_t card =
 				tensor->card - tensor->rank + rank;
-			ranges[range].peers[rank] =
+			ranges[range].source[rank] =
+				b->plan->cards[b->card]
+					.array_offset[arrays[range]] +
+				into;
+			ranges[range].destination[rank] =
 				b->tp_description->views[card]
 					->cards[card]
 					.array_offset[arrays[range]] +
 				into;
+			ranges[range].byte_count[rank] =
+				rank != tensor->rank && (range == 0 || scores) ?
+					(uint64_t)rows * row_bytes :
+					0u;
 		}
 	}
 	const bool second = b->chunk_view == b->half_view_first + 1u;
@@ -387,6 +367,42 @@ MUST_CHECK result_status ds41f_pool_rows_gather(struct ds41f_builder *b,
 						 (tensor->layer_index - 1u) +
 					 GATHER_POOL_PHASE,
 				 ranges, sizeof(arrays) / sizeof(arrays[0]));
+}
+
+/* A copy-engine form's exchange at a site: from skipped[d] bytes of it on, quarter d of the BF16 rows at source copied
+ * into rank d's inbox for this rank (slot 0, tp_exchange.h), READY, the rank's own quarter summed into its output array
+ * and copied, from its skipped bytes on, into every other rank's, DONE. A quarter skipped whole copies nothing. */
+MUST_CHECK static result_status
+quarters_exchange(struct ds41f_builder *b, uint32_t site,
+		  const struct ordered_push_arguments *arguments,
+		  uint64_t source, uint64_t quarter,
+		  const uint64_t skipped[DS41F_TP4_RANKS],
+		  struct kernel_launch wide[TP_EXCHANGE_WIDE_LAUNCHES])
+{
+	const uint32_t own = b->tensor_layer->rank;
+	const uint64_t summed =
+		arguments->output_offset + own * quarter + skipped[own];
+	struct tp_exchange_range inboxes = { 0 }, outputs = { 0 };
+	for (uint32_t rank = 0; rank < DS41F_TP4_RANKS; rank++) {
+		const uint64_t region =
+			rank == own ? arguments->region_offset :
+				      b->tensor_layer->peer_regions[site][rank];
+		const uint64_t at = rank * quarter + skipped[rank];
+		inboxes.source[rank] = source + at;
+		inboxes.destination[rank] =
+			region + arguments->inbox_offset +
+			(uint64_t)own * arguments->inbox_rank_stride + at;
+		inboxes.byte_count[rank] = quarter - skipped[rank];
+		outputs.source[rank] = arguments->region_offset + summed;
+		outputs.destination[rank] = region + summed;
+		outputs.byte_count[rank] = rank == own ? 0u :
+							 quarter - skipped[own];
+	}
+	result_status status = copies_put(b, arguments, &inboxes, 1u, true,
+					  &wide[WIDE_EXCHANGE_READY]);
+	status = DS41F_THEN(ds41f_put(b, &wide[WIDE_EXCHANGE_SUM]));
+	return DS41F_THEN(copies_put(b, arguments, &outputs, 1u, true,
+				     &wide[WIDE_EXCHANGE_DONE]));
 }
 
 /* wide_exchange CE_OWNER_SUMS, the attention site (no routed sums: the BF16 values are the push's payload
@@ -407,9 +423,6 @@ MUST_CHECK static result_status tensor_complete_ce(struct ds41f_builder *b,
 						arguments->step_offset;
 	const uint64_t quarter = (uint64_t)b->rows / DS41F_TP4_RANKS *
 				 DS41F_HIDDEN * LINEAR_BFLOAT16_BYTES;
-	const uint64_t word_of_rank =
-		arguments->peer_table_offset +
-		offsetof(struct ordered_collective_peer, arena_address);
 	struct kernel_launch wide[TP_EXCHANGE_WIDE_LAUNCHES];
 	result_status status = wide_prepare(b, &collective, exchange_phase(b),
 					    b->tensor_ce_kernels,
@@ -420,7 +433,6 @@ MUST_CHECK static result_status tensor_complete_ce(struct ds41f_builder *b,
 	const uint32_t live = live_first_row(b),
 		       quarter_rows = b->rows / DS41F_TP4_RANKS;
 	uint64_t skipped[DS41F_TP4_RANKS];
-	uint32_t moved = 0;
 	for (uint32_t rank = 0; rank < DS41F_TP4_RANKS; rank++) {
 		const uint32_t first = rank * quarter_rows;
 		skipped[rank] = (uint64_t)(live <= first ? 0u :
@@ -428,57 +440,10 @@ MUST_CHECK static result_status tensor_complete_ce(struct ds41f_builder *b,
 							   live - first :
 							   quarter_rows) *
 				DS41F_HIDDEN * LINEAR_BFLOAT16_BYTES;
-		moved += skipped[rank] < quarter ? 1u : 0u;
 	}
-	/* the quarters into the inboxes */
-	for (uint32_t step = 1, put_copies = 0;
-	     step <= DS41F_TP4_RANKS && status == DS41F_OK; step++) {
-		const uint32_t rank = (tensor->rank + step) % DS41F_TP4_RANKS;
-		if (skipped[rank] == quarter)
-			continue;
-		status = copy_put(
-			b, values.byte_offset + rank * quarter + skipped[rank],
-			rank == tensor->rank ?
-				EXCHANGE_OWN_ARENA :
-				word_of_rank +
-					rank * sizeof(struct ordered_collective_peer),
-			(rank == tensor->rank ?
-				 arguments->region_offset :
-				 tensor->peer_regions[site][rank]) +
-				arguments->inbox_offset +
-				(uint64_t)tensor->rank *
-					arguments->inbox_rank_stride +
-				rank * quarter + skipped[rank],
-			quarter - skipped[rank],
-			moved > 1u ? copy_branch(put_copies, moved) :
-				     LAUNCH_CHAIN);
-		put_copies++;
-	}
-	wide[WIDE_EXCHANGE_READY].branch = moved > 1u ? LAUNCH_JOIN :
-							LAUNCH_CHAIN;
-	status = DS41F_THEN(ds41f_put(b, &wide[WIDE_EXCHANGE_READY]));
-	status = DS41F_THEN(ds41f_put(
-		b, &wide[WIDE_EXCHANGE_SUM])); /* the rank's quarter summed */
-	const uint64_t own_skipped = skipped[tensor->rank];
-	for (uint32_t step = 1; step < DS41F_TP4_RANKS && status == DS41F_OK &&
-				own_skipped < quarter;
-	     step++) {
-		const uint32_t rank = (tensor->rank + step) % DS41F_TP4_RANKS;
-		status = copy_put(
-			b,
-			arguments->region_offset + arguments->output_offset +
-				tensor->rank * quarter + own_skipped,
-			word_of_rank +
-				rank * sizeof(struct ordered_collective_peer),
-			tensor->peer_regions[site][rank] +
-				arguments->output_offset +
-				tensor->rank * quarter + own_skipped,
-			quarter - own_skipped,
-			copy_branch(step - 1u, DS41F_TP4_RANKS - 1u));
-	}
-	wide[WIDE_EXCHANGE_DONE].branch = own_skipped < quarter ? LAUNCH_JOIN :
-								  LAUNCH_CHAIN;
-	status = DS41F_THEN(ds41f_put(b, &wide[WIDE_EXCHANGE_DONE]));
+	status = DS41F_THEN(quarters_exchange(b, site, arguments,
+					      values.byte_offset, quarter,
+					      skipped, wide));
 	const struct tp2_join_description back = {
 		.source = { arguments->region_offset + arguments->output_offset,
 			    quarter * DS41F_TP4_RANKS },
@@ -516,9 +481,6 @@ MUST_CHECK result_status ds41f_tensor_complete_ce_rings(
 		arguments->region_offset + arguments->input_offset;
 	const uint64_t output =
 		arguments->region_offset + arguments->output_offset;
-	const uint64_t word_of_rank =
-		arguments->peer_table_offset +
-		offsetof(struct ordered_collective_peer, arena_address);
 	struct kernel_launch wide[TP_EXCHANGE_WIDE_LAUNCHES];
 	result_status status = wide_prepare(b, &collective, exchange_phase(b),
 					    b->tensor_ce_ring_kernels,
@@ -538,50 +500,15 @@ MUST_CHECK result_status ds41f_tensor_complete_ce_rings(
 	status = DS41F_THEN(tp2_join_prepare(
 		&pack, b->arena, b->tensor_join_kernel, ds41f_slots(b, 1)));
 	/* dead_rows_trimmed: each segment's slabs from the one of the half's first live row on (live_first_row) */
-	const uint64_t skipped =
+	const uint64_t dead =
 		(uint64_t)(live_first_row(b) / TP2_JOIN_RING_SLAB_ROWS) *
 		TP2_JOIN_RING_SLAB_ROWS * DS41F_HIDDEN / DS41F_TP4_RANKS *
 		LINEAR_BFLOAT16_BYTES;
-	if (skipped >= segment)
+	if (dead >= segment)
 		return STATUS_INVALID_ARGUMENT; /* a half of no live row leaves its sums (half_dead) */
-	for (uint32_t step = 1; step <= DS41F_TP4_RANKS && status == DS41F_OK;
-	     step++) { /* the segments into the inboxes */
-		const uint32_t rank = (tensor->rank + step) % DS41F_TP4_RANKS;
-		status = copy_put(
-			b, staging + rank * segment + skipped,
-			rank == tensor->rank ?
-				EXCHANGE_OWN_ARENA :
-				word_of_rank +
-					rank * sizeof(struct ordered_collective_peer),
-			(rank == tensor->rank ?
-				 arguments->region_offset :
-				 tensor->peer_regions[site][rank]) +
-				arguments->inbox_offset +
-				(uint64_t)tensor->rank *
-					arguments->inbox_rank_stride +
-				rank * segment + skipped,
-			segment - skipped,
-			copy_branch(step - 1u, DS41F_TP4_RANKS));
-	}
-	wide[WIDE_EXCHANGE_READY].branch = LAUNCH_JOIN;
-	status = DS41F_THEN(ds41f_put(b, &wide[WIDE_EXCHANGE_READY]));
-	/* the rank's segment added */
-	status = DS41F_THEN(ds41f_put(b, &wide[WIDE_EXCHANGE_SUM]));
-	for (uint32_t step = 1; step < DS41F_TP4_RANKS && status == DS41F_OK;
-	     step++) {
-		const uint32_t rank = (tensor->rank + step) % DS41F_TP4_RANKS;
-		status = copy_put(
-			b, output + tensor->rank * segment + skipped,
-			word_of_rank +
-				rank * sizeof(struct ordered_collective_peer),
-			tensor->peer_regions[site][rank] +
-				arguments->output_offset +
-				tensor->rank * segment + skipped,
-			segment - skipped,
-			copy_branch(step - 1u, DS41F_TP4_RANKS - 1u));
-	}
-	wide[WIDE_EXCHANGE_DONE].branch = LAUNCH_JOIN;
-	status = DS41F_THEN(ds41f_put(b, &wide[WIDE_EXCHANGE_DONE]));
+	const uint64_t skipped[DS41F_TP4_RANKS] = { dead, dead, dead, dead };
+	status = DS41F_THEN(quarters_exchange(b, site, arguments, staging,
+					      segment, skipped, wide));
 	const struct tp2_join_description unpack = {
 		.source = { output, segment * DS41F_TP4_RANKS },
 		.output = values,
@@ -956,78 +883,36 @@ MUST_CHECK result_status ds41f_exact_gather_bank(
 	    b->rows == 0 ||
 	    b->rows > (ring_offset == tensor->ring_offsets[site] ?
 			       tensor->ring_rows :
-			       LINEAR_MAXIMUM_ROWS) ||
-	    bytes == 0 ||
-	    bytes % (DS41F_TP4_RANKS * EXACT_RING_PACK_BYTES) != 0 ||
-	    input.byte_count < bytes || output.byte_count < bytes ||
-	    input.byte_offset > b->arena ||
-	    bytes > b->arena - input.byte_offset ||
-	    output.byte_offset > b->arena ||
-	    bytes > b->arena - output.byte_offset)
+			       LINEAR_MAXIMUM_ROWS))
 		return STATUS_INVALID_ARGUMENT;
 	const struct ordered_push_arguments *const channel =
 		&tensor->collectives[site].arguments;
-	const uint64_t bank =
-		ring_offset +
-		ds41f_ring_bank_start(bank_bytes, row_bytes, b->rows);
-	const struct linear_range bank_range = {
-		bank, bank_bytes + row_bytes * b->rows
-	};
-	const uint64_t packs =
+	const uint32_t packs =
 		bytes / (DS41F_TP4_RANKS * EXACT_RING_PACK_BYTES);
-	if (EXACT_RING_METADATA_BYTES +
-		    packs * (tensor->bf16_ring ?
-				     EXACT_RING_SUM_EPOCH_HOPS *
-					     EXACT_RING_PACK_BYTES :
-				     EXACT_RING_EPOCH_HOPS *
-					     EXACT_RING_PACKET_BYTES) >
-	    bank_range.byte_count)
-		return STATUS_INVALID_ARGUMENT;
-	/* the BF16 sum may run in place (input the output: kernel_cut_through.cuh reads every owner's
-	 * pack before it
-     * writes that pack); otherwise the input shares no byte with the output */
-	const bool in_place = tensor->bf16_ring &&
-			      input.byte_offset == output.byte_offset;
-	const struct checked_range ranges[] = {
-		{ "the ring output", &output, bytes, false },
-		{ "the ring bank", &bank_range, bank_range.byte_count, false },
-		{ "the ring input", &input, bytes, false }
-	};
-	if (bank < channel->region_offset ||
-	    !prepare_ranges_are_valid("the TP ring", ranges,
-				      in_place ? DS41F_TP2_SITES :
-						 DS41F_TP2_SITES + 1u,
-				      b->arena))
-		return STATUS_INVALID_ARGUMENT;
-	const struct exact_ring_arguments arguments = {
-		.input_offset = input.byte_offset,
-		.output_offset = output.byte_offset,
-		.bank_offset = bank,
+	const struct exact_ring_description ring = {
+		.input = input,
+		.output = output,
+		.bank = { ring_offset + ds41f_ring_bank_start(
+						bank_bytes, row_bytes, b->rows),
+			  bank_bytes + row_bytes * b->rows },
+		.region_offset = channel->region_offset,
 		.peer_table_offset = channel->peer_table_offset,
-		.peer_bank_delta = bank - channel->region_offset,
 		.deadline_cycles = DS41F_TP2_DEADLINE_CYCLES,
-		.packs_per_owner =
-			bytes / (DS41F_TP4_RANKS * EXACT_RING_PACK_BYTES),
+		.byte_count = bytes,
 		.vectors = vectors,
 		.rank = tensor->rank,
-		/* ring_column_owners: a BF16 sum's owners the quarters of every row, not of the rows (the
-		 * input
+		/* ring_column_owners: a BF16 sum's owners the quarters of every row, not of the rows (the input
 		 * row-major) */
 		.mode = !tensor->bf16_ring ? EXACT_RING_GATHER :
 			b->ring_column_owners && vectors != 0 &&
-					(uint64_t)packs % vectors == 0 ?
+					packs % vectors == 0 ?
 					     EXACT_RING_BF16_SUM_COLUMNS :
 					     EXACT_RING_BF16_SUM
 	};
-	uint32_t blocks = 1;
-	while (blocks < EXACT_RING_BLOCKS &&
-	       blocks * ORDERED_COLLECTIVE_THREADS < arguments.packs_per_owner)
-		blocks *= EXACT_RING_GRID_GROWTH;
 	struct kernel_launch launch;
-	prepare_launch_fill(&launch, b->exact_ring_kernel, blocks, 1u,
-			    ORDERED_COLLECTIVE_THREADS, 0, &arguments,
-			    sizeof(arguments));
-	return ds41f_put(b, &launch);
+	const result_status status = exact_ring_prepare(
+		&ring, b->arena, b->exact_ring_kernel, &launch);
+	return DS41F_THEN(ds41f_put(b, &launch));
 }
 
 /* index_share: the ranks' rows of an index layer's array (SHARE_ROWS of row_bytes each, rank after rank from offset on)
@@ -1041,42 +926,26 @@ MUST_CHECK result_status ds41f_index_share_gather(struct ds41f_builder *b,
 {
 	const struct ds41f_tp2_layer_plan *const tensor = b->tensor_layer;
 	const struct linear_range rows = { offset,
-					   LINEAR_MAXIMUM_ROWS * row_bytes },
-				  slots = { bank, ds41f_index_share_bank_bytes(
-							  row_bytes) };
-	const struct checked_range ranges[] = {
-		{ "the shared index rows", &rows, rows.byte_count, false },
-		{ "the index ring's bank", &slots, slots.byte_count, false }
-	};
+					   LINEAR_MAXIMUM_ROWS * row_bytes };
 	/* the ring writes whole ranks' rows: the slab's 8 lie in the arrays, whose rows are the plan's */
-	if (bank < tensor->index_share_region_offset ||
-	    b->first_row + LINEAR_MAXIMUM_ROWS > b->plan->limits.row_capacity ||
-	    !prepare_ranges_are_valid("the index ring", ranges, DS41F_TP2_SITES,
-				      b->arena))
+	if (b->first_row + LINEAR_MAXIMUM_ROWS > b->plan->limits.row_capacity)
 		return STATUS_INVALID_ARGUMENT;
-	const struct exact_ring_arguments arguments = {
-		.input_offset = offset,
-		.output_offset = offset,
-		.bank_offset = bank,
+	const struct exact_ring_description ring = {
+		.input = rows,
+		.output = rows,
+		.bank = { bank, ds41f_index_share_bank_bytes(row_bytes) },
+		.region_offset = tensor->index_share_region_offset,
 		.peer_table_offset = tensor->index_share_peer_table_offset,
-		.peer_bank_delta = bank - tensor->index_share_region_offset,
 		.deadline_cycles = DS41F_TP2_DEADLINE_CYCLES,
-		.packs_per_owner =
-			(uint32_t)(DS41F_INDEX_SHARE_ROWS * row_bytes /
-				   EXACT_RING_PACK_BYTES),
+		.byte_count = (uint32_t)rows.byte_count,
 		.vectors = 1u,
 		.rank = tensor->rank,
 		.mode = EXACT_RING_GATHER
 	};
-	uint32_t blocks = 1;
-	while (blocks < EXACT_RING_BLOCKS &&
-	       blocks * ORDERED_COLLECTIVE_THREADS < arguments.packs_per_owner)
-		blocks *= EXACT_RING_GRID_GROWTH;
 	struct kernel_launch launch;
-	prepare_launch_fill(&launch, b->exact_ring_kernel, blocks, 1u,
-			    ORDERED_COLLECTIVE_THREADS, 0, &arguments,
-			    sizeof(arguments));
-	return ds41f_put(b, &launch);
+	const result_status status = exact_ring_prepare(
+		&ring, b->arena, b->exact_ring_kernel, &launch);
+	return DS41F_THEN(ds41f_put(b, &launch));
 }
 
 /* A gather's part of units (slabs, rows) the rank computes: its first and count. A quarter each; gather_balance: the
@@ -1158,19 +1027,22 @@ MUST_CHECK result_status ds41f_router_gather(struct ds41f_builder *b,
 	ds41f_rows_select(b, view, first, rows);
 	const uint64_t into =
 		(uint64_t)(first + own_first) * DS41F_ROUTER_ROW_BYTES;
-	struct ds41f_gather_range range = {
-		b->plan->cards[b->card].array_offset[DS41F_ARRAY_ROUTER_SCORES] +
-			into,
-		(uint64_t)quarter * DS41F_ROUTER_ROW_BYTES,
-		{ 0 }
-	};
+	struct tp_exchange_range range = { 0 };
 	for (uint32_t rank = 0; rank < DS41F_TP4_RANKS; rank++) {
 		const uint32_t card = tensor->card - tensor->rank + rank;
-		range.peers[rank] =
+		range.source[rank] =
+			b->plan->cards[b->card]
+				.array_offset[DS41F_ARRAY_ROUTER_SCORES] +
+			into;
+		range.destination[rank] =
 			b->tp_description->views[card]
 				->cards[card]
 				.array_offset[DS41F_ARRAY_ROUTER_SCORES] +
 			into;
+		range.byte_count[rank] =
+			rank != tensor->rank ?
+				(uint64_t)quarter * DS41F_ROUTER_ROW_BYTES :
+				0u;
 	}
 	const bool second = b->chunk_view == b->half_view_first + 1u;
 	return DS41F_THEN(ds41f_rows_gather(

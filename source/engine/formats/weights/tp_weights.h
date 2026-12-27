@@ -15,7 +15,8 @@
  * whole rows (outputs), any first output and count: one contiguous byte range.
  *
  * prepare refuses nulls, invalid source shapes, empty/out-of-bounds rectangles and broken storage alignment with
- * INVALID_ARGUMENT. An unimplemented format or an FP8 output origin inside a shared scale block is UNSUPPORTED.
+ * INVALID_ARGUMENT. An unimplemented format, one this file has no cut for (weight_format.c may already carry it) or an
+ * FP8 output origin inside a shared scale block is UNSUPPORTED.
  * A failed prepare leaves plan_out untouched. extract revalidates the plan and refuses tampering, nulls, a source
  * size other than the original matrix, too little destination space, pointer-range overflow and overlapping buffers
  * before copying. Destination bytes behind shard_byte_count remain untouched. Neither function allocates or calls

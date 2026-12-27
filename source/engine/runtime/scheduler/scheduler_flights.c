@@ -1381,6 +1381,8 @@ static void command_finished(struct inference_engine *engine,
 			cursor->command.constraint->redraws;
 		engine->live.constraint_reruns +=
 			cursor->command.constraint->reruns;
+		engine->live.constraint_redraw_ns +=
+			cursor->command.constraint->redraw_ns;
 	}
 	(void)pthread_mutex_unlock(&engine->lock);
 	if (cursor->rounds != 0) {

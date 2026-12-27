@@ -575,6 +575,7 @@ result_status step_card_begin(struct step_driver *driver,
 {
 	const struct program_card_record *const area =
 		&driver->programs[0]->cards[card];
+	step_work_note(driver, card, "a step", row_count);
 	const result_status status =
 		area->step_offset == NOWHERE ?
 			OK :
@@ -900,6 +901,7 @@ static void driver_free(struct step_driver *driver)
 	if (!driver->borrows_sessions)
 		free(driver->histories);
 	free(driver->run_graphs);
+	free(driver->beside_graphs);
 	free(driver->companion_segments);
 	free(driver->hand_off_staging);
 	free(driver->side_regions);

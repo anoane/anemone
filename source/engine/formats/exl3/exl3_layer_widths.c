@@ -1,0 +1,70 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+#include <string.h>
+
+#include "engine/formats/exl3/exl3_layer_widths.h"
+#include "engine/formats/weights/exl3_storage.h"
+
+#define MASK_WORD_BITS 64u
+
+bool exl3_layer_widths_add(struct exl3_layer_widths *widths, uint32_t expert,
+			   struct exl3_width_pair pair)
+{
+	uint32_t place = 0;
+	while (place < widths->pair_count &&
+	       (widths->pairs[place].gate_up != pair.gate_up ||
+		widths->pairs[place].down != pair.down))
+		place++;
+	if (expert >= EXL3_LAYER_MOST_EXPERTS ||
+	    place == EXL3_LAYER_WIDTH_PAIRS)
+		return false;
+	if (place == widths->pair_count) {
+		widths->pairs[place] = pair;
+		widths->pair_count++;
+	}
+	widths->pair_of[expert] = (uint8_t)place;
+	return true;
+}
+
+void exl3_layer_widths_mask(const struct exl3_layer_widths *widths,
+			    uint32_t pair, uint64_t *mask, uint32_t words)
+{
+	memset(mask, 0, words * sizeof(*mask));
+	for (uint32_t expert = 0; expert < EXL3_LAYER_MOST_EXPERTS &&
+				  expert / MASK_WORD_BITS < words;
+	     expert++)
+		if (widths->pair_of[expert] == pair)
+			mask[expert / MASK_WORD_BITS] |=
+				(uint64_t)1u << (expert % MASK_WORD_BITS);
+}
+
+/* by their bits: a stored half width is a larger number than the next whole one's */
+static uint32_t narrower(uint32_t one, uint32_t other)
+{
+	return exl3_bits_x2(other) < exl3_bits_x2(one) ? other : one;
+}
+
+struct exl3_width_pair
+exl3_layer_widths_least(const struct exl3_layer_widths *widths)
+{
+	struct exl3_width_pair least = widths->pairs[0];
+	for (uint32_t pair = 1; pair < widths->pair_count; pair++) {
+		least.gate_up =
+			narrower(least.gate_up, widths->pairs[pair].gate_up);
+		least.down = narrower(least.down, widths->pairs[pair].down);
+	}
+	return least;
+}
+
+bool exl3_layer_widths_equal(const struct exl3_layer_widths *one,
+			     const struct exl3_layer_widths *other)
+{
+	bool equal =
+		one->pair_count == other->pair_count &&
+		memcmp(one->pair_of, other->pair_of, sizeof(one->pair_of)) == 0;
+	for (uint32_t pair = 0; pair < EXL3_LAYER_WIDTH_PAIRS; pair++)
+		equal = equal &&
+			one->pairs[pair].gate_up ==
+				other->pairs[pair].gate_up &&
+			one->pairs[pair].down == other->pairs[pair].down;
+	return equal;
+}

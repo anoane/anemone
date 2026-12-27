@@ -148,7 +148,7 @@ static bool original_chunk_core_applies(const struct ds41f_builder *b)
 	       limits->linear_order == LINEAR_ORDER_REFERENCE &&
 	       limits->cmp_order == CMP_ORDER_REFERENCE &&
 	       b->tp_tensor->layer_index < DS41F_TP4_ATTENTION_PREFIX_END &&
-	       b->plan->exl3_bits[b->tp_tensor->layer_index] == 0;
+	       !ds41f_exl3_layer(b->plan, b->tp_tensor->layer_index);
 }
 
 /* chunk_core (ds41f_tp_stage.h) applies to the selected chunk or half: its slabs' scans, then one core. */
@@ -255,17 +255,16 @@ MUST_CHECK static result_status index_gather(struct ds41f_builder *b,
 			      DS41F_SELECTION_ROW_BYTES;
 	const uint64_t bytes = (uint64_t)slabs * LINEAR_MAXIMUM_ROWS *
 			       DS41F_SELECTION_ROW_BYTES;
-	struct ds41f_gather_range range = {
-		b->plan->cards[b->card].selection_offset[layer] + into,
-		bytes,
-		{ 0 }
-	};
+	struct tp_exchange_range range = { 0 };
 	for (uint32_t rank = 0; rank < DS41F_TP4_RANKS; rank++) {
 		const uint32_t card = tensor->card - tensor->rank + rank;
-		range.peers[rank] = b->tp_description->views[card]
-					    ->cards[card]
-					    .selection_offset[layer] +
-				    into;
+		range.source[rank] =
+			b->plan->cards[b->card].selection_offset[layer] + into;
+		range.destination[rank] = b->tp_description->views[card]
+						  ->cards[card]
+						  .selection_offset[layer] +
+					  into;
+		range.byte_count[rank] = rank != tensor->rank ? bytes : 0u;
 	}
 	return DS41F_THEN(ds41f_rows_gather(
 		b, b->chunk_view == b->half_view_first + 1u ? 1u : 0u,
@@ -428,7 +427,7 @@ MUST_CHECK static result_status split_layer(struct ds41f_builder *b,
 	};
 	/* the joint modes' one routed-expert call over the chunk is the EXL3 TC MoE's: a hybrid map's original layer
 	 * (original_bf16) takes the halves' parts, its routed experts a half at a time */
-	const bool exl3 = b->plan->exl3_bits[layer] != 0;
+	const bool exl3 = ds41f_exl3_layer(b->plan, layer);
 	const bool joint = mode == DS41F_SPLIT_JOINT && exl3,
 		   joint_down = mode == DS41F_SPLIT_JOINT_DOWN && exl3;
 	const struct split_step *const parts = joint_down ? joint_down_parts :

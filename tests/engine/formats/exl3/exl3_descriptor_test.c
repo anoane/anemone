@@ -393,11 +393,17 @@ static void capture_end(struct stderr_capture *redirect,
 	(void)fclose(redirect->diagnostic);
 }
 
+/* The admission of a run on that GPU split, without --exl3_unrated_map */
+static struct exl3_map_admission on_split(enum gpu_split_code split)
+{
+	return (struct exl3_map_admission){ .split = &gpu_splits[split] };
+}
+
 /* One check of map's descriptor, its stderr in log */
 MUST_CHECK static result_status
 checked(const char *map_path, const struct pack_record *pack,
 	const struct exl3_descriptor_model *checked_model, bool with_tables,
-	enum exl3_map_admission admission, char log[TEST_LOG_BYTES])
+	struct exl3_map_admission admission, char log[TEST_LOG_BYTES])
 {
 	struct stderr_capture redirect;
 	if (!capture_start(&redirect, log))
@@ -414,7 +420,7 @@ checked(const char *map_path, const struct pack_record *pack,
 static void expect_on(const char *label, const struct text *text,
 		      const char *map_path, const struct pack_record *pack,
 		      const struct exl3_descriptor_model *checked_model,
-		      bool with_tables, enum exl3_map_admission admission,
+		      bool with_tables, struct exl3_map_admission admission,
 		      result_status status, const char *line)
 {
 	char log[TEST_LOG_BYTES];
@@ -435,7 +441,7 @@ static void expect_on(const char *label, const struct text *text,
 	}
 }
 
-/* expect_on with the opt-in (EXL3_MAP_UNRATED) or without it (EXL3_MAP_RATED) */
+/* expect_on on no split whose choice counts, with the opt-in or without it */
 static void expect(const char *label, const struct text *text,
 		   const char *map_path, const struct pack_record *pack,
 		   const struct exl3_descriptor_model *checked_model,
@@ -443,8 +449,8 @@ static void expect(const char *label, const struct text *text,
 		   const char *line)
 {
 	expect_on(label, text, map_path, pack, checked_model, with_tables,
-		  admits_unrated ? EXL3_MAP_UNRATED : EXL3_MAP_RATED, status,
-		  line);
+		  (struct exl3_map_admission){ .unrated = admits_unrated },
+		  status, line);
 }
 
 static void refusal_cases(const struct pack_record *pack)
@@ -950,6 +956,15 @@ static void codebook_cases(void)
 		failures++;
 	expect("version 2, mul1 named", text, map, pack, model, true, false,
 	       STATUS_OK, "widths " TEST_WIDTH " 24, quality established");
+	expect_on("version 2, mul1 on tp4_exl3", text, map, pack, model, true,
+		  on_split(GPU_SPLIT_TP4_EXL3), STATUS_OK,
+		  "widths " TEST_WIDTH " 24, quality established");
+	expect_on("version 2, mul1 on pp5_a4nx", text, map, pack, model, true,
+		  on_split(GPU_SPLIT_PP5_A4NX), STATUS_UNSUPPORTED,
+		  " holds no A4NX matrix: serve it on --placement=tp4_exl3\n");
+	expect_on("version 2, mul1 on tp4_fitq", text, map, pack, model, true,
+		  on_split(GPU_SPLIT_TP4_FITQ), STATUS_UNSUPPORTED,
+		  "GPU split tp4_fitq serves a FITQ map");
 	descriptor_write(text, pack_header_of(pack), model->layers,
 			 NO_MIXED_LAYER, "null", ESTABLISHED);
 	version_2_head(head, sizeof(head), "mul1", "a4nx");
@@ -974,7 +989,16 @@ static void codebook_cases(void)
 		failures++;
 	expect("the A4NX pack, established", text, map, a4nx, model, true,
 	       false, STATUS_UNSUPPORTED,
-	       "A4NX matrices, served only with " EXL3_DESCRIPTOR_OPT_IN);
+	       "the map holds 24 A4NX matrices, served only with " EXL3_DESCRIPTOR_OPT_IN
+	       " (no quality claim yet) or on its own GPU split, --placement=tp4_a4nx or pp5_a4nx\n");
+	expect_on(
+		"the A4NX pack on tp4_exl3", text, map, a4nx, model, true,
+		on_split(GPU_SPLIT_TP4_EXL3), STATUS_UNSUPPORTED,
+		"or on its own GPU split, --placement=tp4_a4nx or pp5_a4nx\n");
+	expect_on(
+		"the A4NX pack on tp4_fitq", text, map, a4nx, model, true,
+		on_split(GPU_SPLIT_TP4_FITQ), STATUS_UNSUPPORTED,
+		" holds 24 A4NX matrices: serve it on --placement=tp4_a4nx or pp5_a4nx\n");
 	expect("the A4NX pack, opted in", text, map, a4nx, model, true, true,
 	       STATUS_OK, "widths " TEST_WIDTH " 24, A4NX matrices 24");
 	descriptor_write(text, pack_header_of(a4nx), model->layers,
@@ -1046,9 +1070,11 @@ static void instance_expect(const char *label,
 	cases_run++;
 	result_status found = STATUS_INPUT_OUTPUT_ERROR;
 	if (capture_start(&redirect, log)) {
-		found = model_instance_map_check(checked_instance, pack, TABLES,
-						 strlen(TABLES), admits_unrated,
-						 0, 0);
+		found = model_instance_map_check(
+			checked_instance, pack, TABLES, strlen(TABLES),
+			(struct exl3_map_admission){ .unrated =
+							     admits_unrated },
+			0, 0);
 		capture_end(&redirect, log);
 	}
 	if (found != status || strstr(log, line) == NULL) {
@@ -1112,12 +1138,13 @@ static void instance_cases(const struct pack_record *pack)
 	model_instance_bind(NULL, map, &changed);
 	changed.map_path = NULL;
 	cases_run++;
+	const struct exl3_map_admission unrated = { .unrated = true };
 	if (changed.model != NULL ||
-	    model_instance_map_check(&changed, pack, NULL, 0, true, 0, 0) !=
+	    model_instance_map_check(&changed, pack, NULL, 0, unrated, 0, 0) !=
 		    STATUS_INVALID_ARGUMENT ||
-	    model_instance_map_check(NULL, pack, NULL, 0, true, 0, 0) !=
+	    model_instance_map_check(NULL, pack, NULL, 0, unrated, 0, 0) !=
 		    STATUS_INVALID_ARGUMENT ||
-	    model_instance_map_check(&instance, NULL, NULL, 0, true, 0, 0) !=
+	    model_instance_map_check(&instance, NULL, NULL, 0, unrated, 0, 0) !=
 		    STATUS_INVALID_ARGUMENT) {
 		(void)fputs(
 			"EXL3 descriptor failure (an instance of nothing)\n",
@@ -1200,11 +1227,11 @@ static void hybrid_cases(void)
 		       ", 1 layers in the original format",
 		       layer_matrices, layer_matrices);
 	expect_on("the hybrid map on tp4_a4nx", text, map, hybrid, model, true,
-		  EXL3_MAP_A4NX_SPLIT, STATUS_OK, line);
+		  on_split(GPU_SPLIT_TP4_A4NX), STATUS_OK, line);
 	expect_on("the hybrid map on pp5_a4nx", text, map, hybrid, model, true,
-		  EXL3_MAP_A4NX_PIPELINE, STATUS_OK, line);
+		  on_split(GPU_SPLIT_PP5_A4NX), STATUS_OK, line);
 	expect_on("the hybrid A4NX map on tp4_fitq", text, map, hybrid, model,
-		  true, EXL3_MAP_FITQ_SPLIT, STATUS_UNSUPPORTED,
+		  true, on_split(GPU_SPLIT_TP4_FITQ), STATUS_UNSUPPORTED,
 		  "GPU split tp4_fitq serves a FITQ map");
 	expect("the hybrid map, opted in", text, map, hybrid, model, true, true,
 	       STATUS_UNSUPPORTED,
@@ -1225,8 +1252,8 @@ static void hybrid_cases(void)
 		"original_layers holds %u, and the pack holds no original matrix %s",
 		HYBRID_EXL3_LAYER, name);
 	expect_on("original_layers naming an EXL3 layer", text, map, hybrid,
-		  model, true, EXL3_MAP_A4NX_SPLIT, STATUS_INVALID_ARGUMENT,
-		  line);
+		  model, true, on_split(GPU_SPLIT_TP4_A4NX),
+		  STATUS_INVALID_ARGUMENT, line);
 	pack_close(hybrid);
 	/* the A4NX map of no original layer: tp4_a4nx's, never pp5_a4nx's */
 	if (test_function_model_a4nx_pack_open(TEST_EXPERT_BITS, &a4nx) !=
@@ -1241,11 +1268,11 @@ static void hybrid_cases(void)
 	if (!replaced(text, "\"format_version\": 1,", head))
 		failures++;
 	expect_on("the A4NX map on tp4_a4nx", text, map, a4nx, model, true,
-		  EXL3_MAP_A4NX_SPLIT, STATUS_OK,
+		  on_split(GPU_SPLIT_TP4_A4NX), STATUS_OK,
 		  "widths " TEST_WIDTH " 24, A4NX matrices 24, quality");
 	expect_on(
 		"the A4NX map on pp5_a4nx", text, map, a4nx, model, true,
-		EXL3_MAP_A4NX_PIPELINE, STATUS_UNSUPPORTED,
+		on_split(GPU_SPLIT_PP5_A4NX), STATUS_UNSUPPORTED,
 		"GPU split pp5_a4nx serves a hybrid map whose PRO layers keep the original format");
 	pack_close(a4nx);
 	free(text);

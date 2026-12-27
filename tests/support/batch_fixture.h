@@ -90,8 +90,11 @@ void test_batch_set_draft_costs(uint32_t session_acceptance,
 void test_batch_set_device_round_fault(bool wrong_emitted);
 uint64_t test_batch_device_rounds(void);
 uint32_t test_batch_device_rejections(void);
-/* Before an open, kept until set again: the function model (with copy_period 0 its hash, else the copy) or the
- * scripts. */
+/* Before an open, kept until set again: the head keeps every row's logits [rows][TEST_BATCH_VOCABULARY] (float32: the
+ * draw's its row's position, every other token t's -(t + 1)) and the description has row_logits (off by default). */
+void test_batch_set_row_logits(bool given);
+/* Before an open, kept until set again: the function model (with copy_period 0 its hash, or in BATCH mode the keyed
+ * race; else the copy) or the scripts. */
 void test_batch_set_function_model(bool is_function_model,
 				   uint32_t copy_period);
 /* Before open: force the function model's end token at this input position (UINT32_MAX: no forced end). */

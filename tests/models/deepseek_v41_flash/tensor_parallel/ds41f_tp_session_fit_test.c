@@ -126,7 +126,8 @@ static uint64_t fit_reserved_bytes(void)
 			0u,
 		!batch && step_graphs != 0 &&
 				(session_pool != 0 ||
-				 gpu_splits[execution_placement].fitq_map) ?
+				 gpu_splits[execution_placement].map_format ==
+					 WEIGHT_FORMAT_EXL3_FITQ) ?
 			ds41f_tp_thin_graph_bytes(
 				effective_row_capacity(),
 				options_limits().context_token_limit,

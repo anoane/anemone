@@ -26,6 +26,7 @@
 #include <string.h>
 
 #include "engine/backend/backend_seam.h"
+#include "engine/library/exl3/exl3_tc_choices.h"
 #include "engine/library/exl3/exl3_tc.h"
 #include "engine/formats/weights/exl3_storage.h"
 #include "models/deepseek_v41_flash/moe/ds41f_exl3_tc_geometry.h"
@@ -240,16 +241,10 @@ static bool case_run(struct test_linear_card *card, const struct test_case *test
     }
     passed = passed && test_linear_card_load(card);
     /* the case's codebook, FP16 (exl3_tc.h's entries) */
-    const struct exl3_tc_entries entries = { test->codebook,
-					     EXL3_TC_FORM_F16,
-					     0,
-					     EXL3_TC_FRAGMENT_ORDER,
-					     0,
-					     0,
-					     0,
-					     0,
-					     0,
-					     0u };
+    const struct exl3_tc_entries entries = { .codebook = test->codebook,
+					     .form = EXL3_TC_FORM_F16,
+					     .order = exl3_card_order_of(
+						     test->codebook, false) };
     /* the thin reference: each slab's own 8-row call (the short forms by its pairs), its rows into the reference */
     for (uint32_t slab = 0; slab < slabs && passed; slab++) {
 	    const struct exl3_tc_record thin = {

@@ -10,7 +10,8 @@
  *     logarithms (x_t - log -log u_t), which has the card's order and no underflow where every allowed token lies far
  *     below the largest; two scores within float32's error of each other may come in either order.
  *   - Tokens are asked for in the order of their scores, so the walk sees few: those before the first that fits. Only
- *     top_p and top_k look at more, down to MASS_RANGE below the largest allowed logit, whose mass is 0.
+ *     top_p and top_k look at more, down to MASS_RANGE below the largest allowed logit, whose mass is 0. A token whose
+ *     first two bytes may not come where the walk stands is left out before any order.
  *   - The caller waits, so the work is bounded: past CONSTRAINED_DRAW_MOST_WORK (json_walk_work) no more tokens are
  *     looked at. top_p and top_k are then taken of the allowed tokens found until there, the most likely ones, and a
  *     draw that has found none gives none. Only a schema with dozens of alternatives open at once comes there.

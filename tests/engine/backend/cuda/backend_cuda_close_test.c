@@ -4,13 +4,25 @@
  * the card, its memory and the staging it reads; it neither waits inside the driver nor queues an event; what stays
  * open fails its card, so the group's drain keeps the group (card_group_drain) and only sound cards close. Once the
  * stream answers, the same calls close everything. A copy without a ticket keeps its staging as one with a ticket does,
- * and an elastic open that is refused hands out the card it cannot close. */
+ * and an elastic open that is refused hands out the card it cannot close.
+ * A driver call that does not return ends a process whose backend watches its calls (calls_watch), and its last words
+ * name the card, the call and the card's work; behind calls_watch_last so does a call that was open then, and no later
+ * one: the end of a server, by a signal or an engine's failure, that waits for the thread in it. A wait whose process
+ * stood still for longer than its limit goes on. A call that fails is named as it is written, not by the version that
+ * cuda.h makes of it, in its line and as a fault point. */
 #include <cuda.h>
 #include <inttypes.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
 #include <time.h>
+#include <unistd.h>
 
+#include "common/hooks.h"
 #include "engine/backend/backend_seam.h"
 #include "engine/topology/machine_topology.h"
 
@@ -28,6 +40,20 @@
 #define CMP_GROUP ((1u << MACHINE_CMP_CARDS) - 1u)
 #define FIRST_ADDRESS 4096u
 #define GRANULE_BYTES (2ull << 20u)
+#define WORDS_BYTES 4096u
+#define PIPE_ENDS 2
+#define HUNG_STATUS 42
+#define HUNG_ALARM_SECONDS \
+	60u /* ends the test where a watch with a limit of a second does not */
+#define UNWATCHED_SECONDS \
+	4u /* the life of a process whose call began behind calls_watch_last; the watch would have ended it before */
+#define LOOK_NANOSECONDS \
+	1000000 /* between two looks for a thread that is lost */
+#define WORK_ROWS 1024u
+#define UNREADY_QUERIES 3u /* the one that stops, and looks after the stop */
+#define STOPPED_LIMIT_NANOSECONDS \
+	5000000000ull /* more seconds than that wait has looks: a busy machine does not use it up */
+#define STOPPED_SECONDS 8 /* longer than that limit */
 #define ELASTIC_GRANULES \
 	3u /* the middle one grows: an elastic open backs the two others, a run each */
 
@@ -43,6 +69,11 @@ static int64_t device_blocks, registered_blocks, retained_contexts;
 static int64_t reserved_ranges, memory_handles, mapped_runs;
 static uint32_t handles_left; /* a further cuMemCreate finds the card full */
 static uint32_t events_recorded, waits_inside;
+static bool records_hang; /* cuEventRecord does not return */
+static atomic_bool is_lost; /* and a thread is in it */
+static bool pushes_fail; /* cuCtxPushCurrent answers with an error */
+static bool query_stops; /* the next cuStreamQuery stops this process */
+static uint32_t queries_unready; /* the next ones say that the work goes on */
 static int failures;
 
 static void expect(bool condition, const char *what)
@@ -115,7 +146,8 @@ CUresult CUDAAPI cuDevicePrimaryCtxRetain(CUcontext *context, CUdevice device)
 
 CUresult CUDAAPI cuCtxPushCurrent(CUcontext context)
 {
-	return context != NULL ? CUDA_SUCCESS : CUDA_ERROR_INVALID_CONTEXT;
+	return context != NULL && !pushes_fail ? CUDA_SUCCESS :
+						 CUDA_ERROR_INVALID_CONTEXT;
 }
 
 CUresult CUDAAPI cuCtxPopCurrent(CUcontext *context)
@@ -334,6 +366,14 @@ CUresult CUDAAPI cuStreamDestroy(CUstream stream)
 
 CUresult CUDAAPI cuStreamQuery(CUstream stream)
 {
+	if (query_stops) {
+		query_stops = false;
+		(void)raise(SIGSTOP);
+	}
+	if (queries_unready != 0) {
+		queries_unready--;
+		return CUDA_ERROR_NOT_READY;
+	}
 	const enum stream_state state = stream_of(stream)->state;
 	return state == ANSWERS ? CUDA_SUCCESS :
 	       state == HANGS	? CUDA_ERROR_NOT_READY :
@@ -375,6 +415,9 @@ CUresult CUDAAPI cuEventDestroy(CUevent event)
 
 CUresult CUDAAPI cuEventRecord(CUevent event, CUstream stream)
 {
+	atomic_store(&is_lost, records_hang);
+	while (records_hang)
+		(void)pause();
 	events_recorded++;
 	event_of(event)->stream = stream;
 	return CUDA_SUCCESS;
@@ -575,9 +618,194 @@ static void machine_run(uint32_t group_ranks)
 	expect(device_blocks == 0, "nothing is left on a card");
 }
 
+/* run(argument) in a process of its own, before this process's own first call of the backend: what it writes on stderr
+ * into text, of WORDS_BYTES; how it ends. */
+static int child_run(void (*run)(uint32_t argument), uint32_t argument,
+		     char *text)
+{
+	int words[PIPE_ENDS] = { -1, -1 };
+	size_t used = 0;
+	ssize_t count = 0;
+	int status = 0;
+	expect(pipe(words) == 0, "the pipe of a child's words");
+	(void)fflush(NULL);
+	const pid_t child = fork();
+	if (child == 0) {
+		(void)dup2(words[1], STDERR_FILENO);
+		run(argument);
+		_exit(failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE);
+	}
+	(void)close(words[1]);
+	while (used < WORDS_BYTES - 1u &&
+	       (count = read(words[0], text + used, WORDS_BYTES - 1u - used)) >
+		       0)
+		used += (size_t)count;
+	text[used] = '\0';
+	(void)close(words[0]);
+	expect(child > 0 && waitpid(child, &status, 0) == child,
+	       "a child ends");
+	(void)printf("%s", text);
+	return status;
+}
+
+/* Card 2 makes a call that does not return, after calls that do: the watch's limit is watch_seconds; with 0 the
+ * end has begun before that one, and the process's own alarm ends it. */
+static void hung_call(uint32_t watch_seconds)
+{
+	struct device_card *const card = opened(HUNG_CARD);
+	const uint32_t limit = watch_seconds == 0 ? 1u : watch_seconds;
+	if (backend_cuda_value.calls_watch(limit, HUNG_STATUS) != STATUS_OK ||
+	    backend_cuda_value.mark_record(card, 0) != STATUS_OK)
+		_exit(EXIT_FAILURE);
+	if (watch_seconds == 0)
+		backend_cuda_value.calls_watch_last();
+	backend_cuda_value.work_note(card, "a step", WORK_ROWS);
+	records_hang = true;
+	(void)alarm(watch_seconds == 0 ? UNWATCHED_SECONDS :
+					 HUNG_ALARM_SECONDS);
+	const result_status returned = backend_cuda_value.mark_record(card, 0);
+	(void)returned;
+	expect(false, "a call that hangs does not come back");
+}
+
+static void hung_call_run(uint32_t watch_seconds)
+{
+	char text[WORDS_BYTES] = "";
+	const int status = child_run(hung_call, watch_seconds, text);
+	if (watch_seconds == 0) {
+		/* a debug build's information lines are there too */
+		expect(WIFSIGNALED(status) && WTERMSIG(status) == SIGALRM &&
+			       strstr(text, "has not returned") == NULL,
+		       "the watch ends nothing for a call of the end itself");
+		return;
+	}
+	expect(WIFEXITED(status) && WEXITSTATUS(status) == HUNG_STATUS,
+	       "a call that does not return ends the process");
+	expect(strstr(text,
+		      "cuda: card 2 (0000:02:00.0): cuEventRecord has not returned for 1 s;"
+		      " its last work: a step, 1024 rows\n") != NULL,
+	       "the last words name the card, the call and its work");
+}
+
+static void *thread_lost(void *card)
+{
+	const result_status returned = backend_cuda_value.mark_record(card, 0);
+	(void)returned;
+	expect(false, "the lost thread does not come back");
+	return NULL;
+}
+
+static void stop_requested(int signal_number)
+{
+	(void)signal_number;
+	backend_cuda_value.calls_watch_last();
+}
+
+/* cli_serve.c's end of a server whose step pipeline's thread is lost in a call: this thread goes on, after a signal or
+ * with the engine failed, and closes the card, which that thread holds. */
+static void lost_call(uint32_t is_signal)
+{
+	const struct sigaction stop = { .sa_handler = stop_requested };
+	const struct timespec look = { .tv_nsec = LOOK_NANOSECONDS };
+	struct device_card *const card = opened(HUNG_CARD);
+	pthread_t lost;
+	records_hang = true;
+	(void)alarm(HUNG_ALARM_SECONDS);
+	if (backend_cuda_value.calls_watch(1u, HUNG_STATUS) != STATUS_OK ||
+	    sigaction(SIGTERM, &stop, NULL) != 0 ||
+	    pthread_create(&lost, NULL, thread_lost, card) != 0)
+		_exit(EXIT_FAILURE);
+	while (!atomic_load(&is_lost))
+		(void)nanosleep(&look, NULL);
+	if (is_signal != 0)
+		(void)raise(SIGTERM);
+	else
+		backend_cuda_value.calls_watch_last();
+	const bool is_closed =
+		backend_cuda_value.card_close(card, LIMIT_NANOSECONDS);
+	(void)is_closed;
+	expect(false, "a card whose lock is lost does not close");
+}
+
+static void lost_call_run(uint32_t is_signal)
+{
+	char text[WORDS_BYTES] = "";
+	const int status = child_run(lost_call, is_signal, text);
+	expect(WIFEXITED(status) && WEXITSTATUS(status) == HUNG_STATUS &&
+		       strstr(text,
+			      "cuda: card 2 (0000:02:00.0): cuEventRecord has not returned for 1 s") !=
+			       NULL,
+	       is_signal != 0 ?
+		       "a server told to stop does not wait for a lost thread" :
+		       "a failed engine's end names the call that is lost");
+}
+
+/* A call whose name cuda.h defines as another one fails: in the stand-in, or as a fault. */
+static void named_call(uint32_t is_fault)
+{
+	struct device_card *const card = opened(0);
+	pushes_fail = is_fault == 0;
+#if CHECKING_HOOKS_ENABLED
+	expect(is_fault == 0 || fault_arm("backend_cuda_cuCtxPushCurrent", 1),
+	       "a fault is armed");
+#endif
+	expect(backend_cuda_value.launch_wait(card, 0) == STATUS_DEVICE_ERROR,
+	       "a call that fails is a device error");
+#if CHECKING_HOOKS_ENABLED
+	expect(is_fault == 0 || fault_disarm() != 0,
+	       "the fault of a call is reached by the call's own name");
+#endif
+}
+
+static void named_call_run(uint32_t is_fault)
+{
+	char text[WORDS_BYTES] = "";
+	const int status = child_run(named_call, is_fault, text);
+	expect(WIFEXITED(status) && WEXITSTATUS(status) == EXIT_SUCCESS &&
+		       strstr(text, "cuda: cuCtxPushCurrent failed") != NULL,
+	       "a call that fails is named as it is written");
+}
+
+/* A process of its own that is stopped while it waits for a card, for longer than the wait's limit: the card's work
+ * ends a few looks after the process goes on, and the wait says so. */
+static void stopped_wait_run(void)
+{
+	const struct timespec stop = { .tv_sec = STOPPED_SECONDS };
+	int status = 0;
+	(void)fflush(NULL);
+	const pid_t child = fork();
+	if (child == 0) {
+		struct device_card *const card = opened(0);
+		query_stops = true;
+		queries_unready = UNREADY_QUERIES;
+		_exit(backend_cuda_value.launch_wait(
+			      card, STOPPED_LIMIT_NANOSECONDS) == STATUS_OK ?
+			      EXIT_SUCCESS :
+			      EXIT_FAILURE);
+	}
+	expect(child > 0 && waitpid(child, &status, WUNTRACED) == child &&
+		       WIFSTOPPED(status),
+	       "the process stops inside a wait");
+	(void)nanosleep(&stop, NULL);
+	expect(child > 0 && kill(child, SIGCONT) == 0 &&
+		       waitpid(child, &status, 0) == child &&
+		       WIFEXITED(status) && WEXITSTATUS(status) == EXIT_SUCCESS,
+	       "the time a process stands still is no wait for a card");
+}
+
 int main(void)
 {
 	uint32_t card_count = 0;
+	hung_call_run(
+		1u); /* before this process's own first call of the backend */
+	hung_call_run(0);
+	lost_call_run(0);
+	lost_call_run(1u);
+	named_call_run(0);
+#if CHECKING_HOOKS_ENABLED
+	named_call_run(1u);
+#endif
+	stopped_wait_run();
 	expect(backend_cuda_value.card_count(&card_count) == STATUS_OK &&
 		       card_count == CARDS && retained_contexts == CARDS,
 	       "the stand-in's cards are the backend's");

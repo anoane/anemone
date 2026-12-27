@@ -498,8 +498,12 @@ static void check_exl3_cold_model(const struct pack_record *pack)
 				(MATRIX_EXL3_K2_MASK >> layer & 1u) != 0 ?
 					MATRIX_EXL3_K2_BITS :
 					MATRIX_EXL3_K3_BITS;
-			expect(model->canonical->exl3_bits[layer] == bits &&
-				       stage->model->exl3_bits[layer] == bits &&
+			expect(ds41f_exl3_pair_bits(model->canonical, layer, 0,
+						    DS41F_TENSOR_GATE) ==
+					       bits &&
+				       ds41f_exl3_pair_bits(
+					       stage->model, layer, 0,
+					       DS41F_TENSOR_GATE) == bits &&
 				       stage->exl3_shards[layer]
 						       .gate_up.output_count ==
 					       expected_inner &&

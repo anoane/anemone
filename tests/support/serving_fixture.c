@@ -22,6 +22,7 @@
 #include "support/step_model_numbers.h"
 #include "support/engine_model_numbers.h"
 #include "engine/input/tokenizer/tokenizer.h"
+#include "arena_runs.h"
 #include "host_memory_backend.h"
 #include "engine/library/prepare_checks.h"
 #include "stats_tables.h"
@@ -55,7 +56,7 @@
 #define POOL_UNIT_BYTES 65536u
 #define POOL_RANGE_IDENTITY 1u
 /* card 0's granules the counting backend tracks */
-#define POOL_GRANULES_MOST 1024u
+#define POOL_GRANULES_MOST ARENA_RUNS_GRANULES
 #define STEP_OFFSET 0u
 #define SESSION_OFFSET 1024u
 #define RESULT_OFFSET \
@@ -191,9 +192,10 @@ static bool device_draft;
  * holds a granule; the host memory backend with those holds counted */
 static uint64_t pool_granule_bytes, pool_budget_bytes;
 static _Atomic uint64_t pool_foreign; /* test_serving_set_pool_foreign's */
-static uint32_t pool_ahead_tokens;
+static uint32_t pool_ahead_tokens, pool_flush_tokens;
 static uint64_t arena_bytes = ARENA_BYTES;
 static uint32_t pool_hold_counts[POOL_GRANULES_MOST];
+static struct arena_runs pool_runs;
 static uint64_t pool_stride = PROGRAM_POOL_LEAST_GROWING_BYTES; /* a slot's */
 /* card 0's holds now and the most at once since the open */
 static uint64_t pool_holds_now, pool_holds_peak, pool_holds_taken;
@@ -707,6 +709,7 @@ MUST_CHECK static result_status pool_hold(struct device_card *card,
 		atomic_store(&failing_step_queued, true);
 	for (uint64_t granule = first; granule < first + count; granule++)
 		pool_hold_counts[granule]++;
+	arena_runs_held(&pool_runs, first, count);
 	pool_holds_now += count;
 	pool_holds_taken += count;
 	pool_holds_peak = pool_holds_now > pool_holds_peak ? pool_holds_now :
@@ -738,6 +741,7 @@ MUST_CHECK static result_status pool_drop(struct device_card *card,
 			memset(arena + granule * pool_granule_bytes, UINT8_MAX,
 			       pool_granule_bytes);
 	}
+	arena_runs_dropped(&pool_runs, pool_hold_counts, first, count);
 	pool_holds_now -= count;
 	return STATUS_OK;
 }
@@ -748,6 +752,11 @@ void test_serving_set_pool(uint64_t granule_bytes, uint64_t budget_bytes,
 	pool_granule_bytes = granule_bytes;
 	pool_budget_bytes = budget_bytes;
 	pool_ahead_tokens = ahead_tokens;
+}
+
+void test_serving_set_pool_host_copy(uint32_t flush_tokens)
+{
+	pool_flush_tokens = flush_tokens;
 }
 
 void test_serving_set_pool_foreign(uint64_t granules)
@@ -778,6 +787,11 @@ uint64_t test_serving_pool_taken(void)
 uint32_t test_serving_holds_behind_failure(void)
 {
 	return atomic_load(&holds_behind_failure);
+}
+
+uint32_t test_serving_pool_unheld(void)
+{
+	return arena_runs_unheld(&pool_runs, pool_hold_counts);
 }
 
 uint64_t test_serving_pool_holds(uint32_t slot)
@@ -1118,6 +1132,7 @@ result_status test_serving_open(uint32_t context_tokens,
 						.identity =
 							POOL_RANGE_IDENTITY };
 		memset(pool_hold_counts, 0, sizeof(pool_hold_counts));
+		pool_runs = (struct arena_runs){ 0 };
 		pool_holds_now = 0;
 		pool_holds_peak = 0;
 		atomic_store(&pool_foreign, 0);
@@ -1278,6 +1293,10 @@ result_status test_serving_open(uint32_t context_tokens,
 			 status :
 			 step_pool_attach(driver, pool_granules, pool_budgets,
 					  pool_ahead_tokens);
+	status = status != STATUS_OK || pool_granule_bytes == 0 ||
+				 pool_flush_tokens == 0 ?
+			 status :
+			 step_pool_host_attach(driver, pool_flush_tokens);
 	status = status != STATUS_OK ? status :
 				       engine_create(driver, &description,
 						     &test_engine_model_numbers,

@@ -58,7 +58,7 @@ ds41f_original_head_plan(struct ds41f_plan *plan,
 		card += layer == last_layer[card] ? 1u : 0u;
 		if (plan->layer_card[layer] != card ||
 		    plan->host_expert_count[layer] != 0 ||
-		    plan->exl3_bits[layer] != 0)
+		    ds41f_exl3_layer(plan, layer))
 			return STATUS_UNSUPPORTED;
 	}
 	for (uint32_t card = 0; card < DS41F_HEAD_CARDS; card++) {

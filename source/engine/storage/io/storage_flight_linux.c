@@ -4,7 +4,8 @@
  *
  * Each thread owns one ring of one copy (registered where the kernel allows: the copy's descriptor, the whole arena as
  * fixed buffers) and an inbox the submitters fill under a mutex. Its loop: move the inbox into the submission queue,
- * submit what the queue holds, reap and call the completion, check every read's own deadline, then spin for the
+ * submit what the queue holds, reap and call the completion, check every read's own deadline (by the time the thread
+ * ran: a process that was stopped goes on where it was, common/counted_wait.h), then spin for the
  * arm's window and sleep in io_uring_enter (or on the inbox futex when nothing is in flight) for a slice. A read's
  * user data is its slot; flight->slot_reads[slot] names the read while it flies. A retired ring's thread completes
  * what it held, keeps the ring open (the kernel may still write into the quarantined slots) and parks until it is
@@ -21,6 +22,7 @@
 #include <linux/time_types.h>
 #include <pthread.h>
 #include <sched.h>
+#include <signal.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,6 +35,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "common/counted_wait.h"
 #include "common/hooks.h"
 #include "storage_batch.h"
 
@@ -59,6 +62,10 @@
 #define SIBLING_FIELDS 2
 #define AGE_SCAN_NANOSECONDS \
 	1000000ull /* a thread looks for a read past its deadline this often, busy or not */
+/* A thread with reads in flight turns at least once a slice: what lies between two turns and is longer (the process
+ * stood still, or the machine is too full to run it) counts as so much of the reads' limit, which is 1 s with four
+ * copies. */
+#define TURN_NANOSECONDS_MOST 100000000ull
 #define CLOSE_DRAIN_LIMITS \
 	2u /* close waits this many read limits for the reads in flight */
 #define WORD_BITS 64u
@@ -128,6 +135,8 @@ struct flight_thread {
 	/* this thread's slots in flight (flying[position[slot]] == slot) and when each was given to the ring; only this
 	 * thread reads or writes them */
 	uint32_t *flying, *position, in_flight;
+	struct counted_wait
+		ran; /* the thread's own clock, which given_ns and last_age_scan_ns read */
 	uint64_t *given_ns, last_age_scan_ns;
 	result_status open_status;
 };
@@ -158,6 +167,13 @@ static uint64_t monotonic_nanoseconds(void)
 		       (uint64_t)now.tv_sec * NANOSECONDS_PER_SECOND +
 			       (uint64_t)now.tv_nsec :
 		       UINT64_MAX;
+}
+
+/* The thread's own clock now. */
+static uint64_t thread_ran(struct flight_thread *self)
+{
+	return counted_wait_look_within(&self->ran, monotonic_nanoseconds(),
+					TURN_NANOSECONDS_MOST);
 }
 
 static void futex_wait(_Atomic uint32_t *word, uint32_t expected,
@@ -335,18 +351,18 @@ static void ring_retiring(struct flight_thread *self, bool trusted)
 	atomic_store(&self->retired, true);
 }
 
-static void read_flying(struct flight_thread *self, uint32_t slot, uint64_t now)
+static void read_flying(struct flight_thread *self, uint32_t slot, uint64_t ran)
 {
 	self->position[slot] = self->in_flight;
 	self->flying[self->in_flight++] = slot;
-	self->given_ns[slot] = now;
+	self->given_ns[slot] = ran;
 }
 
 /* Moves the inbox into the submission queue, as far as the queue and the completion queue have room, then submits
  * whatever the queue holds, whether or not anything new arrived: a submit the kernel refused (EAGAIN, EBUSY) or took
  * only in part is retried on the next turn. The lock is never held across a completion, which may hand this thread
  * more reads. */
-static bool thread_submit(struct flight_thread *self, uint64_t now)
+static bool thread_submit(struct flight_thread *self, uint64_t ran)
 {
 	struct storage_flight *const flight = self->flight;
 	struct flight_ring *const ring = &self->ring;
@@ -372,7 +388,9 @@ static bool thread_submit(struct flight_thread *self, uint64_t now)
 			const struct storage_flight_read *const read =
 				flight->slot_reads[slot];
 			uint64_t physical = 0;
-			read_flying(self, slot, now);
+			read_flying(self, slot, ran);
+			if (FAULT_POINT(storage_flight_stopped))
+				(void)raise(SIGSTOP); /* the whole process */
 			if (!storage_direct_physical_offset(
 				    flight->reader, read->copy, read->offset,
 				    PACK_BLOCK_BYTES, &physical)) {
@@ -475,7 +493,7 @@ static uint32_t thread_reap(struct flight_thread *self)
 		(void)ring_enter(ring, 0, 0, IORING_ENTER_GETEVENTS, NULL, 0);
 	unsigned head = *ring->cq_head;
 	const unsigned tail = __atomic_load_n(ring->cq_tail, __ATOMIC_ACQUIRE);
-	const uint64_t now = head != tail ? monotonic_nanoseconds() : 0u;
+	const uint64_t ran = head != tail ? thread_ran(self) : 0u;
 	uint32_t reaped = 0;
 	while (head != tail && !atomic_load(&self->retired)) {
 		const struct io_uring_cqe *const entry =
@@ -491,7 +509,7 @@ static uint32_t thread_reap(struct flight_thread *self)
 			ring_retiring(self, false);
 			continue;
 		}
-		age_count(self, now - self->given_ns[slot]);
+		age_count(self, ran - self->given_ns[slot]);
 		read_complete(self, (uint32_t)slot,
 			      result == (int)PACK_BLOCK_BYTES ?
 				      STATUS_OK :
@@ -503,14 +521,14 @@ static uint32_t thread_reap(struct flight_thread *self)
 
 /* A read past its own deadline (read_limit after it was given to the ring), whatever else completes meanwhile: the
  * drive gave no answer in its bound, and the ring is retired. Looked at once a scan interval, busy or not. */
-static void thread_deadlines(struct flight_thread *self, uint64_t now)
+static void thread_deadlines(struct flight_thread *self, uint64_t ran)
 {
 	if (self->in_flight == 0 ||
-	    now - self->last_age_scan_ns < AGE_SCAN_NANOSECONDS)
+	    ran - self->last_age_scan_ns < AGE_SCAN_NANOSECONDS)
 		return;
-	self->last_age_scan_ns = now;
+	self->last_age_scan_ns = ran;
 	for (uint32_t index = 0; index < self->in_flight; index++)
-		if (now - self->given_ns[self->flying[index]] >
+		if (ran - self->given_ns[self->flying[index]] >
 		    self->flight->read_limit_ns) {
 			ring_retiring(self, true);
 			return;
@@ -698,6 +716,7 @@ static void *flight_thread_run(void *argument)
 	atomic_store(&self->ready, 1);
 	futex_wake(&self->ready);
 	uint64_t last_work = monotonic_nanoseconds();
+	self->ran = counted_wait_begun(last_work);
 	while (self->open_status == STATUS_OK) {
 		if (atomic_load(&self->retired)) {
 			thread_retire(self);
@@ -707,9 +726,11 @@ static void *flight_thread_run(void *argument)
 			continue;
 		}
 		const uint64_t now = monotonic_nanoseconds();
-		const bool submitted = thread_submit(self, now);
+		const uint64_t ran = counted_wait_look_within(
+			&self->ran, now, TURN_NANOSECONDS_MOST);
+		const bool submitted = thread_submit(self, ran);
 		const uint32_t reaped = thread_reap(self);
-		thread_deadlines(self, now);
+		thread_deadlines(self, ran);
 		thread_graves(self, now);
 		if (submitted || reaped != 0) {
 			last_work = now;
@@ -904,10 +925,11 @@ void storage_flight_close(struct storage_flight *flight)
 {
 	if (flight == NULL)
 		return;
-	const uint64_t started = monotonic_nanoseconds();
+	struct counted_wait drain = counted_wait_begun(monotonic_nanoseconds());
 	const uint64_t bound = CLOSE_DRAIN_LIMITS * flight->read_limit_ns;
 	while (reads_in_flight(flight) != 0 &&
-	       monotonic_nanoseconds() - started < bound) {
+	       counted_wait_look_within(&drain, monotonic_nanoseconds(),
+					TURN_NANOSECONDS_MOST) < bound) {
 		const struct timespec slice = {
 			.tv_sec = 0, .tv_nsec = (long)WAIT_SLICE_NANOSECONDS
 		};

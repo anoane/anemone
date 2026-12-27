@@ -9,6 +9,7 @@
 #include "engine/backend/backend_seam.h"
 #include "exl3_tc_records.h"
 #include "engine/formats/exl3/exl3_descriptor.h" /* struct exl3_moe_geometry, its forms */
+#include "engine/formats/weights/exl3_storage.h"
 
 MUST_CHECK result_status exl3_tc_prepare(
 	const struct exl3_tc_record *record,
@@ -60,6 +61,12 @@ struct exl3_tc_entries {
 	/* the gate and up matrices' input rotation: EXL3_FITQ_WIDE_ROTATION (FITQ's rot_in 1024: the operands of the
 	 * geometry's wide modules, not the research forms that run them elsewhere); 0 the 128 of every other matrix */
 	uint32_t input_rotation;
+	/* the product launches' blocks (--exl3_tc_product_blocks); 0 the form's own count. A warp owns whole items: the
+	 * grid changes their places, not the bits */
+	uint32_t product_blocks;
+	/* how the call's matrices lie on the card, from the plan that placed them; k_order the lane stream and
+	 * order.lane_stream go together, or the call is refused */
+	struct exl3_card_order order;
 };
 #define EXL3_TC_LEAN_ITEMS \
 	2u /* exl3_tc_entries.pointer_passes: FITQ's pointer passes with lean items */

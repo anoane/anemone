@@ -17,6 +17,7 @@ import hashlib
 import io
 import json
 import pathlib
+import re
 import shutil
 import struct
 import subprocess
@@ -30,8 +31,10 @@ import make_pack as pack  # noqa: E402
 import fitq_file  # noqa: E402
 sys.path.insert(1, str(HERE))
 import fitq_sidecar  # noqa: E402
+import make_virtual_pack  # noqa: E402
 
 TOOL = HERE / 'make_virtual_pack.py'
+FORMATS = HERE.parents[3] / 'source/engine/formats/weights'  # the engine's table of the weight formats
 BLOCK = 4096
 HIDDEN, INTERMEDIATE, LAYERS, EXPERTS = 32, 16, 2, 2
 KINDS = (('w1', INTERMEDIATE, HIDDEN), ('w2', HIDDEN, INTERMEDIATE), ('w3', INTERMEDIATE, HIDDEN))
@@ -176,6 +179,36 @@ class VirtualPackTest(unittest.TestCase):
         self.assertEqual(other['map'].pop('file'), 'third.exl3map')
         del descriptor['quality'], descriptor['map']['file']
         self.assertEqual(other, descriptor)
+
+    def test_formats_are_the_engines(self):
+        """The tools' words, numbers, widths, row scales and rotations of the codebooks against the engine's entries
+        (weight_format.c, and exl3_storage.h's width lists and row scale bytes)"""
+        seam, table, storage = ((FORMATS / name).read_text() for name in
+                                ('weight_format_seam.h', 'weight_format.c', 'exl3_storage.h'))
+        numbers = {name: int(value) for name, value in re.findall(r'(WEIGHT_FORMAT_\w+)\s*=\s*(\d+)', seam)}
+        with_row_scales = re.findall(r'codebook == (EXL3_CODEBOOK_\w+)',
+                                     re.search(r'exl3_row_scale_bytes\(.*?\n}', storage, re.S)[0])
+        row_scale_bytes = int(re.search(r'EXL3_FITQ_ROW_SCALE_BYTES (\d+)u', storage)[1])
+        wide_rotation = int(re.search(r'EXL3_FITQ_WIDE_ROTATION (\d+)u', storage)[1])
+        formats, row_scales, rotations = {}, {}, {}
+        for name, entry in re.findall(r'\[(WEIGHT_FORMAT_\w+)\] = \{\s*(\..*?)\}', table, re.S):
+            fields = dict(re.findall(r'\.(\w+)\s*=\s*([^,\s]+)', entry))
+            if 'map_word' not in fields:
+                continue
+            word, codebook = fields['map_word'].strip('"'), fields['codebook']
+            widths = codebook.replace('CODEBOOK_MUL1', 'WIDTHS').replace('CODEBOOK_', '') + (
+                '_WIDTHS' if codebook != 'EXL3_CODEBOOK_MUL1' else '')
+            listed = re.search(rf'#define {widths}\(ROW, \.\.\.\)(.*?[^\\])\n', storage, re.S)[1]
+            formats[word] = (numbers[name], tuple(int(float(width.replace('_', '.')) * make_virtual_pack.TILE_WORDS_PER_K)
+                                                  for width in re.findall(r'ROW\(k(\w+),', listed)))
+            if codebook in with_row_scales:
+                row_scales[word] = row_scale_bytes
+                self.assertIn(fields.get('input_rotation'), (None, 'EXL3_FITQ_WIDE_ROTATION'))
+                rotations[wide_rotation if 'input_rotation' in fields else fitq_sidecar.ROTATION] = word
+        self.assertEqual({word: (number, widths) for number, word, widths in make_virtual_pack.CODEBOOKS.values()}, formats)
+        self.assertEqual({word: scale[-1] for word, scale in make_virtual_pack.ROW_SCALES.items()}, row_scales)
+        self.assertEqual(fitq_sidecar.CODEBOOKS, rotations)
+        self.assertEqual((EXL3_FORMAT, A4NX_FORMAT, FITQ_FORMAT), tuple(formats[word][0] for word in ('mul1', 'a4nx', 'fitq')))
 
     def test_config_option(self):
         config = self.folder / 'config.json'

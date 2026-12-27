@@ -242,49 +242,25 @@ MUST_CHECK result_status exl3_a4nx_stored_byte_count(
 MUST_CHECK result_status exl3_fitq_stored_byte_count(
 	const struct matrix_shape_record *shape, uint64_t *byte_count_out);
 
-/* Whether a format is an EXL3 trellis (mul1, A4NX or FITQ), and its codebook (EXL3_CODEBOOKS for any other) */
-static inline bool exl3_format_is_trellis(enum weight_format_code format)
-{
-	return format == WEIGHT_FORMAT_EXL3 ||
-	       format == WEIGHT_FORMAT_EXL3_A4NX ||
-	       format == WEIGHT_FORMAT_EXL3_FITQ ||
-	       format == WEIGHT_FORMAT_EXL3_FITQ_H1024;
-}
-static inline uint32_t exl3_codebook_of_format(enum weight_format_code format)
-{
-	return format == WEIGHT_FORMAT_EXL3 ? (uint32_t)EXL3_CODEBOOK_MUL1 :
-	       format == WEIGHT_FORMAT_EXL3_A4NX ?
-					      (uint32_t)EXL3_CODEBOOK_A4NX :
-	       format == WEIGHT_FORMAT_EXL3_FITQ ||
-			       format == WEIGHT_FORMAT_EXL3_FITQ_H1024 ?
-					      (uint32_t)EXL3_CODEBOOK_FITQ :
-					      (uint32_t)EXL3_CODEBOOKS;
-}
-/* The weight format of a codebook (WEIGHT_FORMAT_NONE for none) */
-static inline enum weight_format_code exl3_format_of_codebook(uint32_t codebook)
-{
-	return codebook == EXL3_CODEBOOK_MUL1 ? WEIGHT_FORMAT_EXL3 :
-	       codebook == EXL3_CODEBOOK_A4NX ? WEIGHT_FORMAT_EXL3_A4NX :
-	       codebook == EXL3_CODEBOOK_FITQ ? WEIGHT_FORMAT_EXL3_FITQ :
-						WEIGHT_FORMAT_NONE;
-}
-/* A format's input rotation where it is not the H128 of every trellis (else 0), and the format of a codebook at an
- * input rotation (0: exl3_format_of_codebook's) */
-static inline uint32_t exl3_rotation_of_format(enum weight_format_code format)
-{
-	return format == WEIGHT_FORMAT_EXL3_FITQ_H1024 ?
-		       EXL3_FITQ_WIDE_ROTATION :
-		       0u;
-}
-static inline enum weight_format_code
-exl3_format_of_rotation(uint32_t codebook, uint32_t input_rotation)
-{
-	return input_rotation == 0u ? exl3_format_of_codebook(codebook) :
-	       codebook == EXL3_CODEBOOK_FITQ &&
-			       input_rotation == EXL3_FITQ_WIDE_ROTATION ?
-				      WEIGHT_FORMAT_EXL3_FITQ_H1024 :
-				      WEIGHT_FORMAT_NONE;
-}
+/* Whether a format is an EXL3 trellis (mul1, A4NX or FITQ), its codebook (EXL3_CODEBOOKS for any other) and its input
+ * rotation where it is not the H128 of every trellis (else 0): the format's entry (weight_format_seam.h) */
+bool exl3_format_is_trellis(enum weight_format_code format);
+uint32_t exl3_codebook_of_format(enum weight_format_code format);
+uint32_t exl3_rotation_of_format(enum weight_format_code format);
+/* How a layer's EXL3 matrices lie on a card, each field 0 or 1. The plan that places them keeps it, one a layer: the
+ * load writes by it and every call's entries (exl3_tc.h) take it from there; no reader works it out of the codebook.
+ * Which order a codebook's kernels read is its row's (engine/library/exl3/exl3_codebooks.h; exl3_card_order_of). */
+struct exl3_card_order {
+	uint32_t suh_last; /* the suh behind the svh (EXL3_INPUT_SCALES_LAST); 0 behind the trellis, as the source */
+	uint32_t lane_stream; /* the trellis words repacked at load (exl3_tc_lane_stream_prepare); 0 as the source */
+};
+/* Where a card's matrix in that order holds its suh: behind its trellis, or behind the row scales and svh too */
+uint64_t exl3_card_suh_offset(struct exl3_card_order order, uint32_t codebook,
+			      uint64_t inputs, uint64_t outputs,
+			      uint32_t bits_x2);
+/* The weight format of a codebook at an input rotation (0: the H128 of every trellis), WEIGHT_FORMAT_NONE for none */
+enum weight_format_code exl3_format_of_rotation(uint32_t codebook,
+						uint32_t input_rotation);
 #endif
 
 #endif

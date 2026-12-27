@@ -315,3 +315,47 @@ MUST_CHECK result_status exl3_fitq_stored_byte_count(
 							    shape->output_size);
 	return STATUS_OK;
 }
+
+uint32_t exl3_codebook_of_format(enum weight_format_code format)
+{
+	const struct weight_format_operations *const entry =
+		weight_format_operations_of(format);
+	return entry != NULL ? entry->codebook : (uint32_t)EXL3_CODEBOOKS;
+}
+
+bool exl3_format_is_trellis(enum weight_format_code format)
+{
+	return exl3_codebook_of_format(format) != EXL3_CODEBOOKS;
+}
+
+uint32_t exl3_rotation_of_format(enum weight_format_code format)
+{
+	const struct weight_format_operations *const entry =
+		weight_format_operations_of(format);
+	return entry != NULL ? entry->input_rotation : 0u;
+}
+
+uint64_t exl3_card_suh_offset(struct exl3_card_order order, uint32_t codebook,
+			      uint64_t inputs, uint64_t outputs,
+			      uint32_t bits_x2)
+{
+	const uint64_t code = exl3_code_bytes(inputs, outputs, bits_x2);
+	return order.suh_last == 0u ?
+		       code :
+		       code + outputs * EXL3_HALF_BYTES +
+			       exl3_row_scale_bytes(codebook, outputs);
+}
+
+enum weight_format_code exl3_format_of_rotation(uint32_t codebook,
+						uint32_t input_rotation)
+{
+	for (uint32_t code = 0;
+	     codebook < EXL3_CODEBOOKS && code < WEIGHT_FORMAT_COUNT; code++) {
+		const enum weight_format_code format =
+			(enum weight_format_code)code;
+		if (exl3_codebook_of_format(format) == codebook &&
+		    exl3_rotation_of_format(format) == input_rotation)
+			return format;
+	}
+	return WEIGHT_FORMAT_NONE;
+}

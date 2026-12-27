@@ -35,6 +35,7 @@
 #define REPLACEMENT_CHARACTER "\xEF\xBF\xBD"      /* U+FFFD */
 #define REPLACEMENT_CHARACTER_BYTES 3
 #define PREFIX_COMPARE_BYTES 256u
+#define MARK_BITS 8u
 
 struct slot {
     uint64_t key;                                 /* EMPTY_KEY, a pair or an edge */
@@ -57,8 +58,8 @@ struct text_tokenizer {
 	const uint8_t *ascii_classes; /* the classes of code points below 128 */
 	/* The tables' kind's, appended: the members before it keep their places */
 	const struct pretokenizer *pretokenizer;
-	const uint32_t *added_token_ids;
-	uint32_t added_token_count;
+	const uint8_t *
+		added_marks; /* a bit a token id, behind the slots: the added tokens */
 	struct slot slots[];
 };
 
@@ -593,12 +594,10 @@ result_status tokenizer_byte_token(const struct text_tokenizer *tokenizer,
 bool tokenizer_token_is_added(const struct text_tokenizer *tokenizer,
 			      uint32_t token_id)
 {
-	const uint32_t count =
-		tokenizer != NULL ? tokenizer->added_token_count : 0;
-	uint32_t index = 0;
-	while (index < count && tokenizer->added_token_ids[index] != token_id)
-		index++;
-	return index < count;
+	return tokenizer != NULL && token_id < tokenizer->vocabulary_size &&
+	       ((uint32_t)tokenizer->added_marks[token_id / MARK_BITS] >>
+			token_id % MARK_BITS &
+		1u) != 0;
 }
 
 uint32_t tokenizer_vocabulary_size(const struct text_tokenizer *tokenizer)
@@ -806,12 +805,24 @@ tokenizer_open_pretokenizers(const void *tables, uint64_t table_byte_count,
     while (((uint64_t)1 << slot_bits) < SLOTS_PER_KEY * (header->merge_count + added_byte_count)) {
         slot_bits++;
     }
+    const size_t slot_bytes = ((size_t)1 << slot_bits) * sizeof(struct slot),
+		 mark_bytes = header->vocabulary_size / MARK_BITS + 1u;
     struct text_tokenizer *const tokenizer =
 	    rule != NULL || FAULT_POINT(tokenizer_memory) ?
 		    NULL :
-		    malloc(sizeof(struct text_tokenizer) +
-			   ((size_t)1 << slot_bits) * sizeof(struct slot));
+		    malloc(sizeof(struct text_tokenizer) + slot_bytes +
+			   mark_bytes);
     if (tokenizer != NULL) {
+	    uint8_t *const marks = (uint8_t *)tokenizer->slots + slot_bytes;
+	    memset(marks, 0, mark_bytes);
+	    for (uint32_t index = 0; index < header->added_token_count;
+		 index++) {
+		    const uint32_t token_id =
+			    ((const uint32_t *)added_token_ids)[index];
+		    marks[token_id / MARK_BITS] =
+			    (uint8_t)(marks[token_id / MARK_BITS] |
+				      1u << token_id % MARK_BITS);
+	    }
 	    *tokenizer = (struct text_tokenizer){
 		    .token_byte_ends = token_byte_ends,
 		    .merges = merges,
@@ -826,12 +837,10 @@ tokenizer_open_pretokenizers(const void *tables, uint64_t table_byte_count,
 		    .slot_shift = KEY_BITS - slot_bits,
 		    .slot_mask = ((uint64_t)1 << slot_bits) - 1,
 		    .pretokenizer = pretokenizer,
-		    .added_token_ids = added_token_ids,
-		    .added_token_count = header->added_token_count
+		    .added_marks = marks
 	    };
 	    memset(tokenizer->slots, UINT8_MAX,
-		   ((size_t)1 << slot_bits) *
-			   sizeof(struct slot)); /* every key empty */
+		   slot_bytes); /* every key empty */
 	    rule = fill_and_check(tokenizer, header, added_token_ids);
     }
     if (tokenizer == NULL || rule != NULL) {

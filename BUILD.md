@@ -18,25 +18,25 @@ env -i PATH=/usr/local/cuda/bin:/usr/bin:/bin make -j32 header_check
 sha256sum build/release/anemone
 ```
 
-The release executable is `build/release/anemone`. The v0.0.19-beta reference
-executable SHA256 (source `d8aaf4cec726f32af7044b6a1630cae801e383e7`) with the
+The release executable is `build/release/anemone`. The v0.0.20-beta reference
+executable SHA256 (source `c6df07ba2dd181ff215233eb3ffb5bf7bed940c0`) with the
 recorded toolchain and flags is:
 
 ```text
-82256c324f05974a782450afbb58a490d1b5414cefd03ef1bc2f1846e7b7dff5
+99d2c93f611d905ebf0b0153c53cd1b0c10d4443fcb8a1dca5ca62f842acc03e
 ```
 
 Compilation and native host/header checks need no weights or GPU context.
 Release compilation uses native C/CUDA helpers and pinned inputs, with no Python,
 Git checkout, package download or code-generation overlay prerequisite. It
 compiles 143 CUDA modules for the selected class-80/class-120 targets; host tests
-run 218 programs excluding `_card_test`, and header checks cover 1,056 compilations.
+run 230 programs excluding `_card_test`, and header checks cover 1,095 compilations.
 The command above gives `make host_tests` an empty `HOME`, so that no test reads
 or writes the operator's own. The suite also passes without one: `anemone
 autotune` names a missing default profile (no `XDG_CONFIG_HOME` or `HOME`) and its
 own option refusals first, where v0.0.3-alpha printed the usage alone and a case of
 `replica_prepare_test` failed under `env -i`.
-The `v0.0.19-beta` tag marks the published source snapshot. Its build inputs are
+The `v0.0.20-beta` tag marks the published source snapshot. Its build inputs are
 those of the release source named above, which is not in the
 published repository; [VALIDATION.md](docs/VALIDATION.md) gives the scope. Since that source the published
 tree changes only documentation, and its `make release` gives the same SHA256.
@@ -69,8 +69,8 @@ included in both the public checkout and source archive. They are described in
 Optional checks have their own dependencies. `make check` runs lint, header_check,
 analysis, layering, no_models, second_model, guests_empty, the host suites in all
 four builds, python_tests, release_audit and
-self_test, and must pass clean. For v0.0.19-beta all of it ran on the reference machine at the release source and passed: the
-host suites 218 of 218 in each of the four builds, the python tests 18 of 18, the lints, the header
+self_test, and must pass clean. For v0.0.20-beta all of it ran on the reference machine at the release source and passed: the
+host suites 230 of 230 in each of the four builds, the python tests 18 of 18, the lints, the header
 compilations, cppcheck and clang-tidy (0 findings), the second model and the module audit.
 
 `make -j3 encoders` builds the encoders' card searches with their CPU references.

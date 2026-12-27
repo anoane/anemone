@@ -75,12 +75,18 @@ step_image_programs_attach(struct step_driver *driver,
 /* Second forms of the programs, and with image_programs (else NULL) of the image variants, which leave more of a card
  * to steps beside them: attached behind the image programs, by their rules, but that a NULL entry is no second form
  * (its steps take the base program or the image variant) and that a TP split and flight banks take none. The same bits:
- * the choice is the scheduler's and no part of a step's rows. Like an image variant a second form runs eagerly. */
+ * the choice is the scheduler's and no part of a step's rows. Like an image variant a second form runs eagerly, a text
+ * step's until step_beside_graphs_prepare. */
 MUST_CHECK result_status step_beside_programs_attach(
 	struct step_driver *driver,
 	const struct execution_program *const *programs,
 	const struct execution_program *const *image_programs,
 	uint32_t program_count);
+/* Graphs of the text steps' second forms, once, behind step_graphs_prepare and before a step and a pipeline: its rules,
+ * but that memory refused leaves the driver as it was. The base programs' graphs came first, so a card with no room for
+ * all runs only second forms eager; step_graph_full_cards then names it. OK, and nothing captured, without second forms
+ * or without the base programs' graphs. */
+MUST_CHECK result_status step_beside_graphs_prepare(struct step_driver *driver);
 /* Whether the steps taken from here on run their second forms (at first: no). The thread that submits. */
 void step_beside_programs_take(struct step_driver *driver, bool takes);
 

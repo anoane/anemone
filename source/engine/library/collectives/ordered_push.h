@@ -33,6 +33,11 @@
  * done barrier already lets consecutive exchanges of one parity reuse a slot (a rank writes the next ready line,
  * inbox or done line only after every rank passed the last use of it), so consecutive sequences may too.
  * No allocation, mutable planning or host progress occurs on the token path.
+ *
+ * ordered_push_peers_attach writes one rank's peer table, every route direct: rank r's region offset in its own arena
+ * (region_offsets[r], the rank's own included) and, by the backend's peer_connect, the address of cards[r]'s arena.
+ * cards are the group's, in the order of their ranks; staging is page-locked memory of rank_count peer records. It
+ * returns once the card holds the table. The caller has qualified each edge.
  */
 #ifndef ORDERED_PUSH_H
 #define ORDERED_PUSH_H
@@ -71,6 +76,12 @@ ordered_push_kernel_prepare(const struct backend_operations *backend,
 MUST_CHECK result_status
 ordered_push_prepare(const struct ordered_push_description *description,
 		     uint32_t kernel, struct kernel_launch *launch_out);
+MUST_CHECK result_status
+ordered_push_peers_attach(const struct backend_operations *backend,
+			  struct device_card *const *cards,
+			  const struct ordered_push_arguments *arguments,
+			  const uint64_t *region_offsets, void *staging,
+			  uint64_t wait_limit_nanoseconds);
 
 /* The generic measured route planner provides qualified-direct/denied-host fallback with no old read-collective
  * performance preference. Pass zero measured rows: writer_masks[owner] qualifies accessors writing that owner.

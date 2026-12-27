@@ -102,6 +102,77 @@ sampler_prepare_entry(const struct sampler_description *description,
     return STATUS_OK;
 }
 
+/* The part whose row 0 the card's sampler of the step area at step_offset reads at logits_offset; result_offset: where
+ * that one must write its results, or PROGRAM_NOWHERE. false: no such launch. */
+static bool sampler_part_found(const struct program_card_record *own,
+			       uint32_t card, uint64_t step_offset,
+			       uint64_t logits_offset, uint64_t result_offset,
+			       struct sampler_logits_part *part_out)
+{
+	for (uint32_t index = 0; index < own->launch_count; index++) {
+		const struct kernel_launch *const launch =
+			&own->launches[index];
+		struct sampler_arguments whole;
+		struct sampler_shard_arguments cut;
+		memcpy(&whole, launch->argument, sizeof(whole));
+		memcpy(&cut, launch->argument, sizeof(cut));
+		if (launch->argument_byte_count == SAMPLER_ARGUMENT_BYTES &&
+		    whole.step_offset == step_offset &&
+		    whole.logits_offset == logits_offset &&
+		    (result_offset == PROGRAM_NOWHERE ||
+		     whole.result_offset == result_offset)) {
+			*part_out = (struct sampler_logits_part){
+				logits_offset, card, 0, whole.vocabulary_size, 0
+			};
+			return true;
+		}
+		if (launch->argument_byte_count ==
+			    SAMPLER_SHARD_ARGUMENT_BYTES &&
+		    cut.step_offset == step_offset &&
+		    cut.logits_offset == logits_offset &&
+		    (result_offset == PROGRAM_NOWHERE ||
+		     cut.result_offset == result_offset)) {
+			*part_out = (struct sampler_logits_part){
+				logits_offset, card, cut.first_token,
+				cut.shard_size, 0
+			};
+			return true;
+		}
+	}
+	return false;
+}
+
+/* A BATCH program's card: a sampler a view, and each reads the rows of its view behind those of the views before it. */
+static bool batch_part_found(const struct program_card_record *own,
+			     uint32_t card, uint32_t row_count,
+			     struct sampler_logits_part *part_out)
+{
+	/* a program of one view's rows names none: its step area is the view */
+	const struct step_view only = { own->step_offset, 0, row_count };
+	const struct step_view *const views = own->view_count == 0 ? &only :
+								     own->views;
+	const uint32_t view_count = own->view_count == 0 ? 1u : own->view_count;
+	struct sampler_logits_part first = { .token_count = 0 };
+	uint32_t rows = 0;
+	for (uint32_t view = 0; view < view_count && rows < row_count; view++) {
+		struct sampler_logits_part part;
+		if (views[view].first_row != rows ||
+		    !sampler_part_found(own, card, views[view].block_offset,
+					own->logits_offset +
+						(uint64_t)rows *
+							first.token_count *
+							sizeof(float),
+					PROGRAM_NOWHERE, &part) ||
+		    (view != 0 && (part.first_token != first.first_token ||
+				   part.token_count != first.token_count)))
+			return false;
+		first = view == 0 ? part : first;
+		rows += views[view].row_limit;
+	}
+	*part_out = first;
+	return rows != 0 && rows >= row_count;
+}
+
 result_status sampler_logits_parts(const struct execution_program *program,
 				   uint32_t vocabulary_size,
 				   struct sampler_logits_part *parts_out,
@@ -110,46 +181,23 @@ result_status sampler_logits_parts(const struct execution_program *program,
 	struct sampler_logits_part parts[BACKEND_MAXIMUM_CARDS];
 	uint32_t count = 0, covered = 0;
 	bool tiles = program != NULL && parts_out != NULL &&
-		     count_out != NULL && program->kind == PROGRAM_THIN &&
+		     count_out != NULL &&
+		     (program->kind == PROGRAM_THIN ||
+		      program->kind == PROGRAM_BATCH) &&
 		     program->card_count <= BACKEND_MAXIMUM_CARDS;
 	for (uint32_t card = 0; tiles && card < program->card_count; card++) {
 		const struct program_card_record *const own =
 			&program->cards[card];
-		bool found = false;
-		for (uint32_t index = 0;
-		     own->logits_offset != PROGRAM_NOWHERE &&
-		     index < own->launch_count && !found;
-		     index++) {
-			const struct kernel_launch *const launch =
-				&own->launches[index];
-			struct sampler_arguments whole;
-			struct sampler_shard_arguments cut;
-			memcpy(&whole, launch->argument, sizeof(whole));
-			memcpy(&cut, launch->argument, sizeof(cut));
-			if (launch->argument_byte_count ==
-				    SAMPLER_ARGUMENT_BYTES &&
-			    whole.step_offset == own->step_offset &&
-			    whole.logits_offset == own->logits_offset &&
-			    whole.result_offset == own->result_offset)
-				parts[count] = (struct sampler_logits_part){
-					own->logits_offset, card, 0,
-					whole.vocabulary_size, 0
-				};
-			else if (launch->argument_byte_count ==
-					 SAMPLER_SHARD_ARGUMENT_BYTES &&
-				 cut.step_offset == own->step_offset &&
-				 cut.logits_offset == own->logits_offset &&
-				 cut.result_offset == own->result_offset)
-				parts[count] = (struct sampler_logits_part){
-					own->logits_offset, card,
-					cut.first_token, cut.shard_size, 0
-				};
-			else
-				continue;
-			found = true;
-			covered += parts[count].token_count;
-			count++;
-		}
+		if (own->logits_offset == PROGRAM_NOWHERE ||
+		    !(program->kind == PROGRAM_BATCH ?
+			      batch_part_found(own, card, program->row_count,
+					       &parts[count]) :
+			      sampler_part_found(own, card, own->step_offset,
+						 own->logits_offset,
+						 own->result_offset,
+						 &parts[count])))
+			continue;
+		covered += parts[count++].token_count;
 	}
 	/* the parts tile the vocabulary: no two overlap and together they cover it */
 	for (uint32_t index = 0; tiles && index < count; index++) {
@@ -168,8 +216,8 @@ result_status sampler_logits_parts(const struct execution_program *program,
 	if (!tiles || count == 0 || count > most ||
 	    covered != vocabulary_size) {
 		LOG_ERROR(
-			"sampler logits: refused: no thin program, no sampler of the head, parts that do not tile the "
-			"vocabulary or more than the room");
+			"sampler logits: refused: no thin or BATCH program, no sampler of the head for each row, "
+			"parts that do not tile the vocabulary or more than the room");
 		return STATUS_INVALID_ARGUMENT;
 	}
 	memcpy(parts_out, parts, count * sizeof(*parts));

@@ -40,6 +40,12 @@
  * rank's quarter d of the prepared rows (BF16, its values as they are) into rank d's inbox of slot 0, READY passes, SUM
  * adds the live rows of the rank's quarter as the owner sums do into its own output array of slot 0, the caller's
  * copies carry that quarter to the other ranks' output arrays, DONE passes. PUBLISH is not run; the same bits.
+ *
+ * The caller's copies (tp_exchange_copies_prepare): one launch of the backend's copy a rank and range, the ranks in the
+ * order rank + 1, rank + 2, ..., the rank itself last, a rank's ranges in theirs; an entry of 0 bytes makes none. With
+ * is_forked, two copies or more run beside one another (SIDE, SIDE_MORE, ..., RESUME: the launch behind them joins),
+ * else each behind the last. It writes nothing on failure: no rank count, a rank past it, more copies than capacity
+ * or, forked, than a graph's side runs and its main one.
  */
 #ifndef TP_EXCHANGE_H
 #define TP_EXCHANGE_H
@@ -63,5 +69,18 @@ MUST_CHECK result_status tp_exchange_wide_prepare(
 	uint32_t layer_count, uint32_t row_elements,
 	const uint32_t kernels[TP_EXCHANGE_WIDE_LAUNCHES], uint32_t form,
 	struct kernel_launch launches_out[TP_EXCHANGE_WIDE_LAUNCHES]);
+
+/* A range of a copy-engine exchange: to rank r, byte_count[r] bytes from source[r] in the card's own arena to
+ * destination[r] in rank r's arena. */
+struct tp_exchange_range {
+	uint64_t source[ORDERED_COLLECTIVE_MAXIMUM_RANKS];
+	uint64_t destination[ORDERED_COLLECTIVE_MAXIMUM_RANKS];
+	uint64_t byte_count[ORDERED_COLLECTIVE_MAXIMUM_RANKS];
+};
+MUST_CHECK result_status tp_exchange_copies_prepare(
+	const struct ordered_push_arguments *arguments,
+	const struct tp_exchange_range *ranges, uint32_t range_count,
+	bool is_forked, uint32_t capacity, struct kernel_launch *launches_out,
+	uint32_t *count_out);
 
 #endif

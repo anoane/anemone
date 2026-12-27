@@ -283,9 +283,10 @@ step_program_for_rows(const struct step_driver *driver,
 	}
 	const struct execution_program *const taken =
 		base != NULL ? variant_of(driver, base, has_images) : NULL;
-	/* Graph storage belongs solely to base programs. A variant uses its checked eager launch list. */
+	/* run_graphs are the base programs' alone. A text step's second form may have its own; the other variants use
+	 * their checked eager launch lists. */
 	if (base != NULL && taken != base)
-		*run_graphs_out = NULL;
+		*run_graphs_out = step_beside_graphs_of(driver, taken);
 	return taken;
 }
 

@@ -57,8 +57,6 @@
 #define DUMP_PATH_BYTES 4096u
 #define DUMP_IDLE_WAIT_NANOSECONDS \
 	600000000000ull /* ten minutes: the engine's idle point for a dump, at most */
-#define FAILED_END_SECONDS \
-	120u /* a failed engine's end: the cards' and the host's memory given back */
 static int stop_pipe[PIPE_ENDS] = {
 	-1, -1
 }; /* serve's: a signal writes, the server polls, serve closes */
@@ -72,6 +70,10 @@ static void stop_requested(int signal_number)
 {
 	const int saved_errno = errno;
 	const unsigned char byte = (unsigned char)signal_number;
+	/* a stop: what follows gives memory back and saves sessions, in its own time; a call that hangs already would
+	 * hold it for ever */
+	if (signal_number == SIGINT || signal_number == SIGTERM)
+		backend_cuda_value.calls_watch_last();
 	const ssize_t written = write(
 		signal_number == DUMP_SIGNAL ? dump_pipe[1] : stop_pipe[1],
 		&byte, sizeof(byte)); /* a full pipe already says it */
@@ -195,18 +197,24 @@ MUST_CHECK bool requests_failed(const struct text_tokenizer *tokenizer)
 	if (info_status == STATUS_OK)
 		info_status = server_storage_info(server, storage_replica_info,
 						  storage_replica_info_bytes);
+	/* while it serves and not before: a start has calls that rightly take minutes */
+	if (info_status == STATUS_OK && driver_call_limit_seconds != 0)
+		info_status = backend_cuda_value.calls_watch(
+			driver_call_limit_seconds, PROGRAM_CARD_HUNG);
 	const result_status status =
 		info_status == STATUS_OK ?
 			server_run(server, engine, tokenizer, stop_pipe[0]) :
 			info_status;
+	/* the call that made the engine fail still counts: a step pipeline's thread is in it, this one goes on */
+	backend_cuda_value.calls_watch_last();
 	/* a card that hangs may hold what follows for ever (where a call of the driver does not return), and what
 	 * restarts a server waits for its process: SIGALRM, which ends it, is a failure too */
 	if (status == STATUS_DEVICE_ERROR || status == STATUS_TIMED_OUT) {
 		(void)fprintf(
 			stderr,
 			"serve: the engine failed: the cards are given back; past %u s the process ends without it\n",
-			FAILED_END_SECONDS);
-		(void)alarm(FAILED_END_SECONDS);
+			DRIVER_CALL_SECONDS);
+		(void)alarm(DRIVER_CALL_SECONDS);
 	}
 	bool is_restored = !has_dumps || !is_ready ||
 			   dumps_ended(&dump_thread, &dump_before);

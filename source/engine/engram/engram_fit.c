@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "common/checked_size.h"
 #include "engram_disk.h"
 #include "common/hooks.h"
 #include "engine/storage/load/loader.h"
@@ -18,17 +19,6 @@
 #define DECIMAL_BASE 10
 #define TP_WORKSPACES \
 	2u /* a TP load's source and output workspaces, and each worker's slot of each */
-
-static uint64_t sum(uint64_t left, uint64_t right)
-{
-	return left > UINT64_MAX - right ? UINT64_MAX : left + right;
-}
-
-static uint64_t product(uint64_t left, uint64_t right)
-{
-	return right != 0 && left > UINT64_MAX / right ? UINT64_MAX :
-							 left * right;
-}
 
 result_status engram_fit_needs_of_pack(const struct pack_record *pack,
 				       const struct engram_description *tables,
@@ -62,14 +52,15 @@ result_status engram_fit_needs_of_pack(const struct pack_record *pack,
 		const uint64_t bytes =
 			extents[units[unit].first_extent_index].byte_count;
 		needs.table_blocks[table] = bytes / PACK_BLOCK_BYTES;
-		table_bytes = sum(table_bytes, bytes);
+		table_bytes = size_add(table_bytes, bytes);
 	}
 	for (uint32_t extent = 0; extent < header->extent_count; extent++) {
 		const bool host_only =
 			units[extents[extent].unit_index].unit_kind ==
 			PLACEMENT_UNIT_HOST_ONLY;
 		const uint64_t bytes = extents[extent].byte_count;
-		host_bytes = host_only ? sum(host_bytes, bytes) : host_bytes;
+		host_bytes = host_only ? size_add(host_bytes, bytes) :
+					 host_bytes;
 		largest_card_extent =
 			!host_only && bytes > largest_card_extent ?
 				bytes :
@@ -85,10 +76,13 @@ result_status engram_fit_needs_of_pack(const struct pack_record *pack,
 	/* PP: the loader's staging slots (loader.c); TP: its workspaces of the largest card extent and each
 	 * worker's slots (tp_load.c) */
 	needs.staging_bytes =
-		tensor ? sum(product(TP_WORKSPACES, largest_card_extent),
-			     product((uint64_t)load_threads * TP_WORKSPACES,
-				     TP_LOAD_WORKER_SLOT_BYTES)) :
-			 product((uint64_t)(staging_cards != 0 ?
+		tensor ? size_add(size_multiply(TP_WORKSPACES,
+						largest_card_extent),
+				  size_multiply((uint64_t)load_threads *
+							TP_WORKSPACES,
+						TP_LOAD_WORKER_SLOT_BYTES)) :
+			 size_multiply(
+				 (uint64_t)(staging_cards != 0 ?
 						    staging_cards :
 						    needs.staging_cards_most) *
 					 LOADER_STAGING_SLOTS_PER_CARD,
@@ -154,13 +148,14 @@ static uint64_t tables_in_ram_bytes(const struct engram_fit_needs *needs,
 {
 	uint64_t bytes = 0;
 	for (uint32_t table = 0; table < needs->table_count; table++)
-		bytes = sum(bytes,
-			    product(percent >= ENGRAM_RAM_PERCENT ?
-					    needs->table_blocks[table] :
-					    engram_disk_ram_blocks(
-						    needs->table_blocks[table],
-						    percent),
-				    PACK_BLOCK_BYTES));
+		bytes = size_add(
+			bytes,
+			size_multiply(percent >= ENGRAM_RAM_PERCENT ?
+					      needs->table_blocks[table] :
+					      engram_disk_ram_blocks(
+						      needs->table_blocks[table],
+						      percent),
+				      PACK_BLOCK_BYTES));
 	return bytes;
 }
 
@@ -173,22 +168,23 @@ static uint64_t store_bytes(const struct engram_fit_needs *needs,
 	const uint64_t store =
 		engram_disk_host_bytes(needs->table_blocks, needs->table_count,
 				       percent, needs->cache_bytes);
-	return sum(store - tables_in_ram_bytes(needs, percent),
-		   needs->hot_bytes);
+	return size_add(store - tables_in_ram_bytes(needs, percent),
+			needs->hot_bytes);
 }
 
 static uint64_t model_bytes(const struct engram_fit_needs *needs)
 {
-	return sum(sum(needs->other_host_bytes, needs->pinned_expert_bytes),
-		   needs->staging_bytes);
+	return size_add(size_add(needs->other_host_bytes,
+				 needs->pinned_expert_bytes),
+			needs->staging_bytes);
 }
 
 uint64_t engram_fit_need_bytes(const struct engram_fit_needs *needs,
 			       uint32_t percent)
 {
-	return sum(sum(tables_in_ram_bytes(needs, percent),
-		       store_bytes(needs, percent)),
-		   model_bytes(needs));
+	return size_add(size_add(tables_in_ram_bytes(needs, percent),
+				 store_bytes(needs, percent)),
+			model_bytes(needs));
 }
 
 void engram_fit_decide(const struct engram_fit_needs *needs,
@@ -203,9 +199,9 @@ void engram_fit_decide(const struct engram_fit_needs *needs,
 	if (source != ENGRAM_RAM_AUTO) {
 		decision.percent = given_percent;
 		decision.fit_case =
-			unknown || sum(engram_fit_need_bytes(needs,
-							     given_percent),
-				       headroom) <= available ?
+			unknown || size_add(engram_fit_need_bytes(
+						    needs, given_percent),
+					    headroom) <= available ?
 				ENGRAM_FIT_GIVEN :
 				ENGRAM_FIT_GIVEN_OVER;
 	} else if (unknown) {
@@ -214,22 +210,23 @@ void engram_fit_decide(const struct engram_fit_needs *needs,
 	} else {
 		/* the first p from 100 down whose need fits is the largest that fits */
 		uint32_t percent = ENGRAM_RAM_PERCENT;
-		while (percent > 0 && sum(engram_fit_need_bytes(needs, percent),
-					  headroom) > available)
+		while (percent > 0 &&
+		       size_add(engram_fit_need_bytes(needs, percent),
+				headroom) > available)
 			percent--;
 		const uint64_t disk_need = engram_fit_need_bytes(needs, 0);
 		decision.percent = percent;
 		decision.fit_case =
 			percent == ENGRAM_RAM_PERCENT ? ENGRAM_FIT_EVERY_TABLE :
 			percent > 0		      ? ENGRAM_FIT_SHARE :
-			sum(disk_need, headroom) <= available ?
+			size_add(disk_need, headroom) <= available ?
 				      ENGRAM_FIT_DISK_ONLY :
 			disk_need <= available ?
 				      ENGRAM_FIT_DISK_ONLY_IN_HEADROOM :
 				      ENGRAM_FIT_MODEL_OVER;
 	}
-	decision.need_bytes =
-		sum(engram_fit_need_bytes(needs, decision.percent), headroom);
+	decision.need_bytes = size_add(
+		engram_fit_need_bytes(needs, decision.percent), headroom);
 	*decision_out = decision;
 }
 

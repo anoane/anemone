@@ -7,6 +7,7 @@
 #include <string.h>
 #include "common/hooks.h"
 #include "step_driver.h"
+#include "step_images.h"
 #include "step_runs.h"
 #define OK STATUS_OK
 
@@ -19,6 +20,70 @@ static uint32_t program_of_turn(const struct step_driver *driver, uint32_t turn)
 	return turn < spare			 ? turn :
 	       turn + 1u < driver->program_count ? turn + 1u :
 						   spare;
+}
+
+/* A preparation's runs: how many are graphs and how many stay eager, and the cards whose graphs filled. */
+struct run_captures {
+	uint32_t full_cards; /* one bit a card: its later runs are eager */
+	uint32_t captured;
+	uint32_t eager;
+};
+
+/* Every run of program a graph of its card, into graphs ([segment]: graph handle + 1, or 0 for an eager run). */
+MUST_CHECK static result_status
+program_captured(struct step_driver *driver,
+		 const struct execution_program *program, uint32_t *graphs,
+		 struct run_captures *captures)
+{
+	result_status status = OK;
+	uint32_t hand_off = 0;
+	for (uint32_t segment = 0, last = 0;
+	     segment < program->segment_count && status == OK;
+	     segment = ++last) {
+		const struct segment_record *const first =
+			&program->segments[segment];
+		last = step_run_last_companions(program, segment, hand_off,
+						driver->companion_segments);
+		if ((captures->full_cards >> first->card & 1u) == 0) {
+			uint32_t graph = UINT32_MAX;
+			/* Capture uploads on the card's stream. An error may leave work queued. */
+			driver->uncovered_work[first->card] = true;
+			status = driver->backend->graph_capture(
+				driver->cards[first->card],
+				&program->cards[first->card]
+					 .launches[first->first_launch],
+				step_run_launch_count(program, segment, last),
+				&graph);
+			if (status == OK && graph >= BACKEND_MAXIMUM_GRAPHS)
+				status = STATUS_DEVICE_ERROR;
+			/* a card whose graphs are full (its table, or its memory) runs its later segments eager */
+			if (status == STATUS_BUSY_VALUE) {
+				captures->full_cards |= 1u << first->card;
+				status = OK;
+			} else if (status == OK) {
+				graphs[segment] = graph + 1u;
+				captures->captured++;
+			}
+		}
+		captures->eager += graphs[segment] == 0 ? 1u : 0u;
+		while (hand_off < program->hand_off_count &&
+		       program->hand_offs[hand_off].after_segment == last)
+			hand_off++;
+	}
+	return status;
+}
+
+/* The captures' uploads retired on every card. Do not short-circuit: a failure on one card does not prove another
+ * card's upload retired. */
+MUST_CHECK static result_status captures_waited(struct step_driver *driver)
+{
+	result_status completion = OK;
+	for (uint32_t card = 0; card < driver->programs[0]->card_count;
+	     card++) {
+		const result_status waited = card_wait(driver, card);
+		completion = completion != OK ? completion : waited;
+	}
+	return completion;
 }
 
 /* Explicit startup work only. The unpublished table never controls a step; card resources are never driver-owned.
@@ -117,53 +182,14 @@ result_status step_graphs_prepare(struct step_driver *driver)
 				}
 				continue;
 			}
-			uint32_t hand_off = 0;
-			for (uint32_t segment = 0, last = 0;
-			     segment < program->segment_count && status == OK;
-			     segment = ++last) {
-				const struct segment_record *const first =
-					&program->segments[segment];
-				last = step_run_last_companions(
-					program, segment, hand_off,
-					driver->companion_segments);
-				if ((full_cards >> first->card & 1u) == 0) {
-					uint32_t graph = UINT32_MAX;
-					/* Capture uploads on the card's stream.
-				 * An error may leave work queued. */
-					driver->uncovered_work[first->card] =
-						true;
-					status = driver->backend->graph_capture(
-						driver->cards[first->card],
-						&program->cards[first->card].launches
-							 [first->first_launch],
-						step_run_launch_count(
-							program, segment, last),
-						&graph);
-					if (status == OK &&
-					    graph >= BACKEND_MAXIMUM_GRAPHS) {
-						status = STATUS_DEVICE_ERROR;
-					}
-					/* a card whose graphs are full (its table,
-					 * or its memory) runs its later segments
-					 * eager */
-					if (status == STATUS_BUSY_VALUE) {
-						full_cards |= 1u << first->card;
-						status = OK;
-					} else if (status == OK) {
-						program_graphs[segment] =
-							graph + 1u;
-						captured_count++;
-						bank_captured++;
-					}
-				}
-				bank_eager +=
-					program_graphs[segment] == 0 ? 1u : 0u;
-				while (hand_off < program->hand_off_count &&
-				       program->hand_offs[hand_off]
-						       .after_segment == last) {
-					hand_off++;
-				}
-			}
+			struct run_captures taken = { .full_cards =
+							      full_cards };
+			status = program_captured(driver, program,
+						  program_graphs, &taken);
+			full_cards = taken.full_cards;
+			captured_count += taken.captured;
+			bank_captured += taken.captured;
+			bank_eager += taken.eager;
 		}
 		if (driver->flight_bank_count != 0)
 			(void)fprintf(
@@ -172,12 +198,7 @@ result_status step_graphs_prepare(struct step_driver *driver)
 				bank, bank_captured, bank_eager,
 				(unsigned)status);
 	}
-	/* Do not short-circuit: a failure on one card does not prove another card's upload retired. */
-	for (uint32_t card = 0; card < driver->programs[0]->card_count;
-	     card++) {
-		const result_status waited = card_wait(driver, card);
-		completion = completion != OK ? completion : waited;
-	}
+	completion = captures_waited(driver);
 	status = completion != OK ? completion : status;
 	if (status == OK) {
 		driver->left_out_program =
@@ -228,6 +249,73 @@ void step_spare_rows(struct step_driver *driver, uint32_t rows)
 bool step_spare_left_out(const struct step_driver *driver)
 {
 	return driver != NULL && driver->left_out_program != 0;
+}
+
+result_status step_beside_graphs_prepare(struct step_driver *driver)
+{
+	if (driver == NULL)
+		return STATUS_INVALID_ARGUMENT;
+	if (driver->failure != OK)
+		return driver->failure;
+	if (!driver->graphs_attempted || driver->beside_graphs != NULL ||
+	    driver->sequence != 0 || driver->pipeline != NULL)
+		return STATUS_INVALID_ARGUMENT;
+	if (driver->beside_programs == NULL || driver->run_graphs == NULL)
+		return OK;
+	size_t segments = 0;
+	for (uint32_t index = 0; index < driver->program_count; index++)
+		segments +=
+			driver->beside_programs[index] != NULL ?
+				driver->beside_programs[index]->segment_count :
+				0u;
+	if (segments == 0)
+		return OK;
+	uint32_t *const graphs = FAULT_POINT(step_graph_memory) ?
+					 NULL :
+					 calloc(segments, sizeof(*graphs));
+	if (graphs == NULL)
+		return STATUS_OUT_OF_MEMORY;
+	struct run_captures taken = { .full_cards = driver->graph_full_cards };
+	result_status status = OK;
+	uint32_t *program_graphs = graphs;
+	for (uint32_t index = 0; index < driver->program_count && status == OK;
+	     index++) {
+		const struct execution_program *const program =
+			driver->beside_programs[index];
+		if (program == NULL)
+			continue;
+		status = program_captured(driver, program, program_graphs,
+					  &taken);
+		program_graphs += program->segment_count;
+	}
+	const result_status completion = captures_waited(driver);
+	status = completion != OK ? completion : status;
+	if (status == OK) {
+		driver->beside_graphs = graphs;
+		driver->graph_full_cards = taken.full_cards;
+	} else {
+		free(graphs);
+	}
+	driver->failure =
+		completion != OK || status == STATUS_DEVICE_ERROR ? status : OK;
+	COUNTER_ADD(step_graphs_prepared, status == OK ? taken.captured : 0u);
+	return status;
+}
+
+const uint32_t *step_beside_graphs_of(const struct step_driver *driver,
+				      const struct execution_program *program)
+{
+	size_t before = 0;
+	for (uint32_t index = 0;
+	     driver->beside_graphs != NULL && index < driver->program_count;
+	     index++) {
+		const struct execution_program *const form =
+			driver->beside_programs[index];
+		if (form == program)
+			return driver->beside_graphs + before;
+		before += form != NULL ? form->segment_count : 0u;
+	}
+	return NULL;
 }
 
 uint32_t step_graph_full_cards(const struct step_driver *driver)

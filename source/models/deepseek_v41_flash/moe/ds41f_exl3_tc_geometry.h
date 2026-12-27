@@ -127,10 +127,6 @@ ds41f_exl3_tc_layer_rotation(uint32_t mode, uint32_t rank, uint32_t rank_count,
 		       ds41f_exl3_tc_rotation_of(mode, rank, layer) :
 		       0u;
 }
-static inline bool ds41f_exl3_tc_width_grouped(uint32_t rotation, bool fitq)
-{
-	return rotation != 0u && fitq;
-}
 /* chunk c's columns: 512 for an even c, 640 for an odd one */
 EXL3_TC_LAYOUT static inline uint32_t ds41f_exl3_tc_chunk_width(uint32_t chunk)
 {

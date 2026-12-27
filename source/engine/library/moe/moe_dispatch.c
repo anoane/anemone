@@ -10,6 +10,7 @@
 #include <stdint.h>
 #include <inttypes.h>
 
+#include "engine/formats/weights/exl3_storage.h"
 #include "engine/formats/weights/expert_scale_form.h"
 #include "engine/formats/weights/weight_format_seam.h"
 #include "engine/program/numerics.h"
@@ -44,10 +45,7 @@ bool router_counts_are_valid(const char *what, bool rows_are_valid,
 		weight_format_operations_of(weight_format);
 	if (!rows_are_valid ||
 	    (weight_format != WEIGHT_FORMAT_E2M1_SCALED &&
-	     weight_format != WEIGHT_FORMAT_EXL3 &&
-	     weight_format != WEIGHT_FORMAT_EXL3_A4NX &&
-	     weight_format != WEIGHT_FORMAT_EXL3_FITQ &&
-	     weight_format != WEIGHT_FORMAT_EXL3_FITQ_H1024) ||
+	     !exl3_format_is_trellis(weight_format)) ||
 	    format == NULL ||
 	    format->stored_byte_count(gate_up_shape, gate_up_byte_count) !=
 		    STATUS_OK ||
@@ -57,9 +55,8 @@ bool router_counts_are_valid(const char *what, bool rows_are_valid,
 	    (uint32_t)order > most_order) {
 		LOG_ERROR(
 			"%s: the router writes 1 to %u rows of %u pairs (the select a job a pair), for matrices of "
-			"format %u in shapes it stores, in order 0 to %u",
-			what, most_rows, pick_count,
-			(uint32_t)WEIGHT_FORMAT_E2M1_SCALED,
+			"e2m1_scaled or an EXL3 map's format in shapes it stores (here format %u), in order 0 to %u",
+			what, most_rows, pick_count, (uint32_t)weight_format,
 			(uint32_t)most_order);
 		return false;
 	}

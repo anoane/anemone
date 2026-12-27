@@ -386,6 +386,19 @@ struct backend_operations {
 					       uint64_t first_granule,
 					       uint64_t granule_count,
 					       uint64_t wait_limit_nanoseconds);
+	/* Optional, all three or none: a watch on driver calls for a card that do not return, as a launch may on a
+	 * card that hangs; the calling thread is then lost, with the card's calls. calls_watch starts it, for a server
+	 * that is up: a call still open at limit_seconds ends the process with exit_status, after a line on stderr
+	 * that names the card, the call, what it launches and the card's work_note (call_watch.h). It sees the calls
+	 * made for one card, not staging_allocate's and staging_free's, which rightly take minutes. calls_watch_last:
+	 * only a call that is open now may still end the process, for a server's end; a signal handler may call it.
+	 * work_note says what the card is given next: a text that lives as long as the process, and its
+	 * rows. */
+	MUST_CHECK result_status (*calls_watch)(uint32_t limit_seconds,
+						int exit_status);
+	void (*calls_watch_last)(void);
+	void (*work_note)(struct device_card *card, const char *work,
+			  uint32_t rows);
 	/* Optional diagnostic device timing, allocated only when timing hooks are compiled in; release has NULL
 	 * callbacks and no events/code. One interval per card: begin queues a timestamp on its stream, end queues its
 	 * timestamp after the measured launches. Neither allocates nor waits. Elapsed polls the end within the limit,

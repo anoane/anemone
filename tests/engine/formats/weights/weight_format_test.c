@@ -26,6 +26,7 @@
 
 #include "engine/formats/digest/pack_digest.h"
 #include "common/status.h"
+#include "engine/formats/weights/exl3_storage.h"
 #include "engine/formats/weights/weight_format_seam.h"
 #include "weight_format_reference.h"
 
@@ -43,6 +44,12 @@
 #define E2M1_BITS_PER_CODE 4u
 #define INPUTS_PER_SCALE 32u                    /* consecutive inputs that share a scale, in both formats */
 #define E4M3_OUTPUTS_PER_SCALE 32u              /* the outputs of a block that share its scales */
+#define E2M1_CUT_OUTPUTS \
+	16u /* where a slice of a matrix may begin: a tile, a load */
+#define E2M1_CUT_INPUTS 64u
+#define TRELLIS_CUT \
+	128u /* an EXL3 matrix's rotations, and FITQ's wide input rotation */
+#define WIDE_ROTATION 1024u
 #define MOST_TEST_BYTES 1048576u                /* far above any matrix this test holds in memory */
 #define MOST_INDEX_DIGITS 8u                    /* an index below MOST_TEST_BYTES has 5 digits of 4 bits */
 #define FILL_SEED 0x57454947485453ull
@@ -205,6 +212,92 @@ static void test_operations_of(void)
 			       NULL,
 		       "a value outside the enumeration has no table");
 	}
+}
+
+/* Two words are one, or neither is there */
+static bool same_words(const char *first, const char *second)
+{
+	return first == NULL || second == NULL ? first == second :
+						 strcmp(first, second) == 0;
+}
+
+/* What the host reads of a format in its entry, written here a second time: the original checkpoints' two formats and
+ * the four of the expert maps; and the entry a codebook and an input rotation lead back to */
+static void test_entries(void)
+{
+	static const struct known_entry {
+		enum weight_format_code format;
+		const char *map_word, *map_title;
+		uint32_t codebook, input_rotation, output_cut, input_cut;
+	} known[] = {
+		{ E2M1, NULL, NULL, EXL3_CODEBOOKS, 0, E2M1_CUT_OUTPUTS,
+		  E2M1_CUT_INPUTS },
+		{ E4M3, NULL, NULL, EXL3_CODEBOOKS, 0, E4M3_OUTPUTS_PER_SCALE,
+		  INPUTS_PER_SCALE },
+		{ WEIGHT_FORMAT_EXL3, "mul1", "mul1", EXL3_CODEBOOK_MUL1, 0,
+		  TRELLIS_CUT, TRELLIS_CUT },
+		{ WEIGHT_FORMAT_EXL3_A4NX, "a4nx", "A4NX", EXL3_CODEBOOK_A4NX,
+		  0, TRELLIS_CUT, TRELLIS_CUT },
+		{ WEIGHT_FORMAT_EXL3_FITQ, "fitq", "FITQ", EXL3_CODEBOOK_FITQ,
+		  0, TRELLIS_CUT, TRELLIS_CUT },
+		{ WEIGHT_FORMAT_EXL3_FITQ_H1024, "fitq_h1024", "FITQ",
+		  EXL3_CODEBOOK_FITQ, WIDE_ROTATION, TRELLIS_CUT,
+		  WIDE_ROTATION },
+	};
+	uint32_t carried = 0;
+	for (uint32_t bits = 0; bits < WEIGHT_FORMAT_COUNT; bits++)
+		carried += weight_format_operations_of(format_of_bits(bits)) !=
+					   NULL ?
+				   1u :
+				   0u;
+	expect_count(COUNT_OF(known), carried,
+		     "every format of this build is known here");
+	for (size_t index = 0; index < COUNT_OF(known); index++) {
+		const struct known_entry *const entry = &known[index];
+		const struct weight_format_operations *const operations =
+			weight_format_operations_of(entry->format);
+		if (operations == NULL) {
+			expect(false, "a known format has an entry");
+			continue;
+		}
+		const bool is_trellis = entry->codebook != EXL3_CODEBOOKS;
+		expect(same_words(entry->map_word, operations->map_word) &&
+			       same_words(entry->map_title,
+					  operations->map_title),
+		       "a map's word for the format, and the engine's in its messages");
+		expect(operations->codebook == entry->codebook &&
+			       exl3_codebook_of_format(entry->format) ==
+				       entry->codebook &&
+			       exl3_format_is_trellis(entry->format) ==
+				       is_trellis,
+		       "the format's codebook, or none");
+		expect(operations->input_rotation == entry->input_rotation &&
+			       exl3_rotation_of_format(entry->format) ==
+				       entry->input_rotation,
+		       "the format's input rotation");
+		expect(operations->output_cut == entry->output_cut &&
+			       operations->input_cut == entry->input_cut,
+		       "where a slice of the format may begin");
+		expect(exl3_format_of_rotation(entry->codebook,
+					       entry->input_rotation) ==
+			       (is_trellis ? entry->format :
+					     WEIGHT_FORMAT_NONE),
+		       "a codebook at its rotation leads back to the format");
+	}
+	expect(exl3_codebook_of_format(WEIGHT_FORMAT_NONE) == EXL3_CODEBOOKS &&
+		       !exl3_format_is_trellis(WEIGHT_FORMAT_FLOAT16) &&
+		       exl3_rotation_of_format(WEIGHT_FORMAT_COUNT) == 0 &&
+		       exl3_codebook_of_format(format_of_bits(UINT32_MAX)) ==
+			       EXL3_CODEBOOKS,
+	       "a value without an entry has no codebook and no rotation");
+	expect(exl3_format_of_rotation(EXL3_CODEBOOK_MUL1, WIDE_ROTATION) ==
+			       WEIGHT_FORMAT_NONE &&
+		       exl3_format_of_rotation(EXL3_CODEBOOK_FITQ,
+					       TRELLIS_CUT) ==
+			       WEIGHT_FORMAT_NONE &&
+		       exl3_format_of_rotation(UINT32_MAX, 0) ==
+			       WEIGHT_FORMAT_NONE,
+	       "a codebook at a rotation it does not have is no format");
 }
 
 /* ---- the bytes of a matrix ---- */
@@ -860,6 +953,7 @@ static void test_reference_refusals(void)
 int main(void)
 {
     test_operations_of();
+    test_entries();
     test_stored_byte_count();
     test_values();
     test_reference_refusals();

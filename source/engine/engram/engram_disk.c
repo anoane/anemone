@@ -12,6 +12,8 @@
 #include <sys/mman.h>
 
 #include "engine/formats/digest/pack_digest.h"
+#include "common/counted_lock.h"
+#include "common/counted_wait.h"
 #include "common/hooks.h"
 #include "engine/storage/io/storage_batch.h"
 #include "engine/storage/io/storage_direct.h"
@@ -28,10 +30,18 @@
 #define BLOCK_READ_ATTEMPTS \
 	2u /* per copy and block: one retry of a transient error or a torn read */
 /* A block that no copy gave is asked for again behind pauses of 50, 100, 200 and 400 ms: a drive that answers with
- * errors for a moment ends no session. All pauses of a step's blocks together stay within that sum, so a drive that is
- * gone holds the step's thread no longer than one block of it does. */
+ * errors for a moment ends no session. It is asked again only while the blocks of its step have been failing for less
+ * than BLOCK_READ_AGAIN_NS, all of them together (struct engram_retry_span, engram_step.h): a drive that is gone, one
+ * whose every error comes late, or one that comes back for each block alone holds the step's threads little longer,
+ * however many blocks fail and however many threads wait. The clock is looked at behind every read and every pause, and
+ * what lies between two looks counts for BLOCK_READ_LOOK_NS at most: two late errors are past the limit, and a process
+ * that was stopped meanwhile still asks again. */
 #define BLOCK_READ_FIRST_PAUSE_NS 50000000ull
-#define BLOCK_READ_PAUSES_NS 750000000ull
+#define BLOCK_READ_LAST_PAUSE_NS 400000000ull
+#define BLOCK_READ_AGAIN_NS 750000000ull
+#define BLOCK_READ_LOOK_NS BLOCK_READ_LAST_PAUSE_NS
+#define READ_LIMIT_NS \
+	((uint64_t)STORAGE_READ_LIMIT_SECONDS * PREPARATION_NS_SECOND)
 #define BLOCK_READ_PAUSE_GROWTH 2u
 #define NANOSECONDS_PER_MILLISECOND 1000000ul
 
@@ -148,17 +158,22 @@ void engram_disk_scan_threads(uint32_t threads_per_copy)
 			     ENGRAM_DISK_SCAN_THREADS_MOST);
 }
 
+static uint64_t monotonic_nanoseconds(void)
+{
+	struct timespec now;
+	return clock_gettime(CLOCK_MONOTONIC, &now) == 0 ?
+		       (uint64_t)now.tv_sec * PREPARATION_NS_SECOND +
+			       (uint64_t)now.tv_nsec :
+		       UINT64_MAX;
+}
+
 static bool preparation_over(const struct engram_disk *disk)
 {
 	if (disk->preparation_deadline == 0)
 		return false;
-	struct timespec now;
 	return (disk->preparation_stop != NULL &&
 		*disk->preparation_stop != 0) ||
-	       clock_gettime(CLOCK_MONOTONIC, &now) != 0 ||
-	       (uint64_t)now.tv_sec * PREPARATION_NS_SECOND +
-			       (uint64_t)now.tv_nsec >=
-		       disk->preparation_deadline;
+	       monotonic_nanoseconds() >= disk->preparation_deadline;
 }
 
 /* One table's verification by readers of some copies: each takes the next piece of the extent when it is free (so a
@@ -482,10 +497,44 @@ engram_disk_description(const struct engram_disk *disk)
 	return disk != NULL ? &disk->description : NULL;
 }
 
-MUST_CHECK static result_status copies_read(struct engram_disk *disk,
-					    uint32_t table_index,
-					    uint64_t block,
-					    unsigned char *destination)
+/* A look at the clock: how long blocks have been failing. Threads that share the span each count the time since the
+ * last look, whoever's that was. */
+static uint64_t span_look(struct engram_retry_span *span)
+{
+	(void)pthread_mutex_lock(&span->lock);
+	const uint64_t waited = counted_wait_look_within(
+		&span->wait, monotonic_nanoseconds(), BLOCK_READ_LOOK_NS);
+	(void)pthread_mutex_unlock(&span->lock);
+	return waited;
+}
+
+/* A block that every copy failed joins the span; own is what its first reads took. Beside another failing block that
+ * time is counted already. */
+static void span_join(struct engram_retry_span *span,
+		      const struct counted_wait *own)
+{
+	(void)pthread_mutex_lock(&span->lock);
+	if (span->failing_blocks++ == 0) {
+		span->wait.waited += own->waited;
+		span->wait.last = own->last;
+	}
+	(void)pthread_mutex_unlock(&span->lock);
+}
+
+/* The block came or is given up: the span stands still once no other one is failing. */
+static void span_leave(struct engram_retry_span *span)
+{
+	(void)pthread_mutex_lock(&span->lock);
+	(void)counted_wait_look_within(&span->wait, monotonic_nanoseconds(),
+				       BLOCK_READ_LOOK_NS);
+	span->failing_blocks--;
+	(void)pthread_mutex_unlock(&span->lock);
+}
+
+/* span: what every read that fails is counted in. */
+MUST_CHECK static result_status
+copies_read(struct engram_disk *disk, uint32_t table_index, uint64_t block,
+	    unsigned char *destination, struct engram_retry_span *span)
 {
 	const struct disk_table *const table = &disk->tables[table_index];
 	const uint32_t first = first_copy(disk, block);
@@ -522,6 +571,7 @@ MUST_CHECK static result_status copies_read(struct engram_disk *disk,
 				}
 				if (status == STATUS_OK)
 					status = STATUS_CORRUPT_PACK;
+				(void)span_look(span);
 			}
 			(void)atomic_fetch_or_explicit(&disk->failed_copies,
 						       bit,
@@ -530,31 +580,41 @@ MUST_CHECK static result_status copies_read(struct engram_disk *disk,
 	return status;
 }
 
-/* shared_pauses_ns: the pauses its caller's blocks have taken together; NULL: this block has all of them. A read that
- * ran into its own time limit is not asked for again: it has waited longer than the pauses would. */
+/* shared: the span of its caller's blocks (engram_step.h); NULL: this block's own. A read that ran into its own time
+ * limit is not asked for again. */
 MUST_CHECK static result_status block_read(struct engram_disk *disk,
 					   uint32_t table_index, uint64_t block,
 					   unsigned char *destination,
-					   _Atomic uint64_t *shared_pauses_ns)
+					   struct engram_retry_span *shared)
 {
+	const uint64_t began = monotonic_nanoseconds();
+	struct engram_retry_span own = {
+		.lock = PTHREAD_MUTEX_INITIALIZER,
+		.wait = counted_wait_begun(began),
+	};
 	result_status status =
-		copies_read(disk, table_index, block, destination);
+		copies_read(disk, table_index, block, destination, &own);
 	if (status == STATUS_OK)
 		return status;
-	_Atomic uint64_t own_pauses_ns = 0;
-	_Atomic uint64_t *const pauses_ns =
-		shared_pauses_ns != NULL ? shared_pauses_ns : &own_pauses_ns;
-	uint64_t paused = 0;
+	struct engram_retry_span *const span = shared != NULL ? shared : &own;
+	if (shared != NULL)
+		span_join(shared, &own.wait);
 	uint32_t turns = 1;
 	for (uint64_t pause = BLOCK_READ_FIRST_PAUSE_NS;
 	     status != STATUS_OK && status != STATUS_TIMED_OUT &&
-	     atomic_fetch_add(pauses_ns, pause) + pause <= BLOCK_READ_PAUSES_NS;
+	     pause <= BLOCK_READ_LAST_PAUSE_NS &&
+	     span_look(span) < BLOCK_READ_AGAIN_NS;
 	     pause *= BLOCK_READ_PAUSE_GROWTH, turns++) {
 		const struct timespec length = { 0, (long)pause };
 		(void)nanosleep(&length, NULL);
-		paused += pause;
-		status = copies_read(disk, table_index, block, destination);
+		(void)span_look(span);
+		status = copies_read(disk, table_index, block, destination,
+				     span);
 	}
+	if (shared != NULL)
+		span_leave(shared);
+	const uint64_t took_ms =
+		(monotonic_nanoseconds() - began) / NANOSECONDS_PER_MILLISECOND;
 	/* A product line, in every build (a logging hook is compiled out of release); only on this failure path. */
 	if (status == STATUS_OK)
 		(void)fprintf(
@@ -562,17 +622,15 @@ MUST_CHECK static result_status block_read(struct engram_disk *disk,
 			"engram: table %u block %" PRIu64
 			" failed on every one of %u copies and came %" PRIu64
 			" ms later\n",
-			table_index, block, disk->copies.copy_count,
-			paused / NANOSECONDS_PER_MILLISECOND);
+			table_index, block, disk->copies.copy_count, took_ms);
 	else
 		(void)fprintf(
 			stderr,
 			"engram: table %u block %" PRIu64
-			" failed on every one of %u copies, %u reads each, %u times, %" PRIu64
-			" ms of pauses: %s\n",
+			" failed on every one of %u copies, %u reads each, %u times in %" PRIu64
+			" ms: %s\n",
 			table_index, block, disk->copies.copy_count,
-			BLOCK_READ_ATTEMPTS, turns,
-			paused / NANOSECONDS_PER_MILLISECOND,
+			BLOCK_READ_ATTEMPTS, turns, took_ms,
 			status_text(status));
 	return status;
 }
@@ -590,11 +648,7 @@ MUST_CHECK static result_status cached_row(struct engram_disk *disk,
 	const uint64_t slot = (block * disk->description.table_count + table) %
 			      disk->slot_count;
 	pthread_mutex_t *const mutex = &disk->mutexes[slot % CACHE_SHARDS];
-	struct timespec deadline;
-	if (clock_gettime(CLOCK_REALTIME, &deadline) != 0)
-		return STATUS_TIMED_OUT;
-	deadline.tv_sec += STORAGE_READ_LIMIT_SECONDS;
-	if (pthread_mutex_timedlock(mutex, &deadline) != 0)
+	if (!counted_lock(mutex, READ_LIMIT_NS))
 		return STATUS_TIMED_OUT;
 	struct cache_slot *const entry = &disk->slots[slot];
 	unsigned char *const cached = disk->cache + slot * PACK_BLOCK_BYTES;
@@ -748,11 +802,7 @@ result_status engram_disk_gather(struct engram_disk *disk, uint32_t table_index,
 			disk->slot_count;
 		pthread_mutex_t *const mutex =
 			&disk->mutexes[slot % CACHE_SHARDS];
-		struct timespec deadline;
-		if (clock_gettime(CLOCK_REALTIME, &deadline) != 0)
-			return STATUS_TIMED_OUT;
-		deadline.tv_sec += STORAGE_READ_LIMIT_SECONDS;
-		if (pthread_mutex_timedlock(mutex, &deadline) != 0)
+		if (!counted_lock(mutex, READ_LIMIT_NS))
 			return STATUS_TIMED_OUT;
 		struct cache_slot *const entry = &disk->slots[slot];
 		unsigned char *const bytes =
@@ -918,9 +968,9 @@ void engram_disk_cache_store(struct engram_disk *disk, uint32_t table,
 result_status engram_disk_block_fetch(struct engram_disk *disk, uint32_t table,
 				      uint64_t block,
 				      unsigned char *destination,
-				      _Atomic uint64_t *shared_pauses_ns)
+				      struct engram_retry_span *shared)
 {
-	return block_read(disk, table, block, destination, shared_pauses_ns);
+	return block_read(disk, table, block, destination, shared);
 }
 
 /* The copies whose last read failed (tried last, never skipped), and a copy's new state. */

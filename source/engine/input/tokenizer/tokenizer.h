@@ -224,7 +224,7 @@ tokenizer_token_bytes(const struct text_tokenizer *tokenizer, uint32_t token_id,
 		      const char **bytes_out, uint32_t *byte_count_out);
 
 /* Whether a token is one of the tables' added tokens, a marker of the model's format and no text of an answer; false
- * for NULL. It reads their list, about a thousand ids at most. */
+ * for NULL and for an id at or above the vocabulary size. One look: a constrained draw asks it of every token. */
 bool tokenizer_token_is_added(const struct text_tokenizer *tokenizer,
 			      uint32_t token_id);
 

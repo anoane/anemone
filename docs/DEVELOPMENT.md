@@ -50,9 +50,14 @@ Their card tests (`tests/tools/convert/<encoder>_card_test.c`) hold each card
 search to its CPU reference bit for bit on every card the process sees, knob
 settings and refusals included; `make card_tests` runs them with the others.
 
-`make card_tests` ends with one line: how many runs passed, and how many of them
-compared nothing, with their names. The replays of official captures compare
-nothing unless they are given a capture folder; such a run exits with 77.
+`make card_tests` goes on behind a failure and ends with one line: how many runs
+passed, how many compared nothing and how many failed, with the names of the last
+two. The replays of official captures compare nothing unless they are given a
+capture folder; such a run exits with 77.
+
+Before a release, `make card_tests CARD_TEST_BUILD_TYPES=release` runs on the source
+that is released, and its last line goes into [VALIDATION.md](VALIDATION.md). `make
+check` runs no card test, so nothing else shows one that broke.
 
 These optional commands are separate from a release-only verification. Native
 host tests exclude GPU card tests. GPU tests and measurement probes require

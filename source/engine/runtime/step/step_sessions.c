@@ -308,6 +308,10 @@ result_status step_session_page(struct step_driver *driver,
 	status = THEN(
 		is_out ? step_pool_trim(driver, session_slot, token_count) :
 			 step_pool_grow(driver, session_slot, token_count));
+	/* the slot may hold for its checkpoint already, whose reach covers token_count and not what went out */
+	status = THEN(
+		is_out ? OK :
+			 step_pool_hold(driver, session_slot, *held_tokens));
 	const uint32_t held = step_pool_held(driver, session_slot);
 	*held_tokens = is_out ? held : *held_tokens;
 	status = THEN(*held_tokens > held ? STATUS_INVALID_ARGUMENT : OK);

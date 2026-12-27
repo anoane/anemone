@@ -12,7 +12,7 @@
 #include "engine/runtime/step/step.h"
 
 /* Where the steps of one queue leave the head's logits: row r of a part lies r times its tokens' float32 behind its
- * offset, whichever thin program ran (they share one arena plan; only they have a head). */
+ * offset, whichever thin or BATCH program ran (they share one arena plan; only they have a head). */
 struct row_logits_parts {
 	struct sampler_logits_part parts[BACKEND_MAXIMUM_CARDS];
 	uint32_t part_count;
@@ -25,8 +25,10 @@ struct row_logits_places {
 	struct row_logits_parts steps, lane;
 };
 
-/* The parts of the thin program of the most rows. STATUS_UNSUPPORTED without one (--batch_rows prepares others);
- * otherwise sampler_logits_parts's status. */
+/* The parts of the programs that draw: with BATCH programs (--batch_rows) theirs, which must be one and the same (else
+ * STATUS_INVALID_ARGUMENT, logged), otherwise the thin one's of the most rows. STATUS_UNSUPPORTED without either, or
+ * where one keeps no whole rows (program_records.h's logits_offset is PROGRAM_NOWHERE); else sampler_logits_parts's
+ * status. */
 MUST_CHECK result_status row_logits_parts_choose(
 	const struct execution_program *const *steps, uint32_t step_count,
 	uint32_t vocabulary_size, struct row_logits_parts *parts_out);

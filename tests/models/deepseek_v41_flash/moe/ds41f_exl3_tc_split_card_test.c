@@ -29,6 +29,7 @@
 #include "engine/backend/backend_seam.h"
 #include "engine/formats/exl3/exl3_format.h"
 #include "engine/library/exl3/exl3.h"
+#include "engine/library/exl3/exl3_tc_choices.h"
 #include "engine/library/exl3/exl3_records.h"
 #include "engine/library/exl3/exl3_tc.h"
 #include "engine/library/exl3/exl3_tc_records.h"
@@ -301,16 +302,11 @@ static bool call_prepare(const struct test_linear_card *card,
 {
 	const uint32_t down_bits_x2 = exl3_bits_x2(down_width);
 	const struct exl3_tc_entries entries = {
-		test->codebook,
-		test->form,
-		down_bits_x2 != record->bits_x2 ? down_bits_x2 : 0u,
-		EXL3_TC_FRAGMENT_ORDER,
-		0,
-		0,
-		0,
-		0,
-		0,
-		0u
+		.codebook = test->codebook,
+		.form = test->form,
+		.down_bits_x2 = down_bits_x2 != record->bits_x2 ? down_bits_x2 :
+								  0u,
+		.order = exl3_card_order_of(test->codebook, false)
 	};
 	return test_linear_expect_status(
 		exl3_tc_prepare_entries(
@@ -383,16 +379,12 @@ static bool prefill_case(struct test_linear_card *card,
 		.bits_x2 = exl3_bits_x2(test->gate_width),
 		.activation_limit = ACTIVATION_LIMIT
 	};
-	const struct exl3_tc_entries entries = { test->codebook,
-						 EXL3_TC_FORM_F16,
-						 exl3_bits_x2(test->down_width),
-						 EXL3_TC_FRAGMENT_ORDER,
-						 0,
-						 0,
-						 0,
-						 0,
-						 0,
-						 0u };
+	const struct exl3_tc_entries entries = {
+		.codebook = test->codebook,
+		.form = EXL3_TC_FORM_F16,
+		.down_bits_x2 = exl3_bits_x2(test->down_width),
+		.order = exl3_card_order_of(test->codebook, false)
+	};
 	struct kernel_launch launches[TCP_LAUNCH_MOST];
 	uint32_t count = 0;
 	passed = passed &&

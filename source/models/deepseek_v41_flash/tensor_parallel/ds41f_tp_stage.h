@@ -43,7 +43,8 @@
 #define DS41F_TP_STAGE_H
 
 #include "ds41f_tp_layer.h"
-#include "engine/library/rings/exact_ring_records.h"
+#include "common/checked_size.h"
+#include "engine/library/rings/exact_ring.h"
 #include "engine/formats/exl3/exl3_format.h"
 
 #define DS41F_TP4_ATTENTION_SECOND_FIRST 8u
@@ -601,11 +602,11 @@ static inline uint64_t ds41f_ring_bank_start(uint64_t bank_bytes,
 /* index_share: the lossless ring's bank of rows of row_bytes, DS41F_INDEX_SHARE_ROWS a rank */
 static inline uint64_t ds41f_index_share_bank_bytes(uint64_t row_bytes)
 {
-	return (EXACT_RING_METADATA_BYTES +
-		DS41F_INDEX_SHARE_ROWS * row_bytes / EXACT_RING_PACK_BYTES *
-			EXACT_RING_EPOCH_HOPS * EXACT_RING_PACKET_BYTES +
-		DS41F_ARRAY_ALIGNMENT_BYTES - 1u) /
-	       DS41F_ARRAY_ALIGNMENT_BYTES * DS41F_ARRAY_ALIGNMENT_BYTES;
+	return size_round_up(
+		exact_ring_bank_bytes(DS41F_INDEX_SHARE_ROWS * row_bytes /
+					      EXACT_RING_PACK_BYTES,
+				      EXACT_RING_GATHER),
+		DS41F_ARRAY_ALIGNMENT_BYTES);
 }
 
 struct ds41f_tp2_stage_plan {

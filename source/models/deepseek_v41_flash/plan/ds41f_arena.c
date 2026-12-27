@@ -23,7 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "engine/backend/fill_records.h"
+#include "common/checked_size.h"
 #include "engine/library/block_scaled_linear/expert_relaxed.h"
 #include "engine/library/block_scaled_linear/expert_scales.h"
 #include "common/hooks.h"
@@ -80,9 +80,9 @@ result_status ds41f_state_byte_count(const struct pack_record *pack,
 					     0];
 		uint64_t host_bytes = 0;
 		for (uint32_t layer = 0; layer < DS41F_LAYERS; layer++) {
-			host_bytes = ds41f_sum(
+			host_bytes = size_add(
 				host_bytes,
-				ds41f_product(plan->host_expert_count[layer],
+				size_multiply(plan->host_expert_count[layer],
 					      plan->expert_byte_count));
 		}
 		*byte_count_out =
@@ -112,169 +112,6 @@ result_status ds41f_arena_byte_count(const struct ds41f_plan *plan,
 	return STATUS_OK;
 }
 
-/* fill_words_entry's zeros over arena bytes [from, to) of the card */
-MUST_CHECK static result_status
-zeros_launch(const struct backend_operations *backend, struct device_card *card,
-	     uint32_t kernel, uint64_t from, uint64_t to)
-{
-	const struct fill_record zeros = { from, (to - from) / FILL_WORD_BYTES,
-					   0, 0 };
-	const uint64_t blocks =
-		(zeros.word_count + FILL_THREADS_PER_BLOCK_VALUE - 1u) /
-		FILL_THREADS_PER_BLOCK_VALUE;
-	const uint32_t grid = blocks == 0		? 1u :
-			      blocks < FILL_MOST_BLOCKS ? (uint32_t)blocks :
-							  FILL_MOST_BLOCKS;
-	struct kernel_launch fill;
-	prepare_launch_fill(&fill, kernel, grid, 1,
-			    FILL_THREADS_PER_BLOCK_VALUE, 0, &zeros,
-			    sizeof(zeros));
-	return backend->launch_run(card, &fill, 1);
-}
-
-/* The host's digest of digest words [first, end) that hold zeros. */
-static uint64_t zeros_digest(uint64_t first, uint64_t end)
-{
-	uint64_t sum = 0;
-	for (uint64_t word = first; word < end; word++)
-		sum += pack_digest_term(0, word);
-	return sum;
-}
-
-/* True when holes are sorted, apart, on digest words, inside the arena's end and clear of the image [image, from). */
-static bool holes_fit(const struct ds41f_arena_holes *holes, uint64_t image,
-		      uint64_t from, uint64_t end)
-{
-	uint64_t before = 0;
-	for (uint32_t hole = 0; holes != NULL && hole < holes->count; hole++) {
-		const uint64_t *const extent = holes->extents[hole];
-		if (extent[0] < before || extent[1] <= extent[0] ||
-		    extent[1] > end ||
-		    (extent[0] | extent[1]) % PACK_DIGEST_WORD_BYTES != 0 ||
-		    (extent[1] > image && extent[0] < from))
-			return false;
-		before = extent[1];
-	}
-	return true;
-}
-
-/* Stretch index of [from, end) between the holes (holes->count + 1 of them, some empty): *first_out, *last_out. */
-static void stretch_of(const struct ds41f_arena_holes *holes, uint32_t index,
-		       uint64_t from, uint64_t end, uint64_t *first_out,
-		       uint64_t *last_out)
-{
-	const uint32_t count = holes != NULL ? holes->count : 0;
-	const uint64_t after = index == 0 || holes == NULL ?
-				       from :
-				       holes->extents[index - 1u][1];
-	const uint64_t before = index < count ? holes->extents[index][0] : end;
-	*first_out = after > from ? after : from;
-	*last_out = before > *first_out ? before : *first_out;
-}
-
-/* The state of one card behind its slots. The backend's digest of the plan's last word proves the arena holds the
- * state before the card writes the zeros behind the image (fill_words_entry); the image goes up through staging;
- * the card's digest of that state is held to the host's, worked out while the card works. staging_is_read: an upload
- * began that was not seen to finish, so staging may still be read. With holes (an elastic arena's unbacked session
- * ranges) the zeros and the digests take each stretch between the holes on its own, and the last word's proof only
- * a word no hole holds: the pool backs a hole with zeros as its sessions grow. */
-MUST_CHECK static result_status
-card_initialise(const struct ds41f_card *plan_card, uint32_t card_index,
-		const struct backend_operations *backend,
-		struct device_card *card, unsigned char *staging,
-		uint64_t wait_limit_nanoseconds, bool *staging_is_read,
-		const struct ds41f_arena_holes *holes)
-{
-	const uint64_t image_bytes = plan_card->image_byte_count;
-	const uint64_t image_offset = ds41f_image_offset_of(plan_card);
-	const uint64_t end = plan_card->arena_byte_count;
-	const uint64_t state_bytes = end - image_offset;
-	const uint64_t word_bytes = PACK_DIGEST_WORD_BYTES;
-	const uint32_t hole_count = holes != NULL ? holes->count : 0;
-	const uint64_t zeros_from = image_offset + image_bytes;
-	const bool last_held = hole_count == 0 ||
-			       holes->extents[hole_count - 1u][1] <=
-				       end - word_bytes;
-	uint64_t ticket = 0, expected = 0, digest = 0;
-	uint32_t kernel = BACKEND_NO_KERNEL;
-	result_status status = holes_fit(holes, image_offset, zeros_from, end) ?
-				       STATUS_OK :
-				       STATUS_INVALID_ARGUMENT;
-	status = status == STATUS_OK ?
-			 backend->kernel_prepare(card, KERNEL_FILE_FILL,
-						 KERNEL_FILL_WORDS,
-						 FILL_RECORD_BYTES, &kernel) :
-			 status;
-	status = status == STATUS_OK && last_held ?
-			 backend->digest(card, end - word_bytes, word_bytes,
-					 wait_limit_nanoseconds, &digest) :
-			 status;
-	for (uint32_t hole = 0; status == STATUS_OK && hole <= hole_count;
-	     hole++) {
-		uint64_t first = 0, last = 0;
-		stretch_of(holes, hole, zeros_from, end, &first, &last);
-		status = last > first || hole_count == 0 ?
-				 zeros_launch(backend, card, kernel, first,
-					      last) :
-				 status;
-	}
-	if (status == STATUS_OK && image_bytes != 0) {
-		memcpy(staging, plan_card->image, (size_t)image_bytes);
-		status = backend->upload_begin(card, image_offset, staging,
-					       image_bytes, &ticket);
-		*staging_is_read = status == STATUS_OK;
-		status = status == STATUS_OK ?
-				 pack_digest_of_host_bytes(plan_card->image,
-							   image_bytes,
-							   &expected) :
-				 status;
-	}
-	expected += hole_count == 0 ? zeros_digest(image_bytes / word_bytes,
-						   state_bytes / word_bytes) :
-				      0;
-	if (status == STATUS_OK && image_bytes != 0) {
-		status = backend->upload_wait(card, ticket,
-					      wait_limit_nanoseconds);
-		*staging_is_read = status != STATUS_OK;
-	}
-	status = status == STATUS_OK ?
-			 backend->launch_wait(card, wait_limit_nanoseconds) :
-			 status;
-	/* without holes one digest of the state; with them the image's, then each stretch's of zeros */
-	const uint64_t whole = hole_count == 0 ? state_bytes : image_bytes;
-	status = status == STATUS_OK && whole != 0 ?
-			 backend->digest(card, image_offset, whole,
-					 wait_limit_nanoseconds, &digest) :
-			 status;
-	bool differs = status == STATUS_OK && whole != 0 && digest != expected;
-	for (uint32_t hole = 0; hole_count != 0 && !differs &&
-				status == STATUS_OK && hole <= hole_count;
-	     hole++) {
-		uint64_t first = 0, last = 0;
-		stretch_of(holes, hole, zeros_from, end, &first, &last);
-		status = last > first ?
-				 backend->digest(card, first, last - first,
-						 wait_limit_nanoseconds,
-						 &digest) :
-				 status;
-		differs = status == STATUS_OK && last > first &&
-			  digest !=
-				  zeros_digest(0, (last - first) / word_bytes);
-	}
-	status = differs ? STATUS_DEVICE_ERROR : status;
-	if (status != STATUS_OK) {
-		LOG_ERROR(
-			"card %" PRIu32 ": its state, arena bytes %" PRIu64
-			" to %" PRIu64 ", was not set%s: %s",
-			card_index, image_offset, plan_card->arena_byte_count,
-			differs ?
-				", the card's digest of it differs from the host's" :
-				"",
-			status_text(status));
-	}
-	return status;
-}
-
 /* The scales follow the weight bytes (weight_format_seam.h). A failed fold is an arithmetic fallback, while a
  * failed download still fails load. Only the CMP selection reads these folds; the PRO keeps its own arithmetic. */
 MUST_CHECK static result_status
@@ -288,7 +125,7 @@ expert_folds_prepare(struct ds41f_plan *plan,
 	const uint64_t scale_bytes = values / LINEAR_VALUES_PER_BLOCK;
 	for (uint32_t layer = 0; layer < DS41F_WALK_LAYERS; layer++) {
 		plan->expert_folds_admitted[layer] = false;
-		if (plan->exl3_bits[layer] != 0 ||
+		if (ds41f_exl3_layer(plan, layer) ||
 		    plan->experts[layer].byte_count == 0 ||
 		    plan->host_expert_count[layer] != 0) {
 			continue;
@@ -449,7 +286,7 @@ static void embedding_rows_quantize(unsigned char *bytes, uint64_t rows,
 	}
 }
 
-/* bytes at host up into card at offset, seen to arrive; staging_is_read as card_initialise sets it */
+/* bytes at host up into card at offset, seen to arrive; staging_is_read as card_state_set sets it */
 MUST_CHECK static result_status
 copy_up(const struct backend_operations *backend, struct device_card *card,
 	uint64_t offset, const unsigned char *host, uint64_t bytes,
@@ -471,7 +308,7 @@ copy_up(const struct backend_operations *backend, struct device_card *card,
  * result card through staging, a piece at a time, each piece seen to arrive before the next; then the cards' digests of
  * both ranges, held equal. By codes (embedding_codes) a piece is whole rows, turned into codes before it goes up, the
  * scales gathered in the staging's last bytes and sent behind every code; the cards' digests are then held equal to
- * the host's of what it read and what it sent. staging_is_read as card_initialise sets it. */
+ * the host's of what it read and what it sent. staging_is_read as card_state_set sets it. */
 MUST_CHECK static result_status
 embedding_copy(const struct ds41f_plan *plan,
 	       const struct backend_operations *backend,
@@ -682,7 +519,7 @@ result_status ds41f_arena_initialise(struct ds41f_plan *plan,
 result_status ds41f_arena_initialise_holes(
 	struct ds41f_plan *plan, const struct backend_operations *backend,
 	struct device_card *const *cards, uint64_t wait_limit_nanoseconds,
-	const struct ds41f_arena_holes *holes)
+	const struct arena_holes *holes)
 {
 	void *staging = NULL;
 	bool staging_is_read = false;
@@ -856,15 +693,19 @@ result_status ds41f_arena_initialise_holes(
 			 status;
 	for (uint32_t card = 0; card < plan->card_count && status == STATUS_OK;
 	     card++) {
-		status = plan->cards[card].arena_byte_count ==
-					 plan->cards[card].state_offset ?
-				 STATUS_OK :
-				 card_initialise(&plan->cards[card], card,
-						 backend, cards[card], staging,
-						 wait_limit_nanoseconds,
-						 &staging_is_read,
-						 holes != NULL ? &holes[card] :
-								 NULL);
+		const struct ds41f_card *const planned = &plan->cards[card];
+		const struct card_state state = {
+			.image_offset = ds41f_image_offset_of(planned),
+			.image_byte_count = planned->image_byte_count,
+			.end = planned->arena_byte_count,
+			.image = planned->image,
+			.holes = holes != NULL ? &holes[card] : NULL
+		};
+		if (planned->arena_byte_count != planned->state_offset)
+			status = card_state_set(&state, card, backend,
+						cards[card], staging,
+						wait_limit_nanoseconds,
+						&staging_is_read);
 	}
 	status = check_folds && status == STATUS_OK ?
 			 folds_prepare(plan, backend, cards, staging,

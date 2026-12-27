@@ -463,12 +463,13 @@ tests: host_tests
 # answer to its status themselves). The cards must be free: a batch that stops whatever else
 # uses them runs this target, `make check` does not. (Not under the thread sanitizer: the driver library is not
 # built for it. What the loader does with threads is proved by `make tests` against a backend in host memory.)
+# Before a release every one runs in the build with no hook, alone: make card_tests CARD_TEST_BUILD_TYPES=release
 CARD_TEST_BUILD_TYPES := debug profile release
 # The driver maps memory where the address sanitizer keeps a protected gap: a program that opens a card needs that
 # gap unprotected, or the driver's start-up fails for lack of memory. Only this target lifts it.
 card_tests: override export ASAN_OPTIONS := $(ADDRESS_SANITIZER_OPTIONS):protect_shadow_gap=0
 CARD_TEST_PROGRAMS := $(filter %_card_test,$(foreach build_type,$(CARD_TEST_BUILD_TYPES),$(TEST_PROGRAMS_$(build_type))))
-SANITIZED_PROGRAMS := $(filter %_card_test,$(TEST_PROGRAMS_profile))
+SANITIZED_PROGRAMS := $(if $(filter profile,$(CARD_TEST_BUILD_TYPES)),$(filter %_card_test,$(TEST_PROGRAMS_profile)))
 # The gate of the linear compares with what the reference captured from a real pack, which a machine may not hold:
 # LINEAR_GATE="<gate file> <pack copy>..." gives it its arguments in every build; without them it says that it
 # compared nothing, as the replays of official captures do without theirs. card_tests counts such a run apart from those

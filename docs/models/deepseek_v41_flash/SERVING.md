@@ -708,7 +708,19 @@ Use this within the named subsystem and retain a startup/result receipt when cha
 
 **Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 0. **Commands:** generate, serve. **Placement:** TP4_EXL3 BATCH.
 
-**Mechanics.** Use the wide target head for BATCH verification.
+**Mechanics.** One launch of the wide head works out the logits of every row of a BATCH step, into an area that keeps
+them until the next step. With 0 the head runs a slab of eight rows at a time, and each slab's logits take the place of
+the last one's.
+
+**Answers held to a format or to their tools** need those rows ([USAGE.md](../../USAGE.md#json-answers)): with 0 the
+server refuses them with 400. A token that does not fit is drawn again from its row before the next step begins, and
+the other sessions of the step wait for it. Measured on 24 December 2026, eight sessions of 128K, four of them held, on
+a busy machine: such a token took 2.5 ms on average, the reading of its row included, on TP4_EXL3 (2.9 bpw map, 97
+tokens) and 2.6 ms on TP4_FITQ (K3 map, 46). How many there are hangs on the prompt. Answers by schema, which the
+server writes into the prompt, needed none (20 answers); four held to any JSON object whose prompts do not speak of JSON
+needed 15 to 32 together, 48 to 81 ms; four held tool calls 2, about 3 ms. That is less than 1 % of the time these rounds
+took, for every session of the server. The other sessions' tokens were the same as beside free answers.
+`constraint_redraw_ms` in `GET /v1/anemone/stats` is this time on a server of your own.
 
 **Use and interactions.** With tp_head_mma=1 and batch_thin_bits=0, wide and per-slab heads use different split geometry. Nonzero requires BATCH; no isolated speed or quality claim (ds41f_program_head.c). Admission: G0; T; B.
 
@@ -1912,7 +1924,7 @@ The bound also holds all that the tensor cores' own rounding can add to the copy
 
 The row form slows a decoder beside the prompt: its blocks take most of a processor's registers, which the decoder's launches then find in use (the effect is measured, below; the cause is not). With 2 the scheduler counts the sessions when it submits a chunk. While at least one decodes, and at least as many decode as still read a prompt, the chunk takes the ten blocks and the four, over spans of 64 rows. One decoder beside one prompt is a tie, and takes them too. While fewer decode than read, or none decodes, the chunk takes the row form. A session reads until the last row of its prompt has landed. A chunk keeps the form it began in; the next one of the same prompt may take the other.
 
-**Use and interactions.** By load is the choice for a server; 1 reads a prompt a little sooner beside decoders, at their cost. Spans of 64 rows and more on the CMP cards; index scans keep at most 64 rows a launch. A chunk's last span of fewer rows, decode steps, the PRO's layers and `--attention_pool_fp4=1` keep their launches. No card memory: with 1 and with 2 a chunk's scores and queries have no arrays of their own, so at 1M every card has 12 to 22 MiB more free than with 0 (R5, L4 and Z8, with and without `--concurrency=multiple`). With 2 the start prepares the second launch lists too, 6.1 MiB of host memory and 0.02 s on PP5, and says so in a line; they run without step graphs, so a chunk beside decoders is launched kernel by kernel, though `--step_graphs=1` is PP5's default. Every other chunk without image rows runs from its graph, but on a card whose step graphs are full; a chunk with an image row never has one. Where no core has the row form (`--attention_pool_fp4=1`, which `--exactness=fast` sets, and `--linear_order=0`) there is no second list, and a chunk beside decoders runs as any other. With `--original_head_offload=2`, whose flight banks take no second launch lists, 2 acts as 1; 0 keeps the ten blocks and the four. No start holds fewer sessions at 1M to 64K; `--concurrency=multiple` holds 30 of 256K in place of 29, not with `--focus=prefill`. With `--wide_rows` below 128 nothing changes. Admission: G0.
+**Use and interactions.** By load is the choice for a server; 1 reads a prompt a little sooner beside decoders, at their cost. Spans of 64 rows and more on the CMP cards; index scans keep at most 64 rows a launch. A chunk's last span of fewer rows, decode steps, the PRO's layers and `--attention_pool_fp4=1` keep their launches. No card memory: with 1 and with 2 a chunk's scores and queries have no arrays of their own, so at 1M every card has 12 to 22 MiB more free than with 0 (R5, L4 and Z8, with and without `--concurrency=multiple`). With 2 the start prepares the second launch lists too, 6.1 MiB of host memory and 0.02 s on PP5, and says so in a line. With `--step_graphs=1`, PP5's default, they run without step graphs, so a chunk beside decoders is launched kernel by kernel; `--step_graphs=2` gives them graphs of their own. Every other chunk runs from its graph with either. A chunk with an image row never has one, nor has a card whose step graphs are full. Where no core has the row form (`--attention_pool_fp4=1`, which `--exactness=fast` sets, and `--linear_order=0`) there is no second list, and a chunk beside decoders runs as any other. With `--original_head_offload=2`, whose flight banks take no second launch lists, 2 acts as 1; 0 keeps the ten blocks and the four. No start holds fewer sessions at 1M to 64K; `--concurrency=multiple` holds 30 of 256K in place of 29, not with `--focus=prefill`. With `--wide_rows` below 128 nothing changes. Admission: G0.
 
 **Precision class:** same bits (each score and value is the same chain of tensor-core instructions, its parts added in the same order). **Four-axis mapping:** none; no axis value sets it, so its default holds on every axis value of PP5.
 

@@ -227,7 +227,7 @@ static bool grouped(const struct ds41f_plan *view, enum served_map served,
 	return served == SERVED_MIXED ?
 		       layer >= MIXED_FIRST_LAYER && layer <= MIXED_LAST_LAYER :
 		       served == SERVED_SAME_WIDTH && layer < DS41F_LAYERS &&
-			       view->exl3_bits[layer] != 0;
+			       ds41f_exl3_layer(view, layer);
 }
 
 /* The served map's grouped layers below end in card 0's plan view */
@@ -250,22 +250,28 @@ static void check_plans(const struct ds41f_tp2_model *model,
 		bool pairs_held = true;
 		for (uint32_t layer = 0; layer < DS41F_WALK_LAYERS; layer++) {
 			const bool mixed = grouped(view, served, layer);
-			pairs_held = pairs_held &&
-				     ds41f_exl3_layer_mixed(view, layer) ==
-					     mixed &&
-				     (served != SERVED_SAME_WIDTH || !mixed ||
-				      (view->exl3_second_bits[layer] ==
-					       view->exl3_bits[layer] &&
-				       view->exl3_second_down_bits[layer] ==
-					       view->exl3_down_bits[layer]));
+			pairs_held =
+				pairs_held &&
+				ds41f_exl3_layer_mixed(view, layer) == mixed &&
+				(served != SERVED_SAME_WIDTH || !mixed ||
+				 (view->exl3_widths[layer].pairs[1].gate_up ==
+					  view->exl3_widths[layer]
+						  .pairs[0]
+						  .gate_up &&
+				  view->exl3_widths[layer].pairs[1].down ==
+					  view->exl3_widths[layer]
+						  .pairs[0]
+						  .down));
 			for (uint32_t expert = 0;
 			     mixed && expert < DS41F_EXPERTS; expert++)
 				pairs_held =
 					pairs_held &&
-					ds41f_exl3_second_expert(view, layer,
-								 expert) ==
+					view->exl3_widths[layer]
+							.pair_of[expert] ==
 						(expert % MIXED_EXPERT_PARITY !=
-						 0);
+								 0 ?
+							 1u :
+							 0u);
 		}
 		const struct ds41f_tp2_stage_plan *const stage =
 			model->stages[card];

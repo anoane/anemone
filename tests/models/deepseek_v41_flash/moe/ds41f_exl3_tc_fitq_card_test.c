@@ -62,6 +62,7 @@
 #include "engine/formats/exl3/exl3_format.h"
 #include "engine/formats/fitq/fitq_codes.h"
 #include "engine/formats/weights/exl3_storage.h"
+#include "engine/library/exl3/exl3_tc_choices.h"
 #include "engine/library/exl3/exl3_records.h"
 #include "engine/library/exl3/exl3_tc.h"
 #include "engine/library/exl3/exl3_tc_records.h"
@@ -147,24 +148,33 @@ static const struct exl3_moe_geometry exl3_moe_geometry =
 #define MOST_RELATIVE_ONE_PLANE 0.15
 #define MOST_RMS_ONE_PLANE 0.1
 
+/* entries over matrices as the load places them: the lane stream's words for its own k order */
+static struct exl3_tc_entries placed(struct exl3_tc_entries entries)
+{
+	entries.order = exl3_card_order_of(
+		entries.codebook, entries.k_order == EXL3_TC_LANE_STREAM);
+	return entries;
+}
+
 static const uint32_t widths[] = { EXL3_K2, EXL3_K2_5, EXL3_K3 };
 /* the gate and up matrices' input rotation of the cases that run: 0 (H128) or EXL3_FITQ_WIDE_ROTATION */
 static uint32_t gate_up_rotation;
 /* the decode calls: FP16, I8X2 in the fragment k order, the natural one and lane tiles, I8, and lane tiles with the
  * combine a warp a route (--exl3_tc_group_combine=0, the _w entries: the fragment order's rows bit for bit) */
 static const struct exl3_tc_entries tc_calls[] = {
-	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_F16, 0u, EXL3_TC_FRAGMENT_ORDER, 0u,
-	  0, 0u, 0u, 0u, 0u },
-	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_FRAGMENT_ORDER, 0u,
-	  0, 0u, 0u, 0u, 0u },
-	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_NATURAL_ORDER, 0u,
-	  0, 0u, 0u, 0u, 0u },
-	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_TILES, 0u, 0,
-	  0u, 0u, 0u, 0u },
-	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8, 0u, EXL3_TC_FRAGMENT_ORDER, 0u,
-	  0, 0u, 0u, 0u, 0u },
-	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_TILES, 0u, 0,
-	  0u, 0u, 1u, 0u }
+	{ .codebook = EXL3_CODEBOOK_FITQ, .form = EXL3_TC_FORM_F16 },
+	{ .codebook = EXL3_CODEBOOK_FITQ, .form = EXL3_TC_FORM_I8X2 },
+	{ .codebook = EXL3_CODEBOOK_FITQ,
+	  .form = EXL3_TC_FORM_I8X2,
+	  .k_order = EXL3_TC_NATURAL_ORDER },
+	{ .codebook = EXL3_CODEBOOK_FITQ,
+	  .form = EXL3_TC_FORM_I8X2,
+	  .k_order = EXL3_TC_LANE_TILES },
+	{ .codebook = EXL3_CODEBOOK_FITQ, .form = EXL3_TC_FORM_I8 },
+	{ .codebook = EXL3_CODEBOOK_FITQ,
+	  .form = EXL3_TC_FORM_I8X2,
+	  .k_order = EXL3_TC_LANE_TILES,
+	  .warp_combine = 1u }
 };
 static const char *const order_names[EXL3_TC_K_ORDERS] = {
 	"fragment", "natural", "lane_tiles", "lane_stream"
@@ -677,7 +687,7 @@ static bool tc_case(struct test_linear_card *card, uint32_t rows,
 				       order_names[entries.k_order]);
 			passed = test_linear_expect_status(
 					 exl3_tc_prepare_entries(
-						 &record, entries,
+						 &record, placed(entries),
 						 prepare == 0 ?
 							 EXL3_TC_SHORT_FORMS :
 							 EXL3_TC_DEFAULT_FORMS,
@@ -748,23 +758,23 @@ static bool tc_case(struct test_linear_card *card, uint32_t rows,
 				.activation_limit = (float)ACTIVATION_LIMIT
 			};
 			const struct exl3_tc_entries entries = {
-				EXL3_CODEBOOK_FITQ,
-				EXL3_TC_FORM_I8X2,
-				0u,
-				EXL3_TC_LANE_STREAM,
-				two_blocks,
-				variant >= LANE_STREAM_SHARED ?
-					EXL3_TC_SHARED_ROWS_SPREAD :
-					0u,
-				pointer_passes,
-				activate_ahead,
-				warps ? 1u : 0u,
-				gate_up_rotation
+				.codebook = EXL3_CODEBOOK_FITQ,
+				.form = EXL3_TC_FORM_I8X2,
+				.k_order = EXL3_TC_LANE_STREAM,
+				.two_blocks = two_blocks,
+				.shared_gate_up_rows =
+					variant >= LANE_STREAM_SHARED ?
+						EXL3_TC_SHARED_ROWS_SPREAD :
+						0u,
+				.pointer_passes = pointer_passes,
+				.activate_ahead = activate_ahead,
+				.warp_combine = warps ? 1u : 0u,
+				.input_rotation = gate_up_rotation
 			};
 			struct kernel_launch launches[EXL3_TC_LAUNCHES];
 			passed = test_linear_expect_status(
 					 exl3_tc_prepare_entries(
-						 &record, entries,
+						 &record, placed(entries),
 						 prepare == 0 ?
 							 EXL3_TC_SHORT_FORMS :
 							 EXL3_TC_DEFAULT_FORMS,
@@ -928,32 +938,28 @@ static bool tcp_stream_case(struct test_linear_card *card, uint32_t rows,
 			.shared_gate_up_rows =
 				call == TCP_CALL_SHARED_ROWS ? 1u : 0u
 		};
-		const struct exl3_tc_entries entries = { EXL3_CODEBOOK_FITQ,
-							 EXL3_TC_FORM_F16,
-							 0u,
-							 EXL3_TC_LANE_STREAM,
-							 0,
-							 0,
-							 0,
-							 0u,
-							 0u,
-							 gate_up_rotation };
+		const struct exl3_tc_entries entries = {
+			.codebook = EXL3_CODEBOOK_FITQ,
+			.form = EXL3_TC_FORM_F16,
+			.k_order = EXL3_TC_LANE_STREAM,
+			.input_rotation = gate_up_rotation
+		};
 		uint32_t count = 0;
-		passed =
-			test_linear_expect_status(
-				exl3_tcp_prepare_entries(
-					&record, entries, EXL3_TCP_DEFAULT_FORM,
-					&exl3_moe_geometry,
-					card->arena_byte_count,
-					&backend_cuda_value, card->card,
-					launches, &count),
-				STATUS_OK,
-				"a FITQ lane stream prefill call prepares") &&
-			test_linear_card_run(card, launches, count) &&
-			test_linear_card_fetch(card) &&
-			test_linear_card_get(card, output, 0, outputs,
-					     (uint64_t)rows * HIDDEN *
-						     FLOAT_BYTES);
+		passed = test_linear_expect_status(
+				 exl3_tcp_prepare_entries(
+					 &record, placed(entries),
+					 EXL3_TCP_DEFAULT_FORM,
+					 &exl3_moe_geometry,
+					 card->arena_byte_count,
+					 &backend_cuda_value, card->card,
+					 launches, &count),
+				 STATUS_OK,
+				 "a FITQ lane stream prefill call prepares") &&
+			 test_linear_card_run(card, launches, count) &&
+			 test_linear_card_fetch(card) &&
+			 test_linear_card_get(card, output, 0, outputs,
+					      (uint64_t)rows * HIDDEN *
+						      FLOAT_BYTES);
 		if (passed)
 			memmove(outputs + (size_t)SAMPLED_ROWS * HIDDEN,
 				outputs +
@@ -982,38 +988,32 @@ static bool tcp_int8_case(struct test_linear_card *card, uint32_t rows,
 {
 	enum { INT8_WHOLE, INT8_HALVES, INT8_CALLS };
 	const uint64_t bytes = (uint64_t)rows * HIDDEN * FLOAT_BYTES;
-	struct exl3_tc_entries entries = { EXL3_CODEBOOK_FITQ,
-					   EXL3_TC_FORM_I8X2,
-					   0u,
-					   EXL3_TC_LANE_STREAM,
-					   0,
-					   0,
-					   0,
-					   0u,
-					   0u,
-					   gate_up_rotation };
+	struct exl3_tc_entries entries = { .codebook = EXL3_CODEBOOK_FITQ,
+					   .form = EXL3_TC_FORM_I8X2,
+					   .k_order = EXL3_TC_LANE_STREAM,
+					   .input_rotation = gate_up_rotation };
 	struct kernel_launch launches[EXL3_TCP_MOST_LAUNCHES];
 	uint32_t count = 0;
 	bool passed = true;
 	for (uint32_t call = 0; call < INT8_CALLS && passed; call++) {
 		record.half_rows =
 			call == INT8_HALVES ? rows / INT8_CALLS - 1u : 0u;
-		passed =
-			test_linear_expect_status(
-				exl3_tcp_prepare_entries(
-					&record, entries, EXL3_TCP_DEFAULT_FORM,
-					&exl3_moe_geometry,
-					card->arena_byte_count,
-					&backend_cuda_value, card->card,
-					launches, &count),
-				STATUS_OK,
-				"a FITQ INT8 prefill call prepares") &&
-			test_linear_card_run(card, launches, count) &&
-			test_linear_card_fetch(card) &&
-			test_linear_card_get(
-				card, output, 0,
-				call == INT8_HALVES ? half_outputs : outputs,
-				bytes);
+		passed = test_linear_expect_status(
+				 exl3_tcp_prepare_entries(
+					 &record, placed(entries),
+					 EXL3_TCP_DEFAULT_FORM,
+					 &exl3_moe_geometry,
+					 card->arena_byte_count,
+					 &backend_cuda_value, card->card,
+					 launches, &count),
+				 STATUS_OK,
+				 "a FITQ INT8 prefill call prepares") &&
+			 test_linear_card_run(card, launches, count) &&
+			 test_linear_card_fetch(card) &&
+			 test_linear_card_get(
+				 card, output, 0,
+				 call == INT8_HALVES ? half_outputs : outputs,
+				 bytes);
 	}
 	record.half_rows = 0;
 	passed = passed &&
@@ -1041,22 +1041,22 @@ static bool tcp_int8_case(struct test_linear_card *card, uint32_t rows,
 	for (uint32_t form = 0; form < TEST_CARD_TIMING_FORMS && passed;
 	     form++) {
 		entries.form = forms[form];
-		passed =
-			test_linear_expect_status(
-				exl3_tcp_prepare_entries(
-					&record, entries, EXL3_TCP_DEFAULT_FORM,
-					&exl3_moe_geometry,
-					card->arena_byte_count,
-					&backend_cuda_value, card->card,
-					launches, &count),
-				STATUS_OK,
-				"a timed FITQ prefill call prepares") &&
-			test_linear_expect_status(
-				backend_cuda_value.graph_capture(
-					card->card, launches, count,
-					&graphs[form]),
-				STATUS_OK,
-				"a prefill call is captured as a graph");
+		passed = test_linear_expect_status(
+				 exl3_tcp_prepare_entries(
+					 &record, placed(entries),
+					 EXL3_TCP_DEFAULT_FORM,
+					 &exl3_moe_geometry,
+					 card->arena_byte_count,
+					 &backend_cuda_value, card->card,
+					 launches, &count),
+				 STATUS_OK,
+				 "a timed FITQ prefill call prepares") &&
+			 test_linear_expect_status(
+				 backend_cuda_value.graph_capture(
+					 card->card, launches, count,
+					 &graphs[form]),
+				 STATUS_OK,
+				 "a prefill call is captured as a graph");
 	}
 	static double samples[TEST_CARD_TIMING_FORMS * TIME_SAMPLES],
 		savings[TIME_SAMPLES];
@@ -1174,16 +1174,11 @@ static bool tcp_case(struct test_linear_card *card, uint32_t rows,
 		if (call_forms[call] == EXL3_TCP_HYBRID_FORM &&
 		    inner != MOST_INNER)
 			continue;
-		const struct exl3_tc_entries entries = { EXL3_CODEBOOK_FITQ,
-							 EXL3_TC_FORM_F16,
-							 0u,
-							 EXL3_TC_FRAGMENT_ORDER,
-							 0,
-							 0,
-							 0,
-							 0u,
-							 0u,
-							 gate_up_rotation };
+		const struct exl3_tc_entries entries = {
+			.codebook = EXL3_CODEBOOK_FITQ,
+			.form = EXL3_TC_FORM_F16,
+			.input_rotation = gate_up_rotation
+		};
 		char what[WHAT_BYTES];
 		(void)snprintf(what, sizeof(what),
 			       "prefill rows %u inner %u width %u %s", rows,
@@ -1226,7 +1221,7 @@ static bool tcp_case(struct test_linear_card *card, uint32_t rows,
 			uint32_t count = 0;
 			passed = test_linear_expect_status(
 					 exl3_tcp_prepare_entries(
-						 &record, entries,
+						 &record, placed(entries),
 						 call_forms[call],
 						 &exl3_moe_geometry,
 						 card->arena_byte_count,
@@ -1293,34 +1288,29 @@ static bool tcp_case(struct test_linear_card *card, uint32_t rows,
 			.shared_gate_up_rows =
 				call == TCP_CALL_SHARED_ROWS ? 1u : 0u
 		};
-		const struct exl3_tc_entries entries = { EXL3_CODEBOOK_FITQ,
-							 EXL3_TC_FORM_F16,
-							 0u,
-							 EXL3_TC_FRAGMENT_ORDER,
-							 0,
-							 0,
-							 0,
-							 0u,
-							 0u,
-							 gate_up_rotation };
+		const struct exl3_tc_entries entries = {
+			.codebook = EXL3_CODEBOOK_FITQ,
+			.form = EXL3_TC_FORM_F16,
+			.input_rotation = gate_up_rotation
+		};
 		struct kernel_launch launches[EXL3_TCP_MOST_LAUNCHES];
 		uint32_t count = 0;
-		passed =
-			test_linear_expect_status(
-				exl3_tcp_prepare_entries(
-					&record, entries, EXL3_TCP_DEFAULT_FORM,
-					&exl3_moe_geometry,
-					card->arena_byte_count,
-					&backend_cuda_value, card->card,
-					launches, &count),
-				STATUS_OK,
-				"a timed FITQ prefill call prepares") &&
-			test_linear_expect_status(
-				backend_cuda_value.graph_capture(
-					card->card, launches, count,
-					&graphs[call]),
-				STATUS_OK,
-				"a prefill call is captured as a graph");
+		passed = test_linear_expect_status(
+				 exl3_tcp_prepare_entries(
+					 &record, placed(entries),
+					 EXL3_TCP_DEFAULT_FORM,
+					 &exl3_moe_geometry,
+					 card->arena_byte_count,
+					 &backend_cuda_value, card->card,
+					 launches, &count),
+				 STATUS_OK,
+				 "a timed FITQ prefill call prepares") &&
+			 test_linear_expect_status(
+				 backend_cuda_value.graph_capture(
+					 card->card, launches, count,
+					 &graphs[call]),
+				 STATUS_OK,
+				 "a prefill call is captured as a graph");
 	}
 	static double tcp_samples[TEST_CARD_TIMING_FORMS * TIME_SAMPLES],
 		tcp_savings[TIME_SAMPLES];
@@ -1391,34 +1381,39 @@ static bool tcp_case(struct test_linear_card *card, uint32_t rows,
 /* TIME lines: mul1's FP16 call against FITQ's FP16 and I8X2 (three k orders) calls and A4NX's FP16 and I8X2 calls,
  * the same words, then the natural order and lane tiles against the fragment order; the words filled once a width */
 static const struct exl3_tc_entries timed_calls[] = {
-	{ EXL3_CODEBOOK_MUL1, EXL3_TC_FORM_F16, 0u, EXL3_TC_FRAGMENT_ORDER, 0u,
-	  0, 0u, 0u, 0u, 0u },
-	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_F16, 0u, EXL3_TC_FRAGMENT_ORDER, 0u,
-	  0, 0u, 0u, 0u, 0u },
-	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_FRAGMENT_ORDER, 0u,
-	  0, 0u, 0u, 0u, 0u },
-	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_NATURAL_ORDER, 0u,
-	  0, 0u, 0u, 0u, 0u },
-	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_TILES, 0u, 0,
-	  0u, 0u, 0u, 0u },
-	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_STREAM, 0u, 0,
-	  0u, 0u, 0u, 0u },
-	{ EXL3_CODEBOOK_A4NX, EXL3_TC_FORM_F16, 0u, EXL3_TC_FRAGMENT_ORDER, 0u,
-	  0, 0u, 0u, 0u, 0u },
-	{ EXL3_CODEBOOK_A4NX, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_FRAGMENT_ORDER, 0u,
-	  0, 0u, 0u, 0u, 0u },
+	{ .codebook = EXL3_CODEBOOK_MUL1, .form = EXL3_TC_FORM_F16 },
+	{ .codebook = EXL3_CODEBOOK_FITQ, .form = EXL3_TC_FORM_F16 },
+	{ .codebook = EXL3_CODEBOOK_FITQ, .form = EXL3_TC_FORM_I8X2 },
+	{ .codebook = EXL3_CODEBOOK_FITQ,
+	  .form = EXL3_TC_FORM_I8X2,
+	  .k_order = EXL3_TC_NATURAL_ORDER },
+	{ .codebook = EXL3_CODEBOOK_FITQ,
+	  .form = EXL3_TC_FORM_I8X2,
+	  .k_order = EXL3_TC_LANE_TILES },
+	{ .codebook = EXL3_CODEBOOK_FITQ,
+	  .form = EXL3_TC_FORM_I8X2,
+	  .k_order = EXL3_TC_LANE_STREAM },
+	{ .codebook = EXL3_CODEBOOK_A4NX, .form = EXL3_TC_FORM_F16 },
+	{ .codebook = EXL3_CODEBOOK_A4NX, .form = EXL3_TC_FORM_I8X2 },
 	/* the lane stream at two blocks a multiprocessor, timed against the lane stream at one */
-	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_STREAM, 1u, 0,
-	  0u, 0u, 0u, 0u },
+	{ .codebook = EXL3_CODEBOOK_FITQ,
+	  .form = EXL3_TC_FORM_I8X2,
+	  .k_order = EXL3_TC_LANE_STREAM,
+	  .two_blocks = 1u },
 	/* the lane stream at two blocks with the pointer passes, timed against it without them */
-	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_STREAM, 1u, 0,
-	  1u, 0u, 0u, 0u },
+	{ .codebook = EXL3_CODEBOOK_FITQ,
+	  .form = EXL3_TC_FORM_I8X2,
+	  .k_order = EXL3_TC_LANE_STREAM,
+	  .two_blocks = 1u,
+	  .pointer_passes = 1u },
 	/* and with lean items, timed against the pointer passes alone */
-	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_STREAM, 1u, 0,
-	  EXL3_TC_LEAN_ITEMS, 0u, 0u, 0u },
+	{ .codebook = EXL3_CODEBOOK_FITQ,
+	  .form = EXL3_TC_FORM_I8X2,
+	  .k_order = EXL3_TC_LANE_STREAM,
+	  .two_blocks = 1u,
+	  .pointer_passes = EXL3_TC_LEAN_ITEMS },
 	/* one INT8 plane in the fragment order, timed against the two planes in it: what the second plane costs */
-	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8, 0u, EXL3_TC_FRAGMENT_ORDER, 0u,
-	  0, 0u, 0u, 0u, 0u }
+	{ .codebook = EXL3_CODEBOOK_FITQ, .form = EXL3_TC_FORM_I8 }
 };
 static const char *const timed_names[] = {
 	"mul1_f16",	 "fitq_f16",	   "fitq_i8x2",	      "fitq_i8x2n",
@@ -1532,7 +1527,7 @@ static bool timing_case(struct test_linear_card *card, uint32_t rows,
 		struct kernel_launch launches[EXL3_TC_LAUNCHES];
 		passed = test_linear_expect_status(
 			exl3_tc_prepare_entries(
-				&record, timed_calls[call],
+				&record, placed(timed_calls[call]),
 				EXL3_TC_DEFAULT_FORMS, &exl3_moe_geometry,
 				card->arena_byte_count, &backend_cuda_value,
 				card->card, launches),
@@ -1693,30 +1688,63 @@ static uint32_t suh_resolved(const struct test_linear_card *card,
  * the pointer passes and with them and lean items, each per pair then with the shared operand rows (the _s entries);
  * last lean items per pair, then shared with the activations ahead (the _i8x2l_a activations) */
 static const struct exl3_tc_entries shared_calls[] = {
-	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_TILES, 0u, 0u,
-	  0u, 0u, 0u, 0u },
-	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_TILES, 0u, 1u,
-	  0u, 0u, 0u, 0u },
-	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_STREAM, 0u,
-	  0u, 0u, 0u, 0u, 0u },
-	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_STREAM, 0u,
-	  1u, 0u, 0u, 0u, 0u },
-	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_STREAM, 1u,
-	  0u, 0u, 0u, 0u, 0u },
-	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_STREAM, 1u,
-	  1u, 0u, 0u, 0u, 0u },
-	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_STREAM, 1u,
-	  0u, 1u, 0u, 0u, 0u },
-	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_STREAM, 1u,
-	  1u, 1u, 0u, 0u, 0u },
-	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_STREAM, 1u,
-	  0u, EXL3_TC_LEAN_ITEMS, 0u, 0u, 0u },
-	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_STREAM, 1u,
-	  1u, EXL3_TC_LEAN_ITEMS, 0u, 0u, 0u },
-	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_STREAM, 1u,
-	  0u, EXL3_TC_LEAN_ITEMS, 0u, 0u, 0u },
-	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_STREAM, 1u,
-	  1u, EXL3_TC_LEAN_ITEMS, 1u, 0u, 0u }
+	{ .codebook = EXL3_CODEBOOK_FITQ,
+	  .form = EXL3_TC_FORM_I8X2,
+	  .k_order = EXL3_TC_LANE_TILES },
+	{ .codebook = EXL3_CODEBOOK_FITQ,
+	  .form = EXL3_TC_FORM_I8X2,
+	  .k_order = EXL3_TC_LANE_TILES,
+	  .shared_gate_up_rows = 1u },
+	{ .codebook = EXL3_CODEBOOK_FITQ,
+	  .form = EXL3_TC_FORM_I8X2,
+	  .k_order = EXL3_TC_LANE_STREAM },
+	{ .codebook = EXL3_CODEBOOK_FITQ,
+	  .form = EXL3_TC_FORM_I8X2,
+	  .k_order = EXL3_TC_LANE_STREAM,
+	  .shared_gate_up_rows = 1u },
+	{ .codebook = EXL3_CODEBOOK_FITQ,
+	  .form = EXL3_TC_FORM_I8X2,
+	  .k_order = EXL3_TC_LANE_STREAM,
+	  .two_blocks = 1u },
+	{ .codebook = EXL3_CODEBOOK_FITQ,
+	  .form = EXL3_TC_FORM_I8X2,
+	  .k_order = EXL3_TC_LANE_STREAM,
+	  .two_blocks = 1u,
+	  .shared_gate_up_rows = 1u },
+	{ .codebook = EXL3_CODEBOOK_FITQ,
+	  .form = EXL3_TC_FORM_I8X2,
+	  .k_order = EXL3_TC_LANE_STREAM,
+	  .two_blocks = 1u,
+	  .pointer_passes = 1u },
+	{ .codebook = EXL3_CODEBOOK_FITQ,
+	  .form = EXL3_TC_FORM_I8X2,
+	  .k_order = EXL3_TC_LANE_STREAM,
+	  .two_blocks = 1u,
+	  .shared_gate_up_rows = 1u,
+	  .pointer_passes = 1u },
+	{ .codebook = EXL3_CODEBOOK_FITQ,
+	  .form = EXL3_TC_FORM_I8X2,
+	  .k_order = EXL3_TC_LANE_STREAM,
+	  .two_blocks = 1u,
+	  .pointer_passes = EXL3_TC_LEAN_ITEMS },
+	{ .codebook = EXL3_CODEBOOK_FITQ,
+	  .form = EXL3_TC_FORM_I8X2,
+	  .k_order = EXL3_TC_LANE_STREAM,
+	  .two_blocks = 1u,
+	  .shared_gate_up_rows = 1u,
+	  .pointer_passes = EXL3_TC_LEAN_ITEMS },
+	{ .codebook = EXL3_CODEBOOK_FITQ,
+	  .form = EXL3_TC_FORM_I8X2,
+	  .k_order = EXL3_TC_LANE_STREAM,
+	  .two_blocks = 1u,
+	  .pointer_passes = EXL3_TC_LEAN_ITEMS },
+	{ .codebook = EXL3_CODEBOOK_FITQ,
+	  .form = EXL3_TC_FORM_I8X2,
+	  .k_order = EXL3_TC_LANE_STREAM,
+	  .two_blocks = 1u,
+	  .shared_gate_up_rows = 1u,
+	  .pointer_passes = EXL3_TC_LEAN_ITEMS,
+	  .activate_ahead = 1u }
 };
 static const char *const shared_names[] = {
 	"fitq_i8x2l",	     "fitq_i8x2l_s",	 "fitq_i8x2r",
@@ -1818,7 +1846,8 @@ static bool shared_timing_case(struct test_linear_card *card, uint32_t rows,
 				passed =
 					test_linear_expect_status(
 						exl3_tc_prepare_entries(
-							&record, entries,
+							&record,
+							placed(entries),
 							forms[form],
 							&exl3_moe_geometry,
 							card->arena_byte_count,
@@ -1880,7 +1909,7 @@ static bool shared_timing_case(struct test_linear_card *card, uint32_t rows,
 						test_linear_expect_status(
 							exl3_tc_prepare_entries(
 								&record,
-								entries,
+								placed(entries),
 								forms[form],
 								&exl3_moe_geometry,
 								card->arena_byte_count,

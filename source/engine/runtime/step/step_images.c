@@ -20,6 +20,7 @@
 #include <string.h>
 
 #include "engine/input/image/request_images.h"
+#include "common/counted_wait.h"
 #include "common/hooks.h"
 #include "step_images.h"
 #include "step_driver.h"
@@ -60,7 +61,7 @@ struct step_images {
 	bool is_queued; /* images go on queues of their own */
 	bool is_dropped; /* the owner's request was cancelled: its image's rows are nobody's */
 	enum image_work work; /* queued, not yet seen to end */
-	uint64_t work_since_ns; /* when it was queued */
+	struct counted_wait work_wait; /* since it was queued */
 	/* the cards an image's copies, launches and waits go through, as a driver counts them: the image queues, or
 	 * the driver itself */
 	struct step_driver *through;
@@ -392,7 +393,7 @@ MUST_CHECK static result_status image_queued(struct step_driver *driver,
 		status = driver->backend->mark_record(
 			images->through->cards[card], IMAGE_MARK);
 	images->work = work;
-	images->work_since_ns = step_clock_ns();
+	images->work_wait = counted_wait_begun(step_clock_ns());
 	if (status != STATUS_OK)
 		driver->failure = status;
 	return status;
@@ -432,6 +433,7 @@ image_queued_whole(struct step_driver *driver, uint32_t slot, uint32_t position)
 				 patch_bytes, false);
 	if (status == STATUS_OK) {
 		images->through->uncovered_work[card] = true;
+		step_work_note(images->through, card, "an image", 0);
 		status = driver->backend->launch_run(
 			images->through->cards[card], images->launches,
 			images->launch_count);
@@ -465,7 +467,7 @@ MUST_CHECK static result_status image_landed(struct step_driver *driver,
 		status = driver->backend->mark_passed(
 			images->through->cards[card], IMAGE_MARK, &has_passed);
 	if (status == STATUS_OK && !has_passed &&
-	    step_clock_ns() - images->work_since_ns >
+	    counted_wait_look(&images->work_wait, step_clock_ns()) >
 		    driver->wait_limit_nanoseconds)
 		status = STATUS_TIMED_OUT;
 	/* all of it has ended: this waits for nothing, it confirms the copies' tickets */
@@ -783,6 +785,7 @@ result_status step_images_advance(struct step_driver *driver, uint32_t slot,
 		/* Summing these completed quanta gives encoder occupancy without intervening session turns. */
 		TIMER_BEGIN(image_encoder_quantum);
 		driver->uncovered_work[card] = true;
+		step_work_note(driver, card, "an image", 0);
 		status = driver->backend->launch_run(
 			driver->cards[card],
 			images->launches + images->next_launch, count);

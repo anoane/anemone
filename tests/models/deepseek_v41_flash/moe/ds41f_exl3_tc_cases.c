@@ -12,6 +12,7 @@
 #include "common/hooks.h"
 #include "engine/backend/backend_seam.h"
 #include "engine/library/exl3/exl3.h"
+#include "engine/library/exl3/exl3_tc_choices.h"
 #include "engine/library/exl3/exl3_tc.h"
 #include "models/deepseek_v41_flash/moe/ds41f_exl3_tc_geometry.h"
 #include "engine/library/exl3/exl3_tc_records.h"
@@ -302,16 +303,11 @@ bool ds41f_test_exl3_tc_case_run(struct test_linear_card *card,
 		.bits_x2 = exl3_bits_x2(test->width),
 		.activation_limit = ACTIVATION_LIMIT
 	};
-	const struct exl3_tc_entries entries = { test->codebook,
-						 test->form,
-						 0,
-						 EXL3_TC_FRAGMENT_ORDER,
-						 0,
-						 0,
-						 0,
-						 0,
-						 0,
-						 0u };
+	const struct exl3_tc_entries entries = {
+		.codebook = test->codebook,
+		.form = test->form,
+		.order = exl3_card_order_of(test->codebook, false)
+	};
 	/* the tensor-core MoE takes no K4 (EXL3_TC_SUPPORTED_BITS_X2): it refuses, unsupported, and the case checks the
 	 * engine's products and the reconstruction alone */
 	const bool tensor_cores = exl3_tc_width_supported(tc.bits_x2);

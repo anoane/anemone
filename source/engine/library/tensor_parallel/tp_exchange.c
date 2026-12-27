@@ -3,7 +3,9 @@
 #include "tp_exchange.h"
 
 #include <stddef.h>
+#include <string.h>
 
+#include "engine/backend/copy_records.h"
 #include "engine/library/prepare_checks.h"
 #include "engine/library/collectives/ordered_push_validation.h"
 
@@ -136,4 +138,69 @@ result_status tp_exchange_wide_prepare(
 		     index++)
 			launches_out[index] = launches[index];
 	return status;
+}
+
+/* The branch of copy `index` of count that run beside one another: the first ones on side runs, the last on the main
+ * run, which the launch behind them joins. */
+static uint32_t copy_branch(uint32_t index, uint32_t count)
+{
+	return count == 1u	   ? LAUNCH_CHAIN :
+	       index + 1u == count ? LAUNCH_RESUME :
+	       index == 0	   ? LAUNCH_SIDE :
+				     LAUNCH_SIDE_MORE;
+}
+
+result_status tp_exchange_copies_prepare(
+	const struct ordered_push_arguments *arguments,
+	const struct tp_exchange_range *ranges, uint32_t range_count,
+	bool is_forked, uint32_t capacity, struct kernel_launch *launches_out,
+	uint32_t *count_out)
+{
+	if (arguments == NULL || ranges == NULL || launches_out == NULL ||
+	    count_out == NULL || arguments->rank_count == 0 ||
+	    arguments->rank_count > ORDERED_COLLECTIVE_MAXIMUM_RANKS ||
+	    arguments->rank >= arguments->rank_count)
+		return STATUS_INVALID_ARGUMENT;
+	const uint32_t rank_count = arguments->rank_count;
+	uint64_t copies = 0;
+	for (uint32_t range = 0; range < range_count; range++)
+		for (uint32_t rank = 0; rank < rank_count; rank++)
+			copies += ranges[range].byte_count[rank] != 0 ? 1u : 0u;
+	if (copies > capacity ||
+	    (is_forked && copies > LAUNCH_MOST_SIDE_RUNS + 1u))
+		return STATUS_INVALID_ARGUMENT;
+	uint32_t count = 0;
+	for (uint32_t step = 1; step <= rank_count; step++) {
+		const uint32_t rank = (arguments->rank + step) % rank_count;
+		const uint64_t word =
+			rank == arguments->rank ?
+				EXCHANGE_OWN_ARENA :
+				arguments->peer_table_offset +
+					offsetof(struct ordered_collective_peer,
+						 arena_address) +
+					rank * sizeof(struct ordered_collective_peer);
+		for (uint32_t range = 0; range < range_count; range++) {
+			if (ranges[range].byte_count[rank] == 0)
+				continue;
+			const struct exchange_copy_arguments copy = {
+				{ EXCHANGE_OWN_ARENA,
+				  ranges[range].source[rank] },
+				{ word, ranges[range].destination[rank] },
+				ranges[range].byte_count[rank]
+			};
+			struct kernel_launch launch = {
+				.kernel = BACKEND_COPY,
+				.argument_byte_count = sizeof(copy),
+				.branch =
+					is_forked ?
+						copy_branch(count,
+							    (uint32_t)copies) :
+						LAUNCH_CHAIN
+			};
+			memcpy(launch.argument, &copy, sizeof(copy));
+			launches_out[count++] = launch;
+		}
+	}
+	*count_out = count;
+	return STATUS_OK;
 }

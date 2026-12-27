@@ -6,14 +6,11 @@
 
 #include "engine/backend/backend_seam.h"
 #include "exl3_records.h"
+#include "engine/library/exl3/exl3_codebooks.h"
 #include "engine/formats/weights/weight_format_seam.h"
 
 /* The kernel entries' width part ("k2", "k2_5", "k3", "k4") of a bits_x2, NULL for a width without entries. */
 const char *exl3_width_name(uint32_t bits_x2);
-/* The kernel entries' codebook part before the width ("" for mul1, "a4nx_" for A4NX, "fitq_" for FITQ), NULL for
- * another value; and whether a stored width and codebook have entries (exl3_codebook_width_supported's,
- * exl3_storage.h). */
-const char *exl3_codebook_part(uint32_t codebook);
 
 MUST_CHECK result_status exl3_reconstruct_prepare(
 	const struct exl3_reconstruct_record *record, uint64_t arena_byte_count,

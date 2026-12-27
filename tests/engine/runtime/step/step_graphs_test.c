@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 #define TEST_STEP_FIXTURE_IMPLEMENTATION
+#include "engine/runtime/step/step_images.h"
 #include "support/step_graph_backend.h"
 #include "support/step_model_numbers.h"
 #include "step_draft_cases.h"
@@ -269,6 +270,98 @@ static void test_graph_refusals(void)
 	step_driver_destroy(driver);
 	test_graph_close();
 #endif
+}
+
+/* A one-row step in its second form, with or without graphs of it. */
+static void test_graph_beside_step(struct step_driver *driver,
+				   uint32_t position, bool has_graphs)
+{
+	const struct step_row_record row = { (int32_t)position, 1, 0,
+					     STEP_ROW_LOGITS };
+	const uint32_t *graphs = NULL;
+	const uint32_t replays = test_graph_replays;
+	step_beside_programs_take(driver, true);
+	const struct execution_program *const taken =
+		step_program_for_rows(driver, &row, 1, &graphs);
+	expect(driver->beside_programs != NULL &&
+		       taken == driver->beside_programs[0] && graphs != NULL &&
+		       graphs == driver->beside_graphs,
+	       "a step beside decoders takes its second form and that form's own graphs");
+	test_graph_simple_step(driver, position);
+	expect(test_graph_replays == replays + (has_graphs ? LAUNCH_RUNS : 0u),
+	       "a second form replays every run it has a graph of, and runs the others eager");
+	step_beside_programs_take(driver, false);
+	expect(step_program_for_rows(driver, &row, 1, &graphs) ==
+			       driver->programs[0] &&
+		       graphs == driver->run_graphs,
+	       "a step on its own keeps the base program's graphs");
+	const uint32_t base_replays = test_graph_replays;
+	test_graph_simple_step(driver, position + 1u);
+	expect(test_graph_replays == base_replays + LAUNCH_RUNS,
+	       "and replays them");
+}
+
+/* step_beside_graphs_prepare: the one-row program has a second form, the other none. With room for its graphs, with
+ * none left behind the base programs', and its allocation refused. */
+static void test_graph_beside_forms(void)
+{
+	struct fixture fixture;
+	expect_status(step_beside_graphs_prepare(NULL), STATUS_INVALID_ARGUMENT,
+		      "no driver");
+	for (uint32_t has_room = 0; has_room <= 1u; has_room++) {
+		context_text = "graphs of the second forms";
+		test_graph_reset(BACKEND_MAXIMUM_GRAPHS);
+		struct step_driver *const driver = test_graph_driver(&fixture);
+		struct execution_program beside = fixture.programs[0];
+		const struct execution_program *const forms[PROGRAMS] = {
+			&beside
+		};
+		expect_status(step_beside_graphs_prepare(driver),
+			      STATUS_INVALID_ARGUMENT,
+			      "not before the base programs' graphs");
+		expect_status(step_beside_programs_attach(driver, forms, NULL,
+							  PROGRAMS),
+			      STATUS_OK, "a second form attached");
+		expect_status(step_graphs_prepare(driver), STATUS_OK,
+			      "the base programs' graphs");
+		uint32_t base_counts[CARDS], captured = 0;
+		memcpy(base_counts, test_graph_counts, sizeof(base_counts));
+#if CHECKING_HOOKS_ENABLED
+		expect(fault_arm("step_graph_memory", 1),
+		       "the second forms' graph table is refused");
+		expect_status(step_beside_graphs_prepare(driver),
+			      STATUS_OUT_OF_MEMORY, "its status");
+		expect(fault_disarm() == 1u && driver->beside_graphs == NULL &&
+			       driver->failure == STATUS_OK,
+		       "and the driver is as it was");
+#endif
+		test_graph_room = has_room != 0 ? BACKEND_MAXIMUM_GRAPHS : 0u;
+		expect_status(step_beside_graphs_prepare(driver), STATUS_OK,
+			      "the second form's graphs");
+		for (uint32_t card = 0; card < CARDS; card++) {
+			captured += test_graph_counts[card] - base_counts[card];
+			expect(!test_graph_pending[card],
+			       "every capture's upload retired");
+		}
+		expect(captured == (has_room != 0 ? LAUNCH_RUNS : 0u) &&
+			       (step_graph_full_cards(driver) == 0) ==
+				       (has_room != 0),
+		       "a graph for each of its runs, or its cards named full");
+		expect_status(step_beside_graphs_prepare(driver),
+			      STATUS_INVALID_ARGUMENT, "once");
+		test_graph_beside_step(driver, 0, has_room != 0);
+		step_driver_destroy(driver);
+		test_graph_close();
+	}
+	test_graph_reset(BACKEND_MAXIMUM_GRAPHS);
+	struct step_driver *const plain = test_graph_driver(&fixture);
+	expect_status(step_graphs_prepare(plain), STATUS_OK,
+		      "graphs without second forms");
+	expect_status(step_beside_graphs_prepare(plain), STATUS_OK,
+		      "no second form: nothing to capture");
+	expect(plain->beside_graphs == NULL, "and no table");
+	step_driver_destroy(plain);
+	test_graph_close();
 }
 
 static void test_graph_partial_refusals(void)
@@ -589,6 +682,7 @@ int main(void)
 	test_graph_equivalence();
 	test_graph_interleaved();
 	test_graph_refusals();
+	test_graph_beside_forms();
 	test_graph_partial_refusals();
 	test_graph_repeated_drivers();
 	test_graph_many_splits();

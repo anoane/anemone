@@ -1036,6 +1036,65 @@ static void test_added_token_bytes(void)
     }
 }
 
+/* Whether tokenizer_token_is_added says of every id, and of some past the vocabulary, what the list says. */
+static bool added_are_listed(const struct text_tokenizer *tokenizer,
+			     const struct test_tokenizer_vocabulary *own)
+{
+	uint32_t added = 0;
+	bool is_right = true;
+	for (uint32_t token = 0; token <= own->count + BYTE_TOKENS; token++) {
+		bool is_listed = false;
+		for (uint32_t index = 0; index < own->added_count; index++)
+			is_listed = is_listed || own->added[index] == token;
+		is_right = is_right &&
+			   tokenizer_token_is_added(tokenizer, token) ==
+				   is_listed;
+		added += is_listed ? 1u : 0u;
+	}
+	return is_right && added == own->added_count;
+}
+
+/* An added token is one by its id, not by its text: here some more are spelled as merges' tokens, which stay ordinary
+ * ones. With them the added ids are as many in a row as a byte has bits. */
+static void test_added(const struct text_tokenizer *tokenizer)
+{
+	static struct test_tokenizer_vocabulary twins;
+	struct text_tokenizer *own = NULL;
+	expect(!tokenizer_token_is_added(NULL, 0) &&
+		       added_are_listed(tokenizer, &vocabulary),
+	       "the added tokens are the listed ones, and no id past the vocabulary");
+	twins = vocabulary;
+	bool are_ordinary = true;
+	for (uint32_t merge = 0;
+	     merge < twins.merge_count && twins.count < MOST_TOKENS &&
+	     twins.added_count < TEST_TOKENIZER_MOST_ADDED;
+	     merge++) {
+		const uint32_t merged =
+			twins.merges[merge][TOKENIZER_MERGE_WORDS - 1];
+		memcpy(twins.tokens[twins.count], twins.tokens[merged],
+		       sizeof(twins.tokens[merged]));
+		twins.lengths[twins.count] = twins.lengths[merged];
+		twins.added[twins.added_count++] = twins.count++;
+	}
+	const struct test_tokenizer_tables tables =
+		test_tokenizer_tables_build(&twins, &recipe);
+	expect(tables.bytes != NULL &&
+		       twins.added_count == TEST_TOKENIZER_MOST_ADDED &&
+		       test_tokenizer_open(tables.bytes, tables.byte_count,
+					   &own) == STATUS_OK,
+	       "tables with added tokens spelled as ordinary ones open");
+	for (uint32_t merge = 0; merge < twins.merge_count; merge++)
+		are_ordinary =
+			are_ordinary &&
+			!tokenizer_token_is_added(
+				own,
+				twins.merges[merge][TOKENIZER_MERGE_WORDS - 1]);
+	expect(added_are_listed(own, &twins) && are_ordinary,
+	       "of two tokens of one text the added one alone is added");
+	tokenizer_close(own);
+	free(tables.bytes);
+}
+
 int main(void)
 {
 	struct text_tokenizer *tokenizer = NULL;
@@ -1048,6 +1107,7 @@ int main(void)
 		give_up("the test's tables open");
 	}
     test_cases(tokenizer);
+    test_added(tokenizer);
     test_bpe_against_the_plain_one(tokenizer);
     test_round_trip(tokenizer);
     test_cache_edits(tokenizer);

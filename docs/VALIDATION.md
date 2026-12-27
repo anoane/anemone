@@ -1,6 +1,51 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Validation and evidence boundaries
 
+## v0.0.20-beta
+
+The v0.0.20-beta release executable, built from source `c6df07ba2dd181ff215233eb3ffb5bf7bed940c0`, has SHA256:
+
+```text
+99d2c93f611d905ebf0b0153c53cd1b0c10d4443fcb8a1dca5ca62f842acc03e
+```
+
+The whole `make check` ran on 26 and 27 December 2026 (`env -i`, `HOME` an empty folder, no visible GPU) at source
+`432c400f2bc54f8d1dfc72916de8160a6609183d`: 230 native host programs in each of the four
+builds (v0.0.19-beta's 218), 18 python test programs, the lints, 1,095 header compilations (1,056), cppcheck and
+clang-tidy (0 findings), the second model's build and the audit of 143 CUDA modules. Two long
+programs of the thread build (`ds41f_split_program_dump_test`, `ds41f_tp_session_fit_test`) ran in parts side by side. Two tests were
+mended after it, in the tests alone: the check of shift amounts did not know two new masks by name, and `engine_pool_test`
+asked for its second session by the clock and came too late on the busy machine in three runs (another case each time). On
+the published source both pass, the second in 12 of 12 runs side by side, three in each of the four builds, and the python tests, the
+lints, the analysis and the audits ran again and passed. The release source differs from the checked one in the manuals and
+in the help text that is compiled in (of 593 object files that one alone), the published source from the release source in
+those two tests and in documentation. A clean `make release` of an export of the release source gave the
+SHA256 above. The server-profile parser check with the release executable: 7 of 7.
+
+GPU evidence, checkpoint 1214, original weights on PP5 and the public 2.9 bpw EXL3 map (SHA-256 `6645f0bf...`) on TP4_EXL3:
+- **Logits equal to v0.0.19-beta's in every bit,** on the release executable: golden 54 on PP5 and on TP4_EXL3, 7,969 positions each.
+- **Stability runs** on the release executable: PP5 at 1M, six sessions, 1 to 16 mixed users, 14.6 minutes, 1,294 requests,
+  1,028 of 1,028 compared texts the same, 23 of 23 codes of the growing conversation right up to 536,659 tokens; TP4_EXL3 at
+  512K on BATCH (elastic pool, 21 sessions), 1 to 16 mixed users, 14.7 minutes, 937 requests, 737 of 737 texts the same, 20 of
+  20 codes up to 166,660 tokens; TP4_EXL3 at 128K, four sessions on an elastic pool of 40,960 tokens that runs out, 11.2
+  minutes, 35 of 35 texts the same, four sessions paused and all four back. No request failed in any of them. Stopped under load
+  the servers left with status 0 after 2.2, 13.3 and 2.3 seconds and told or finished every open request. Resident memory stood
+  still: PP5 198.6 and 198.7 GiB, TP4_EXL3 198.4 GiB at the start and the end.
+- **Card tests:** 108 runs of `make card_tests`: 100 passed, 8 had nothing to compare, none failed (the source of the check above; the same kernels).
+- **A card that hangs** (one launch of a real server that never comes back, by a stand-in for the driver's call): PP5 with its
+  pipeline, a stream alone, a prompt beside it and a prompt alone, and TP4_EXL3 with two steps in flight end the open answers
+  with an error after 10.0 to 15.8 s and the process with status 3 and the line that names card and call after 22 to 23 s at
+  a limit of 20 s; TP4_EXL3 on BATCH after 124 s at the default limit, its answer broken off. v0.0.19-beta's way ended by SIGALRM
+  after 134 s without a line.
+- **A paused session of the elastic pool** (`--session_pool_growth`, off by default) comes back with the text it has alone: paused at
+  35,002 tokens, 4,000 tokens drawn.
+- **Speed was not measured:** the README's speed tables are v0.0.18-beta's.
+
+On development executables whose changes are all in the release's source: logits equal to v0.0.19-beta's in every bit on TP4_FITQ's
+hybrid and K3 maps and TP4_EXL3, golden 54 and long54 each, and K3 with `--exl3_expert_rotation=2` on golden 54 (seven sets of
+54 files); the longest driver call of a healthy server with four prompts of 281,000 tokens at once: 246 ms on PP5, 14.3 ms on
+TP4_EXL3.
+
 ## v0.0.19-beta
 
 The v0.0.19-beta release executable, built from source `d8aaf4cec726f32af7044b6a1630cae801e383e7`, has SHA256:
@@ -41,11 +86,12 @@ and the two published maps on TP4_FITQ. On the release executable itself (24 Dec
 - **Eight long sessions together:** 8 of 8 texts equal those alone on TP4_EXL3 and on PP5 (8 sessions of 512K).
   Once more with 1,536 tokens an answer: 8 of 8 texts equal on both, all eight drawing at the same time for 20.3 s on
   TP4_EXL3 and 17.3 s on PP5, each with a slot of its own.
-- **Card tests:** of the 108 runs of `make card_tests`'s 82 programs, 36 had run at the release and passed, on the
-  source before the last merges, whose 143 CUDA modules are the release's byte for byte. Three programs (the router's,
+- **Card tests:** all 108 runs of `make card_tests`'s 82 programs, on the source before the last merges, whose 143 CUDA
+  modules are the release's byte for byte: 100 passed, 8 had nothing to compare on their card, none failed (36 had run
+  at the release, the rest after it). Three programs (the router's,
   the wide router's and the site front's) failed in v0.0.18-beta by their own fault: they placed their matrices where a
   table's entry may not name them.
-- **Session counts:** 52 counts of the manuals and the release notes equal the start's own fit, on the reference machine's
+- **Session counts:** 49 counts of the manuals and the release notes equal the start's own fit, on the reference machine's
   free memory (no card used).
 - **Speed was not measured:** the README's speed tables are v0.0.18-beta's.
 

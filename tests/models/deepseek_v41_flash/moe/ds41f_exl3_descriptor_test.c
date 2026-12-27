@@ -401,7 +401,8 @@ checked(const char *map_path, const struct pack_record *pack,
 		return STATUS_INPUT_OUTPUT_ERROR;
 	const result_status status = exl3_descriptor_check(
 		map_path, pack, checked_model, with_tables ? TABLES : NULL,
-		with_tables ? strlen(TABLES) : 0u, admits_unrated);
+		with_tables ? strlen(TABLES) : 0u,
+		(struct exl3_map_admission){ .unrated = admits_unrated });
 	capture_end(&redirect, log);
 	return status;
 }
@@ -1130,9 +1131,11 @@ static void instance_expect(const char *label,
 	cases_run++;
 	result_status found = STATUS_INPUT_OUTPUT_ERROR;
 	if (capture_start(&redirect, log)) {
-		found = model_instance_map_check(checked_instance, pack, TABLES,
-						 strlen(TABLES), admits_unrated,
-						 tc_ranks, rotation);
+		found = model_instance_map_check(
+			checked_instance, pack, TABLES, strlen(TABLES),
+			(struct exl3_map_admission){ .unrated =
+							     admits_unrated },
+			tc_ranks, rotation);
 		capture_end(&redirect, log);
 	}
 	if (found != status || strstr(log, line) == NULL) {
@@ -1218,12 +1221,13 @@ static void instance_cases(const struct pack_record *pack)
 	model_instance_bind(NULL, map, &changed);
 	changed.map_path = NULL;
 	cases_run++;
+	const struct exl3_map_admission unrated = { .unrated = true };
 	if (changed.model != NULL ||
-	    model_instance_map_check(&changed, pack, NULL, 0, true, 0, 0) !=
+	    model_instance_map_check(&changed, pack, NULL, 0, unrated, 0, 0) !=
 		    STATUS_INVALID_ARGUMENT ||
-	    model_instance_map_check(NULL, pack, NULL, 0, true, 0, 0) !=
+	    model_instance_map_check(NULL, pack, NULL, 0, unrated, 0, 0) !=
 		    STATUS_INVALID_ARGUMENT ||
-	    model_instance_map_check(&instance, NULL, NULL, 0, true, 0, 0) !=
+	    model_instance_map_check(&instance, NULL, NULL, 0, unrated, 0, 0) !=
 		    STATUS_INVALID_ARGUMENT) {
 		(void)fputs(
 			"EXL3 descriptor failure (an instance of nothing)\n",

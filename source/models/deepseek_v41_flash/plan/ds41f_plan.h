@@ -10,10 +10,14 @@
 #include "models/deepseek_v41_flash/head_offload/ds41f_head.h"
 #include "common/hooks.h"
 #include "engine/formats/digest/pack_digest.h"
+#include "engine/formats/exl3/exl3_layer_widths.h"
+#include "engine/formats/weights/exl3_storage.h"
 #include "engine/backend/backend_seam.h"
 #include "common/status.h"
 #include "engine/program/program_records.h"
+#include "engine/program/arena_cursor.h"
 #include "engine/program/arena_range.h"
+#include "engine/storage/load/card_state.h"
 #include "models/model_program.h"
 #include "models/deepseek_v41_flash/vision/ds41f_vision_tower.h"
 
@@ -100,12 +104,6 @@ struct ds41f_packing;
  * Failed downloads fail load and retain unfinished staging until card close. */
 #define DS41F_MOE_ROWS_CAPACITY \
 	65536u /* DIAG_MOE_ROWS: a card's row slots (without :slots), a 64K-token prompt's, shared by its layers */
-#define DS41F_EXL3_WIDTH_PAIRS \
-	2u /* a mixed-width layer's (gate and up, down) width pairs: expert 0's and a second */
-#define DS41F_WORD_BITS 64u /* an expert mask's word */
-/* a layer's expert mask, a bit an expert */
-#define DS41F_EXPERT_WORDS \
-	((DS41F_EXPERTS + DS41F_WORD_BITS - 1u) / DS41F_WORD_BITS)
 /* A card: per walk layer the offsets of what ds41f_plan.h's contract lists, the expert table first. */
 struct ds41f_card {
 	uint64_t array_offset[DS41F_ARRAY_COUNT];
@@ -200,22 +198,17 @@ struct ds41f_plan {
 	uint64_t expert_byte_count; /* of a host expert; 0 for none */
 	uint64_t slot_byte_count;
 	uint32_t host_expert_count[DS41F_WALK_LAYERS];
-	uint32_t exl3_bits
-		[DS41F_WALK_LAYERS]; /* zero for original-format routed weights; else the gate's and up's
-						  stored width */
-	uint32_t exl3_down_bits
-		[DS41F_WALK_LAYERS]; /* of an EXL3 layer: its down matrices' stored width (exl3_bits but where its w2
-					is at another width, a split layer) */
+	struct exl3_layer_widths exl3_widths
+		[DS41F_WALK_LAYERS]; /* a map's layer: its experts' (gate and up, down) width pairs, expert 0's the
+					first; no pair: original-format routed weights */
 	uint32_t exl3_codebook
 		[DS41F_WALK_LAYERS]; /* of an EXL3 layer: enum exl3_codebook (mul1 0, A4NX 1, FITQ 2) */
 	uint32_t exl3_input_rotation
 		[DS41F_WALK_LAYERS]; /* of a FITQ layer: its gate and up matrices' input rotation where the map gives
 					EXL3_FITQ_WIDE_ROTATION; 0 the H128 of every other matrix */
-	/* a mixed-width EXL3 layer: the second (gate and up, down) width pair its experts hold (expert 0's is
-	 * exl3_bits and exl3_down_bits), zero for a layer of one pair, and the experts that hold it, a bit an expert */
-	uint32_t exl3_second_bits[DS41F_WALK_LAYERS];
-	uint32_t exl3_second_down_bits[DS41F_WALK_LAYERS];
-	uint64_t exl3_second_experts[DS41F_WALK_LAYERS][DS41F_EXPERT_WORDS];
+	struct exl3_card_order exl3_order
+		[DS41F_WALK_LAYERS]; /* of an EXL3 layer of a TP split: its matrices' order on the cards, set where the
+					stage plan places them; 0 the source's */
 	/* a hybrid map's original-format layer on TP4_EXL3's BF16 recipe (exl3_all_targets): its trunk products read
 	 * BF16 rows as an EXL3 layer's (ds41f_bf16_rows_layer), its routed experts the original ones, sharded as the
 	 * shared expert's */
@@ -279,33 +272,32 @@ struct ds41f_plan {
 				  (--dense_staged; a TP stage's: ds41f_tp_stage.h) */
 };
 
+_Static_assert(DS41F_EXPERTS <= EXL3_LAYER_MOST_EXPERTS,
+	       "a layer's width list has a place for every expert");
+
+/* A layer whose routed experts are an EXL3 map's */
+static inline bool ds41f_exl3_layer(const struct ds41f_plan *plan,
+				    uint32_t layer)
+{
+	return plan->exl3_widths[layer].pair_count != 0;
+}
+
 /* The layer's trunk products read BF16 rows (the BF16 recipe of an EXL3 tensor layer): an EXL3 layer, or a hybrid map's
  * original layer on TP4_EXL3 (original_bf16) */
 static inline bool ds41f_bf16_rows_layer(const struct ds41f_plan *plan,
 					 uint32_t layer)
 {
-	return plan->exl3_bits[layer] != 0 || plan->original_bf16[layer];
+	return ds41f_exl3_layer(plan, layer) || plan->original_bf16[layer];
 }
 
-/* An expert of a mixed-width layer that holds its second width pair */
-static inline bool ds41f_exl3_second_expert(const struct ds41f_plan *plan,
-					    uint32_t layer, uint32_t expert)
-{
-	return (plan->exl3_second_experts[layer][expert / DS41F_WORD_BITS] >>
-		(expert % DS41F_WORD_BITS)) &
-	       1u;
-}
-
-/* The stored width of a width pair's matrices (DS41F_TENSOR_GATE, _UP or _DOWN): pair 0 expert 0's, 1 the second */
+/* The stored width of a width pair's matrices (DS41F_TENSOR_GATE, _UP or _DOWN); 0 where the layer has no such pair */
 static inline uint32_t ds41f_exl3_pair_bits(const struct ds41f_plan *plan,
 					    uint32_t layer, uint32_t pair,
 					    uint32_t matrix)
 {
-	return matrix == DS41F_TENSOR_DOWN ?
-		       (pair != 0 ? plan->exl3_second_down_bits[layer] :
-				    plan->exl3_down_bits[layer]) :
-		       (pair != 0 ? plan->exl3_second_bits[layer] :
-				    plan->exl3_bits[layer]);
+	const struct exl3_width_pair *const widths =
+		&plan->exl3_widths[layer].pairs[pair];
+	return matrix == DS41F_TENSOR_DOWN ? widths->down : widths->gate_up;
 }
 
 /* The stored width of an EXL3 expert matrix (DS41F_TENSOR_GATE, _UP or _DOWN): its expert's pair's */
@@ -314,16 +306,15 @@ static inline uint32_t ds41f_exl3_matrix_bits(const struct ds41f_plan *plan,
 					      uint32_t matrix)
 {
 	return ds41f_exl3_pair_bits(
-		plan, layer,
-		ds41f_exl3_second_expert(plan, layer, expert) ? 1u : 0u,
-		matrix);
+		plan, layer, plan->exl3_widths[layer].pair_of[expert], matrix);
 }
 
-/* A mixed-width layer: its experts in two (gate and up, down) width pairs */
+/* A mixed-width layer: its experts hold more than one width pair */
 static inline bool ds41f_exl3_layer_mixed(const struct ds41f_plan *plan,
 					  uint32_t layer)
 {
-	return layer < DS41F_WALK_LAYERS && plan->exl3_second_bits[layer] != 0;
+	return layer < DS41F_WALK_LAYERS &&
+	       plan->exl3_widths[layer].pair_count > 1u;
 }
 
 MUST_CHECK result_status
@@ -353,19 +344,12 @@ MUST_CHECK result_status ds41f_arena_byte_count(const struct ds41f_plan *plan,
 MUST_CHECK result_status ds41f_arena_initialise(
 	struct ds41f_plan *plan, const struct backend_operations *backend,
 	struct device_card *const *cards, uint64_t wait_limit_nanoseconds);
-/* An elastic arena's holes on a card (--session_pool=elastic: backend_seam.h's card_open_elastic left its growing
- * session ranges unbacked): count extents [from, to) of arena bytes, sorted, apart, inside the state behind the
- * image and on digest words. */
-struct ds41f_arena_holes {
-	const uint64_t (*extents)[BACKEND_EXTENT_WORDS];
-	uint32_t count;
-};
 /* ds41f_arena_initialise, where holes (one entry a card of the plan; NULL: none) leaves each hole untouched: the zeros,
  * the proof of the arena's last word and the digests take only the bytes between the holes, a stretch at a time. */
 MUST_CHECK result_status ds41f_arena_initialise_holes(
 	struct ds41f_plan *plan, const struct backend_operations *backend,
 	struct device_card *const *cards, uint64_t wait_limit_nanoseconds,
-	const struct ds41f_arena_holes *holes);
+	const struct arena_holes *holes);
 
 /* Image-capable counterpart to the ordinary program, prepared only after all text programs. It retains
  * their state metadata, while image-row embedding/routing/gating uses the optional tower's appended state. */
@@ -406,13 +390,15 @@ _Static_assert(
 				DS41F_BIT(DS41F_DRAFT_FIRST_TAP_LAYER) &&
 		DS41F_EMBEDDING_COPY_PIECE_BYTES % PACK_DIGEST_WORD_BYTES == 0,
 	"the draft's stages follow the 40 layers, its taps are their last; the copy moves whole digest words");
-uint64_t ds41f_sum(uint64_t first, uint64_t second);
-uint64_t ds41f_product(uint64_t first, uint64_t second);
 uint32_t ds41f_latest_of(uint64_t mask, uint32_t layer);
 MUST_CHECK result_status ds41f_model_check(const struct pack_record *pack);
 MUST_CHECK result_status ds41f_limits_check(const struct program_limits *limits);
 uint64_t ds41f_image_offset_of(const struct ds41f_card *card);
-uint64_t ds41f_take(uint64_t *next, uint64_t byte_count);
+/* arena_take at the arrays' alignment */
+static inline uint64_t ds41f_take(uint64_t *next, uint64_t byte_count)
+{
+	return arena_take(next, byte_count, DS41F_ARRAY_ALIGNMENT_BYTES);
+}
 bool ds41f_card_lay_out_attention(struct ds41f_plan *plan,
 				  struct ds41f_card *card,
 				  uint64_t attention_layers);

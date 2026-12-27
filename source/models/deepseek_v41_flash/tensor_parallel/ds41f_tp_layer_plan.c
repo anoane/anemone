@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "common/checked_size.h"
 #include "engine/backend/fill_records.h"
 #include "engine/library/block_scaled_linear/expert_relaxed.h"
 #include "common/hooks.h"
@@ -284,7 +285,7 @@ result_status ds41f_tp2_layer_choices_create(
 						       first_expert ?
 					       item->job.destination_offset :
 					       first_expert;
-			const uint64_t end = ds41f_sum(
+			const uint64_t end = size_add(
 				item->job.destination_offset, item->byte_count);
 			last_expert = end > last_expert ? end : last_expert;
 		}

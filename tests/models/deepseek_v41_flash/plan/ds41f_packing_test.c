@@ -218,7 +218,7 @@ static bool entries_are_right(const struct ds41f_plan *whole,
 {
 	const struct ds41f_card *const packed_card =
 		&packed->cards[packed->layer_card[layer]];
-	const bool is_packed = whole->exl3_bits[layer] == 0;
+	const bool is_packed = !ds41f_exl3_layer(whole, layer);
 	bool is_right = true;
 	uint64_t before = 0;
 	for (uint32_t index = 0; index < DS41F_EXPERTS * MATRICES; index++) {

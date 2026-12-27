@@ -521,7 +521,8 @@ MUST_CHECK result_status cuda_launch_run(struct device_card *card,
          * has no const for it */
 	    void *kernel_parameters[] = { (void *)(uintptr_t)launch->argument,
 					  &state->arena_address };
-	    if (!DRIVER_CALL(
+	    if (!DRIVER_CALL_OF(
+			state->kernel_function_names[launch->kernel],
 			cuLaunchKernel, state->kernels[launch->kernel].function,
 			launch->grid[DIMENSION_X], launch->grid[DIMENSION_Y],
 			launch->grid[DIMENSION_Z], launch->block[DIMENSION_X],
@@ -699,6 +700,7 @@ MUST_CHECK result_status cuda_graph_capture(
 		/* the executable and its upload take card memory: their running out queued nothing and leaves the card
 		 * sound, its graphs full (BUSY, as for every later graph of the card: the caller runs the rest eager),
 		 * any other failure is a device error. A failed graph's handles stay for card_close. */
+		cuda_call_begins("cuGraphInstantiateWithFlags", NULL);
 		const CUresult instantiated =
 			!is_built ?
 				CUDA_ERROR_UNKNOWN :
@@ -710,6 +712,7 @@ MUST_CHECK result_status cuda_graph_capture(
 					has_priority ?
 						CUDA_GRAPH_INSTANTIATE_FLAG_USE_NODE_PRIORITY :
 						0);
+		cuda_call_begins("cuGraphUpload", NULL);
 		const CUresult uploaded =
 			instantiated != CUDA_SUCCESS ?
 				instantiated :
@@ -754,7 +757,9 @@ MUST_CHECK result_status cuda_graph_run(struct device_card *card,
 	    status = STATUS_INVALID_ARGUMENT;
     } else if (state->first_failed_ticket != 0) {
 	    status = STATUS_DEVICE_ERROR;
-    } else if (!DRIVER_CALL(cuGraphLaunch, state->graph_executables[graph], state->stream)) {
+    } else if (!DRIVER_CALL_OF("a step graph", cuGraphLaunch,
+			       state->graph_executables[graph],
+			       state->stream)) {
 	    (void)fprintf(stderr,
 			  "cuda: the failed launch: graph %" PRIu32 "\n",
 			  graph);
@@ -769,7 +774,8 @@ MUST_CHECK result_status cuda_work_wait(struct device_card *card,
 					uint32_t event_index,
 					uint64_t wait_limit_nanoseconds)
 {
-	const uint64_t started_nanoseconds = cuda_monotonic_nanoseconds();
+	struct counted_wait wait =
+		counted_wait_begun(cuda_monotonic_nanoseconds());
 	bool event_is_recorded = false;
 	result_status status = STATUS_OK;
 	do {
@@ -810,8 +816,7 @@ MUST_CHECK result_status cuda_work_wait(struct device_card *card,
 		}
 		cuda_card_leave(card);
 	} while (status == STATUS_TIMED_OUT &&
-		 cuda_sleep_before_next_poll(started_nanoseconds,
-					     wait_limit_nanoseconds));
+		 cuda_sleep_before_next_poll(&wait, wait_limit_nanoseconds));
     return status;
 }
 

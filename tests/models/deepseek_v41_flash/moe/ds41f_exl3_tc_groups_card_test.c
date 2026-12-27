@@ -31,6 +31,7 @@
 #include "engine/backend/backend_seam.h"
 #include "engine/formats/exl3/exl3_format.h"
 #include "engine/library/exl3/exl3.h"
+#include "engine/library/exl3/exl3_tc_choices.h"
 #include "engine/library/exl3/exl3_records.h"
 #include "engine/library/exl3/exl3_tc.h"
 #include "engine/library/exl3/exl3_tc_records.h"
@@ -337,16 +338,12 @@ static struct exl3_tc_entries entries_of(const struct groups_case *test,
 {
 	const uint32_t gate = test->widths[group][0],
 		       down = test->widths[group][1];
-	return (struct exl3_tc_entries){ FITQ,
-					 form,
-					 down != gate ? exl3_bits_x2(down) : 0u,
-					 EXL3_TC_FRAGMENT_ORDER,
-					 0,
-					 0,
-					 0,
-					 0,
-					 0,
-					 0u };
+	return (struct exl3_tc_entries){
+		.codebook = FITQ,
+		.form = form,
+		.down_bits_x2 = down != gate ? exl3_bits_x2(down) : 0u,
+		.order = exl3_card_order_of(FITQ, false)
+	};
 }
 
 /* A decode call over a table into output: whole (its five launches), or a mixed layer's group's

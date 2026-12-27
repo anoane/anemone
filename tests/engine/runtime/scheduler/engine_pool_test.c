@@ -33,6 +33,12 @@
  *     (the model reads every byte of the pool back, and a page no slot holds is overwritten), the pool never holds
  *     more than its budget, and a paused command takes a cancel; one whose pages find no memory ends as failed, the
  *     others unharmed. The test is the front end: it takes idle slots back where engine_pool_wanted asks.
+ *   - A paused session whose position lies in a later block than its prompt's checkpoint, yet within the checkpoint's
+ *     reach, while its slot held more than that reach: it comes back and draws what it draws alone, with and without
+ *     the pool's host copy, after a prompt that ends inside a block and one that ends with it, paused after more and
+ *     more of its tokens. A command that keeps its checkpoint then gives the card back what it held behind that.
+ *   - The same where another process took the card's memory meanwhile: it ends as failed, and a line in every build
+ *     says which slot, where it stood and why.
  *   - A card that refuses a session's next granule inside the budget (another process took the memory): that command
  *     ends as failed with OUT_OF_MEMORY and leaves the pool nothing held, so that the other session, which grows
  *     behind it, draws what it draws alone; the slot takes a new conversation; with one slot, with several, through a
@@ -54,9 +60,11 @@
 #include "engine/input/image/request_images.h"
 #include "engine/runtime/scheduler/front_end_seam.h"
 #include "engine/program/program_records.h"
+#include "engine/runtime/step/step.h"
 #include "common/hooks.h"
 #include "support/engine_model_numbers.h"
 #include "support/held_files.h"
+#include "support/log_expectation.h"
 #include "support/serving_fixture.h"
 #include "support/stats_tables.h"
 #include "support/test_geometry.h"
@@ -133,6 +141,23 @@ enum waiting_final { BUSY_FINAL, WAITING_FINAL, LOAD_FINAL, WAITING_FINALS };
 #define GROWING_DRAFTS 4u
 #define GROWING_POLL_MILLISECONDS 20 /* a front end's turn without an event */
 #define GROWING_STEP_NS 200000ull
+/* a session that comes back. The room is what the first reserves of the two take, so the younger one is paused as the
+ * older one's next step would pass its 104 tokens. The younger one's prompt is read in chunks of at most 8 rows, whose
+ * first holds two blocks, 128 tokens; its row 128 then holds 256. Its checkpoint lies 2 tokens before the prompt's end,
+ * in the second block: its reach is 192. Paused at 129 to 192 tokens, it held more than its checkpoint reaches. */
+#define RESUMED_AHEAD (2u * AHEAD_TOKENS)
+#define RESUMED_OLDER 0u
+#define RESUMED_SLOT 1u
+#define RESUMED_OLDER_LIMIT 120u
+#define RESUMED_LIMIT 80u
+#define RESUMED_INSIDE 112u /* a prompt that ends inside a block */
+#define RESUMED_WHOLE (2u * RESUMED_AHEAD) /* and one that ends with it */
+/* the younger one comes behind so many tokens of the older one, 0 and on by the step: it is paused that much earlier */
+#define RESUMED_BEHIND_MOST 16u
+#define RESUMED_BEHIND_STEP 4u
+#define RESUMED_FLUSH_TOKENS 16u
+#define RESUMED_LOG_BYTES (1u << 16u)
+#define RESUMED_LINE_BYTES 128u
 #define RESERVED_TOKENS \
 	300u /* 10 or 11 granules: no room beside them for GROWN_TOKENS */
 #define HELD_MILLISECONDS 300 /* without a token: the command waits */
@@ -1333,6 +1358,92 @@ static void growing_reserve_run(uint32_t depth, uint32_t drafts, uint32_t lane,
 	test_serving_set_function_end(UINT32_MAX);
 }
 
+/* The younger of two sessions is paused, comes back and ends last, its session still in its slot. The slot's next
+ * command keeps the prompt's checkpoint alone: what the session held past it goes back to the card, not only from the
+ * pool's count. */
+static void cut_behind_pause_run(uint32_t depth, uint32_t lane)
+{
+	static struct growing_session sessions[SEVERAL_SLOTS];
+	const uint32_t slot = SEVERAL_SLOTS - 1u;
+	struct inference_engine *engine = NULL;
+	int descriptor = -1;
+	test_serving_set_engine(SEVERAL_SLOTS, depth, TEST_SERVING_MOST_ROWS,
+				0);
+	test_serving_set_ring(TEST_MODEL_RING_SLOTS, TEST_MODEL_WINDOW);
+	test_serving_set_function_model(true, GROWING_PROMPT);
+	test_serving_set_function_end(GROWN_TOKENS);
+	test_serving_set_pool(GRANULE_BYTES,
+			      GROWING_BUDGET_GRANULES * GRANULE_BYTES,
+			      AHEAD_TOKENS);
+	test_serving_set_pool_growth(GROWTH_TOKENS);
+	test_serving_set_lane(lane);
+	expect(test_serving_open(CONTEXT_TOKENS, scripts, 1, &engine) ==
+			       STATUS_OK &&
+		       engine_event_descriptor(engine, &descriptor) ==
+			       STATUS_OK,
+	       "an engine with a growing reserve");
+	if (engine == NULL)
+		return;
+	test_serving_set_step_delay(GROWING_STEP_NS);
+	growing_run(engine, descriptor, 0, SEVERAL_SLOTS, GROWING_ALL,
+		    sessions);
+	struct session_state state = { 0 };
+	expect(growing_stats(engine).pool_resumes != 0 &&
+		       engine_session_state(engine, slot, &state) ==
+			       STATUS_OK &&
+		       state.checkpoint_count != 0 &&
+		       state.checkpoint_count < GROWING_PROMPT,
+	       "the session that came back has its prompt's checkpoint");
+	const uint64_t whole = test_serving_pool_holds(slot);
+	const struct generation_command_record command = {
+		.new_token_ids = prompt,
+		.kept_token_count = state.checkpoint_count,
+		.session_slot = slot,
+		.new_token_count = GROWING_PROMPT - state.checkpoint_count,
+		.generated_token_limit = 1u,
+		.sampler_top_p = 1.0f,
+		.request_tag = SESSION_TAG
+	};
+	expect(engine_submit(engine, &command) == STATUS_OK &&
+		       is_finish(final_kind(engine, descriptor, SESSION_TAG)),
+	       "a command that keeps the checkpoint");
+	(void)printf(
+		"engine_pool_test: %s: %llu granules held, %llu behind the cut, %u backed that nobody holds\n",
+		context_text, (unsigned long long)whole,
+		(unsigned long long)test_serving_pool_holds(slot),
+		test_serving_pool_unheld());
+	expect(whole != 0 && test_serving_pool_holds(slot) < whole &&
+		       test_serving_pool_unheld() == 0,
+	       "the card has back what the slot let go");
+	test_serving_close();
+	test_serving_set_ring(TEST_SERVING_STATE_POSITIONS,
+			      TEST_SERVING_WINDOW);
+	test_serving_set_pool_growth(0);
+	test_serving_set_lane(0);
+	test_serving_set_function_model(false, 0);
+	test_serving_set_function_end(UINT32_MAX);
+}
+
+/* What a session of token_count tokens holds, as the pool counts it (step_pool.c). */
+static uint32_t reach_of(uint32_t token_count)
+{
+	return (token_count / RESUMED_AHEAD + STEP_POOL_REACH_BLOCKS) *
+	       RESUMED_AHEAD;
+}
+
+/* The pool of a card that holds the first reserves of the two sessions of resumed_beside, and no granule more: the
+ * engine counts one past each reach (session_range_granules). */
+static void resumed_pool(uint32_t prompt_tokens)
+{
+	const uint32_t granules = (reach_of(GROWING_PROMPT + GROWTH_TOKENS) +
+				   reach_of(prompt_tokens + GROWTH_TOKENS)) /
+					  AHEAD_TOKENS +
+				  SEVERAL_SLOTS;
+	test_serving_set_pool(GRANULE_BYTES, granules * GRANULE_BYTES,
+			      RESUMED_AHEAD);
+	test_serving_set_pool_growth(GROWTH_TOKENS);
+}
+
 /* The next event of the commands tagged slot + 1, into its session; false when none comes. */
 static bool session_event_taken(struct inference_engine *engine, int descriptor,
 				struct growing_session *sessions,
@@ -1358,6 +1469,254 @@ static bool session_event_taken(struct inference_engine *engine, int descriptor,
 	session->status = event.status;
 	--*left;
 	return true;
+}
+
+static bool is_same_session(const struct growing_session *one,
+			    const struct growing_session *other)
+{
+	return one->kind == GENERATION_EVENT_FINISHED_AT_LIMIT &&
+	       other->kind == one->kind && other->count == one->count &&
+	       memcmp(other->tokens, one->tokens,
+		      one->count * sizeof(*one->tokens)) == 0;
+}
+
+/* What a case of the way back needs before it says anything of it: without that it stops, and says so. */
+static bool is_set_up(bool condition, const char *what)
+{
+	if (!condition) {
+		(void)fprintf(
+			stderr,
+			"engine_pool_test: %s: NOT SET UP, nothing said of a session's way back: %s\n",
+			context_text, what);
+		failures++;
+	}
+	return condition;
+}
+
+/* One of the two sessions of resumed_beside submitted */
+static bool resumed_submitted(struct inference_engine *engine, uint32_t slot,
+			      uint32_t prompt_tokens,
+			      struct growing_session *sessions)
+{
+	const struct generation_command_record command = {
+		.new_token_ids = prompt + slot,
+		.session_slot = slot,
+		.new_token_count = slot == RESUMED_OLDER ? GROWING_PROMPT :
+							   prompt_tokens,
+		.generated_token_limit = slot == RESUMED_OLDER ?
+						 RESUMED_OLDER_LIMIT :
+						 RESUMED_LIMIT,
+		.sampler_top_p = 1.0f,
+		.request_tag = slot + 1u
+	};
+	sessions[slot] = (struct growing_session){ 0 };
+	return is_set_up(engine_submit(engine, &command) == STATUS_OK,
+			 "a session admitted");
+}
+
+/* The younger session behind so many tokens of the older one, both to their ends; the older one's slot is taken back as
+ * it ends. is_refused: no card memory is left for the younger one then. *paused_at_out: the tokens it was paused at,
+ * 0 where it was not. False where a session was not admitted. */
+static bool resumed_beside(struct inference_engine *engine, int descriptor,
+			   uint32_t prompt_tokens, uint32_t behind,
+			   bool is_refused, struct growing_session *sessions,
+			   uint32_t *paused_at_out)
+{
+	const uint64_t pauses = growing_stats(engine).pool_pauses;
+	uint32_t left = 1u;
+	bool is_beside = false, is_dropped = false;
+	*paused_at_out = 0;
+	/* the cards stop behind the older one's next token until the younger one is admitted: however late this thread
+	 * runs, the older one has not grown into the room the younger one needs. The position is free again before the
+	 * younger one's rows, whose prompt passes it too. */
+	test_serving_set_fault_position(GROWING_PROMPT + behind);
+	test_serving_hold_failing_step();
+	if (!resumed_submitted(engine, RESUMED_OLDER, prompt_tokens, sessions))
+		return false;
+	while (left != 0 || !is_beside) {
+		if (!is_beside && sessions[RESUMED_OLDER].count >= behind) {
+			expect(test_serving_steps_awaited(),
+			       "the cards stopped behind the older one");
+			test_serving_set_fault_position(UINT32_MAX);
+			is_beside = resumed_submitted(engine, RESUMED_SLOT,
+						      prompt_tokens, sessions);
+			test_serving_steps_released();
+			if (!is_beside)
+				return false;
+			left++;
+		}
+		if (!session_event_taken(engine, descriptor, sessions, &left))
+			break;
+		const struct engine_stats stats = growing_stats(engine);
+		if (stats.pool_pauses != pauses &&
+		    stats.pool_resumes != stats.pool_pauses && !is_dropped)
+			*paused_at_out = stats.slots[RESUMED_SLOT].position;
+		if (sessions[RESUMED_OLDER].kind != GENERATION_EVENT_TOKEN &&
+		    !is_dropped) {
+			test_serving_set_pool_foreign(
+				is_refused ? OCCUPIED_BUDGET_GRANULES : 0);
+			expect(engine_session_drop(engine, RESUMED_OLDER) ==
+				       STATUS_OK,
+			       "the older one's slot is taken back");
+			is_dropped = true;
+		}
+	}
+	expect(left == 0, "both sessions ended");
+	return true;
+}
+
+/* A command that keeps the session's checkpoint alone: the card has back what the slot held behind that. */
+static void resumed_cut(struct inference_engine *engine, int descriptor,
+			uint32_t prompt_tokens, uint32_t checkpoint)
+{
+	const struct generation_command_record command = {
+		.new_token_ids = prompt + RESUMED_SLOT + checkpoint,
+		.kept_token_count = checkpoint,
+		.session_slot = RESUMED_SLOT,
+		.new_token_count = prompt_tokens - checkpoint,
+		.generated_token_limit = 1u,
+		.sampler_top_p = 1.0f,
+		.request_tag = SESSION_TAG
+	};
+	expect(engine_submit(engine, &command) == STATUS_OK &&
+		       is_finish(final_kind(engine, descriptor, SESSION_TAG)) &&
+		       test_serving_pool_unheld() == 0,
+	       "a command that keeps the checkpoint gives the rest back");
+}
+
+static void resumed_run(uint32_t depth, uint32_t lane, uint32_t flush_tokens,
+			uint32_t prompt_tokens)
+{
+	static struct growing_session alone[SEVERAL_SLOTS],
+		beside[SEVERAL_SLOTS];
+	struct inference_engine *engine = NULL;
+	int descriptor = -1;
+	test_serving_set_engine(SEVERAL_SLOTS, depth, TEST_SERVING_MOST_ROWS,
+				0);
+	test_serving_set_ring(TEST_MODEL_RING_SLOTS, TEST_MODEL_WINDOW);
+	test_serving_set_function_model(true, GROWING_PROMPT);
+	resumed_pool(prompt_tokens);
+	test_serving_set_pool_host_copy(flush_tokens);
+	test_serving_set_lane(lane);
+	uint32_t left = 1u, within = 0, paused_at = 0;
+	bool is_made = is_set_up(
+		test_serving_open(CONTEXT_TOKENS, scripts, 1, &engine) ==
+				STATUS_OK &&
+			engine_event_descriptor(engine, &descriptor) ==
+				STATUS_OK,
+		"an engine with a growing reserve");
+	if (is_made) {
+		test_serving_set_step_delay(GROWING_STEP_NS);
+		is_made = resumed_submitted(engine, RESUMED_SLOT, prompt_tokens,
+					    alone);
+	}
+	while (is_made && left != 0 &&
+	       session_event_taken(engine, descriptor, alone, &left)) {
+	}
+	is_made =
+		is_made &&
+		is_set_up(alone[RESUMED_SLOT].kind ==
+					  GENERATION_EVENT_FINISHED_AT_LIMIT &&
+				  alone[RESUMED_SLOT].count == RESUMED_LIMIT,
+			  "the session's text alone");
+	for (uint32_t behind = 0; is_made && behind <= RESUMED_BEHIND_MOST;
+	     behind += RESUMED_BEHIND_STEP) {
+		struct session_state state = { 0 };
+		is_made = is_set_up(engine_session_drop(engine, RESUMED_SLOT) ==
+					    STATUS_OK,
+				    "the younger one's slot is taken back") &&
+			  resumed_beside(engine, descriptor, prompt_tokens,
+					 behind, false, beside, &paused_at) &&
+			  is_set_up(engine_session_state(engine, RESUMED_SLOT,
+							 &state) == STATUS_OK,
+				    "the younger one's state");
+		if (!is_made)
+			break;
+		const uint32_t checkpoint = state.checkpoint_count,
+			       reach = reach_of(checkpoint);
+		const bool is_within = paused_at > reach_of(1u) &&
+				       paused_at <= reach,
+			   is_same = is_same_session(&alone[RESUMED_SLOT],
+						     &beside[RESUMED_SLOT]);
+		within += is_within ? 1u : 0u;
+		(void)printf(
+			"engine_pool_test: %s, behind %u: paused at %u tokens, checkpoint %u reaches "
+			"%u%s; %u tokens, status %u\n",
+			context_text, behind, paused_at, checkpoint, reach,
+			is_within ? ", held past that" : "",
+			beside[RESUMED_SLOT].count,
+			beside[RESUMED_SLOT].status);
+		expect(is_same,
+		       "a session that was paused ends as it does alone");
+		if (is_same)
+			resumed_cut(engine, descriptor, prompt_tokens,
+				    checkpoint);
+	}
+	(void)(is_made &&
+	       is_set_up(
+		       within != 0,
+		       "a pause within the checkpoint's reach, the slot past it"));
+	test_serving_close();
+	test_serving_set_ring(TEST_SERVING_STATE_POSITIONS,
+			      TEST_SERVING_WINDOW);
+	test_serving_set_pool_host_copy(0);
+	test_serving_set_pool_growth(0);
+	test_serving_set_lane(0);
+	test_serving_set_function_model(false, 0);
+}
+
+/* No card memory is left for the paused session as its turn comes: it fails alone, a line says so, and its slot takes a
+ * new conversation once the memory is back. */
+static void unresumed_run(void)
+{
+	static struct growing_session beside[SEVERAL_SLOTS];
+	static char text[RESUMED_LOG_BYTES];
+	struct inference_engine *engine = NULL;
+	int descriptor = -1;
+	const int saved = dup(STDERR_FILENO),
+		  captured = memfd_create("engine_pool_test", 0);
+	test_serving_set_engine(SEVERAL_SLOTS, 1, TEST_SERVING_MOST_ROWS, 0);
+	test_serving_set_function_model(true, GROWING_PROMPT);
+	resumed_pool(RESUMED_INSIDE);
+	if (!is_set_up(
+		    saved >= 0 && captured >= 0 &&
+			    test_serving_open(CONTEXT_TOKENS, scripts, 1,
+					      &engine) == STATUS_OK &&
+			    engine_event_descriptor(engine, &descriptor) ==
+				    STATUS_OK,
+		    "an engine with a growing reserve, and a file for its lines"))
+		return;
+	test_serving_set_step_delay(GROWING_STEP_NS);
+	(void)fflush(stderr);
+	expect(dup2(captured, STDERR_FILENO) == STDERR_FILENO,
+	       "the engine's lines go there");
+	uint32_t paused_at = 0;
+	const bool is_made = resumed_beside(engine, descriptor, RESUMED_INSIDE,
+					    0, true, beside, &paused_at);
+	(void)fflush(stderr);
+	expect(dup2(saved, STDERR_FILENO) == STDERR_FILENO, "and back");
+	expect(is_made && paused_at != 0 &&
+		       beside[RESUMED_SLOT].kind == GENERATION_EVENT_FAILED &&
+		       beside[RESUMED_SLOT].status == STATUS_OUT_OF_MEMORY &&
+		       is_finish(beside[RESUMED_OLDER].kind) &&
+		       engine_failure(engine) == STATUS_OK,
+	       "the session the card has no memory for fails alone");
+	char line[RESUMED_LINE_BYTES];
+	(void)snprintf(
+		line, sizeof(line),
+		"engine: slot %u's paused session cannot go on at %u tokens (%s)",
+		RESUMED_SLOT, paused_at, status_text(STATUS_OUT_OF_MEMORY));
+	expect(test_log_capture_read(captured, text, sizeof(text)) > 0 &&
+		       strstr(text, line) != NULL,
+	       "and a line says so, in every build");
+	test_serving_set_pool_foreign(0);
+	expect(conversation_run(engine, descriptor, RESUMED_SLOT, SHORT_PROMPT,
+				SESSION_TAG),
+	       "its slot takes a new conversation");
+	test_serving_close();
+	expect(close(saved) == 0 && close(captured) == 0, "the files close");
+	test_serving_set_pool_growth(0);
+	test_serving_set_function_model(false, 0);
 }
 
 /* A new conversation on each of slots [first, end): slot 0's of REFUSED_PROMPT tokens and first_limit more, slot 1's of
@@ -1403,15 +1762,6 @@ static void beside_run(struct inference_engine *engine, int descriptor,
 	       session_event_taken(engine, descriptor, sessions, &left)) {
 	}
 	expect(left == 0, "every conversation ended");
-}
-
-static bool is_same_session(const struct growing_session *one,
-			    const struct growing_session *other)
-{
-	return one->kind == GENERATION_EVENT_FINISHED_AT_LIMIT &&
-	       other->kind == one->kind && other->count == one->count &&
-	       memcmp(other->tokens, one->tokens,
-		      one->count * sizeof(*one->tokens)) == 0;
 }
 
 /* Slot 0 grows past its reach where slot 1, idle, holds the rest of the card's memory. The front end has taken slot 1
@@ -1783,6 +2133,40 @@ int main(void)
 						    queues[queue].lane,
 						    (enum growing_case)what);
 			}
+	for (uint32_t queue = 0; queue < sizeof(queues) / sizeof(*queues);
+	     queue++) {
+		(void)snprintf(text, sizeof(text),
+			       "a cut behind a pause, depth %u%s",
+			       queues[queue].depth,
+			       queues[queue].lane != 0 ? " and a lane" : "");
+		context_text = text;
+		cut_behind_pause_run(queues[queue].depth, queues[queue].lane);
+	}
+	static const uint32_t resumed_prompts[] = { RESUMED_INSIDE,
+						    RESUMED_WHOLE };
+	for (uint32_t queue = 0; queue < sizeof(queues) / sizeof(*queues);
+	     queue++)
+		for (uint32_t flush = 0; flush <= RESUMED_FLUSH_TOKENS;
+		     flush += RESUMED_FLUSH_TOKENS)
+			for (uint32_t one = 0;
+			     one <
+			     sizeof(resumed_prompts) / sizeof(*resumed_prompts);
+			     one++) {
+				(void)snprintf(text, sizeof(text),
+					       "back, depth %u%s%s, prompt %u",
+					       queues[queue].depth,
+					       queues[queue].lane != 0 ?
+						       " and a lane" :
+						       "",
+					       flush != 0 ? ", host copy" : "",
+					       resumed_prompts[one]);
+				context_text = text;
+				resumed_run(queues[queue].depth,
+					    queues[queue].lane, flush,
+					    resumed_prompts[one]);
+			}
+	context_text = "no memory for a session that comes back";
+	unresumed_run();
 	context_text = "no memory for a session, 1 slot";
 	refused_run(1u, 1u, 0u, 0u);
 	for (uint32_t queue = 0; queue < sizeof(queues) / sizeof(*queues);

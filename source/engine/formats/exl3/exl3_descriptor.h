@@ -51,6 +51,7 @@
 
 #include "engine/formats/pack/pack.h"
 #include "common/status.h"
+#include "engine/topology/gpu_splits.h"
 
 #define EXL3_DESCRIPTOR_SUFFIX ".descriptor.json"
 #define EXL3_DESCRIPTOR_MOST_BYTES \
@@ -111,26 +112,21 @@ struct exl3_descriptor_model {
 	const struct exl3_moe_geometry *moe;
 };
 
-/* What a map's check admits beyond the established and recorded maps: nothing (EXL3_MAP_RATED), a map of no quality
- * record (EXL3_MAP_UNRATED: --exl3_unrated_map=1, no quality claim), or an A4NX map only, which its GPU split's choice
- * opts into (EXL3_MAP_A4NX_SPLIT: tp4_a4nx, whose measured quality its help states): a map without an A4NX matrix,
- * or without a descriptor that counts them, is refused there, a hybrid map (original_layers, format_version 3: the
- * layers whose routed experts keep the original format) admitted; a FITQ map only likewise (EXL3_MAP_FITQ_SPLIT:
- * tp4_fitq, R&D), a hybrid one admitted; EXL3_MAP_A4NX_PIPELINE (pp5_a4nx) an A4NX map, a hybrid map only (its PRO's
- * layers the original ones). The other admissions refuse a hybrid map. A bool true or false is UNRATED or RATED. */
-enum exl3_map_admission {
-	EXL3_MAP_RATED,
-	EXL3_MAP_UNRATED,
-	EXL3_MAP_A4NX_SPLIT,
-	EXL3_MAP_FITQ_SPLIT,
-	EXL3_MAP_A4NX_PIPELINE
+/* What a map's check admits beyond the established and recorded maps. split: the run's GPU split (gpu_splits.h), or
+ * NULL. A split whose choice is the map's opt-in takes the maps of its format alone, by a descriptor that counts their
+ * matrices, whatever their quality record, and hybrid maps (original_layers, format_version 3: the layers whose routed
+ * experts keep the original format) as its row says. On any other split unrated admits a map of no quality record
+ * (--exl3_unrated_map=1, no quality claim), and a hybrid map is refused. */
+struct exl3_map_admission {
+	const struct gpu_split *split;
+	bool unrated;
 };
 
 /* map_path: the map as the run names it; tables: the front end's tables when the command read them, else NULL. */
 MUST_CHECK result_status exl3_descriptor_check(
 	const char *map_path, const struct pack_record *pack,
 	const struct exl3_descriptor_model *model, const char *tables,
-	uint64_t table_byte_count, enum exl3_map_admission admission);
+	uint64_t table_byte_count, struct exl3_map_admission admission);
 
 /* --exl3_tc_moe=1: the model named model_name against the geometry its instance of the tensor-core MoE's kernels is
  * built for (model->moe, exl3_tc.h) at ranks TP ranks (rotation: --exl3_expert_rotation's value): an instance, then

@@ -10,6 +10,7 @@
 #include <sys/prctl.h>
 #include <time.h>
 
+#include "common/checked_size.h"
 #include "common/hooks.h"
 #include "loader.h"
 #include "engine/formats/digest/pack_digest.h"
@@ -31,10 +32,7 @@
 
 static uint64_t padded_bytes(uint64_t bytes)
 {
-	const uint64_t alignment = PACK_DIGEST_WORD_BYTES;
-	return bytes > UINT64_MAX - (alignment - 1u) ?
-		       UINT64_MAX :
-		       (bytes + alignment - 1u) / alignment * alignment;
+	return size_round_up(bytes, PACK_DIGEST_WORD_BYTES);
 }
 
 static bool same_shape(const struct matrix_shape_record *first,
@@ -83,6 +81,79 @@ MUST_CHECK static result_status job_bytes(const struct tp_load_job *job,
 		bytes = checked.shard_byte_count;
 	}
 	*bytes_out = bytes;
+	return STATUS_OK;
+}
+
+/* Whether each of a list's jobs names a tensor of the pack: the merge reads its extent */
+static bool jobs_of_pack(const struct tp_load_job_list *list,
+			 uint32_t tensor_count)
+{
+	bool named = list->count == 0 || list->jobs != NULL;
+	for (uint32_t job = 0; job < list->count && named; job++)
+		named = list->jobs[job].tensor_index < tensor_count;
+	return named;
+}
+
+static bool job_before(const struct tp_load_job *left,
+		       const struct tp_load_job *right,
+		       const struct pack_tensor *tensors)
+{
+	const uint32_t left_extent = tensors[left->tensor_index].extent_index;
+	const uint32_t right_extent = tensors[right->tensor_index].extent_index;
+	return left_extent != right_extent ?
+		       left_extent < right_extent :
+	       left->tensor_index != right->tensor_index ?
+		       left->tensor_index < right->tensor_index :
+		       left->card < right->card;
+}
+
+result_status tp_load_jobs_merge(const struct pack_record *pack,
+				 const struct tp_load_job_list *lists,
+				 uint32_t card_count,
+				 struct tp_load_job **jobs_out,
+				 uint32_t *job_count_out)
+{
+	uint32_t cursor[BACKEND_MAXIMUM_CARDS] = { 0 };
+	uint64_t count = 0;
+	if (pack == NULL || lists == NULL || jobs_out == NULL ||
+	    job_count_out == NULL || card_count > BACKEND_MAXIMUM_CARDS)
+		return STATUS_INVALID_ARGUMENT;
+	for (uint32_t card = 0; card < card_count; card++) {
+		if (!jobs_of_pack(&lists[card],
+				  pack_header_of(pack)->tensor_count))
+			return STATUS_INVALID_ARGUMENT;
+		count += lists[card].count;
+	}
+	if (count == 0)
+		return STATUS_INVALID_ARGUMENT;
+	if (count > UINT32_MAX || count > SIZE_MAX / sizeof(**jobs_out))
+		return STATUS_OUT_OF_MEMORY;
+	struct tp_load_job *const jobs = calloc((size_t)count, sizeof(*jobs));
+	if (jobs == NULL)
+		return STATUS_OUT_OF_MEMORY;
+	const struct pack_tensor *const tensors = pack_tensors_of(pack);
+	for (uint32_t index = 0; index < count; index++) {
+		const struct tp_load_job *next = NULL;
+		uint32_t selected = 0;
+		for (uint32_t card = 0; card < card_count; card++) {
+			if (cursor[card] == lists[card].count)
+				continue;
+			const struct tp_load_job *const own =
+				&lists[card].jobs[cursor[card]];
+			if (next == NULL || job_before(own, next, tensors)) {
+				next = own;
+				selected = card;
+			}
+		}
+		if (next == NULL) { /* never: count is the lists' sum */
+			free(jobs);
+			return STATUS_INVALID_ARGUMENT;
+		}
+		jobs[index] = *next;
+		cursor[selected]++;
+	}
+	*jobs_out = jobs;
+	*job_count_out = (uint32_t)count;
 	return STATUS_OK;
 }
 

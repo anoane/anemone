@@ -9,7 +9,8 @@
  *     given, without a build of the kernels or of a class round 2's table lacks; a plan that gives a card no room for
  *     an array, puts a layer, the embedding or the head on no card of its own (host memory among them), gives a card
  *     other layers or n-gram tables than it puts there, or names an expert table outside its card's image or off a word
- *     of it; both faults of a program's memory.
+ *     of it; an expert map's layer of a format the pipeline has no expert kernels for, or on the PRO; both faults of a
+ *     program's memory.
  *   - The model's name finds its table and no other name does, nor 64 bytes without a NUL.
  * A failure is one line on the standard output: the case, and what was expected of it.
  */
@@ -23,6 +24,8 @@
 
 #include "common/hooks.h"
 #include "support/log_expectation.h"
+#include "engine/formats/weights/exl3_storage.h"
+#include "engine/library/exl3/exl3_tc_records.h"
 #include "engine/storage/load/loader.h"
 #include "support/host_memory_backend.h"
 #include "support/memory_storage.h"
@@ -42,6 +45,10 @@
 #define REFUSED_CARD 3u                            /* a 170HX of layers 24 to 31 */
 #define REFUSED_LAYER 8u                           /* the first of card 1 */
 #define ENGRAM_CARD 1u                             /* the card of layer 14 */
+#define PRO_LAYER 32u /* the first of the PRO's card */
+#define MAP_BITS 3u /* an expert map's layer: K3 */
+#define TC_MOE_WORD \
+	(1u + EXL3_TC_FORM_I8X2) /* DS41F_PP_EXL3_TC: PP5_A4NX's operands */
 #define LATER_TABLE 1u                             /* the n-gram table of layer 14 */
 #define MEMORY_FAULTS 2u                           /* the builder, then the program */
 #define BEYOND_THE_LAYERS 40u                      /* a layer bit no layer has */
@@ -170,6 +177,47 @@ static struct ds41f_plan *copy_of(struct ds41f_plan *broken,
 {
     memcpy(broken, plan, sizeof(*broken));
     return broken;
+}
+
+/* An expert map's layer on a pipeline split: the plan carries neither its input rotation nor each matrix's own format,
+ * and only the A4NX tensor-core MoE reads its layers, on a CMP. Every other map's layer is refused by its codebook's
+ * name, and so is an A4NX one on the PRO; a FITQ layer read there would find its suh elsewhere on the card, and
+ * perhaps a wide rotation. */
+static void test_map_layers(const struct model_program_operations *model,
+			    const struct ds41f_plan *plan,
+			    struct ds41f_plan *broken,
+			    struct device_card *const *cards,
+			    const struct card_description_record *descriptions)
+{
+	static const struct {
+		uint32_t moe_word, layer;
+		enum exl3_codebook codebook;
+		const char *words, *what;
+	} refused[] = {
+		{ TC_MOE_WORD, REFUSED_LAYER, EXL3_CODEBOOK_MUL1,
+		  "are EXL3 (mul1) on card 1",
+		  "a mul1 layer where the split reads A4NX" },
+		{ TC_MOE_WORD, REFUSED_LAYER, EXL3_CODEBOOK_FITQ,
+		  "are EXL3 (FITQ) on card 1",
+		  "a FITQ layer where the split reads A4NX" },
+		{ TC_MOE_WORD, PRO_LAYER, EXL3_CODEBOOK_A4NX,
+		  "are EXL3 (A4NX) on card 4", "an A4NX layer on the PRO" },
+		{ 0, REFUSED_LAYER, EXL3_CODEBOOK_FITQ, "layer 8 is FITQ",
+		  "a FITQ layer without the tensor-core MoE" }
+	};
+	for (size_t index = 0; index < sizeof(refused) / sizeof(refused[0]);
+	     index++) {
+		const uint32_t layer = refused[index].layer;
+		copy_of(broken, plan)->exl3_widths[layer] =
+			(struct exl3_layer_widths){ .pair_count = 1u,
+						    .pairs = { { MAP_BITS,
+								 MAP_BITS } } };
+		broken->exl3_codebook[layer] = refused[index].codebook;
+		DS41F_PP_EXL3_TC(broken->limits) = refused[index].moe_word;
+		expect_refused(model, broken, cards, descriptions, 1,
+			       STATUS_UNSUPPORTED, refused[index].words,
+			       refused[index].what);
+	}
 }
 
 static void test_refusals(const struct model_program_operations *model,
@@ -310,6 +358,7 @@ static void test_refusals(const struct model_program_operations *model,
     expect_refused(model, broken, cards, descriptions, 1,
 		   STATUS_INVALID_ARGUMENT, "no expert table of layer 8",
 		   "an expert table off a word of the card's image");
+    test_map_layers(model, plan, broken, cards, descriptions);
 #if CHECKING_HOOKS_ENABLED
     for (uint32_t call = 1; call <= MEMORY_FAULTS; call++) {
 	    expect(fault_arm("model_v41_program_memory", call),

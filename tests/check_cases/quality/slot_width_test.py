@@ -36,8 +36,11 @@ KINDS = {
     'model layer or unit': ('layer', 'units[unit].layer_index', 'DS41F_DECODER_FIRST_LAYER'),
     'Engram table': ('table', 'step->blocks[index].table'),
     # a weight format's bit in the formats a layer's routed matrices hold (format_bit: below WEIGHT_FORMAT_COUNT, 9;
-    # exl3_descriptor.c)
-    'weight format': ('weight_format',),
+    # exl3_descriptor.c), and by name in the formats an option's default is moved for (MAP_FORMAT, ds41f_options.c)
+    'weight format': ('weight_format', 'WEIGHT_FORMAT_'),
+    # a routed tile's INT8 or BF16 form in the forms a codebook's step decodes (FORM, exl3_codebooks.c: below
+    # EXL3_TC_FORMS, 4)
+    'EXL3 tile form': ('EXL3_TC_FORM_',),
     # a schema object's keywords, a bit each (json_schema.c's enum: KEYWORD_COUNT, 11)
     'JSON Schema keyword': ('keyword', 'KEYWORD_TYPE', 'KEYWORD_PROPERTIES', 'KEYWORD_REQUIRED', 'KEYWORD_ADDITIONAL',
                             'KEYWORD_ITEMS', 'KEYWORD_LEAST_ITEMS', 'KEYWORD_MOST_ITEMS', 'KEYWORD_ENUM', 'KEYWORD_CONST',

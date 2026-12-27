@@ -30,8 +30,9 @@
 	4u /* the BF16 ring's ranks (kernel_cut_through.cuh) */
 #define TP_EXCHANGE_OWNER_ALIGNMENT 16u
 #define TP_EXCHANGE_WIDE_LAUNCHES 4u
-/* the most phases an exchange's region takes (its layer_count): a model's phase protocol must fit */
-#define TP_EXCHANGE_MOST_PHASES 320u
+/* the most phases an exchange's region takes (its layer_count): a model's phase protocol must fit. A bound of the
+ * arguments' checks alone, no array has this length: 128 layers of eight phases */
+#define TP_EXCHANGE_MOST_PHASES 1024u
 #define TP_EXCHANGE_WIDE_BLOCKS 64u
 #define TP_EXCHANGE_ARGUMENT_BYTES 112u
 /* split_overlap's chunk: two wide launches, an exchange a half */

@@ -17,6 +17,7 @@
  */
 #include <fcntl.h>
 #include <inttypes.h>
+#include <stdio.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -177,13 +178,22 @@ static bool runs_short(const struct inference_engine *engine,
 		       reserve;
 }
 
-/* The command's pages out to the host's memory or back, with no step in flight and the lock not held. */
+/* The command's pages out to the host's memory or back, with no step in flight and the lock not held. Back in, the slot
+ * holds for its prompt's checkpoint first: a later command may cut the session there, and what the runs of granules
+ * behind it hold then goes back (step_pool_grow). */
 MUST_CHECK static result_status pages_moved(struct inference_engine *engine,
 					    struct command_cursor *cursor,
-					    bool is_out)
+					    uint32_t checkpoint, bool is_out)
 {
+	const result_status held =
+		is_out ? OK :
+			 step_pool_grow(engine->driver,
+					cursor->command.session_slot,
+					checkpoint);
 	struct session_transfer *const transfer =
-		engine_transfer_made(cursor->pool_descriptor, is_out, false);
+		held != OK ? NULL :
+			     engine_transfer_made(cursor->pool_descriptor,
+						  is_out, false);
 	const struct step_move_request request = {
 		.move = engine_transfer_piece,
 		.context = transfer,
@@ -197,6 +207,7 @@ MUST_CHECK static result_status pages_moved(struct inference_engine *engine,
 		       host_before = step_pool_host_bytes(engine->driver);
 	uint64_t moved_bytes = 0;
 	const result_status status =
+		held != OK	 ? held :
 		transfer == NULL ? STATUS_OUT_OF_MEMORY :
 				   step_session_page(engine->driver, &request,
 						     &cursor->pool_paged_tokens,
@@ -222,11 +233,21 @@ void engine_pool_pages_freed(struct command_cursor *cursor)
 }
 
 /* A command that waits for the pool and is to end (cancelled, failed, or the engine's end): on its ordinary way out,
- * where a paused one holds nothing any more. */
+ * where a paused one holds nothing any more. One that fails there loses its answer so far: a line in every build. */
 static void let_go(struct inference_engine *engine,
 		   struct command_cursor *cursor)
 {
+	const result_status reason = cursor->status != OK ? cursor->status :
+							    engine->failure;
 	if (cursor->pool_state == POOL_PAUSED) {
+		if (reason != OK)
+			(void)fprintf(
+				stderr,
+				"engine: slot %" PRIu32
+				"'s paused session cannot go on at %" PRIu32
+				" tokens (%s): it ends\n",
+				cursor->command.session_slot, cursor->position,
+				status_text(reason));
 		engine_pool_pages_freed(cursor);
 		engine->pool_dropped[cursor->command.session_slot] = true;
 		cursor->position = 0;
@@ -249,7 +270,7 @@ static void taken_out(struct inference_engine *engine,
 		FAULT_POINT(pool_page_room) ?
 			open("/dev/full", O_RDWR | O_CLOEXEC) :
 			memfd_create("anemone_session", MFD_CLOEXEC);
-	const result_status status = pages_moved(engine, cursor, true);
+	const result_status status = pages_moved(engine, cursor, 0, true);
 	(void)pthread_mutex_lock(&engine->lock);
 	if (status != OK) {
 		LOG_ERROR("engine: slot %" PRIu32
@@ -278,6 +299,8 @@ static void moved_on(struct inference_engine *engine,
 		     struct command_cursor *cursor, uint32_t token_count)
 {
 	const bool was_paused = cursor->pool_state == POOL_PAUSED;
+	const uint32_t checkpoint =
+		engine->slots[cursor->command.session_slot].checkpoint_count;
 	engine->pool_reserves[cursor->command.session_slot] = token_count;
 	engine->live.pool_extensions++;
 	(void)pthread_mutex_unlock(&engine->lock);
@@ -287,7 +310,7 @@ static void moved_on(struct inference_engine *engine,
 	if (status != OK)
 		engine_driver_failed(engine, status);
 	if (status == OK && was_paused)
-		status = pages_moved(engine, cursor, false);
+		status = pages_moved(engine, cursor, checkpoint, false);
 	(void)pthread_mutex_lock(&engine->lock);
 	cursor->status = cursor->status != OK ? cursor->status : status;
 	if (status != OK) {

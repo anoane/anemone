@@ -29,6 +29,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "common/counted_wait.h"
 #include "common/hooks.h"
 
 #define NONE UINT32_MAX
@@ -77,8 +78,8 @@ struct engram_step {
 	_Atomic uint32_t pending[ENGRAM_MAXIMUM_TABLES], next_miss;
 	_Atomic int
 		failure; /* a result_status: the first block that failed on every copy */
-	_Atomic uint64_t
-		pauses_ns; /* what its fallback reads have paused, all blocks together */
+	struct engram_retry_span
+		failing; /* engram_disk_block_fetch's, all its blocks and waiters together */
 	_Atomic uint32_t issued; /* tables issued and not yet waited for */
 	pthread_mutex_t fallback_lock;
 	_Atomic uint32_t
@@ -478,7 +479,7 @@ static void fallback_serve(struct engram_step *step, uint32_t index,
 	const result_status status =
 		read ? engram_disk_block_fetch(steps->disk, block->table,
 					       block->block, buffer,
-					       &step->pauses_ns) :
+					       &step->failing) :
 		       STATUS_OK;
 	if (status == STATUS_OK && read) {
 		for (uint32_t reference = block->first_reference;
@@ -508,11 +509,13 @@ static uint64_t wait_limit(const struct engram_steps *steps)
 
 /* Waits until a table's reads have all landed, serving the step's fallback blocks (of any table: a lane's next miss
  * may be another table's) meanwhile; the busy-poll window first, then sleeps of a slice. True once they have (the
- * step's failure says how they went), false when the limit ran out first: the limit only, never a block's status. */
+ * step's failure says how they went), false when the limit ran out first: the limit only, never a block's status. The
+ * time counts that the process runs, and at most a second of each fallback block, whose reads have limits of their
+ * own. */
 MUST_CHECK static bool table_drain(struct engram_step *step, uint32_t table,
 				   bool read)
 {
-	const uint64_t started = monotonic_nanoseconds();
+	struct counted_wait wait = counted_wait_begun(monotonic_nanoseconds());
 	const uint64_t spin = step->steps->options.spin_nanoseconds;
 	const uint64_t limit = FAULT_POINT(engram_step_wait_short) ?
 				       WAIT_SLICE_NANOSECONDS :
@@ -530,10 +533,11 @@ MUST_CHECK static bool table_drain(struct engram_step *step, uint32_t table,
 						       STATUS_OK);
 			continue;
 		}
-		const uint64_t now = monotonic_nanoseconds();
-		if (now - started >= limit)
+		const uint64_t waited =
+			counted_wait_look(&wait, monotonic_nanoseconds());
+		if (waited >= limit)
 			return false;
-		if (now - started < spin) {
+		if (waited < spin) {
 			cpu_relax();
 			continue;
 		}
@@ -578,6 +582,7 @@ bool engram_step_destroy(struct engram_step *step)
 		step->base_slot / step->steps->options.slots_per_step;
 	step->steps->in_use[index] = false;
 	step->steps->records[index] = NULL;
+	(void)pthread_mutex_destroy(&step->failing.lock);
 	(void)pthread_mutex_destroy(&step->fallback_lock);
 	step_free(step);
 	return true;
@@ -625,6 +630,11 @@ result_status engram_step_create(struct engram_steps *steps,
 	    step->dedupe_values == NULL || step->dedupe_stamps == NULL ||
 	    step->fallback_bytes == NULL ||
 	    pthread_mutex_init(&step->fallback_lock, NULL) != 0) {
+		step_free(step);
+		return STATUS_OUT_OF_MEMORY;
+	}
+	if (pthread_mutex_init(&step->failing.lock, NULL) != 0) {
+		(void)pthread_mutex_destroy(&step->fallback_lock);
 		step_free(step);
 		return STATUS_OUT_OF_MEMORY;
 	}
@@ -845,7 +855,9 @@ engram_step_issue(struct engram_step *step, const uint64_t *row_ids,
 	}
 	copies_recover(steps);
 	atomic_store(&step->failure, STATUS_OK);
-	atomic_store(&step->pauses_ns, 0);
+	(void)pthread_mutex_lock(&step->failing.lock);
+	step->failing.wait = (struct counted_wait){ 0 };
+	(void)pthread_mutex_unlock(&step->failing.lock);
 	step->stamp++;
 	step->block_count = 0;
 	step->miss_count = 0;

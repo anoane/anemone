@@ -22,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "common/checked_size.h"
 #include "engine/backend/fill_records.h"
 #include "engine/backend/hold_records.h"
 #include "engine/library/block_scaled_linear/expert_relaxed.h"
@@ -53,17 +54,6 @@ _Static_assert(DS41F_WIDEST_ROW >= DS41F_ENGRAM_WIDTH &&
 		       DS41F_ENGRAM_WIDTH == DS41F_ENGRAM_ROWS_PER_TOKEN *
 						     ENGRAM_VALUE_BYTES_VALUE,
 	       "every quantized row of a layer fits the row arrays");
-
-uint64_t ds41f_sum(uint64_t first, uint64_t second)
-{
-	return first > UINT64_MAX - second ? UINT64_MAX : first + second;
-}
-
-uint64_t ds41f_product(uint64_t first, uint64_t second)
-{
-	return second != 0 && first > UINT64_MAX / second ? UINT64_MAX :
-							    first * second;
-}
 
 /* The latest layer of mask at or before layer, or DS41F_LAYERS for none. */
 uint32_t ds41f_latest_of(uint64_t mask, uint32_t layer)
@@ -202,20 +192,6 @@ uint64_t ds41f_image_offset_of(const struct ds41f_card *card)
 	return card->state_offset + card->slots_byte_count;
 }
 
-/* Takes the bytes of an array at the next free offset: PROGRAM_NOWHERE for none. */
-uint64_t ds41f_take(uint64_t *next, uint64_t byte_count)
-{
-	const uint64_t offset = *next;
-	const uint64_t whole =
-		ds41f_sum(byte_count, DS41F_ARRAY_ALIGNMENT_BYTES - 1u);
-	const uint64_t aligned =
-		whole == UINT64_MAX ?
-			UINT64_MAX :
-			whole - whole % DS41F_ARRAY_ALIGNMENT_BYTES;
-	*next = byte_count == 0 ? offset : ds41f_sum(offset, aligned);
-	return byte_count == 0 ? PROGRAM_NOWHERE : offset;
-}
-
 /* --core_row_blocks: the rows of a chunk's span whose scores, queries and index queries fit the routed experts' pair
  * arrays (struct ds41f_card): whole DS41F_SPAN_ROWS, at most DS41F_CORE_SPAN_ROWS; 0: they hold none. */
 static uint32_t core_span_rows_of(const struct ds41f_plan *plan)
@@ -269,7 +245,7 @@ static uint64_t array_bytes_of(const struct program_limits *limits,
 			ds41f_site_rows(limits->row_capacity) :
 			rows;
 	const uint64_t rowed =
-		ds41f_sum(rule->fixed_bytes, kind_rows * rule->row_bytes);
+		size_add(rule->fixed_bytes, kind_rows * rule->row_bytes);
 	const bool is_wide = slabs > 1u;
 	switch (array) {
 	case DS41F_ARRAY_COMPRESSOR_KV: /* a 1-to-1 source's product alone: bfloat16 */
@@ -277,7 +253,7 @@ static uint64_t array_bytes_of(const struct program_limits *limits,
 			       rowed :
 			       rows * DS41F_HEAD_DIMS * DS41F_BF16;
 	case DS41F_ARRAY_SESSIONS:
-		return ds41f_product(limits->session_capacity,
+		return size_multiply(limits->session_capacity,
 				     STEP_SESSION_BYTES);
 	case DS41F_ARRAY_DRAFT_EMBEDDING:
 		return embedding_codes ? DS41F_DRAFT_EMBEDDING_CODES_BYTES :
@@ -347,8 +323,8 @@ bool ds41f_card_lay_out_attention(struct ds41f_plan *plan,
 	const uint64_t walked = ds41f_walk_layers(card);
 	card->core_span_rows = card->layers != 0 ? core_span_rows_of(plan) : 0;
 	card->slots_byte_count =
-		ds41f_product(card->slot_count, plan->slot_byte_count);
-	uint64_t next = ds41f_sum(card->state_offset, card->slots_byte_count);
+		size_multiply(card->slot_count, plan->slot_byte_count);
+	uint64_t next = size_add(card->state_offset, card->slots_byte_count);
 	uint64_t sources_read = 0, sources_scored = 0, groups_read = 0,
 		 index_entries = 0, span_entries = 0, engram_tables = 0;
 	for (uint32_t layer = 0; layer < DS41F_WALK_LAYERS; layer++) {
@@ -423,31 +399,31 @@ bool ds41f_card_lay_out_attention(struct ds41f_plan *plan,
 				       0);
 		card->ring_offset[layer] = ds41f_take(
 			&next, on_card ?
-				       ds41f_product(sessions,
+				       size_multiply(sessions,
 						     DS41F_RING_SESSION_BYTES) :
 				       0);
 		card->checkpoint_offset[layer] = ds41f_take(
 			&next,
 			on_card ?
-				ds41f_product(sessions,
+				size_multiply(sessions,
 					      DS41F_CHECKPOINT_SESSION_BYTES) :
 				0);
 		card->compressor_offset[layer] = ds41f_take(
 			&next,
 			on_card && (DS41F_POOLED_LAYERS & bit) != 0 ?
-				ds41f_product(sessions,
+				size_multiply(sessions,
 					      DS41F_COMPRESSOR_SESSION_BYTES) :
 				0);
 		card->pool_offset[layer] = ds41f_take(
 			&next,
 			(sources_read & bit) != 0 ?
-				ds41f_product(sessions,
+				size_multiply(sessions,
 					      plan->pool_session_bytes[layer]) :
 				0);
 		card->key_tiles_offset[layer] = ds41f_take(
 			&next,
 			(sources_scored & bit) != 0 ?
-				ds41f_product(sessions,
+				size_multiply(sessions,
 					      plan->key_session_bytes[layer]) :
 				0);
 	}
@@ -469,14 +445,14 @@ bool ds41f_card_lay_out_attention(struct ds41f_plan *plan,
 				ds41f_take(&next, DS41F_FUSED_SCRATCH_BYTES);
 		}
 		card->producer_arrivals_offset =
-			ds41f_sum(card->front_scratch_offset,
-				  DS41F_SITE_FRONT_SCRATCH_BYTES);
+			size_add(card->front_scratch_offset,
+				 DS41F_SITE_FRONT_SCRATCH_BYTES);
 	}
 	bool has_exl3 = false;
 	for (uint32_t layer = 0; layer < DS41F_LAYERS; layer++)
 		has_exl3 = has_exl3 ||
 			   ((card->layers & DS41F_BIT(layer)) != 0 &&
-			    plan->exl3_bits[layer] != 0);
+			    ds41f_exl3_layer(plan, layer));
 	/* PP5_A4NX: the tensor-core MoE's workspaces at the full intermediate, a thin step's rows (exl3_tc.h) and a
 	 * chunk's (the prefill form, at most EXL3_TCP_CHUNK_ROWS), in place of the cold passes' scratch */
 	const bool tensor_cores = has_exl3 &&
@@ -542,7 +518,7 @@ bool ds41f_lane_card_lay_out(struct ds41f_plan *plan,
 	uint64_t next = lane_out->arena_byte_count;
 	lane_out->array_offset[DS41F_ARRAY_SESSIONS] = ds41f_take(
 		&next, (card->holders & DS41F_BIT(DS41F_HOLDER_RESULT)) != 0 ?
-			       ds41f_product(limits.session_capacity,
+			       size_multiply(limits.session_capacity,
 					     STEP_SESSION_BYTES) :
 			       0);
 	lane_out->arena_byte_count = next;
@@ -681,8 +657,10 @@ experts_place(const struct pack_record *pack,
 					DS41F_PP_EXL3_TC(plan->limits) != 0 ?
 				down->bits_per_weight :
 				gate->bits_per_weight;
-		plan->exl3_bits[layer] = gate->bits_per_weight;
-		plan->exl3_down_bits[layer] = down_bits;
+		plan->exl3_widths[layer] = (struct exl3_layer_widths){
+			.pair_count = 1u,
+			.pairs = { { gate->bits_per_weight, down_bits } }
+		};
 		plan->exl3_codebook[layer] = exl3_codebook_of_format(
 			(enum weight_format_code)gate->weight_format);
 		for (uint32_t matrix = 0; matrix < DS41F_EXPERT_MATRICES;
@@ -706,7 +684,7 @@ experts_place(const struct pack_record *pack,
 			       expert);
 		for (uint32_t matrix = 0; matrix < DS41F_EXPERT_MATRICES;
 		     matrix++) {
-			if (plan->exl3_bits[layer] != 0 &&
+			if (ds41f_exl3_layer(plan, layer) &&
 			    expert_width_mixed(pack, prefix, matrix,
 					       expert_zero[matrix]))
 				return STATUS_UNSUPPORTED;
@@ -725,15 +703,15 @@ experts_place(const struct pack_record *pack,
 					   0u;
 			low = stored->byte_offset < low ? stored->byte_offset :
 							  low;
-			high = ds41f_sum(stored->byte_offset,
-					 stored->byte_count) > high ?
-				       ds41f_sum(stored->byte_offset,
-						 stored->byte_count) :
+			high = size_add(stored->byte_offset,
+					stored->byte_count) > high ?
+				       size_add(stored->byte_offset,
+						stored->byte_count) :
 				       high;
-			own = ds41f_sum(
+			own = size_add(
 				own,
-				ds41f_sum(stored->byte_count,
-					  WEIGHT_FORMAT_MATRIX_ALIGNMENT_BYTES));
+				size_add(stored->byte_count,
+					 WEIGHT_FORMAT_MATRIX_ALIGNMENT_BYTES));
 		}
 		const uint32_t tag = plan->host_expert_count[layer];
 		const bool is_on_card = on_card == DS41F_EXPERT_MATRICES;
@@ -773,9 +751,9 @@ experts_place(const struct pack_record *pack,
 						places[matrix]
 							.stored.byte_offset,
 						places[matrix].scale_form, 0) :
-					ds41f_sum(layout->card_byte_count[card],
-						  (uint64_t)tag *
-							  EXPERT_TAG_BYTES);
+					size_add(layout->card_byte_count[card],
+						 (uint64_t)tag *
+							 EXPERT_TAG_BYTES);
 		}
 		first = is_on_card && low < first ? low : first;
 		end = is_on_card && high > end ? high : end;
@@ -801,9 +779,8 @@ experts_place(const struct pack_record *pack,
 static void slots_place(const struct load_layout *layout,
 			struct ds41f_plan *plan)
 {
-	const uint64_t whole = ds41f_sum(plan->expert_byte_count,
-					 DS41F_ARRAY_ALIGNMENT_BYTES - 1u);
-	plan->slot_byte_count = whole - whole % DS41F_ARRAY_ALIGNMENT_BYTES;
+	plan->slot_byte_count = size_round_up(plan->expert_byte_count,
+					      DS41F_ARRAY_ALIGNMENT_BYTES);
 	for (uint32_t layer = 0; layer < DS41F_LAYERS; layer++) {
 		struct ds41f_card *const card =
 			&plan->cards[plan->layer_card[layer]];
@@ -819,9 +796,9 @@ static void slots_place(const struct load_layout *layout,
 					plan->experts[layer].byte_offset;
 			plan->experts[layer] = (struct linear_range){
 				first,
-				ds41f_sum(slots,
-					  ds41f_product(card->slot_count,
-							plan->slot_byte_count)) -
+				size_add(slots,
+					 size_multiply(card->slot_count,
+						       plan->slot_byte_count)) -
 					first
 			};
 		}

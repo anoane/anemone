@@ -5,6 +5,7 @@
  * width (the _d<width> operands, activations and down rows, its down products' and combine's records at that width). */
 #include "exl3_tc.h"
 #include "exl3.h"
+#include "engine/library/exl3/exl3_codebooks.h"
 
 #include <stdbool.h>
 #include <stdio.h>
@@ -115,10 +116,16 @@ struct tc_region {
 #define TC_CALL_REGIONS 4u
 #define TC_MOST_REGIONS 6u
 
-/* The records' suh_last: FITQ's order on a card (exl3_storage.h) */
-static uint32_t tc_suh_last(struct exl3_tc_entries entries)
+/* Whether the entries read the matrices as they lie on the card: the suh at the one place the codebook's kernels know,
+ * the lane stream's words by its own k order alone */
+static bool tc_order_valid(struct exl3_tc_entries entries)
 {
-	return entries.codebook == EXL3_CODEBOOK_FITQ ? 1u : 0u;
+	const struct exl3_codebook_kernels *const kernels =
+		exl3_codebook_kernels_of(entries.codebook);
+	return kernels != NULL &&
+	       entries.order.suh_last == (kernels->suh_last ? 1u : 0u) &&
+	       entries.order.lane_stream ==
+		       (entries.k_order == EXL3_TC_LANE_STREAM ? 1u : 0u);
 }
 
 static bool tc_regions_valid(const struct tc_region *regions, uint32_t count, uint64_t arena_bytes)
@@ -232,14 +239,16 @@ static uint32_t tc_down_bits_x2(uint32_t record_bits_x2,
 	return entries.down_bits_x2 != 0 ? entries.down_bits_x2 :
 					   record_bits_x2;
 }
-/* A call's operand module: the wide one at EXL3_FITQ_WIDE_ROTATION (FITQ alone), else the base one; NULL where the call
- * or the geometry has none */
+/* A call's operand module: the wide one at EXL3_FITQ_WIDE_ROTATION (the codebooks that have it), else the base one;
+ * NULL where the call or the geometry has none */
 static const char *tc_operand_module(struct exl3_tc_entries entries,
 				     const char *base, const char *wide)
 {
+	const struct exl3_codebook_kernels *const kernels =
+		exl3_codebook_kernels_of(entries.codebook);
 	return entries.input_rotation == 0 ? base :
 	       entries.input_rotation == EXL3_FITQ_WIDE_ROTATION &&
-			       entries.codebook == EXL3_CODEBOOK_FITQ ?
+			       kernels != NULL && kernels->wide_rotation ?
 					     wide :
 					     NULL;
 }
@@ -330,6 +339,8 @@ tc_prepare(const struct exl3_tc_record *record,
 	   struct exl3_tc_entries entries, enum exl3_tc_call_forms forms)
 {
 	const bool short_forms = forms != EXL3_TC_DEFAULT_FORMS;
+	const struct exl3_codebook_kernels *const kernels =
+		exl3_codebook_kernels_of(entries.codebook);
 	const char *const operand_module =
 		geometry == NULL ?
 			NULL :
@@ -343,9 +354,8 @@ tc_prepare(const struct exl3_tc_record *record,
 	    exl3_width_name(record->bits_x2) == NULL ||
 	    exl3_width_name(tc_down_bits_x2(record->bits_x2, entries)) ==
 		    NULL ||
-	    exl3_codebook_part(entries.codebook) == NULL ||
-	    forms >= EXL3_TC_CALL_FORMS || record->job_capacity == 0 ||
-	    record->pass > EXL3_TC_KEEP_PAIRS ||
+	    kernels == NULL || forms >= EXL3_TC_CALL_FORMS ||
+	    record->job_capacity == 0 || record->pass > EXL3_TC_KEEP_PAIRS ||
 	    (record->pass == EXL3_TC_KEEP_PAIRS &&
 	     geometry->tc_keep_module == NULL) ||
 	    !(record->activation_limit >= 0.0f) ||
@@ -353,9 +363,9 @@ tc_prepare(const struct exl3_tc_record *record,
 	    (record->rotation != 0 &&
 	     record->intermediate != geometry->wide_slice) ||
 	    record->shared_sum > 1u ||
-	    (record->gate_up_suh_offset != 0 && tc_suh_last(entries) == 0u) ||
-	    record->suh_last != 0 || record->reserved_zero != 0 ||
-	    entries.form >= EXL3_TC_FORMS ||
+	    (record->gate_up_suh_offset != 0 && entries.order.suh_last == 0u) ||
+	    !tc_order_valid(entries) || record->suh_last != 0 ||
+	    record->reserved_zero != 0 || entries.form >= EXL3_TC_FORMS ||
 	    entries.k_order >= EXL3_TC_K_ORDERS || entries.two_blocks > 1u ||
 	    entries.shared_gate_up_rows > EXL3_TC_SHARED_ROWS_SPREAD ||
 	    entries.pointer_passes > EXL3_TC_LEAN_P2_TABLE2_PLAIN_ONE_WARP ||
@@ -370,36 +380,31 @@ tc_prepare(const struct exl3_tc_record *record,
 	     entries.k_order != EXL3_TC_LANE_TILES &&
 	     entries.k_order != EXL3_TC_LANE_STREAM) ||
 	    (entries.pointer_passes >= EXL3_TC_LEAN_ITEMS &&
-	     (entries.codebook != EXL3_CODEBOOK_FITQ ||
-	      entries.k_order != EXL3_TC_LANE_STREAM ||
+	     (!kernels->lane_orders || entries.k_order != EXL3_TC_LANE_STREAM ||
 	      entries.two_blocks == 0)))
 		return STATUS_INVALID_ARGUMENT;
 	const uint32_t down_bits_x2 = tc_down_bits_x2(record->bits_x2, entries);
 	if (!exl3_tc_width_supported(record->bits_x2) ||
 	    !exl3_tc_width_supported(down_bits_x2))
 		return STATUS_UNSUPPORTED; /* K4: the other families */
-	/* the experimental INT8 forms: A4NX's and FITQ's base forms (no rotation, not paired; FITQ not I8_SPLIT);
-	 * FITQ at any form: its base forms; the full intermediate: A4NX's base forms, FP16 or I8X2, not paired; a
-	 * split call: no rotation */
-	const bool fitq = entries.codebook == EXL3_CODEBOOK_FITQ;
-	if ((entries.k_order != EXL3_TC_FRAGMENT_ORDER &&
-	     (!fitq || entries.form != EXL3_TC_FORM_I8X2)) ||
+	/* the codebook's forms; an INT8 form: its base forms (no rotation, not paired), as every form of a codebook
+	 * without both slices in a call, and a card's whole experts; a split call: no rotation; the k orders beside the
+	 * fragment's: I8X2's, and shared operand rows their lane forms */
+	const bool half = entries.form == EXL3_TC_FORM_F16,
+		   base_only = !half || !kernels->slices_in_a_call,
+		   lanes = entries.k_order == EXL3_TC_LANE_TILES ||
+			   entries.k_order == EXL3_TC_LANE_STREAM,
+		   whole = tc_is_full(record->intermediate, geometry);
+	if (!exl3_codebook_takes(whole ? kernels->whole_forms :
+					 kernels->step_forms,
+				 entries.form) ||
+	    (entries.k_order != EXL3_TC_FRAGMENT_ORDER &&
+	     (!kernels->lane_orders || entries.form != EXL3_TC_FORM_I8X2)) ||
 	    (down_bits_x2 != record->bits_x2 && record->rotation != 0) ||
-	    (entries.form != EXL3_TC_FORM_F16 &&
-	     ((entries.codebook != EXL3_CODEBOOK_A4NX && !fitq) ||
-	      record->rotation != 0 || forms == EXL3_TC_PAIRED_FORMS)) ||
-	    (fitq &&
-	     (entries.form == EXL3_TC_FORM_I8_SPLIT || record->rotation != 0 ||
-	      forms == EXL3_TC_PAIRED_FORMS)) ||
-	    (tc_is_full(record->intermediate, geometry) &&
-	     (entries.codebook != EXL3_CODEBOOK_A4NX ||
-	      forms == EXL3_TC_PAIRED_FORMS ||
-	      (entries.form != EXL3_TC_FORM_F16 &&
-	       entries.form != EXL3_TC_FORM_I8X2))) ||
-	    /* shared operand rows: FITQ's lane forms (lane tiles, the lane stream) */
+	    (base_only && record->rotation != 0) ||
+	    ((base_only || whole) && forms == EXL3_TC_PAIRED_FORMS) ||
 	    (entries.shared_gate_up_rows != 0 &&
-	     (!fitq || (entries.k_order != EXL3_TC_LANE_TILES &&
-			entries.k_order != EXL3_TC_LANE_STREAM))))
+	     (!kernels->lane_orders || !lanes)))
 		return STATUS_UNSUPPORTED;
 	const uint64_t pairs =
 		(uint64_t)record->row_count * geometry->routes_per_row;
@@ -549,16 +554,16 @@ tc_prepare(const struct exl3_tc_record *record,
 	const bool paired = forms == EXL3_TC_PAIRED_FORMS && !mixed;
 	/* the products' rings: a step of TC_COLUMN_TILES tiles at the pass's width (gate/up the record's, down the
 	 * call's down width); lane tiles load to registers, no ring */
-	const bool lane_tiles = entries.k_order == EXL3_TC_LANE_TILES ||
-				entries.k_order == EXL3_TC_LANE_STREAM;
+	const bool lane_tiles = lanes;
 	/* two_blocks: the lane stream's products _i8x2r_b2, two blocks a multiprocessor like the ring forms */
 	const bool two_blocks = entries.k_order == EXL3_TC_LANE_STREAM &&
 				entries.two_blocks != 0;
-	const uint32_t product_blocks =
-		((fitq && entries.form == EXL3_TC_FORM_F16) || lane_tiles) &&
-				!two_blocks ?
-			EXL3_TC_FITQ_PRODUCT_BLOCKS :
-			EXL3_TC_PRODUCT_BLOCKS;
+	const uint32_t product_blocks = entries.product_blocks != 0 ?
+						entries.product_blocks :
+					((kernels->half_one_block && half) ||
+					 lane_tiles) && !two_blocks ?
+						EXL3_TC_FITQ_PRODUCT_BLOCKS :
+						EXL3_TC_PRODUCT_BLOCKS;
 	const uint32_t stash_bytes =
 		paired ? EXL3_TC_STASH_BYTES * TC_PRODUCT_WARPS : 0u;
 	const uint32_t products_shared_bytes =
@@ -574,7 +579,7 @@ tc_prepare(const struct exl3_tc_record *record,
 				      (is_long ? TC_STEP_K : TC_SHORT_DOWN_K);
 	const char *const bits = exl3_width_name(record->bits_x2),
 			  *const down_bits = exl3_width_name(down_bits_x2);
-	const char *const codebook_part = exl3_codebook_part(entries.codebook);
+	const char *const codebook_part = kernels->part;
 	const char *const form_products = tc_form_products[entries.form],
 			  *const form_operands = tc_form_operands[entries.form];
 	char operands[TC_NAME_BYTES], gate_up[TC_NAME_BYTES],
@@ -584,7 +589,7 @@ tc_prepare(const struct exl3_tc_record *record,
 	/* the natural k order's products _i8x2n; lane tiles' products, operands and activation _i8x2l (their operand
 	 * bytes in the natural k order), the lane stream's products _i8x2r (two blocks _i8x2r_b2, at running pointers
 	 * _i8x2r_b2p, with lean items _i8x2r_b2pl); A4NX's I8X2 at running pointers _i8x2p */
-	const bool a4nx_pointers = entries.codebook == EXL3_CODEBOOK_A4NX &&
+	const bool ring_pointers = kernels->ring_pointers &&
 				   entries.form == EXL3_TC_FORM_I8X2 &&
 				   entries.pointer_passes != 0;
 	const char *const order =
@@ -595,7 +600,7 @@ tc_prepare(const struct exl3_tc_record *record,
 							    "r_b2") :
 		entries.k_order == EXL3_TC_LANE_STREAM ? "r" :
 		lane_tiles			       ? "l" :
-		a4nx_pointers			       ? "p" :
+		ring_pointers			       ? "p" :
 							 "";
 	const char *const operand_order = lane_tiles ? "l" : "";
 	/* shared gate/up operand rows: the operands' and gate/up products' _s entries (exl3_tc_entries) */
@@ -814,12 +819,11 @@ tc_prepare(const struct exl3_tc_record *record,
 	 * rows at two blocks a multiprocessor in TABLE2's gate/up forms there take the gate/up's _g entry (its first
 	 * blocks run the operands) and an empty operands' launch, where the card holds the _g grid at once
 	 * (backend kernel_resident_blocks) */
-	const bool glue_call = glue_pointer && !wide && spread && !is_long &&
-			       !mixed && split[0] == '\0' && two_blocks &&
-			       !quarter_blocks && !paired &&
-			       rows <= EXL3_TC_GLUE_MOST_ROWS &&
-			       entries.codebook == EXL3_CODEBOOK_FITQ &&
-			       backend->kernel_resident_blocks != NULL;
+	const bool glue_call =
+		glue_pointer && !wide && spread && !is_long && !mixed &&
+		split[0] == '\0' && two_blocks && !quarter_blocks && !paired &&
+		rows <= EXL3_TC_GLUE_MOST_ROWS && kernels->lane_orders &&
+		backend->kernel_resident_blocks != NULL;
 	bool glue_form = false;
 	for (uint32_t sums = 0; sums < TC_GLUE_SUMS; sums++)
 		glue_form = glue_form ||
@@ -841,7 +845,7 @@ tc_prepare(const struct exl3_tc_record *record,
 	struct kernel_launch launches[EXL3_TC_LAUNCHES];
 	/* the operands take the call's pass (EXL3_TC_KEEP_PAIRS: their _k entry), the others their own */
 	struct exl3_tc_record kept = *record;
-	kept.suh_last = tc_suh_last(entries);
+	kept.suh_last = entries.order.suh_last;
 	struct exl3_tc_record call = kept, down = kept;
 	call.pass = 0u;
 	down.pass = 1u;
@@ -987,16 +991,10 @@ tc_prepare(const struct exl3_tc_record *record,
 }
 
 /* mul1 with FP16: the entries of every call before A4NX */
-static const struct exl3_tc_entries tc_mul1_entries = { EXL3_CODEBOOK_MUL1,
-							EXL3_TC_FORM_F16,
-							0,
-							EXL3_TC_FRAGMENT_ORDER,
-							0,
-							0,
-							0,
-							0,
-							0,
-							0 };
+static const struct exl3_tc_entries tc_mul1_entries = {
+	.codebook = EXL3_CODEBOOK_MUL1,
+	.form = EXL3_TC_FORM_F16
+};
 
 result_status exl3_tc_prepare(
 	const struct exl3_tc_record *record,
@@ -1075,6 +1073,18 @@ static uint32_t tcp_shared_bytes(uint32_t operand_bytes,
 					TC_TILE_BYTES_PER_BITS_X2 * bits_x2);
 }
 
+/* Whether a prompt's INT8 operands go with the trellis as it lies on the card: the stored planes' with the words as
+ * stored, the stream's with the repacked words and a gate/up operand row a row */
+static bool tcp_planes_valid(enum exl3_prompt_planes planes, uint32_t k_order,
+			     uint32_t shared_gate_up_rows)
+{
+	const bool stream = k_order == EXL3_TC_LANE_STREAM;
+	return planes == EXL3_PROMPT_STORED_PLANES ?
+		       !stream :
+		       planes == EXL3_PROMPT_STREAM_PLANES && stream &&
+			       shared_gate_up_rows != 0;
+}
+
 /* A 640-column record's gate/up GEMMs: i640 (five 128-column blocks of a tile a warp) or h640 (two 256-column blocks
  * of two tiles a warp, then 128 columns of one): the same bits, each tile's operand rows read three times, not five.
  * The model's tcp forms card test (rc03_card): the h640 call 4.5% faster at 512 rows, 2.6% at 1,024 (K2 5.6%), even at
@@ -1087,8 +1097,10 @@ tcp_prepare(const struct exl3_tcp_record *record,
 	    uint32_t *launch_count_out, struct exl3_tc_entries entries,
 	    enum exl3_tcp_call_form form)
 {
+	const struct exl3_codebook_kernels *const kernels =
+		exl3_codebook_kernels_of(entries.codebook);
 	if (record == NULL || geometry == NULL ||
-	    geometry->tcp_module == NULL ||
+	    geometry->tcp_module == NULL || kernels == NULL ||
 	    tc_operand_module(entries, geometry->tcp_module,
 			      geometry->tcp_wide_module) == NULL ||
 	    backend == NULL || backend->kernel_prepare == NULL ||
@@ -1098,17 +1110,14 @@ tcp_prepare(const struct exl3_tcp_record *record,
 	    exl3_width_name(record->bits_x2) == NULL || record->pass != 0 ||
 	    exl3_width_name(tc_down_bits_x2(record->bits_x2, entries)) ==
 		    NULL ||
-	    exl3_codebook_part(entries.codebook) == NULL ||
 	    (entries.form != EXL3_TC_FORM_F16 &&
 	     entries.form != EXL3_TC_FORM_I8X2) ||
 	    form >= EXL3_TCP_CALL_FORMS ||
 	    entries.k_order >= EXL3_TC_K_ORDERS ||
 	    (entries.form == EXL3_TC_FORM_I8X2 &&
-	     entries.codebook != EXL3_CODEBOOK_MUL1 &&
-	     (entries.k_order != EXL3_TC_LANE_STREAM ||
-	      record->shared_gate_up_rows == 0)) ||
-	    (entries.k_order == EXL3_TC_LANE_STREAM &&
-	     entries.codebook != EXL3_CODEBOOK_FITQ) ||
+	     !tcp_planes_valid(kernels->prompt_planes, entries.k_order,
+			       record->shared_gate_up_rows)) ||
+	    (entries.k_order == EXL3_TC_LANE_STREAM && !kernels->lane_orders) ||
 	    record->rotation > geometry->most_rotation ||
 	    (record->rotation != 0 &&
 	     record->intermediate != geometry->wide_slice) ||
@@ -1116,10 +1125,10 @@ tcp_prepare(const struct exl3_tcp_record *record,
 	    record->half_rows >= record->row_count || record->part != 0 ||
 	    record->two_blocks > 1u || record->operand_residuals > 1u ||
 	    record->shared_gate_up_rows > 1u ||
-	    (record->shared_gate_up_rows != 0 &&
-	     entries.codebook != EXL3_CODEBOOK_FITQ) ||
-	    (record->gate_up_suh_offset != 0 && tc_suh_last(entries) == 0u) ||
-	    record->suh_last != 0 || record->reserved_zero != 0 ||
+	    (record->shared_gate_up_rows != 0 && !kernels->lane_orders) ||
+	    (record->gate_up_suh_offset != 0 && entries.order.suh_last == 0u) ||
+	    !tc_order_valid(entries) || record->suh_last != 0 ||
+	    record->reserved_zero != 0 ||
 	    (record->cone_layer != 0 &&
 	     (record->cone_layer < geometry->cone_first_layer ||
 	      record->cone_layer >= geometry->layers)))
@@ -1128,14 +1137,15 @@ tcp_prepare(const struct exl3_tcp_record *record,
 	if (!exl3_tc_width_supported(record->bits_x2) ||
 	    !exl3_tc_width_supported(down_bits_x2))
 		return STATUS_UNSUPPORTED;
-	/* the full intermediate: A4NX's GEMMs at one block a multiprocessor; a split call: no rotation; FITQ and mul1's
-	 * INT8 products: their base forms */
+	/* the full intermediate: FP16 GEMMs at one block a multiprocessor, where the codebook has whole experts; a
+	 * split call: no rotation; INT8 products, the lane stream, and a codebook without both slices in a call: their
+	 * base forms */
 	const bool full = tc_is_full(record->intermediate, geometry);
-	if ((full && (entries.codebook != EXL3_CODEBOOK_A4NX ||
-		      record->two_blocks != 0 || record->rotation != 0)) ||
+	if ((full && (kernels->whole_forms == 0 || record->two_blocks != 0 ||
+		      record->rotation != 0)) ||
 	    (down_bits_x2 != record->bits_x2 && record->rotation != 0) ||
-	    ((entries.codebook == EXL3_CODEBOOK_FITQ ||
-	      entries.form != EXL3_TC_FORM_F16) &&
+	    ((!kernels->slices_in_a_call || entries.form != EXL3_TC_FORM_F16 ||
+	      entries.k_order == EXL3_TC_LANE_STREAM) &&
 	     record->rotation != 0))
 		return STATUS_UNSUPPORTED;
 	const uint64_t pairs =
@@ -1176,7 +1186,8 @@ tcp_prepare(const struct exl3_tcp_record *record,
 	 * (kernel_exl3_tcp_lanes.cuh), gate and up in one launch at every row count; mul1's natural trellis
 	 * (kernel_exl3_tcp_mul1.cuh) in the FP16 base forms' launches and items */
 	const bool int8 = entries.form == EXL3_TC_FORM_I8X2;
-	const bool lanes = int8 && entries.codebook == EXL3_CODEBOOK_FITQ;
+	const bool lanes = int8 &&
+			   kernels->prompt_planes == EXL3_PROMPT_STREAM_PLANES;
 	const bool joint = record->row_count <= EXL3_TCP_JOINT_ROWS || lanes;
 	const bool i640 = record->intermediate == EXL3_TC_WIDE_INTERMEDIATE,
 		   mixed = record->rotation != 0;
@@ -1204,7 +1215,7 @@ tcp_prepare(const struct exl3_tcp_record *record,
 	const char *const width_name = exl3_width_name(record->bits_x2),
 			  *const down_width_name =
 				  exl3_width_name(down_bits_x2);
-	const char *const codebook_part = exl3_codebook_part(entries.codebook);
+	const char *const codebook_part = kernels->part;
 	tc_split_part(record->bits_x2, down_bits_x2, split);
 	char columns[TC_COLUMNS_BYTES];
 	(void)snprintf(columns, sizeof(columns), "%c%u", mixed ? 'm' : 'i',
@@ -1212,14 +1223,14 @@ tcp_prepare(const struct exl3_tcp_record *record,
 	struct kernel_launch launches[EXL3_TCP_MOST_LAUNCHES];
 	uint32_t count = 0;
 	struct exl3_tcp_record part = *record;
-	part.suh_last = tc_suh_last(entries);
+	part.suh_last = entries.order.suh_last;
 	/* the prefill reads the trellis the decode's k order left: the lane stream's repacked words (the other orders
 	 * the natural words) */
 	part.lane_stream = entries.k_order == EXL3_TC_LANE_STREAM ? 1u : 0u;
 	/* operand_residuals: FITQ's operand launches write each row's centre residual, its GEMMs' _rs forms read it
 	 * (the same bits); the other codebooks sum no row */
-	const bool fitq = entries.codebook == EXL3_CODEBOOK_FITQ;
-	const bool row_residuals = record->operand_residuals != 0 && fitq;
+	const bool row_residuals = record->operand_residuals != 0 &&
+				   kernels->row_residuals;
 	part.operand_residuals = row_residuals ? 1u : 0u;
 	const char *const residuals = lanes	    ? "_i8x2" :
 				      int8	    ? "_i8x2q" :
@@ -1228,7 +1239,8 @@ tcp_prepare(const struct exl3_tcp_record *record,
 	/* two_blocks: the GEMMs' forms at two blocks a multiprocessor (kernel_exl3_tcp_moe.cuh's _b2); FITQ's with
 	 * the row residuals only (_rs_b2), else its one-block forms */
 	const char *const two_blocks =
-		record->two_blocks != 0 && !int8 && (!fitq || row_residuals) ?
+		record->two_blocks != 0 && !int8 &&
+				(!kernels->row_residuals || row_residuals) ?
 			"_b2" :
 			"";
 	/* half_rows: the paired route's and the retile's shared ints (tcp_route_paired), else tcp_route's */
@@ -1439,7 +1451,8 @@ result_status exl3_tcp_stats_prepare(
 	    backend->kernel_prepare == NULL || card == NULL ||
 	    launch_out == NULL || record->row_count == 0 ||
 	    record->row_count > EXL3_TCP_CHUNK_ROWS ||
-	    record->intermediate > EXL3_TCP_STATS_DOWN_COLUMNS)
+	    record->intermediate > EXL3_TCP_STATS_DOWN_COLUMNS ||
+	    !tc_order_valid(entries))
 		return STATUS_INVALID_ARGUMENT;
 	if (entries.form != EXL3_TC_FORM_F16)
 		return STATUS_UNSUPPORTED; /* the sums read the FP16 operand rows */
@@ -1466,7 +1479,7 @@ result_status exl3_tcp_stats_prepare(
 					       .stats_offset = stats_offset,
 					       .rows_offset = rows_offset,
 					       .rows_capacity = rows_capacity };
-	stats.call.suh_last = tc_suh_last(entries);
+	stats.call.suh_last = entries.order.suh_last;
 	return tc_launch_bytes(&stats, sizeof(stats), module, "exl3_tcp_stats",
 			       tc_blocks((uint64_t)record->row_count *
 					 geometry->routes_per_row),

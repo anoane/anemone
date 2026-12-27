@@ -281,6 +281,9 @@ _Static_assert(DEFAULT_SESSION_FILE_SECONDS * CLI_MILLISECONDS_PER_SECOND ==
 		       SESSION_FILE_LIMIT_MS,
 	       "the engine's default");
 uint32_t session_file_limit_seconds = DEFAULT_SESSION_FILE_SECONDS;
+#define MOST_DRIVER_CALL_SECONDS 3600u
+uint32_t driver_call_limit_seconds =
+	DRIVER_CALL_SECONDS; /* serve: a driver call open for longer ends the process; 0: none does */
 uint32_t session_directory_mib = SERVER_SESSION_DIRECTORY_MIB;
 uint32_t full_steps =
 	1; /* with wide rows: the rows behind the front in full chunks (model_program.h's FULL) */
@@ -571,7 +574,8 @@ result_status map_layout_as_needed(const struct pack_record *map_pack,
 {
 	uint32_t tail = 0;
 	const char *tail_layout = NULL, *name = NULL;
-	if (execution_placement != GPU_SPLIT_PP5_A4NX ||
+	if (gpu_splits[execution_placement].original_layers !=
+		    ORIGINAL_LAYERS_NEEDED ||
 	    model_options()->map_layout == NULL || layout_given())
 		return STATUS_OK;
 	if (!model_options()->map_layout(
@@ -1457,6 +1461,8 @@ bool parse_arguments(int argument_count, char **arguments)
 		  SERVER_MOST_IDLE_SAVE_SECONDS, 1, TAKEN_BY_SERVE },
 		{ "--session_file_limit_seconds=", &session_file_limit_seconds,
 		  1, MOST_SESSION_FILE_SECONDS, 1, TAKEN_BY_SERVE },
+		{ "--driver_call_limit_seconds=", &driver_call_limit_seconds, 0,
+		  MOST_DRIVER_CALL_SECONDS, 1, TAKEN_BY_SERVE },
 		{ "--session_directory_mib=", &session_directory_mib, 1,
 		  UINT32_MAX, 1, TAKEN_BY_SERVE },
 		{ "--session_slots=", &session_slots, 1, SERVING_SLOTS_MOST, 1,
@@ -1467,7 +1473,7 @@ bool parse_arguments(int argument_count, char **arguments)
 		  SERVER_MOST_WAITING, 1, TAKEN_BY_SERVE },
 		{ "--user_queue_depth=", &user_queue_depth, 1,
 		  SERVER_MOST_WAITING, 1, TAKEN_BY_SERVE },
-		{ "--step_graphs=", &step_graphs, 0, 1, 1,
+		{ "--step_graphs=", &step_graphs, 0, STEP_GRAPHS_BESIDE, 1,
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--engram_shared=", &engram_shared, 0, 1, 1,
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },

@@ -424,16 +424,20 @@ format is never given out; another is drawn from the same logits among those tha
   deep, not counting what is inside a value of `enum` or `const`.
 - **Stricter than the schema:** an `enum` or `const` value has one spelling (`json.dumps`'s), a key beside the declared
   ones holds no escape, a declared key comes once, and white space is at most 128 bytes in a row.
-- `GET /v1/anemone/stats` counts `constraint_redraws`, the tokens drawn again, and `constraint_reruns`, those whose row
-  had to run again first because another session's step had begun.
+- `GET /v1/anemone/stats` counts `constraint_redraws`, the tokens drawn again, `constraint_reruns`, those whose row had
+  to run again first because another session's step had begun, and `constraint_redraw_ms`, the time the server took to
+  draw them, in which it begins no step for anybody.
 
-It is refused with 400 on a server whose programs leave no whole row of logits to draw from: on BATCH or with
-`--original_head_offload=1`. BATCH is not only what `--batch_rows` asks for: a start of TP4_EXL3 or TP4_FITQ takes it by
-itself where it holds the sessions, since v0.0.19 also TP4_EXL3's default start at 1M; `--concurrency=single` keeps thin
-steps, which serve these requests. With `--head_screen=1`, PP5's default, a step leaves none either: the first token drawn
-again behind the answer's first one has its row run once more, for the whole logits, which costs one step
-(`constraint_reruns`). The answer's later rows then keep theirs, but for the later steps of a round that
-`--draft_round_steps` cuts. The answers and the tokens are the same with `--head_screen=0`.
+It is refused with 400 on a server whose steps leave no whole row of logits to draw from: with
+`--original_head_offload=1`, and with a `--batch_rows` given by hand without `--batch_wide_head=1`, which TP4_PRO's
+`--original_batch=1` does not take: leave both out there. The starts that take
+BATCH by themselves (TP4_EXL3 and TP4_FITQ where it holds the sessions) have that switch and serve these requests;
+v0.0.19 refused them on every BATCH server. On BATCH a token is drawn again before the next step begins, so no row runs
+again, and every session of the step waits for it; how long says
+[`--batch_wide_head`](models/deepseek_v41_flash/SERVING.md#knob-batch_wide_head). With `--head_screen=1`, PP5's default,
+a step leaves none: the first token drawn again behind the answer's first one has its row run once more, for the whole
+logits, which costs one step (`constraint_reruns`). The answer's later rows then keep theirs, but for the later steps of
+a round that `--draft_round_steps` cuts. The answers and the tokens are the same with `--head_screen=0`.
 
 ### 6.3 Stateless Responses
 
@@ -2371,9 +2375,9 @@ the lever of the reclaim identity test (a reclaimed session's next turn against 
 
 #### `--step_graphs`
 
-**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 0. **Commands:** generate, serve. **Placement:** all placements/recipes.
+**Type/range:** unsigned32 decimal scalar; parser 0..2; semantic values: 0..2. **Default:** 0. **Commands:** generate, serve. **Placement:** all placements/recipes.
 
-**Mechanics.** Capture/replay prepared CUDA step graphs instead of eager launches. Startup prints each card's free memory before and after the graphs (`step graphs: card free MiB 0: A -> B ...`). A card whose graphs find no more card memory keeps the graphs it captured and runs its later segments eager, with the same kernels and bits; the serve starts (v0.0.8-alpha exited with a device error). A second line names such cards (`step graphs: full on card ...`). The session fit counts the sessions, not the graphs, so no session is given up for them: fewer `--session_slots`, or more `--card_memory_kept_free_mib`, keep every graph. Graph memory, measured 30 Nov 2026 at 1M with --session_slots=max: PP5 24-112 MiB a card (6 sessions, every graph fits); TP4_PRO about 980 MiB a CMP and 24 MiB on the PRO, every graph fits at its 1 session (at 2 sessions, which its fit no longer holds, card 0's graphs filled after 388 MiB); TP4_EXL3 on the 2.9 bpw map about 930 MiB a card, 1 session, every graph fits.
+**Mechanics.** Capture/replay prepared CUDA step graphs instead of eager launches. 1 captures the steps' own programs; 2 captures the second form of the prompt chunks too, which PP5 runs while sessions decode beside a prompt ([`--core_row_blocks=2`](models/deepseek_v41_flash/SERVING.md#knob-core_row_blocks)) and which 1 launches kernel by kernel. On a split without second forms 2 is 1. Startup prints each card's free memory before and after the graphs (`step graphs: card free MiB 0: A -> B ...`; with 2 `A -> B -> C`, B before the second form's graphs). A card whose graphs find no more card memory keeps the graphs it captured and runs its later segments eager, with the same kernels and bits; the serve starts (v0.0.8-alpha exited with a device error). A second line names such cards (`step graphs: full on card ...`). The session fit counts the sessions, not the graphs, so no session is given up for them: fewer `--session_slots`, or more `--card_memory_kept_free_mib`, keep every graph. Graph memory, measured 30 Nov 2026 at 1M with --session_slots=max: PP5 24-112 MiB a card (6 sessions, every graph fits); TP4_PRO about 980 MiB a CMP and 24 MiB on the PRO, every graph fits at its 1 session (at 2 sessions, which its fit no longer holds, card 0's graphs filled after 388 MiB); TP4_EXL3 on the 2.9 bpw map about 930 MiB a card, 1 session, every graph fits.
 
 **Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0.
 
@@ -2381,7 +2385,7 @@ Use this to isolate the named launch/transport dependency; compare complete targ
 
 **Precision class:** same bits. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. Shipped resolver writes: `batch_fixed`: `1` (all/generate); `batch_adaptive`: `1` (all/generate); `batch_session`: `1` (all/generate); `thin_fixed`: `1` (all/generate); `batch_compromise`: `1` (all/generate); `original_tp_serial2`: `1` (all/generate); `original_pp_depth8`: `1` (all/generate); `original_pp_depth5`: `1` (all/generate); `thin_full_layers`: `1` (all/generate). The `original_reference_serial_m1` exact strategy additionally inserts `1` for generate and serve, within the one-session capacity-512 profile in section 9.7.
 
-**Measured effect.** Unmeasured isolated effect. Source implementation/CLI contract only. Source: `source/engine/cli/cli_options.c` and shipped knob catalog.
+**Measured effect.** 2 against 1 on PP5 (24 December 2026, six sessions of 1M, prompts of 53,863 tokens beside one and three decoders, 24 prompts of 2K by six users): the same texts and no difference in speed shown; the readings scatter by more than 1 %. The second form's graphs take 8 to 30 MiB a card at 1M, 256K and 64K with `--session_slots=max`. 1 against 0: unmeasured as an isolated effect. Source: `source/engine/cli/cli_options.c` and shipped knob catalog.
 
 
 <a id="knob-pipeline_steps"></a>
@@ -2915,6 +2919,27 @@ TP4_FITQ on the K3 map (`layout_k3`, digest 36127962), the original weights, `--
 
 Whole saves beside that stream, two each: 178.3 and 188.1 -> 248.3 and 249.9 ms for 1.14 to 1.16 GB, 285.7 and 292.5 -> 390.2 and 391.0 ms for 1.78 to 1.80 GB. The longest pause in those requests, each a new prompt of 351 tokens too, 192.7 to 307.0 -> 119.2 to 121.4 ms; the same prompts without a save pause the stream for 118.3 to 124.8 ms. With nothing beside it a load takes as long as before: 177.0 -> 176.2 ms and 271.9 -> 271.7 ms, one load each. No other map and no larger file was measured on TP4_FITQ. Source: `source/engine/runtime/step/step_snapshot.c`, `source/engine/runtime/scheduler/scheduler_sessions.c`, `source/engine/server/server_folder.c`.
 
+
+<a id="knob-driver_call_limit_seconds"></a>
+
+#### `--driver_call_limit_seconds`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..3600. **Default:** 120. **Commands:** serve. **Placement:** serve: all admitted placements.
+
+**Mechanics.** How long one call of the card driver may take before the server ends itself; 0 never ends it. A card that hangs can hold a launch inside the driver. The thread that made it is then lost, with everything that waits for it. Where a step pipeline's threads launch the steps (`--pipeline_steps` above 1), the engine in most cases fails after 10 seconds or little more and ends each open answer with an error, but it cannot give that card back. Where a prompt is being read and the lost launch keeps the card's lock, the engine does not fail and the answers stay open until the process ends. Elsewhere, and so on every BATCH server, the lost thread is the one that runs the engine: no request ends any more, with an answer or an error. A thread of the server therefore looks at the cards' calls once a second. Where one call is still the same after this many looks in a row, the process writes a line for each card with such a call on stderr and ends with **exit status 3**:
+
+```text
+cuda: card 2 (0000:c1:00.0): cuLaunchKernel of ds41f_router_entry has not returned for 120 s; its last work: a step, 1024 rows
+a driver call that does not return: the process ends, its cards' work and open sessions with it
+```
+
+A step graph is named as `cuGraphLaunch of a step graph`. Answers that are still open break off without an error event, and sessions that are not saved are lost. A service manager with `Restart=on-failure` (INSTALL.md) starts the server again.
+
+**Use and interactions.** The watch takes calls from the end of the start (the line with the port) until SIGINT, SIGTERM or the engine's failure, for a start and an end have calls that rightly take minutes. A call that is open then it still counts to the limit, from the call's begin: a card that hangs already does not hold the server's end, and with the default the line and status 3 come before the SIGALRM that ends the process 120 seconds after an engine's failure. That alarm alone ends it with 0 or with a limit much above the default. A call that begins to hang after the signal, while the last answers and saves end, counts as soon as the server's run is over: with a step pipeline after about 10 seconds, without one after up to about 10 minutes. Only a call that begins behind the run, as the cards are given back, is not counted: after an engine's failure SIGALRM ends the process; after a healthy stop such a call holds it until a second signal, or until the service manager's limit (`TimeoutStopSec`). Looks are counted, not time: a server on PP5 that was stopped with every thread (SIGSTOP, a frozen control group, a debugger) goes on. On a TP split the cards wait for each other by their own clock, 5 billion cycles: a stop of more than about 2 seconds in the middle of a step can end in a device error there, and that is final for the engine. Give 0 where a debugger holds single threads, or where a tool such as ncu or a sanitizer makes one launch take minutes. The page-locking of host memory is not watched. A launch into a card's full queue also waits inside the driver and is no fault; the limit is twelve times the 10 seconds after which a card whose steps have not moved fails the engine.
+
+**Precision class:** same bits. **Four-axis mapping:** no axis maps it.
+
+**Measured effect.** Not measured on its own. Before each driver call its name is stored, a few writes to memory without a lock, a clock or a system call.
 
 <a id="knob-session_directory_mib"></a>
 
@@ -3960,7 +3985,7 @@ For performance receipts include power settings, concurrency, prompt/output shap
 
 Use a profile build for enabled timing hooks. Release compiles those hooks out: `--draft_trace` accepts only 0 in release and 0 or 1 in debug/thread/profile. `--linear_profile` accepts 0 or 1 in every build mode, subject to the selected recipe's precision requirements. Sanitizer results should state the build and test scope rather than imply GPU execution from a host-only pass.
 
-`SIGINT` and `SIGTERM` stop the server. **SIGHUP reloads configured server keys transactionally**: a failed reload retains the old set, lifetime user totals retain their ordinals, and in-flight requests keep their authenticated username. Do not use SIGHUP as a shutdown command. This is the server's implemented signal contract; the main signal-array name alone is not sufficient to infer it. Closing/resetting a client connection cancels its active generation at the next step or removes its queued request. Streaming errors and cancellations must remain distinct from normal finish events. The engine drains in-flight work before releasing state. Every wait of it is bounded, but a launch is not: a step launched kernel by kernel (`--step_graphs=0`, a card whose step graphs are full, an image step, PP5's prompt chunks beside decoders) on a card that has stopped answering blocks in the driver once the card's launch queue is full, and the run then ends only at a second signal. A card that has not ended its work 10 seconds after its close began stays open: a line says so (`cuda: card <address> has not ended its queued work (limit 10000 ms): it stays open, with its memory, until the process ends`), and the process ends with status 1, as after every failure of a card; each such card, and each decode lane or image queue of one, takes 10 seconds of its own. On a TP split a card that has not ended its work keeps its whole group open, and the line is `TP2 peer arenas retained after an unproven group drain: mask=0x<cards>` (bit c: card c of the run) in place of the first; the status is 1 as well. A second signal during these closes ends the process at once. `source/engine/cli/cli_serve.c`, `source/engine/server/server.h`.
+`SIGINT` and `SIGTERM` stop the server. **SIGHUP reloads configured server keys transactionally**: a failed reload retains the old set, lifetime user totals retain their ordinals, and in-flight requests keep their authenticated username. Do not use SIGHUP as a shutdown command. This is the server's implemented signal contract; the main signal-array name alone is not sufficient to infer it. Closing/resetting a client connection cancels its active generation at the next step or removes its queued request. Streaming errors and cancellations must remain distinct from normal finish events. The engine drains in-flight work before releasing state. Every wait of it is bounded, but a launch is not: a step launched kernel by kernel (`--step_graphs=0`, a card whose step graphs are full, an image step, PP5's prompt chunks beside decoders) on a card that has stopped answering blocks in the driver once the card's launch queue is full. `--driver_call_limit_seconds` ends the server for that with status 3, also in its end where the launch blocked before the first signal or the engine's failure. One that blocks after the first signal, while the last answers and saves end, counts once these have ended or been given up. One that blocks behind them, as the cards are given back, holds the process until a second signal, or, after an engine's failure, until SIGALRM ends it. A card that has not ended its work 10 seconds after its close began stays open: a line says so (`cuda: card <address> has not ended its queued work (limit 10000 ms): it stays open, with its memory, until the process ends`), and the process ends with status 1, as after every failure of a card; each such card, and each decode lane or image queue of one, takes 10 seconds of its own. On a TP split a card that has not ended its work keeps its whole group open, and the line is `TP2 peer arenas retained after an unproven group drain: mask=0x<cards>` (bit c: card c of the run) in place of the first; the status is 1 as well. A second signal during these closes ends the process at once. `source/engine/cli/cli_serve.c`, `source/engine/server/server.h`.
 
 ## 12. Troubleshooting
 
@@ -4121,6 +4146,7 @@ do not establish full agent, tool, reasoning or stored-response compatibility.
 | [`--draft_threshold`](#knob-draft_threshold) | main CLI | main |
 | [`--draft_trace`](#knob-draft_trace) | main CLI | main |
 | [`--draft_usage`](#knob-draft_usage) | main CLI | main |
+| [`--driver_call_limit_seconds`](#knob-driver_call_limit_seconds) | main CLI | main |
 | [`--dsml_parsing`](#knob-dsml_parsing) | main CLI | main |
 | [`--draft`](#knob-draft) | main CLI | main |
 | [`--dump_draft_ring`](#knob-dump_draft_ring) | main CLI | main |

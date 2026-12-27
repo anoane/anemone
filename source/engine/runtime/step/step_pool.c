@@ -479,21 +479,12 @@ holds_dropped(struct step_driver *driver, uint32_t session_slot, uint32_t reach)
 	return status;
 }
 
-result_status step_pool_grow(struct step_driver *driver, uint32_t session_slot,
-			     uint32_t token_count)
+/* What session_slot's growing ranges need for reach tokens and do not hold yet, a run of granules a range. */
+MUST_CHECK static result_status
+holds_taken(struct step_driver *driver, uint32_t session_slot, uint32_t reach)
 {
-	if (driver == NULL || driver->pool == NULL)
-		return OK;
 	struct step_pool *const pool = driver->pool;
 	const struct execution_program *const program = driver->programs[0];
-	if (session_slot >= program->limits.session_capacity)
-		return STATUS_INVALID_ARGUMENT;
-	/* a card that hangs may never answer a hold, and a refused one would wait for its queued work */
-	if (driver->failure != OK)
-		return driver->failure;
-	if (token_count <= pool->held_tokens[session_slot])
-		return OK;
-	const uint32_t reach = pool_reach(driver, token_count);
 	result_status status = OK;
 	for (uint32_t index = 0; index < pool->grow_count && status == OK;
 	     index++) {
@@ -520,6 +511,36 @@ result_status step_pool_grow(struct step_driver *driver, uint32_t session_slot,
 				memory_order_relaxed);
 		}
 	}
+	return status;
+}
+
+/* A run of granules goes back only whole (backend_seam.h's arena_drop), and the next command may keep fewer tokens
+ * than the slot holds, at most the model's kept lag fewer. So the last block of a reach is a run of its own: what such
+ * a cut leaves is then given back. */
+result_status step_pool_hold(struct step_driver *driver, uint32_t session_slot,
+			     uint32_t reach)
+{
+	if (driver == NULL || driver->pool == NULL)
+		return OK;
+	struct step_pool *const pool = driver->pool;
+	const struct execution_program *const program = driver->programs[0];
+	if (session_slot >= program->limits.session_capacity ||
+	    reach > program->limits.context_token_limit)
+		return STATUS_INVALID_ARGUMENT;
+	/* a card that hangs may never answer a hold, and a refused one would wait for its queued work */
+	if (driver->failure != OK)
+		return driver->failure;
+	if (reach <= pool->held_tokens[session_slot])
+		return OK;
+	const uint32_t ahead = pool->ahead_tokens,
+		       last_block = ahead == 0 ? 0 :
+						 (reach - 1u) / ahead * ahead;
+	result_status status =
+		last_block > pool->held_tokens[session_slot] ?
+			holds_taken(driver, session_slot, last_block) :
+			OK;
+	status = status == OK ? holds_taken(driver, session_slot, reach) :
+				status;
 	if (status == OK)
 		pool->held_tokens[session_slot] = reach;
 	/* no count of the slot's tokens says it holds what the ranges before the refused one took */
@@ -530,6 +551,17 @@ result_status step_pool_grow(struct step_driver *driver, uint32_t session_slot,
 	driver->failure = status == STATUS_DEVICE_ERROR ? status :
 							  driver->failure;
 	return status;
+}
+
+result_status step_pool_grow(struct step_driver *driver, uint32_t session_slot,
+			     uint32_t token_count)
+{
+	if (driver == NULL || driver->pool == NULL)
+		return OK;
+	const uint32_t held = step_pool_held(driver, session_slot);
+	return step_pool_hold(
+		driver, session_slot,
+		token_count <= held ? held : pool_reach(driver, token_count));
 }
 
 result_status step_pool_trim(struct step_driver *driver, uint32_t session_slot,

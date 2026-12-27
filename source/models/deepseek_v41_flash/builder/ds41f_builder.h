@@ -37,6 +37,7 @@
 #include "engine/library/block_scaled_linear/expert_relaxed.h"
 #include "engine/library/exl3/exl3.h"
 #include "engine/library/exl3/exl3_tc.h"
+#include "engine/library/exl3/exl3_tc_groups.h"
 #include "engine/library/exl3/exl3_tp.h"
 #include "engine/library/moe/expert_producer.h"
 #include "common/hooks.h"
@@ -274,7 +275,8 @@ struct ds41f_builder {
 		chunk_view; /* split_overlap: a half of the chunk, its first row and its view (else 0, 0) */
 	uint32_t half_view_first; /* split_overlap: first half view behind the slabs; 0 without half views. */
 	uint32_t half_rows; /* split_overlap: the first half's rows (the program's rows over two, a multiple of 8) */
-	uint32_t tcp_emit; /* split_overlap mode 7: next TC prefill call's launches (enum tcp_emit). */
+	enum exl3_tcp_take
+		tcp_take; /* split_overlap mode 7: the next TC prefill call's launches */
 	uint32_t index_row_first; /* index_span, span_core: the view's row of the next scan's first row */
 	uint32_t core_row_first; /* span_core: the step's row of the next core's first row (0: the view's own) */
 	uint32_t ahead_layer
@@ -306,12 +308,6 @@ struct ds41f_builder {
      * shared expert's rows (exl3_tc_records.h shared_sum), and whether the TC routed launches did */
 	bool shared_sum_requested, shared_sum_fused;
 	bool core_compact; /* whether core_compact_layer's core wrote the compact rows alone */
-};
-
-/* A gathered range: bytes of the rank's rows at own in this card's arena, copied to peers[r] in rank r's arena. */
-struct ds41f_gather_range {
-	uint64_t own, bytes;
-	uint64_t peers[DS41F_TP4_RANKS];
 };
 
 /* The steps of a layer's launches before its FFN, in this order, of the rows the next launches take (enum
@@ -413,9 +409,9 @@ MUST_CHECK result_status ds41f_dense(struct ds41f_builder *b,
 				     uint32_t output_type, uint32_t flags,
 				     float output_scale);
 bool ds41f_gathers_apply(const struct ds41f_builder *b);
-MUST_CHECK result_status ds41f_rows_gather(
-	struct ds41f_builder *b, uint32_t site, uint32_t phase,
-	const struct ds41f_gather_range *ranges, uint32_t range_count);
+MUST_CHECK result_status
+ds41f_rows_gather(struct ds41f_builder *b, uint32_t site, uint32_t phase,
+		  const struct tp_exchange_range *ranges, uint32_t range_count);
 bool ds41f_half_dead(const struct ds41f_builder *b, uint32_t layer,
 		     uint32_t half);
 uint32_t ds41f_selected_half(const struct ds41f_builder *b);

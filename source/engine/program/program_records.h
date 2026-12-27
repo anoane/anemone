@@ -292,7 +292,9 @@ struct program_card_record {
 	uint64_t step_offset; /* the step area (step_records.h) */
 	uint64_t session_offset; /* the session settings, or PROGRAM_NOWHERE */
 	uint64_t result_offset; /* the result area, or PROGRAM_NOWHERE */
-	uint64_t logits_offset; /* the head's logits (the model's geometry), or NOWHERE */
+	/* the head's logits (the model's geometry), or NOWHERE; of a BATCH program only an area that keeps every row of
+	 * the step, in order, until the next one: a head that writes over its last rows names NOWHERE */
+	uint64_t logits_offset;
 	uint64_t streams_offset; /* streams its layers update in place (the model's geometry) */
 	uint64_t carried_pre_offset; /* the pre a site carries on; both NOWHERE without layers */
 	uint64_t engram_rows_offset; /* or PROGRAM_NOWHERE */
