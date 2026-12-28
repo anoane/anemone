@@ -36,6 +36,8 @@
  *   - The core with a block a row (--core_row_blocks) on PP5's layout R5: chunks of 64 to 4,096 rows, the row form's
  *     launches on class 80; from a span's queries to the end of its core no other launch has an
  *     address in the pair arrays that hold its scratch; every other launch the same kernel over the same grid.
+ *     With 3 both forms of a chunk are those without it, launch by launch, less the row form's softmaxes, on class 80
+ *     by the kernels that join them and that write whole words.
  *   - The core's softmax once a row (--core_softmax_once): programs of 8, 256 and 1,024 rows with it are those without
  *     it, but the values of each whole span's core on class 80 two launches of the same record.
  *   - A chunk's holds for the decode lane (--decode_lane_hold): a lane's programs of 1 and 8 rows and the chunks of
@@ -60,6 +62,10 @@
  *     output at other rows.
  *   - At 1M context, isolate layer 14 or 20 with the embedding and head on one card: thin 1/8-row and full 4,096-row
  *     programs fit their launch allocations; every split chain retains its records, scratch bounds and outputs.
+ *   - The span forms of the index scan (--index_span_kernels) at 1M: thin, wide and full programs with them are those
+ *     without, but for the scans and selections of each whole span of layers 2, 8 and 14 on class 80; without
+ *     --span_core and with the keys' FP4 records they are the same. Every other test reads a span form by the name of
+ *     the kernel whose place it takes.
  *   ds41f_program_refusal_test holds the refusals and the model's table of the seam.
  * A failure is one line on the standard output: the case, and what was expected of it.
  */
@@ -110,6 +116,7 @@
 #include "models/deepseek_v41_flash/options/ds41f_options.h"
 #include "models/deepseek_v41_flash/plan/ds41f_plan.h"
 #include "models/deepseek_v41_flash/support/ds41f_program_fit.h"
+#include "models/deepseek_v41_flash/support/ds41f_span_names.h"
 #include "models/deepseek_v41_flash/support/ds41f_test_pack.h"
 #include "models/deepseek_v41_flash/support/ds41f_program_view.h"
 #include "models/model_registry.h"
@@ -148,6 +155,9 @@
 #define PIECES_ROWS 1100u                          /* a full program of two pieces (1,024 and 76 rows) */
 #define PRO_CLASSES 2u                             /* of the PRO's full programs: class 120, then 120 native */
 #define FULL_INDEX_SOURCES 4u                       /* layers 2, 8, 14 and 20 */
+#define POOLED_LAYERS 3u /* layers 2, 8 and 14 */
+#define SPAN_STAGES \
+	3u /* a selection's launches with a span form: both histograms, the output */
 #define MOST_WRITES 3u                             /* fields a launch writes that a flow reads: codes, exponents,
                                                       operands; post, comb and hidden */
 #define MOST_GAPS 8u                               /* of a read, not yet found written */
@@ -602,13 +612,16 @@ struct program_case {
 	uint32_t rows;
 };
 
-/* The function a launch runs, as the card prepared it. */
+/* The function a launch runs, as the card prepared it, a span form of the index scan by the kernel whose place it
+ * takes (test_span_kernels has the forms themselves). */
 static void name_of(uint32_t card, const struct kernel_launch *launch,
 		    char *name_out)
 {
     struct test_host_memory_backend_kernel kernel;
     const bool is_known = test_host_memory_backend_kernel_of(card, launch->kernel, &kernel);
-    (void)snprintf(name_out, NAME_CAPACITY, "%s", is_known ? kernel.function_name : "(no kernel)");
+    (void)snprintf(name_out, NAME_CAPACITY, "%s",
+		   is_known ? ds41f_test_usual_name(kernel.function_name) :
+			      "(no kernel)");
 }
 
 /* The name the reference's sequence gives a launch on that card and layer; a trunk product of more than 8 rows is of
@@ -4043,15 +4056,23 @@ static void test_relaxed_programs(const struct model_program_operations *model,
 /* ---- the core's softmax once a row ---- */
 
 /* The kernel's name of a launch, "" of none (a copy). */
-static const char *kernel_name(uint32_t card,
-			       const struct kernel_launch *launch,
-			       struct test_host_memory_backend_kernel *kernel)
+static const char *prepared_name(uint32_t card,
+				 const struct kernel_launch *launch,
+				 struct test_host_memory_backend_kernel *kernel)
 {
 	return launch->kernel != BACKEND_COPY &&
 			       test_host_memory_backend_kernel_of(
 				       card, launch->kernel, kernel) ?
 		       kernel->function_name :
 		       "";
+}
+
+/* The same, a span form of the index scan by the kernel whose place it takes. */
+static const char *kernel_name(uint32_t card,
+			       const struct kernel_launch *launch,
+			       struct test_host_memory_backend_kernel *kernel)
+{
+	return ds41f_test_usual_name(prepared_name(card, launch, kernel));
 }
 
 /* --core_softmax_once=1: the program without it but that each core of a whole span on class 80 has the softmax's
@@ -4767,12 +4788,14 @@ static const char *const span_kernels[] = {
 	DS41F_KERNEL_ATTENTION_CORE_SOFTMAX,
 	DS41F_KERNEL_ATTENTION_CORE_VALUES,
 	DS41F_KERNEL_ATTENTION_CORE_WEIGHTED_VALUES,
-	DS41F_KERNEL_ATTENTION_CORE_ROW_VALUES
+	DS41F_KERNEL_ATTENTION_CORE_ROW_VALUES,
+	DS41F_KERNEL_ATTENTION_CORE_ROW_JOINED_VALUES
 };
 static const char *const values_kernels[] = {
 	DS41F_KERNEL_ATTENTION_CORE_VALUES,
 	DS41F_KERNEL_ATTENTION_CORE_WEIGHTED_VALUES,
-	DS41F_KERNEL_ATTENTION_CORE_ROW_VALUES
+	DS41F_KERNEL_ATTENTION_CORE_ROW_VALUES,
+	DS41F_KERNEL_ATTENTION_CORE_ROW_JOINED_VALUES
 };
 
 /* A card's launches in order: from a span's queries to the values of the last of its rows nothing but the attention has
@@ -4973,6 +4996,97 @@ static void by_load_expect(const struct execution_program *const made[],
 	}
 }
 
+/* The kernel that --core_row_blocks=3 runs in the place of one of value 1's. */
+static const char *joined_name_of(const char *name)
+{
+	static const struct {
+		const char *name, *joined;
+	} pairs[] = { { DS41F_KERNEL_ATTENTION_CORE_ROW_VALUES,
+			DS41F_KERNEL_ATTENTION_CORE_ROW_JOINED_VALUES },
+		      { KERNEL_ACTIVATION_QUANTIZE,
+			KERNEL_ACTIVATION_QUANTIZE_WORDS },
+		      { KERNEL_ORDERED_WIDE_QUANTIZED_SMALL,
+			KERNEL_ORDERED_WIDE_QUANTIZED_WORDS },
+		      { KERNEL_ORDERED_WIDE_BFLOAT16_SMALL,
+			KERNEL_ORDERED_WIDE_BFLOAT16_WORDS } };
+	for (size_t index = 0; index < COUNT_OF(pairs); index++) {
+		if (strcmp(name, pairs[index].name) == 0)
+			return pairs[index].joined;
+	}
+	return name;
+}
+
+/* Launch `at` of the card is a softmax whose row form's values follow it. */
+static bool is_joined_softmax(uint32_t card,
+			      const struct program_card_record *launches,
+			      uint32_t at)
+{
+	struct test_host_memory_backend_kernel kernel;
+	return at + 1u < launches->launch_count &&
+	       strcmp(kernel_name(card, &launches->launches[at + 1u], &kernel),
+		      DS41F_KERNEL_ATTENTION_CORE_ROW_VALUES) == 0;
+}
+
+/* --core_row_blocks=3: the launches of the program of value 1, or of its second form's plan's of value 0, over the same
+ * grids and blocks, with the same arguments where the plans are of one layout; without the row form's softmaxes, and
+ * on a card of class 80 whose plan has spans the kernels of joined_name_of. */
+static void joined_expect(const struct execution_program *without,
+			  const struct execution_program *with,
+			  const struct ds41f_plan *plan,
+			  const struct card_description_record *descriptions,
+			  bool same_plan)
+{
+	for (uint32_t card = 0; card < with->card_count; card++) {
+		const struct program_card_record
+			*const own = &without->cards[card],
+			       *const other = &with->cards[card];
+		const bool is_replaced = with->kind != PROGRAM_THIN &&
+					 plan->cards[card].core_span_rows !=
+						 0 &&
+					 descriptions[card].arithmetic_class ==
+						 ARITHMETIC_CLASS_SM_80;
+		uint32_t at = 0;
+		bool same = true;
+		for (uint32_t index = 0; index < other->launch_count && same;
+		     index++, at++) {
+			struct test_host_memory_backend_kernel was_kernel,
+				is_kernel;
+			at += is_joined_softmax(card, own, at) ? 1u : 0u;
+			if (at >= own->launch_count) {
+				same = false;
+				break;
+			}
+			const struct kernel_launch
+				*const was = &own->launches[at],
+				       *const is = &other->launches[index];
+			if (was->kernel == BACKEND_COPY ||
+			    is->kernel == BACKEND_COPY) {
+				same = was->kernel == is->kernel;
+				continue;
+			}
+			const char *const name =
+				kernel_name(card, was, &was_kernel);
+			same = strcmp(is_replaced ? joined_name_of(name) : name,
+				      kernel_name(card, is, &is_kernel)) == 0 &&
+			       memcmp(was->grid, is->grid, sizeof(is->grid)) ==
+				       0 &&
+			       memcmp(was->block, is->block,
+				      sizeof(is->block)) == 0 &&
+			       (!same_plan ||
+				memcmp(was->argument, is->argument,
+				       is->argument_byte_count) == 0);
+			if (!same)
+				(void)printf("card %" PRIu32 ", launch %" PRIu32
+					     ": %s in the place of %s\n",
+					     card, index,
+					     kernel_name(card, is, &is_kernel),
+					     name);
+		}
+		expect(same && at == own->launch_count,
+		       "joined: the same launches, the softmaxes in the values and whole words written");
+	}
+}
+
 /* --core_row_blocks=2 where no core has the row form, though the plan has its spans: the fixed sum order, and a pool of
  * FP4 records (PP5's exactness=fast). A second form would be the first again, without its step graphs: none is made. */
 static void
@@ -5054,8 +5168,8 @@ static void test_row_blocks(const struct model_program_operations *model,
 	cards_open(cards, descriptions);
 	for (size_t index = 0; placed != NULL && index < COUNT_OF(cases);
 	     index++) {
-		struct ds41f_plan *plans[] = { NULL, NULL, NULL };
-		struct execution_program *made[] = { NULL, NULL, NULL },
+		struct ds41f_plan *plans[] = { NULL, NULL, NULL, NULL };
+		struct execution_program *made[] = { NULL, NULL, NULL, NULL },
 					 *beside = NULL;
 		for (uint32_t with = 0; with < COUNT_OF(plans); with++) {
 			ds41f_core_row_blocks = with;
@@ -5099,6 +5213,27 @@ static void test_row_blocks(const struct model_program_operations *model,
 				(const struct execution_program *const *)made,
 				beside, plans[DS41F_CORE_ROW_BLOCKS_BY_LOAD],
 				cases[index].rows);
+			model->program_destroy(beside);
+			beside = NULL;
+		}
+		if (made[0] != NULL && made[1] != NULL &&
+		    made[DS41F_CORE_ROW_BLOCKS_JOINED] != NULL) {
+			joined_expect(made[1],
+				      made[DS41F_CORE_ROW_BLOCKS_JOINED],
+				      plans[DS41F_CORE_ROW_BLOCKS_JOINED],
+				      descriptions, true);
+			expect_status(
+				ds41f_beside_program_prepare(
+					plans[DS41F_CORE_ROW_BLOCKS_JOINED],
+					&test_host_memory_backend, cards,
+					descriptions, cases[index].kind,
+					cases[index].rows, false, &beside),
+				STATUS_OK, "the second form is made");
+			if (beside != NULL)
+				joined_expect(
+					made[0], beside,
+					plans[DS41F_CORE_ROW_BLOCKS_JOINED],
+					descriptions, false);
 			model->program_destroy(beside);
 		}
 		for (uint32_t with = 0; with < COUNT_OF(plans); with++) {
@@ -5487,13 +5622,14 @@ test_interleaved_flows(const struct model_program_operations *model,
 /* Isolate the busiest index layer with embedding and head on card 0, so another layer's launch slack cannot hide
  * an undersized allocation. The pack still contains every layer and expert; only their placement changes. */
 static struct ds41f_plan *deep_plan_of(const struct pack_record *pack,
-					      uint32_t isolated_layer)
+				       uint32_t isolated_layer,
+				       uint32_t row_capacity)
 {
     uint32_t card_of_unit[UNIT_COUNT];
     struct load_layout *layout = NULL;
     struct ds41f_plan *plan = NULL;
     const struct program_limits limits = { DS41F_CONTEXT_MOST,
-					   STEP_WIDE_MOST_ROWS,
+					   row_capacity,
 					   SESSIONS,
 					   STATE_WIDTH_16,
 					   LINEAR_PROFILE_PRECISION,
@@ -5654,8 +5790,8 @@ test_deep_split_programs(const struct model_program_operations *model,
 	static const uint32_t row_counts[] = { 1, ROWS, STEP_WIDE_MOST_ROWS };
 	context_text = "deep split selection program integration";
 	for (uint32_t which = 0; which < COUNT_OF(isolated_layers); which++) {
-		struct ds41f_plan *const plan =
-			deep_plan_of(pack, isolated_layers[which]);
+		struct ds41f_plan *const plan = deep_plan_of(
+			pack, isolated_layers[which], STEP_WIDE_MOST_ROWS);
 		cards_open(cards, descriptions);
 		for (uint32_t row_index = 0;
 		     plan != NULL && row_index < COUNT_OF(row_counts);
@@ -5678,6 +5814,141 @@ test_deep_split_programs(const struct model_program_operations *model,
 		}
 		model->plan_destroy((void *)plan);
 	}
+}
+
+/* --index_span_kernels: the program without it but that, with is_taken, on class 80 each launch that
+ * ds41f_test_takes_span_form names is by its span form. How many scans are, and in stages_out how many launches of the
+ * selections. */
+static uint32_t
+span_kernel_launches(const struct execution_program *without,
+		     const struct execution_program *with,
+		     const struct card_description_record *descriptions,
+		     bool is_taken, uint32_t *stages_out)
+{
+	uint32_t scans = 0, wrong = 0;
+	*stages_out = 0;
+	for (uint32_t card = 0; card < without->card_count; card++) {
+		const struct program_card_record *const before =
+			&without->cards[card];
+		const struct program_card_record *const after =
+			&with->cards[card];
+		wrong += before->launch_count == after->launch_count ? 0u : 1u;
+		for (uint32_t index = 0; index < before->launch_count &&
+					 index < after->launch_count;
+		     index++) {
+			struct test_host_memory_backend_kernel own, other;
+			const struct kernel_launch *const launch =
+				&after->launches[index];
+			const char *const usual = prepared_name(
+				card, &before->launches[index], &own);
+			const char *const taken =
+				prepared_name(card, launch, &other);
+			static struct kernel_launch
+				expected; /* not of the frame, as cut_scans' */
+			expected = before->launches[index];
+			if (is_taken &&
+			    descriptions[card].arithmetic_class ==
+				    ARITHMETIC_CLASS_SM_80 &&
+			    ds41f_test_takes_span_form(usual, &expected)) {
+				expected.kernel = launch->kernel;
+				wrong +=
+					strcmp(taken, usual) != 0 &&
+							strcmp(ds41f_test_usual_name(
+								       taken),
+							       usual) == 0 ?
+						0u :
+						1u;
+				if (strcmp(usual, DS41F_KERNEL_INDEX_SCAN) == 0)
+					scans++;
+				else
+					(*stages_out)++;
+			}
+			wrong += memcmp(&expected, launch, sizeof(expected)) ==
+						 0 ?
+					 0u :
+					 1u;
+		}
+	}
+	expect(wrong == 0,
+	       "a span's scans and selections on class 80 by the span forms, every other launch as it was");
+	return scans;
+}
+
+/* --index_span_kernels at 1M on PP5: layers 2, 8 and 14 of each span of a chunk take the span forms, one of 32 rows
+ * too; a last span of 8 rows, a thin step and a slab walk (--span_core=0) none, and the keys' FP4 records none. */
+static void test_span_kernels(const struct model_program_operations *model,
+			      const struct pack_record *pack,
+			      struct device_card **cards,
+			      struct card_description_record *descriptions)
+{
+	static const struct {
+		enum program_kind kind;
+		uint32_t rows, spans;
+	} cases[] = {
+		{ PROGRAM_THIN, ROWS, 0 },
+		{ PROGRAM_WIDE, CASE_WIDE_ROWS,
+		  CASE_WIDE_ROWS / DS41F_SPAN_ROWS },
+		{ PROGRAM_WIDE, CASE_WIDE_ROWS + ROWS,
+		  CASE_WIDE_ROWS / DS41F_SPAN_ROWS },
+		{ PROGRAM_WIDE, CASE_WIDE_ROWS + DS41F_INDEX_SPAN_LEAST_ROWS,
+		  CASE_WIDE_ROWS / DS41F_SPAN_ROWS + 1u },
+		{ PROGRAM_FULL, WIDE_CAPACITY, WIDE_CAPACITY / DS41F_SPAN_ROWS }
+	};
+	static const struct {
+		uint32_t span_core, key_records;
+	} forms[] = { { 1, 0 }, { 0, 0 }, { 1, 1 } };
+	const uint32_t was_core = ds41f_span_core,
+		       was_records = ds41f_index_keys_fp4,
+		       was_kernels = ds41f_index_span_kernels;
+	context_text = "the span forms of a chunk's index scans";
+	for (size_t form = 0; form < COUNT_OF(forms); form++) {
+		struct ds41f_plan *plans[] = { NULL, NULL };
+		ds41f_span_core = forms[form].span_core;
+		ds41f_index_keys_fp4 = forms[form].key_records;
+		for (uint32_t with = 0; with < COUNT_OF(plans); with++) {
+			ds41f_index_span_kernels = with;
+			plans[with] = deep_plan_of(pack, REVISITING_LAYER,
+						   WIDE_CAPACITY);
+		}
+		cards_open(cards, descriptions);
+		for (size_t index = 0; plans[0] != NULL && plans[1] != NULL &&
+				       index < COUNT_OF(cases);
+		     index++) {
+			struct execution_program *made[] = { NULL, NULL };
+			for (uint32_t with = 0; with < COUNT_OF(made); with++)
+				expect_status(
+					model->program_prepare(
+						(const void *)plans[with],
+						&test_host_memory_backend,
+						cards, descriptions,
+						cases[index].kind,
+						cases[index].rows, &made[with]),
+					STATUS_OK,
+					"the program with and without them is made");
+			if (made[0] != NULL && made[1] != NULL) {
+				const bool is_taken =
+					forms[form].span_core != 0 &&
+					forms[form].key_records == 0;
+				uint32_t stages = 0;
+				const uint32_t scans = span_kernel_launches(
+					made[0], made[1], descriptions,
+					is_taken, &stages);
+				expect(scans == (is_taken ?
+							 cases[index].spans *
+								 POOLED_LAYERS :
+							 0u) &&
+					       stages == scans * SPAN_STAGES,
+				       "each span of layers 2, 8 and 14: its scan, histograms and output");
+			}
+			model->program_destroy(made[0]);
+			model->program_destroy(made[1]);
+		}
+		model->plan_destroy((void *)plans[0]);
+		model->plan_destroy((void *)plans[1]);
+	}
+	ds41f_span_core = was_core;
+	ds41f_index_keys_fp4 = was_records;
+	ds41f_index_span_kernels = was_kernels;
 }
 
 /* Run the ordinary byte-range flow checker on draft-enabled FULL programs, including the second piece. */
@@ -6123,6 +6394,7 @@ int main(void)
 		test_interleaved_programs(model, pack, cards, descriptions,
 					  engram);
 		test_deep_split_programs(model, pack, cards, descriptions);
+		test_span_kernels(model, pack, cards, descriptions);
 	}
     cards_close(cards);
     engram_close(engram);

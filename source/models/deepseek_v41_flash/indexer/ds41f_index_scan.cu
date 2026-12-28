@@ -20,13 +20,18 @@
  *     need-th from the top falls, then its low byte; ties_needed of the keys equal to that threshold are taken, the
  *     first in position order. Each warp counts the keys above and at it over its run of whole turns of 256 entries,
  *     a prefix over the warps places its outputs, and it writes its chosen positions in order. A histogram joins
- *     the lanes of a warp that hit one bin with the match instruction; the lowest adds their count (no atomics).
+ *     the lanes of a warp that hit one bin with the match instruction; the lowest adds their count (no atomics but
+ *     in index_kept_selection and the spans' histograms: integer counts in a warp's own bins, any order the same).
  *     The candidates are the same selection over blocks of 8 scores, a block's key the largest of its 8 order keys.
+ *   - A prompt chunk's spans (--index_span_kernels, class 80): the same scores, counts and positions by other
+ *     ways round; a group reads four tiles at a time, two stages ahead of the one in use, a warp takes two tiles'
+ *     instructions in turn, and a thread keeps the scores of its run as two masks (index_span*).
  *   - Every thread of a block reaches each of its barriers: a block leaves early only as a whole.
  */
 #include "engine/library/kernel_mma_common.cuh"
 
 #include "ds41f_index_scan_records.h"
+#include "ds41f_index_share_records.h"
 #include "models/deepseek_v41_flash/attention/ds41f_attention_fp4.cuh"
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
 #include "engine/program/step_records.h"
@@ -51,6 +56,17 @@
 #define RUN_BYTES (KEY_LOADS * LOAD_BYTES)
 #define HIGH_HEAD (HIGH_OUTPUT_EVEN_COLUMN - LOW_OUTPUT_EVEN_COLUMN)   /* head g + 8 beside head g in a result */
 #define KEYS_PER_TILE DS41F_KEYS_PER_TILE
+/* the span forms: a stage of shared memory holds whole key tiles; one is in use, the others are filled ahead */
+#define SPAN_TILES DS41F_INDEX_SPAN_TILES
+#define SPAN_STAGES DS41F_INDEX_SPAN_STAGES
+#define SPAN_PENDING \
+	(SPAN_STAGES - 2u) /* whose copies a stage's use awaits not */
+#define SPAN_PAIR 2u /* tiles whose instructions a warp takes in turn */
+#define KEY_LOAD_STEPS (STEPS / KEY_LOADS)
+#define SPAN_MOST_LOADS 4u /* of a segment's scores a thread: a mask of 32 */
+#define SPAN_TIE_SHIFT \
+	BITS_PER_HALF /* the ties' count above the greater ones' */
+#define INDEX_SPAN_ARCHITECTURE 800
 #define SELECTED DS41F_SELECTED
 #define BINS 256u                               /* of a byte of an order key */
 #define BINS_PER_LANE (BINS / THREADS_PER_WARP)
@@ -99,6 +115,17 @@ index_step_row(const unsigned char *arena, uint64_t step_offset,
 {
 	return index_step_row_at(arena, step_offset, row_first + blockIdx.x,
 				 limit);
+}
+
+/* The entries of a row that the card holds: every one below e, or its key_share's of them. */
+__device__ static __forceinline__ uint32_t
+index_row_entries(const struct step_row_record *row, uint32_t ratio,
+		  uint32_t key_share)
+{
+	const uint32_t entries = ((uint32_t)row->position + 1u) / ratio;
+	return key_share == 0 ?
+		       entries :
+		       ds41f_key_share_entries(entries, key_share - 1u);
 }
 
 /* relu (+0 for a dot not above 0) times the head's weight. */
@@ -313,6 +340,142 @@ index_lane_records(const unsigned char *keys, uint32_t tile,
 	}
 }
 
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ == INDEX_SPAN_ARCHITECTURE
+/* Copies key tiles first .. first + SPAN_TILES - 1 into a stage, a load a thread and tile. Every thread issues every
+ * copy; from tile end on one of no bytes, which fills its slot with zeros (PTX ISA, cp.async). */
+__device__ static __forceinline__ void
+index_span_copy(uint4 *stage, const uint4 *keys, uint32_t first, uint32_t end)
+{
+	const uint32_t address = (uint32_t)__cvta_generic_to_shared(stage);
+#pragma unroll
+	for (uint32_t tile = 0; tile < SPAN_TILES; tile++) {
+		const uint32_t load = tile * TILE_LOADS + threadIdx.x;
+		const bool is_held = first + tile < end;
+		const uint4 *const source =
+			keys + (is_held ? first * TILE_LOADS + load : 0u);
+		asm volatile(
+			"cp.async.cg.shared.global [%0], [%1], 16, %2;\n" ::"r"(
+				address + LOAD_BYTES * index_tile_slot(load)),
+			"l"(source), "r"(is_held ? LOAD_BYTES : 0u)
+			: "memory");
+	}
+	index_copies_commit();
+}
+
+/* The scores of tiles first and first + 1 of the warp's row: index_tile_dots and index_tile_store of each, their
+ * instructions in turn; a tile's own steps keep their order. A tile from `blocks` on stores nothing, but its lanes
+ * take part in the shuffles. */
+__device__ static __forceinline__ void
+index_span_pair(const uint4 *stage, const struct index_query_operands &queries,
+		const float weights[LANE_HEADS], uint32_t *scores,
+		uint32_t lane, uint32_t first, uint32_t blocks, uint32_t extent)
+{
+	float dots[SPAN_PAIR][HEAD_TILES][ELEMENTS_PER_LANE] = {};
+#pragma unroll
+	for (uint32_t load = 0; load < KEY_LOADS; load++) {
+		uint4 keys[SPAN_PAIR];
+#pragma unroll
+		for (uint32_t tile = 0; tile < SPAN_PAIR; tile++)
+			keys[tile] =
+				stage[tile * TILE_LOADS +
+				      index_tile_slot(lane * KEY_LOADS + load)];
+#pragma unroll
+		for (uint32_t odd = 0; odd < KEY_LOAD_STEPS; odd++) {
+#pragma unroll
+			for (uint32_t head_tile = 0; head_tile < HEAD_TILES;
+			     head_tile++) {
+				const uint4 query = index_lane_query(
+					queries, head_tile,
+					KEY_LOAD_STEPS * load + odd);
+				const uint32_t
+					operand[REGISTERS_PER_OPERAND_A] = {
+						query.x, query.y, query.z,
+						query.w
+					};
+#pragma unroll
+				for (uint32_t tile = 0; tile < SPAN_PAIR;
+				     tile++) {
+					const uint4 pair = keys[tile];
+					linear_tensor_core<LINEAR_FORM_CODES>(
+						dots[tile][head_tile], operand,
+						odd != 0 ? pair.z : pair.x,
+						odd != 0 ? pair.w : pair.y);
+				}
+			}
+		}
+	}
+#pragma unroll
+	for (uint32_t tile = 0; tile < SPAN_PAIR; tile++) {
+		const uint32_t entry =
+			(first + tile) * KEYS_PER_TILE +
+			(lane % LANES_PER_LANE_GROUP) * COLUMNS_PER_LANE;
+		const uint32_t lane_group =
+			first + tile < blocks ? lane / LANES_PER_LANE_GROUP :
+						1u; /* no writer */
+		index_tile_store(scores, dots[tile], weights, entry, entry,
+				 extent, lane_group);
+	}
+}
+
+/* index_scan_group's work for four rows of one session, all of them live: the segment's tiles, whole stages of them,
+ * SPAN_STAGES - 1 stages of copies in flight. A stage is used behind the block's barrier, by which every thread has
+ * waited for its own copies into it, and filled again behind the next, by which every warp is done with it. */
+__device__ static __forceinline__ void
+index_span_group(const struct ds41f_index_scan_arguments_record &arguments,
+		 unsigned char *arena, uint4 *stage, uint32_t row,
+		 uint32_t slot, uint32_t most, uint32_t extent)
+{
+	constexpr uint32_t stage_loads = SPAN_TILES * TILE_LOADS;
+	static_assert(
+		SPAN_TILES % SPAN_PAIR == 0 && SPAN_STAGES > 1u,
+		"whole pairs of tiles; a stage to fill beside the one in use");
+	const uint32_t lane = threadIdx.x % THREADS_PER_WARP;
+	const uint32_t segment = (most + SPAN_TILES * gridDim.y - 1u) /
+				 (SPAN_TILES * gridDim.y) * SPAN_TILES;
+	const uint32_t first = segment * blockIdx.y,
+		       end = min(first + segment, most);
+	if (first >= end)
+		return; /* the whole block */
+	const uint4 *const keys =
+		(const uint4 *)(arena + arguments.keys_offset +
+				arguments.keys_session_stride * slot);
+	uint32_t *const scores =
+		(uint32_t *)(arena + arguments.scores_offset) +
+		(size_t)row * arguments.entry_capacity / HALVES_PER_WORD;
+	struct index_query_operands queries;
+	float weights[LANE_HEADS];
+	index_lane_queries((const uint4 *)(arena + arguments.queries_offset) +
+				   row * QUERY_LOADS,
+			   lane, &queries);
+	index_lane_weights(
+		(const uint16_t *)(arena + arguments.weights_offset) +
+			row * DS41F_INDEX_HEADS + lane / LANES_PER_LANE_GROUP,
+		weights);
+#pragma unroll
+	for (uint32_t ahead = 0; ahead < SPAN_STAGES - 1u; ahead++)
+		index_span_copy(stage + ahead * stage_loads, keys,
+				first + ahead * SPAN_TILES, end);
+	const uint32_t blocks = (extent + KEYS_PER_TILE - 1u) / KEYS_PER_TILE;
+	uint32_t used = 0;
+	for (uint32_t tile = first; tile < end; tile += SPAN_TILES) {
+		index_copies_wait<(int)SPAN_PENDING>();
+		__syncthreads();
+		const uint32_t filled = used != 0 ? used - 1u :
+						    SPAN_STAGES - 1u;
+		index_span_copy(stage + filled * stage_loads, keys,
+				tile + (SPAN_STAGES - 1u) * SPAN_TILES, end);
+#pragma unroll
+		for (uint32_t pair = 0; pair < SPAN_TILES; pair += SPAN_PAIR)
+			index_span_pair(stage + used * stage_loads +
+						pair * TILE_LOADS,
+					queries, weights, scores, lane,
+					tile + pair, blocks, extent);
+		used = used + 1u == SPAN_STAGES ? 0u : used + 1u;
+	}
+	index_copies_wait<0>();
+}
+#endif
+
 /* Without candidates (ds41f_index_scan_records.h): the block's warps are GROUP_ROWS rows, launch row
  * blockIdx.x GROUP_ROWS + warp, stepping together through one segment of the tiles of the group's longest row. When
  * the group's rows are one session's, each tile goes once into shared memory (two buffers, the next tile's copy in
@@ -321,8 +484,8 @@ index_lane_records(const unsigned char *keys, uint32_t tile,
  * instructions on the same operands, the same store, no tile from ceil(e / 8) on written.
  * With records each thread turns one 16-byte load of the shared tile into FP16 for all four rows, the next tile's codes
  * loading while the present one is used; the barrier behind that also keeps the last tile's readers, done before it,
- * apart from the next one's writers. */
-template <bool records>
+ * apart from the next one's writers. With spans four live rows of one session go by index_span_group. */
+template <bool records, bool spans = false>
 __device__ static __forceinline__ void
 index_scan_group(const struct ds41f_index_scan_arguments_record &arguments,
 		 unsigned char *arena, uint4 *stage)
@@ -344,7 +507,8 @@ index_scan_group(const struct ds41f_index_scan_arguments_record &arguments,
 			    (row == NULL ||
 			     row->session_slot < arguments.session_capacity));
 	const uint32_t extent =
-		row != NULL ? ((uint32_t)row->position + 1u) / arguments.ratio :
+		row != NULL ? index_row_entries(row, arguments.ratio,
+						arguments.key_share) :
 			      0u;
 	const uint32_t blocks = extent / KEYS_PER_TILE +
 				(extent % KEYS_PER_TILE != 0 ? 1u : 0u);
@@ -365,6 +529,14 @@ index_scan_group(const struct ds41f_index_scan_arguments_record &arguments,
 			     slot == GROUP_NO_SLOT || member_slot == slot);
 		slot = slot == GROUP_NO_SLOT ? member_slot : slot;
 	}
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ == INDEX_SPAN_ARCHITECTURE
+	if (spans && is_shared &&
+	    group_slots[GROUP_ROWS - 1u] != GROUP_NO_SLOT) {
+		index_span_group(arguments, arena, stage, launch_row, slot,
+				 most, extent);
+		return;
+	}
+#endif
 	const uint32_t segment = (most + gridDim.y - 1u) / gridDim.y;
 	const uint32_t first_tile = blockIdx.y * segment;
 	if (first_tile >= most) {
@@ -508,8 +680,8 @@ index_scan_rows(struct ds41f_index_scan_arguments_record arguments,
 	if (row == NULL) {
 		return;
 	}
-	const uint32_t extent =
-		((uint32_t)row->position + 1u) / arguments.ratio;
+	const uint32_t extent = index_row_entries(row, arguments.ratio,
+						  arguments.key_share);
 	const uint32_t blocks = extent / KEYS_PER_TILE +
 				(extent % KEYS_PER_TILE != 0 ? 1u : 0u);
 	const uint32_t *const kept =
@@ -588,6 +760,26 @@ index_scan_entry(struct ds41f_index_scan_arguments_record arguments,
 {
 	index_scan_rows<false>(arguments, arena);
 }
+
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ == INDEX_SPAN_ARCHITECTURE
+/* index_scan_entry without candidates, its groups by index_span_group: DS41F_INDEX_SPAN_SHARED_BYTES of dynamic shared
+ * memory, the stages. */
+extern "C" __global__ void
+index_span_scan(struct ds41f_index_scan_arguments_record arguments,
+		unsigned char *arena)
+{
+	extern __shared__ uint4 stages[];
+	static_assert(DS41F_INDEX_SPAN_SHARED_BYTES ==
+				      SPAN_STAGES * SPAN_TILES * TILE_LOADS *
+					      LOAD_BYTES &&
+			      DS41F_INDEX_SPAN_SHARED_BYTES >=
+				      KEY_BUFFERS * DS41F_TILE_BYTES,
+		      "the stages, or the two tiles of the other groups");
+	LINEAR_DEVICE_CHECK(arguments.candidates_offset ==
+			    DS41F_INDEX_NO_CANDIDATES);
+	index_scan_group<false, true>(arguments, arena, stages);
+}
+#endif
 
 /* --index_keys_fp4's: the keys as FP4 records (ds41f_index_scan_records.h). */
 extern "C" __global__ void
@@ -807,23 +999,21 @@ __device__ static __forceinline__ void index_top_written(const uint16_t *scores,
     }
 }
 
-#if !defined(__CUDA_ARCH_FEAT_SM120_ALL)
-/* index_top_written<false>'s picks of a candidate reader's row in a step: the first 512 of up to 16,384 kept entries by
- * score, of equal scores the earliest, in their order. A thread holds the order keys of two loads, 16 entries, so each
- * is read once. Two histograms a warp, of the high and of the low byte, give the cut; sums over lanes and warps give
- * each thread its place in the output. */
+/* index_top_written<false>'s picks of a row of more than 512 and at most `most` scores, in a block of `threads`: the
+ * first 512 by score, of equal scores the earliest, in their order. A thread holds the order keys of its loads (a
+ * candidate reader's 16,384 kept entries: two, 16 entries), so each is read once. Two histograms a warp, of the high
+ * and of the low byte, give the cut; sums over lanes and warps give each thread its place in the output. */
+template <uint32_t most, uint32_t threads, class select_shared>
 __device__ static __forceinline__ void
 index_kept_selection(const uint16_t *scores, uint32_t count,
 		     const uint32_t *kept, uint32_t *selected,
-		     index_select_shared *own)
+		     select_shared *own)
 {
-	constexpr uint32_t packs =
-		DS41F_CONTEXT_WITHOUT_CANDIDATES /
-		(DS41F_INDEX_SELECT_THREADS_VALUE * KEYS_PER_LOAD);
+	constexpr uint32_t packs = most / (threads * KEYS_PER_LOAD);
 	constexpr uint32_t span = packs * KEYS_PER_LOAD;
-	static_assert(span * DS41F_INDEX_SELECT_THREADS_VALUE ==
-				      DS41F_CONTEXT_WITHOUT_CANDIDATES &&
-			      span <= THREADS_PER_WARP,
+	constexpr uint32_t warps = threads / THREADS_PER_WARP;
+	static_assert(span * threads == most && span <= THREADS_PER_WARP &&
+			      warps <= THREADS_PER_WARP && threads >= BINS,
 		      "all kept scores fit, one mask per thread");
 	const uint32_t thread = threadIdx.x, warp = thread / THREADS_PER_WARP,
 		       lane = thread % THREADS_PER_WARP;
@@ -857,7 +1047,7 @@ index_kept_selection(const uint16_t *scores, uint32_t count,
 		if (thread < BINS) {
 			uint32_t sum = 0;
 #pragma unroll
-			for (uint32_t other = 0; other < SELECT_WARPS; other++)
+			for (uint32_t other = 0; other < warps; other++)
 				sum += own->warp_bins[other][thread];
 			own->bins[thread] = sum;
 		}
@@ -893,10 +1083,15 @@ index_kept_selection(const uint16_t *scores, uint32_t count,
 	__syncthreads();
 	if (warp == 0) {
 		uint32_t total = 0;
-		own->ties_before[lane] =
-			index_lanes_before(own->warp_ties[lane], lane, &total);
-		own->outputs_before[lane] = index_lanes_before(
-			own->warp_greater[lane], lane, &total);
+		const bool is_warp = lane < warps;
+		const uint32_t ties_ahead = index_lanes_before(
+			is_warp ? own->warp_ties[lane] : 0u, lane, &total);
+		const uint32_t greater_ahead = index_lanes_before(
+			is_warp ? own->warp_greater[lane] : 0u, lane, &total);
+		if (is_warp) {
+			own->ties_before[lane] = ties_ahead;
+			own->outputs_before[lane] = greater_ahead;
+		}
 	}
 	__syncthreads();
 	const uint32_t earlier = own->ties_before[warp] + before;
@@ -920,7 +1115,6 @@ index_kept_selection(const uint16_t *scores, uint32_t count,
 					element % KEYS_PER_TILE;
 	}
 }
-#endif
 
 /* grid (rows, 1), 1,024 threads. The bound (the threads, one block) holds a thread to the 64 registers such a block
  * leaves it: a build that would not fit fails (no spill passes it), where without it every launch would. */
@@ -938,14 +1132,18 @@ extern "C" __global__ void __launch_bounds__(DS41F_INDEX_SELECT_THREADS_VALUE, 1
     }
     const bool reads_candidates = arguments.candidates_offset !=
 				  DS41F_INDEX_NO_CANDIDATES;
-    const uint32_t extent = ((uint32_t)row->position + 1u) / arguments.ratio;
+    const uint32_t extent =
+	    index_row_entries(row, arguments.ratio, arguments.key_share);
     const uint32_t count =
 	    reads_candidates && extent > DS41F_CONTEXT_WITHOUT_CANDIDATES ?
 		    DS41F_CONTEXT_WITHOUT_CANDIDATES :
 		    extent;
     const uint32_t row_scores =
-	    reads_candidates ? DS41F_CONTEXT_WITHOUT_CANDIDATES :
-			       arguments.context_token_limit / arguments.ratio;
+	    reads_candidates ?
+		    DS41F_CONTEXT_WITHOUT_CANDIDATES :
+		    ds41f_key_entries_held(arguments.context_token_limit /
+						   arguments.ratio,
+					   arguments.key_share);
     const uint16_t *const scores =
         (const uint16_t *)(arena + arguments.scores_offset) + (size_t)blockIdx.x * row_scores;
     const uint32_t *const kept =
@@ -957,7 +1155,9 @@ extern "C" __global__ void __launch_bounds__(DS41F_INDEX_SELECT_THREADS_VALUE, 1
 #if !defined(__CUDA_ARCH_FEAT_SM120_ALL)
     if (reads_candidates && gridDim.x <= LINEAR_MAXIMUM_ROWS &&
 	count > SELECTED) {
-	    index_kept_selection(scores, count, kept, selected, &own);
+	    index_kept_selection<DS41F_CONTEXT_WITHOUT_CANDIDATES,
+				 DS41F_INDEX_SELECT_THREADS_VALUE>(
+		    scores, count, kept, selected, &own);
 	    return;
     }
 #endif
@@ -1019,12 +1219,14 @@ index_split_row(struct ds41f_index_split_arguments arguments, unsigned char *are
 	}
 	const bool reads_candidates = arguments.candidates_offset !=
 				      DS41F_INDEX_NO_CANDIDATES;
-	const uint32_t extent =
-		((uint32_t)row->position + 1u) / arguments.ratio;
+	const uint32_t extent = index_row_entries(row, arguments.ratio,
+						  arguments.key_share);
 	const uint32_t row_scores =
 		reads_candidates ?
 			DS41F_CONTEXT_WITHOUT_CANDIDATES :
-			arguments.context_token_limit / arguments.ratio;
+			ds41f_key_entries_held(arguments.context_token_limit /
+						       arguments.ratio,
+					       arguments.key_share);
 	state->count =
 		arguments.is_block != 0 ?
 			(extent + KEYS_PER_TILE - 1u) / KEYS_PER_TILE :
@@ -1058,10 +1260,12 @@ index_split_row(struct ds41f_index_split_arguments arguments, unsigned char *are
 	return true;
 }
 
-/* Each warp owns its histogram. Matching lanes elect one writer per bin, as in the legacy selector. */
-template <bool is_low, bool is_block>
-__device__ static __forceinline__ void index_split_histogram(struct index_split_row_state state,
-                                                             uint32_t warp_bins[SPLIT_WARPS][BINS])
+/* Each warp owns its histogram. Matching lanes elect one writer per bin, as in the legacy selector; by_increments every
+ * lane adds its own keys (integer counts: any order gives the same). */
+template <bool is_low, bool is_block, bool by_increments = false>
+__device__ static __forceinline__ void
+index_split_histogram(struct index_split_row_state state,
+		      uint32_t warp_bins[SPLIT_WARPS][BINS])
 {
     const uint32_t lane = threadIdx.x % THREADS_PER_WARP, warp = threadIdx.x / THREADS_PER_WARP;
     const uint32_t shift = is_low ? 0u : BITS_PER_BYTE;
@@ -1080,12 +1284,18 @@ __device__ static __forceinline__ void index_split_histogram(struct index_split_
         for (uint32_t key = 0; key < KEYS_PER_LOAD; key++) {
             const uint32_t digit = (keys[key] >> shift) & BYTE_MASK;
             const bool wanted = ((present >> key) & 1u) != 0 && (!is_low || keys[key] >> BITS_PER_BYTE == high);
-            const uint32_t peers = __match_any_sync(EVERY_LANE, wanted ? digit : BINS);
-            if (wanted && (peers & ((1u << lane) - 1u)) == 0) {
-                warp_bins[warp][digit] += (uint32_t)__popc(peers);
-            }
-            __syncwarp();
-        }
+	    if (by_increments) {
+		    if (wanted)
+			    atomicAdd(&warp_bins[warp][digit], 1u);
+		    continue;
+	    }
+	    const uint32_t peers =
+		    __match_any_sync(EVERY_LANE, wanted ? digit : BINS);
+	    if (wanted && (peers & ((1u << lane) - 1u)) == 0) {
+		    warp_bins[warp][digit] += (uint32_t)__popc(peers);
+	    }
+	    __syncwarp();
+	}
     }
     __syncthreads();
     uint32_t total = 0;
@@ -1126,6 +1336,36 @@ index_split_histogram_low(struct ds41f_index_split_arguments arguments,
         index_split_histogram<true, false>(state, warp_bins);
     }
 }
+
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ == INDEX_SPAN_ARCHITECTURE
+/* The two histograms of a layer without candidates, by increments. */
+template <bool is_low>
+__device__ static __forceinline__ void
+index_span_histogram(struct ds41f_index_split_arguments arguments,
+		     unsigned char *arena)
+{
+	__shared__ uint32_t warp_bins[SPLIT_WARPS][BINS];
+	struct index_split_row_state state;
+	LINEAR_DEVICE_CHECK(arguments.is_block == 0);
+	if (index_split_row(arguments, arena, &state) &&
+	    state.count > state.capacity)
+		index_split_histogram<is_low, false, true>(state, warp_bins);
+}
+
+extern "C" __global__ void
+index_span_histogram_high(struct ds41f_index_split_arguments arguments,
+			  unsigned char *arena)
+{
+	index_span_histogram<false>(arguments, arena);
+}
+
+extern "C" __global__ void
+index_span_histogram_low(struct ds41f_index_split_arguments arguments,
+			 unsigned char *arena)
+{
+	index_span_histogram<true>(arguments, arena);
+}
+#endif
 
 struct index_split_cut_shared {
     uint32_t bins[BINS], cut[CUT_FIELDS];
@@ -1277,6 +1517,89 @@ __device__ static __forceinline__ void index_split_write(struct index_split_row_
     }
 }
 
+/* The span form (state.kept is NULL): index_split_write<false>'s positions of a segment of `loads` loads a thread, each
+ * read once. A thread's scores lie one behind another; those above the threshold and those at it are two masks of 32
+ * bits, and one sum over the lanes and the warps before holds both counts: a segment has at most 8,192 scores, so the
+ * greater ones' never carries into the ties'. totals: a word a warp. Every thread of the block calls it. */
+template <uint32_t loads>
+__device__ static __forceinline__ void
+index_span_write(const struct index_split_row_state &state, uint32_t *totals)
+{
+	static_assert(loads * KEYS_PER_LOAD <= THREADS_PER_WARP &&
+			      loads * SPLIT_TURN < 1u << SPAN_TIE_SHIFT,
+		      "a mask a thread; the counts of a segment");
+	const uint32_t lane = threadIdx.x % THREADS_PER_WARP,
+		       warp = threadIdx.x / THREADS_PER_WARP;
+	const uint32_t base =
+		state.first + threadIdx.x * (loads * KEYS_PER_LOAD);
+	const uint32_t threshold = state.scratch->threshold,
+		       ties_needed = state.scratch->ties_needed;
+	const struct ds41f_index_split_segment *const partial =
+		&state.scratch->segment[blockIdx.y];
+	uint32_t chosen = 0, ties = 0;
+#pragma unroll
+	for (uint32_t load = 0; load < loads; load++) {
+		uint32_t keys[KEYS_PER_LOAD];
+		const uint32_t present =
+			index_order_keys(state.scores, state.end,
+					 base + load * KEYS_PER_LOAD, keys);
+#pragma unroll
+		for (uint32_t key = 0; key < KEYS_PER_LOAD; key++) {
+			const uint32_t place = 1u
+					       << (load * KEYS_PER_LOAD + key);
+			if (((present >> key) & 1u) != 0) {
+				chosen |= keys[key] > threshold ? place : 0u;
+				ties |= keys[key] == threshold ? place : 0u;
+			}
+		}
+	}
+	uint32_t total = 0;
+	uint32_t before = index_lanes_before((uint32_t)__popc(chosen) +
+						     ((uint32_t)__popc(ties)
+						      << SPAN_TIE_SHIFT),
+					     lane, &total);
+	if (lane == 0)
+		totals[warp] = total;
+	__syncthreads();
+	if ((ties | chosen) == 0)
+		return; /* no barrier follows */
+#pragma unroll
+	for (uint32_t other = 0; other + 1u < SPLIT_WARPS; other++) {
+		if (other < warp)
+			before += totals[other];
+	}
+	const uint32_t left = ties_needed > partial->ties_before ?
+				      ties_needed - partial->ties_before :
+				      0u;
+	const uint32_t taken = min(left, before >> SPAN_TIE_SHIFT);
+	uint32_t output =
+		partial->outputs_before + (before & HALF_MASK) + taken;
+	if (left - taken >= (uint32_t)__popc(ties)) {
+		chosen |= ties;
+	} else {
+		for (uint32_t more = left - taken; more != 0; more--) {
+			chosen |= ties & (0u - ties);
+			ties &= ties - 1u;
+		}
+	}
+	for (; chosen != 0; chosen &= chosen - 1u)
+		state.written[output++] =
+			base + (uint32_t)__ffs((int)chosen) - 1u;
+}
+
+/* index_span_write of the segment's loads a thread, `loads` of them at most. */
+template <uint32_t loads>
+__device__ static __forceinline__ void
+index_span_write_run(const struct index_split_row_state &state,
+		     uint32_t *totals)
+{
+	if (state.run == loads * SPLIT_TURN) {
+		index_span_write<loads>(state, totals);
+	} else if constexpr (loads > 1u) {
+		index_span_write_run<loads - 1u>(state, totals);
+	}
+}
+
 extern "C" __global__ void
 index_split_output(struct ds41f_index_split_arguments arguments, unsigned char *arena)
 {
@@ -1301,3 +1624,34 @@ index_split_output(struct ds41f_index_split_arguments arguments, unsigned char *
         index_split_write<false>(state, &own);
     }
 }
+
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ == INDEX_SPAN_ARCHITECTURE
+/* index_split_output of a layer without candidates: a segment of few loads a thread by index_span_write. */
+extern "C" __global__ void
+index_span_output(struct ds41f_index_split_arguments arguments,
+		  unsigned char *arena)
+{
+	__shared__ struct index_split_output_shared own;
+	struct index_split_row_state state;
+	LINEAR_DEVICE_CHECK(arguments.is_block == 0 &&
+			    arguments.candidates_offset ==
+				    DS41F_INDEX_NO_CANDIDATES);
+	if (!index_split_row(arguments, arena, &state))
+		return;
+	if (state.count <= state.capacity) { /* every entry, then the fill */
+		for (uint32_t entry = state.first + threadIdx.x;
+		     entry < state.end; entry += blockDim.x)
+			state.written[entry] = entry;
+		for (uint32_t output = state.count + threadIdx.x;
+		     blockIdx.y == 0 && output < state.capacity;
+		     output += blockDim.x)
+			state.written[output] = INDEX_NOTHING_WRITTEN;
+	} else if (state.run <= SPAN_MOST_LOADS * SPLIT_TURN) {
+		index_span_write_run<SPAN_MOST_LOADS>(state, own.greater);
+	} else {
+		index_split_write<false>(state, &own);
+	}
+}
+#endif
+
+#include "ds41f_index_share.cuh"

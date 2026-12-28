@@ -24,6 +24,7 @@
 #include "ds41f_tp_layer_scales.h"
 #include "ds41f_tp_model.h"
 #include "ds41f_tp_peer.h"
+#include "models/deepseek_v41_flash/official/ds41f_official_reference.h"
 #include "models/deepseek_v41_flash/options/ds41f_options.h"
 #include "ds41f_tp_plan.h"
 #include "models/model_tensor.h"
@@ -66,6 +67,51 @@ roomiest_card(const struct ds41f_tp2_model *model,
 	return best;
 }
 
+/* --tp_index_key_shares applies: a map's split over the four cards of the BF16 wire whose steps are one queue's */
+static bool key_shares_apply(const struct ds41f_tp2_model_description *split)
+{
+	return split->tensor_layout == DS41F_TP_LAYOUT_QUAD_ALL &&
+	       !split->exact_output_shards && !split->decode_lane &&
+	       split->limits.row_capacity >= LINEAR_MAXIMUM_ROWS &&
+	       DS41F_OFFICIAL_REFERENCE(split->limits) == 0;
+}
+
+/* The split planned, and again where the cards have no room for it with what its knobs save at 2, the cheaper for a
+ * step first: the embedding in host memory, then the pooled layers' keys a quarter a card too. Only in the second run
+ * of a serve whose given count of sessions fitted in no form without them (session_savings), and not where the caller
+ * answers a refusal with less (request's second_optional): they are to win a session alone, and one session more can
+ * change the rows, the steps and with them every user's speed. */
+MUST_CHECK static result_status
+savings_planned(const struct model_tensor_request *request,
+		struct ds41f_tp2_model_description *description,
+		struct ds41f_tp2_model **model)
+{
+	const struct {
+		bool *is_taken;
+		bool is_fitted;
+	} savings[] = { { &description->embedding_in_host,
+			  ds41f_tp_embedding_in_host == DS41F_SAVING_FITTED &&
+				  description->replicated_embedding },
+			{ &description->index_key_shares,
+			  ds41f_tp_index_key_shares == DS41F_SAVING_FITTED &&
+				  key_shares_apply(description) } };
+	const bool saves = request->values->session_savings &&
+			   !request->second_optional;
+	result_status status =
+		ds41f_tp2_model_create(request->pack, description, model);
+	for (uint32_t saving = 0;
+	     saving < sizeof(savings) / sizeof(savings[0]) && saves &&
+	     status == STATUS_OUT_OF_MEMORY;
+	     saving++) {
+		if (!savings[saving].is_fitted || *savings[saving].is_taken)
+			continue;
+		*savings[saving].is_taken = true;
+		status = ds41f_tp2_model_create(request->pack, description,
+						model);
+	}
+	return status;
+}
+
 /* --tp_images=1: the split planned without images (*model) planned again with them, their encoder on the card with the
  * most room, or only that card noted on it (request's without_images). *model is NULL on a refusal. */
 MUST_CHECK static result_status
@@ -89,8 +135,25 @@ images_planned(const struct model_tensor_request *request,
 	description->image_graphs = request->step_graphs;
 	return status != STATUS_OK ? status :
 	       !present ? STATUS_UNSUPPORTED :
-			  ds41f_tp2_model_create(request->pack, description,
-						 model);
+			  savings_planned(request, description, model);
+}
+
+/* The most rows of --batch_rows' programs, and of their drafts: each verifier's positions
+ * (ds41f_batch_draft_rows_walk) */
+static uint32_t batch_most_rows(const struct engine_option_values *values,
+				uint32_t positions)
+{
+	uint32_t most = 0;
+	for (uint32_t index = 0; index < PROGRAM_BATCH_COSTS; index++) {
+		const uint32_t rows = values->batch_rows[index],
+			       given = values->batch_verifiers[index];
+		const uint32_t drafts =
+			(given != 0 ? given : rows / (positions + 1u)) *
+			positions;
+		most = rows > most ? rows : most;
+		most = rows != 0 && drafts > most ? drafts : most;
+	}
+	return most < PROGRAM_BATCH_MOST_ROWS ? most : PROGRAM_BATCH_MOST_ROWS;
 }
 
 /* Cold TP bootstrap. The ordinary unit map records canonical homes for identity/statistics only: selected
@@ -208,6 +271,8 @@ ds41f_tensor_create(const struct model_tensor_request *request,
 		.compact_scratch = ds41f_tp_compact_scratch != 0,
 		.exchange_priority = ds41f_tp_exchange_priority,
 		.index_share = ds41f_tp_index_share,
+		.engram_split = exl3 && ds41f_tp_wire_bf16 != 0 &&
+				ds41f_tp_engram_split != 0,
 		.tail_sets = ds41f_prefill_tail_sets != 0,
 		.thin_tail = values->prefill_thin_tail != 0,
 		.full_cone_behind =
@@ -228,8 +293,13 @@ ds41f_tensor_create(const struct model_tensor_request *request,
 				      ds41f_original_chunk_core != 0,
 		.replicated_embedding = exl3 &&
 					ds41f_tp_replicated_embedding != 0,
+		.embedding_in_host =
+			exl3 && ds41f_tp_replicated_embedding != 0 &&
+			ds41f_tp_embedding_in_host == DS41F_SAVING_ALWAYS,
 		.decode_lane = ds41f_decode_lane != 0,
 		.batch = values->batch_rows[0] != 0,
+		.batch_most_rows = batch_most_rows(
+			values, request->limits->draft_positions),
 		.original_batch = ds41f_original_batch != 0,
 		.batch_draft_rows = ds41f_batch_draft_rows != 0,
 		.batch_wide_head = ds41f_batch_wide_head != 0,
@@ -247,6 +317,7 @@ ds41f_tensor_create(const struct model_tensor_request *request,
 		.batch_draft_wide = ds41f_batch_draft_wide,
 		.draft_bf16_operands = ds41f_draft_bf16_operands != 0,
 		.ring_column_owners = ds41f_tp_ring_column_owners != 0,
+		.ring_live_rows = ds41f_tp_ring_live_rows != 0,
 		.tensor_layout =
 			exl3 ? DS41F_TP_LAYOUT_QUAD_ALL :
 			values->split == GPU_SPLIT_TP4_PRO ?
@@ -267,6 +338,9 @@ ds41f_tensor_create(const struct model_tensor_request *request,
 			"(I8X2) and the BF16 ring: the other forms read the natural trellis");
 		return STATUS_INVALID_ARGUMENT;
 	}
+	description.index_key_shares = ds41f_tp_index_key_shares ==
+					       DS41F_SAVING_ALWAYS &&
+				       key_shares_apply(&description);
 	for (uint32_t card = 0; card < request->card_count; card++)
 		description.cards[card] = request->descriptions[card];
 	result_status status = STATUS_OK;
@@ -279,8 +353,7 @@ ds41f_tensor_create(const struct model_tensor_request *request,
 	struct ds41f_tp2_model *model = NULL;
 	status = status != STATUS_OK ?
 			 status :
-			 ds41f_tp2_model_create(request->pack, &description,
-						&model);
+			 savings_planned(request, &description, &model);
 	if (status == STATUS_OK && exl3 && ds41f_tp_images != 0)
 		status = images_planned(request, &description, &model);
 	if (status != STATUS_OK)
@@ -418,6 +491,17 @@ ds41f_tensor_load(struct ds41f_tp2_model *model,
 			      model->gpu_result.tensors_uploaded,
 			      model->gpu_result.extents_verified,
 			      model->host_result.extents_verified);
+	if (status == STATUS_OK && model->description.embedding_in_host)
+		(void)fprintf(
+			request->out,
+			"TP embedding: one copy of %" PRIu64
+			" MiB in page-locked host memory, which every card reads over the bus\n",
+			model->embedding_result.requested_bytes /
+				BYTES_PER_MIB);
+	if (status == STATUS_OK && model->description.index_key_shares)
+		(void)fprintf(
+			request->out,
+			"TP index keys: a quarter of the pooled layers' on every card, the cards' picks exchanged\n");
 	/* --fitq_shared_operand_rows: the FITQ layers whose routed gate and up suh all match take the shared operand
 	 * rows, the others the per-pair ones (ds41f_tp_model.c) */
 	if (status == STATUS_OK && model->fitq_layers_compared != 0)

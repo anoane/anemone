@@ -584,7 +584,9 @@ bool ds41f_tp2_program_is_valid(
 			LINEAR_MAXIMUM_ROWS + 1u :
 			STEP_WIDE_LEAST_ROWS;
 	if ((!chunked && kind != PROGRAM_THIN) ||
-	    (batch ? rows > PROGRAM_BATCH_MOST_ROWS : /* a BATCH program of 8 rows or fewer walks as THIN */
+	    (batch ? rows > ds41f_tp2_batch_rows(
+				    &description->stages[0]
+					     ->description) : /* a BATCH program of 8 rows or fewer walks as THIN */
 		     chunked ? rows < least_chunk :
 			       rows > LINEAR_MAXIMUM_ROWS) ||
 	    canonical->embedding_card != 0 ||

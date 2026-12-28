@@ -665,16 +665,12 @@ static void measured_cost_integration(void)
 }
 
 /* What the steps from first on held, of a run whose requests all waited at first: with more slots than a step takes
- * sessions (STEP_BATCH_MAXIMUM_SESSIONS, or its rows where they are fewer), a session takes a row at least every
- * (slots - 1) / that many + 1 steps up to its last one, and with nothing beside them the steps are full while so many
- * sessions decode. */
-static void turns_held(uint32_t slots, uint32_t rows, uint32_t owners,
-		       bool alone, uint64_t first)
+ * sessions (step_sessions), a session takes a row at least every (slots - 1) / that many + 1 steps up to its last one,
+ * and with nothing beside them the steps are full while so many sessions decode. */
+static void steps_held(uint32_t slots, uint32_t rows, uint32_t step_sessions,
+		       uint32_t owners, bool alone, uint64_t first)
 {
 	const uint64_t steps = test_batch_step_count();
-	const uint32_t step_sessions = rows < STEP_BATCH_MAXIMUM_SESSIONS ?
-					       rows :
-					       STEP_BATCH_MAXIMUM_SESSIONS;
 	const uint32_t waited_most = (slots - 1u) / step_sessions;
 	uint64_t last[MANY_OWNERS] = { 0 };
 	uint32_t waited[MANY_OWNERS] = { 0 }, longest = 0;
@@ -706,6 +702,17 @@ static void turns_held(uint32_t slots, uint32_t rows, uint32_t owners,
 	       " steps, a session waits for at most %u in a row (%u allowed)\n",
 	       owners, slots, rows, steps - first, longest, waited_most);
 	REQUIRE(longest <= waited_most);
+}
+
+/* steps_held of a driver whose steps take STEP_BATCH_MAXIMUM_SESSIONS, or its rows where they are fewer */
+static void turns_held(uint32_t slots, uint32_t rows, uint32_t owners,
+		       bool alone, uint64_t first)
+{
+	steps_held(slots, rows,
+		   rows < STEP_BATCH_MAXIMUM_SESSIONS ?
+			   rows :
+			   STEP_BATCH_MAXIMUM_SESSIONS,
+		   owners, alone, first);
 }
 
 static void short_submit(struct inference_engine *engine, uint32_t slot)
@@ -966,6 +973,113 @@ static void turns_runs(void)
 	test_batch_close();
 }
 
+/* BATCH programs with their draft walks, as --batch_rows, --batch_verifiers and --batch_step_us give them. */
+struct menu {
+	uint32_t count;
+	uint32_t rows[SERVING_BATCH_COSTS], verifiers[SERVING_BATCH_COSTS],
+		costs[SERVING_BATCH_COSTS];
+};
+
+/* The first count programs of whole for users sessions: no more draft walks than sessions, a program equal to an
+ * earlier one left out (as a serve's fit does, batch_menu_trim). */
+static struct menu menu_begin(const struct menu *whole, uint32_t count,
+			      uint32_t users)
+{
+	struct menu taken = { 0 };
+	for (uint32_t index = 0; index < count; index++) {
+		const uint32_t verifiers = whole->verifiers[index] < users ?
+						   whole->verifiers[index] :
+						   users;
+		bool repeats = false;
+		for (uint32_t other = 0; other < taken.count; other++)
+			repeats = repeats ||
+				  (taken.rows[other] == whole->rows[index] &&
+				   taken.verifiers[other] == verifiers);
+		if (repeats)
+			continue;
+		taken.rows[taken.count] = whole->rows[index];
+		taken.verifiers[taken.count] = verifiers;
+		taken.costs[taken.count++] = whole->costs[index];
+	}
+	return taken;
+}
+
+/* users sessions with the device's draft on the programs of menu, all of them waiting while the first step is on the
+ * card: however few of them its programs verify together, each writes what it writes alone, no step holds more of them
+ * than the largest program verifies, and none waits longer than its turn. */
+static void menu_run(const struct trace *solo, const struct menu *menu,
+		     uint32_t users)
+{
+	static struct trace traces[OWNERS];
+	const uint32_t last = menu->count - 1u;
+	test_batch_set_menu(menu->count, menu->rows, menu->verifiers);
+	test_batch_set_draft_costs(0, menu->costs);
+	struct inference_engine *const engine =
+		open_engine(users, menu->rows[last], DRAFTS, CONTEXT);
+	test_batch_set_step_delay(0);
+	memset(traces, 0, sizeof(traces));
+	test_batch_hold_first_step(true);
+	for (uint32_t slot = 0; slot < users; slot++) {
+		const struct generation_command_record current =
+			command(slot, slot, TEMPERATURE);
+		REQUIRE(engine_submit(engine, &current) == STATUS_OK);
+		REQUIRE(slot != 0 || test_batch_wait_first_step());
+	}
+	test_batch_hold_first_step(false);
+	collect(engine, users, traces);
+	for (uint32_t slot = 0; slot < users; slot++)
+		same(&solo[slot], &traces[slot], "menu", slot);
+	steps_held(users, menu->rows[last], menu->verifiers[last], users, false,
+		   1u);
+	test_batch_close();
+}
+
+/* Every menu that begins a serve's own (the first programs of it, which its fit leaves at fewer sessions, or a user's
+ * --batch_rows) with 1 to 8 users, more of them than its largest program verifies among them; and a program without a
+ * whole draft walk, which no drafting session could use: refused at the start. */
+static void menus_run(void)
+{
+	static const struct menu whole[] = {
+		{ 8,
+		  { 8, 8, 12, 12, 16, 24, 32, 48 },
+		  { 1, 2, 2, 4, 4, 4, 8, 8 },
+		  { 19500, 21500, 28600, 30000, 32000, 39000, 46000, 58000 } },
+		{ 8,
+		  { 8, 8, 8, 12, 16, 24, 32, 48 },
+		  { 1, 2, 4, 4, 4, 4, 8, 8 },
+		  { 14300, 18800, 19700, 26300, 30500, 37400, 44000, 55500 } }
+	};
+	static struct trace solo[OWNERS];
+	const struct draft_policy_record saved_policy = policy;
+	for (uint32_t owner = 0; owner < OWNERS; owner++) {
+		struct inference_engine *const engine =
+			open_engine(1, 1, 0, CONTEXT);
+		test_batch_set_step_delay(0);
+		const struct generation_command_record current =
+			command(0, owner, TEMPERATURE);
+		REQUIRE(engine_submit(engine, &current) == STATUS_OK);
+		collect(engine, 1, solo);
+		test_batch_close();
+	}
+	policy.depth_policy = DRAFT_DEPTH_RATE;
+	for (size_t index = 0; index < sizeof(whole) / sizeof(whole[0]);
+	     index++)
+		for (uint32_t count = 1; count <= whole[index].count; count++)
+			for (uint32_t users = 1; users <= OWNERS; users++) {
+				const struct menu begun =
+					menu_begin(&whole[index], count, users);
+				menu_run(solo, &begun, users);
+			}
+	test_batch_set_menu(0, NULL, NULL);
+	test_batch_set_draft_costs(0, NULL);
+	policy = saved_policy;
+	struct inference_engine *refused = NULL;
+	test_batch_set_engine(1, 1, DRAFTS, DRAFTS);
+	REQUIRE(test_batch_open(CONTEXT, scripts, 1, &refused) ==
+			STATUS_INVALID_ARGUMENT &&
+		refused == NULL);
+}
+
 int main(void)
 {
 	draft_policy_default(&policy);
@@ -984,7 +1098,8 @@ int main(void)
 	snapshots_and_cancel();
 	measured_cost_integration();
 	turns_runs();
+	menus_run();
 	puts("BATCH host scheduling: eight K5 owners, counter keys, EOS, rejection, late corruption, "
-	     "snapshot and cancel; turns of 9 to 32 sessions");
+	     "snapshot and cancel; turns of 9 to 32 sessions; the menus' programs with 1 to 8 users");
 	return 0;
 }

@@ -29,11 +29,49 @@ struct run_captures {
 	uint32_t eager;
 };
 
-/* Every run of program a graph of its card, into graphs ([segment]: graph handle + 1, or 0 for an eager run). */
-MUST_CHECK static result_status
-program_captured(struct step_driver *driver,
-		 const struct execution_program *program, uint32_t *graphs,
-		 struct run_captures *captures)
+/* The thin program of program's rows that drafts for one session, where program drafts for several: up to the draft
+ * their launches are the same ones. Its index; the driver's program count: none. */
+static uint32_t single_program_of(const struct step_driver *driver,
+				  const struct execution_program *program)
+{
+	uint32_t index = program->draft_sessions > 1u ? 0u :
+							driver->program_count;
+	while (index < driver->program_count &&
+	       (driver->programs[index]->kind != PROGRAM_THIN ||
+		driver->programs[index]->draft_sessions > 1u ||
+		driver->programs[index]->row_count != program->row_count ||
+		driver->programs[index]->segment_count !=
+			program->segment_count))
+		index++;
+	return index;
+}
+
+/* The graph of the run of single (NULL: none; its graphs: single_graphs) from segment to last, where program's run of
+ * these segments launches the very same: handle + 1, or 0. */
+static uint32_t graph_shared(const struct execution_program *program,
+			     const struct execution_program *single,
+			     const uint32_t *single_graphs, uint32_t segment,
+			     uint32_t last)
+{
+	const uint32_t card = program->segments[segment].card,
+		       count = step_run_launch_count(program, segment, last);
+	const bool same =
+		single != NULL && single->segments[segment].card == card &&
+		step_run_launch_count(single, segment, last) == count &&
+		memcmp(&single->cards[card].launches[single->segments[segment]
+							     .first_launch],
+		       &program->cards[card].launches[program->segments[segment]
+							      .first_launch],
+		       count * sizeof(struct kernel_launch)) == 0;
+	return same ? single_graphs[segment] : 0u;
+}
+
+/* Every run of program a graph of its card, into graphs ([segment]: graph handle + 1, or 0 for an eager run); a run
+ * that single has a graph of already takes that one. */
+MUST_CHECK static result_status program_captured(
+	struct step_driver *driver, const struct execution_program *program,
+	const struct execution_program *single, const uint32_t *single_graphs,
+	uint32_t *graphs, struct run_captures *captures)
 {
 	result_status status = OK;
 	uint32_t hand_off = 0;
@@ -44,7 +82,10 @@ program_captured(struct step_driver *driver,
 			&program->segments[segment];
 		last = step_run_last_companions(program, segment, hand_off,
 						driver->companion_segments);
-		if ((captures->full_cards >> first->card & 1u) == 0) {
+		graphs[segment] = graph_shared(program, single, single_graphs,
+					       segment, last);
+		if (graphs[segment] == 0 &&
+		    (captures->full_cards >> first->card & 1u) == 0) {
 			uint32_t graph = UINT32_MAX;
 			/* Capture uploads on the card's stream. An error may leave work queued. */
 			driver->uncovered_work[first->card] = true;
@@ -184,8 +225,19 @@ result_status step_graphs_prepare(struct step_driver *driver)
 			}
 			struct run_captures taken = { .full_cards =
 							      full_cards };
-			status = program_captured(driver, program,
-						  program_graphs, &taken);
+			const uint32_t single =
+				single_program_of(driver, program);
+			const uint32_t *single_graphs =
+				graphs + bank * bank_stride;
+			for (uint32_t before = 0; before < single; before++)
+				single_graphs +=
+					driver->programs[before]->segment_count;
+			status = program_captured(
+				driver, program,
+				single < driver->program_count ?
+					driver->programs[single] :
+					NULL,
+				single_graphs, program_graphs, &taken);
 			full_cards = taken.full_cards;
 			captured_count += taken.captured;
 			bank_captured += taken.captured;
@@ -284,8 +336,8 @@ result_status step_beside_graphs_prepare(struct step_driver *driver)
 			driver->beside_programs[index];
 		if (program == NULL)
 			continue;
-		status = program_captured(driver, program, program_graphs,
-					  &taken);
+		status = program_captured(driver, program, NULL, NULL,
+					  program_graphs, &taken);
 		program_graphs += program->segment_count;
 	}
 	const result_status completion = captures_waited(driver);

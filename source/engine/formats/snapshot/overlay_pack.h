@@ -12,7 +12,9 @@
  *     the replacements (engine/formats/fitq/fitq2_pack.h) says from which bytes of which file each is made, as
  *     segments counted from the tensor's beginning.
  *   - A replacement is of the base's kind: a quantized matrix for a quantized one, plain rows for plain rows of the
- *     same element type and size.
+ *     same element type and size. The rows of an n-gram table (UINT8 [blocks, PACK_BLOCK_BYTES],
+ *     engine/engram/engram.h) alone may take other blocks: their rows in a code, bits_per_weight and row_unit_bits as
+ *     pack_tensor has them.
  *   - The base's files come first in the result, then the request's; the result owns its own names of them and keeps
  *     nothing of the base or the request.
  *   - Refused with STATUS_CORRUPT_PACK and the reason in problem: replacements that are not sorted by name, one the
@@ -33,6 +35,7 @@ struct overlay_tensor {
 	uint32_t name_byte_count;
 	uint32_t weight_format; /* enum weight_format_code, a matrix's */
 	uint32_t outputs, inputs, bits_per_weight;
+	uint32_t row_unit_bits; /* pack_tensor's: a table's rows alone */
 	uint64_t byte_count;
 	uint32_t first_segment, segment_count; /* of the request's */
 };
@@ -43,8 +46,11 @@ struct overlay_request {
 	uint32_t path_count;
 	const struct overlay_tensor *tensors; /* by name, as a pack's */
 	uint32_t tensor_count, segment_count;
-	/* byte_offset from their tensor's beginning, file_index among paths; the extents are the builder's */
+	/* byte_offset from their tensor's beginning, file_index among paths (SNAPSHOT_TABLE_ROWS': among tables); the
+	 * extents are the builder's */
 	const struct snapshot_segment *segments;
+	const struct snapshot_table *tables; /* their files among paths */
+	uint32_t table_count;
 	/* what SNAPSHOT_MEMORY_BYTES' file_offset and SNAPSHOT_BYTE_ROWS' memory_offset count from; copied */
 	const void *memory;
 	uint64_t memory_byte_count;

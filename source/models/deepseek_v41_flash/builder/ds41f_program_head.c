@@ -314,7 +314,7 @@ draft_codes_launches(struct ds41f_builder *b,
 		DS41F_ARRAY(DRAFT_RESULTS),
 		DS41F_ARRAY(DRAFT_MARKOV),
 		{ DS41F_ARRAY(SAMPLER_WEIGHTS).byte_offset,
-		  DS41F_LOGITS_ROW_BYTES },
+		  DS41F_DRAFT_SCRATCH_BYTES },
 		limits->draft_positions,
 		limits->session_capacity,
 		b->plan->draft_race_percent
@@ -815,32 +815,107 @@ ds41f_batch_verifiers(const struct ds41f_tp2_program_description *description,
 	return verifiers == 0 ? 1u : verifiers;
 }
 
-/* batch_draft: verifier v's draft arrays (verifier 0 the plan's, verifier v the stage's batch draft area v - 1), the
- * slab results and the round table, behind whatever rows_select chose. */
+/* A draft's working rows, for a thin program's second one (pair_rows_select): the arrays its launches write and read
+ * from its embedding to its collapse. Its attention cores keep no scores. */
+#define PAIR_ROWS_FIRST DS41F_ARRAY_STREAMS
+#define PAIR_ROWS_LAST DS41F_ARRAY_SHARED_OUTPUT
+#define PAIR_ROWS_HOLD(array)                                       \
+	((array) >= PAIR_ROWS_FIRST && (array) <= PAIR_ROWS_LAST && \
+	 (array) != DS41F_ARRAY_ATTENTION_SCORES)
+#define PAIR_SCRATCH_BYTES                                                \
+	((DS41F_DRAFT_SCRATCH_BYTES + DS41F_ARRAY_ALIGNMENT_BYTES - 1u) / \
+	 DS41F_ARRAY_ALIGNMENT_BYTES * DS41F_ARRAY_ALIGNMENT_BYTES)
+#define PAIR_ROW_BYTES(name, row, fixed, holder, rows)                      \
+	+sizeof(struct {                                                    \
+		unsigned char                                               \
+			bytes[PAIR_ROWS_HOLD(DS41F_ARRAY_##name) ?          \
+				      STEP_DRAFT_MOST * (uint64_t)(row) +   \
+					      (uint64_t)(fixed) +           \
+					      DS41F_ARRAY_ALIGNMENT_BYTES : \
+				      1u];                                  \
+	})
+_Static_assert(DS41F_DRAFT_GROUP *PAIR_SCRATCH_BYTES <=
+			       DS41F_LOGITS_ROW_BYTES &&
+		       0u DS41F_ARRAYS(PAIR_ROW_BYTES) <=
+			       (uint64_t)DS41F_LOGITS_ROW_BYTES *
+				       (LINEAR_MAXIMUM_ROWS - 1u),
+	       "a draft's rows lie in the sampler's weights of a step");
+
+/* The working rows of a thin program's drafts behind the first, in place of its own: the second's in the weights of the
+ * target's sampler, which has done with them, behind the first row, where each draft has its positions' scratch; every
+ * further one's at the end of its area (ds41f_pair_offset). The weights' end is the plan's: a plan of fewer rows than a
+ * step's most lends none (pair_draft_take), and an array that would reach past it, into the draft's own matrices, is no
+ * range, which its launches' prepares refuse. */
+static void pair_rows_select(struct ds41f_builder *b)
+{
+	struct linear_range *const weights =
+		&b->arrays[DS41F_ARRAY_SAMPLER_WEIGHTS];
+	const uint32_t verifier = b->batch_verifier;
+	uint64_t next = weights->byte_offset + DS41F_LOGITS_ROW_BYTES,
+		 end = weights->byte_offset +
+		       (uint64_t)ds41f_slab_rows(b->plan->limits.row_capacity) *
+			       DS41F_LOGITS_ROW_BYTES;
+	if (verifier > 1u) {
+		end = b->plan->cards[b->card].pair_draft_offset +
+		      ds41f_pair_offset(verifier + 1u,
+					b->plan->limits.draft_positions);
+		next = end - DS41F_PAIR_WORK_BYTES;
+	}
+	for (uint32_t array = PAIR_ROWS_FIRST; array <= PAIR_ROWS_LAST;
+	     array++) {
+		struct linear_range *const range = &b->arrays[array];
+		if (!PAIR_ROWS_HOLD(array) ||
+		    range->byte_offset == PROGRAM_NOWHERE)
+			continue;
+		range->byte_offset = ds41f_take(&next, range->byte_count);
+		if (next > end)
+			*range = ds41f_no_range;
+	}
+	weights->byte_offset += verifier * PAIR_SCRATCH_BYTES;
+}
+
+/* batch_draft: verifier v's draft arrays, the slab results and the round table, behind whatever rows_select chose.
+ * Verifier 0's are the plan's, verifier v's the stage's batch draft area v - 1, and the second of a thin program has
+ * pair_draft_offset's and rows of its own, or none of them: then it drafts behind the first over the same arrays. */
 static void batch_draft_select(struct ds41f_builder *b)
 {
 	if (!b->batch_draft)
 		return;
 	const struct ds41f_tp2_stage_plan *const stage = b->batch_stage;
 	const uint32_t positions = b->plan->limits.draft_positions;
+	const uint64_t pair = b->plan->cards[b->card].pair_draft_offset;
+	const bool is_own = b->batch_verifier != 0 &&
+			    (stage != NULL || pair != PROGRAM_NOWHERE);
 	static const enum ds41f_array arrays[DS41F_BATCH_DRAFT_PARTS] = {
 		DS41F_ARRAY_DRAFT_STEP,	    DS41F_ARRAY_DRAFT_VIEWS,
 		DS41F_ARRAY_DRAFT_RESULTS,  DS41F_ARRAY_DRAFT_MARKOV,
 		DS41F_ARRAY_DRAFT_COLLAPSE, DS41F_ARRAY_DRAFT_LOGITS
 	};
 	const uint64_t area =
-		stage->batch_drafts.byte_offset +
-		(uint64_t)(b->batch_verifier - 1u) *
-			ds41f_batch_draft_offset(DS41F_BATCH_DRAFT_PARTS,
-						 positions);
-	for (uint32_t part = 0;
-	     part < DS41F_BATCH_DRAFT_PARTS && b->batch_verifier != 0; part++)
+		stage == NULL ?
+			(is_own ? pair + ds41f_pair_offset(b->batch_verifier,
+							   positions) :
+				  pair) :
+			stage->batch_drafts.byte_offset +
+				(uint64_t)(b->batch_verifier - 1u) *
+					ds41f_batch_draft_offset(
+						DS41F_BATCH_DRAFT_PARTS,
+						positions);
+	for (uint32_t part = 0; part < DS41F_BATCH_DRAFT_PARTS && is_own;
+	     part++)
 		b->arrays[arrays[part]] = (struct linear_range){
 			area + ds41f_batch_draft_offset(part, positions),
 			ds41f_batch_draft_bytes(part, positions)
 		};
 	if (b->reads_draft_step)
 		b->arrays[DS41F_ARRAY_STEP] = b->arrays[DS41F_ARRAY_DRAFT_STEP];
+	if (stage == NULL) {
+		b->arrays[DS41F_ARRAY_ROUND].byte_count =
+			(uint64_t)b->plan->round_slots * STEP_ROUND_BYTES;
+		if (is_own && b->reads_draft_step)
+			pair_rows_select(b);
+		return;
+	}
 	b->arrays[DS41F_ARRAY_RESULT] = (struct linear_range){
 		stage->batch_results.byte_offset,
 		(uint64_t)b->batch_slabs * PROGRAM_BATCH_SLAB_RESULT_BYTES
@@ -898,10 +973,10 @@ MUST_CHECK result_status ds41f_draft_walk(struct ds41f_builder *b)
 	const uint32_t first_launch = b->made->cards[b->card].launch_count;
 	const struct program_limits *const limits = &b->plan->limits;
 	batch_draft_select(b);
-	const uint32_t flags = b->batch_draft ?
-				       DS41F_DRAFT_ROUND_TABLE |
-					       DS41F_DRAFT_SLAB_RESULTS :
-				       0u;
+	const uint32_t flags = (b->batch_draft ? DS41F_DRAFT_ROUND_TABLE : 0u) |
+			       (b->batch_draft && b->batch_stage != NULL ?
+					DS41F_DRAFT_SLAB_RESULTS :
+					0u);
 	const struct ds41f_verify_matches_description verify = {
 		DS41F_ARRAY(STEP),
 		DS41F_ARRAY(RESULT),
@@ -1133,8 +1208,65 @@ MUST_CHECK result_status ds41f_draft_walk(struct ds41f_builder *b)
 	if (!b->draft_tail_begun) /* a BATCH program's verifiers' walks, draft_layers' ranks: one draft tail */
 		b->made->program.draft_segment_first =
 			b->made->program.segment_count;
+	/* a thin program's second session goes on in the tail's one segment, so every thin program has the same ones */
+	const bool goes_on = b->draft_tail_begun && b->batch_draft &&
+			     b->batch_stage == NULL && status == DS41F_OK;
 	b->draft_tail_begun = true;
-	ds41f_segment_add(b, SEGMENT_NO_LAYER, first_launch);
+	if (goes_on)
+		b->made->segments[b->made->program.segment_count - 1u]
+			.launch_count +=
+			b->made->cards[b->card].launch_count - first_launch;
+	else
+		ds41f_segment_add(b, SEGMENT_NO_LAYER, first_launch);
+	return status;
+}
+
+/* A thin program's drafts of several sessions, made one behind the other in the tail's segment, side by side where
+ * those behind the first have arrays of their own: the launches of one kind behind each other, whose matrix the card
+ * has just read, and the products of the coded head in one launch (ds41f_draft_products_prepare). In place: each draft
+ * has count - place launches left. */
+MUST_CHECK result_status ds41f_pair_drafts_join(struct ds41f_builder *b)
+{
+	struct segment_record *const tail =
+		&b->made->segments[b->made->program.segment_count - 1u];
+	struct kernel_launch *const launches =
+		b->launches[b->card] + tail->first_launch;
+	if (b->plan->cards[b->card].pair_draft_offset == PROGRAM_NOWHERE)
+		return STATUS_OK;
+	const uint32_t drafts = b->draft_sessions,
+		       count = tail->launch_count / drafts;
+	bool are_alike = drafts <= DS41F_DRAFT_GROUP &&
+			 tail->launch_count == drafts * count;
+	uint32_t product = 0;
+	for (uint32_t place = 0; place < count && are_alike; place++) {
+		struct kernel_launch *const own =
+			launches + drafts * (size_t)place;
+		for (uint32_t draft = 1; draft < drafts; draft++) {
+			const uint32_t from = draft * (count - place);
+			const struct kernel_launch next = own[from];
+			are_alike = are_alike && next.kernel == own->kernel;
+			memmove(own + draft + 1u, own + draft,
+				(from - draft) * sizeof(*own));
+			own[draft] = next;
+		}
+		product = own->kernel == b->draft_head.product ?
+				  drafts * place :
+				  product;
+	}
+	if (!are_alike) {
+		LOG_ERROR("the drafts of one step: their launches differ");
+		return STATUS_INVALID_ARGUMENT;
+	}
+	struct kernel_launch *const first = launches + product;
+	const struct kernel_launch *products[DS41F_DRAFT_GROUP];
+	for (uint32_t draft = 0; draft < drafts; draft++)
+		products[draft] = first + draft;
+	const result_status status = ds41f_draft_products_prepare(
+		products, drafts, &b->draft_head, first);
+	memmove(first + 1u, first + drafts,
+		(tail->launch_count - product - drafts) * sizeof(*first));
+	tail->launch_count -= drafts - 1u;
+	b->made->cards[b->card].launch_count -= drafts - 1u;
 	return status;
 }
 
@@ -1203,14 +1335,17 @@ MUST_CHECK result_status ds41f_batch_draft_rows_walk(struct ds41f_builder *b,
 	if (rows > DS41F_BATCH_DRAFT_ROWS ||
 	    verifiers > DS41F_DRAFT_BATCH_SLOTS ||
 	    stage->batch_rows.byte_count <
-		    ds41f_batch_rows_offset(DS41F_BATCH_ROWS_PARTS))
+		    ds41f_batch_rows_offset(&stage->description,
+					    DS41F_BATCH_ROWS_PARTS) ||
+	    rows > ds41f_tp2_batch_rows(&stage->description))
 		return STATUS_INVALID_ARGUMENT;
 	struct linear_range part[DS41F_BATCH_DRAFT_PARTS];
 	for (uint32_t index = 0; index < DS41F_BATCH_DRAFT_PARTS; index++)
 		part[index] = (struct linear_range){
 			stage->batch_rows.byte_offset +
-				ds41f_batch_rows_offset(index),
-			ds41f_batch_rows_bytes(index)
+				ds41f_batch_rows_offset(&stage->description,
+							index),
+			ds41f_batch_rows_bytes(&stage->description, index)
 		};
 	const uint64_t slab_step_bytes = DS41F_DRAFT_SLAB_STEP_BYTES;
 	const struct linear_range results = {
@@ -1377,8 +1512,10 @@ MUST_CHECK result_status ds41f_batch_draft_rows_walk(struct ds41f_builder *b,
 	const uint32_t slot_count = DS41F_DRAFT_BATCH_SLOTS;
 	const struct linear_range hidden_slots = {
 		stage->batch_rows.byte_offset +
-			ds41f_batch_rows_offset(DS41F_BATCH_ROWS_HIDDEN),
-		ds41f_batch_rows_bytes(DS41F_BATCH_ROWS_HIDDEN)
+			ds41f_batch_rows_offset(&stage->description,
+						DS41F_BATCH_ROWS_HIDDEN),
+		ds41f_batch_rows_bytes(&stage->description,
+				       DS41F_BATCH_ROWS_HIDDEN)
 	};
 	ds41f_rows_select(b, 0, 0, rows);
 	const struct linear_range hidden =

@@ -14,6 +14,8 @@
  * at the record's scale of the FP16 entry; every entry no row writes as it went. The second run's keys are FP4 records
  * too (--index_keys_fp4), from the first's inputs: in each group of 32 dims the scale is the power of two that puts the
  * largest FP16 magnitude in (3, 6] steps of it, and every value within half an E2M1 step there of the FP16 key's.
+ * Then the layer as each of four cards that hold the key tiles in turn (--tp_index_key_shares), in both forms: its keys
+ * are the whole layer's tiles of that share, every byte, and a tile no row writes there stays as it went.
  */
 #include <inttypes.h>
 #include <math.h>
@@ -28,6 +30,7 @@
 #include "engine/backend/backend_seam.h"
 #include "common/status.h"
 #include "ds41f_attention_state_card_fixture.h"
+#include "models/deepseek_v41_flash/indexer/ds41f_index_share_records.h"
 #include "engine/library/block_scaled_linear/linear_card_fixture.h"
 
 #define TEST_TIME_LIMIT_SECONDS 1800
@@ -251,11 +254,11 @@ encode_inputs_put(struct test_linear_card *card,
 					   inputs, sizeof(inputs));
 }
 
-/* The layer of a form laid out on the card, its rotation step, compressor and key run, the latent, the pool and the
- * keys fetched. */
+/* The layer of a form laid out on the card (key_share: 0, or a share of its keys), its rotation step, compressor and
+ * key run, the latent, the pool and the keys fetched. */
 static bool encode_run(struct test_card *card, uint32_t records,
-		       uint16_t *latent_out, unsigned char *pool_out,
-		       unsigned char *keys_out,
+		       uint32_t key_share, uint16_t *latent_out,
+		       unsigned char *pool_out, unsigned char *keys_out,
 		       struct ds41f_test_attention_layer *layer_out)
 {
 	struct linear_range norms[DS41F_TEST_ATTENTION_NORMS];
@@ -270,8 +273,9 @@ static bool encode_run(struct test_card *card, uint32_t records,
 			test_linear_card_weights(&card->card, norm_bytes[norm]);
 	const struct linear_range frequencies = test_linear_card_work(
 		&card->card, sizeof(float) * DS41F_THETAS * DS41F_FREQUENCIES);
-	const struct ds41f_test_attention_kind kind = { 1, 1,	    1,
-							0, records, records };
+	const struct ds41f_test_attention_kind kind = {
+		1, 1, 1, 0, records, records, key_share
+	};
 	if (!ds41f_test_attention_layer_set_aside(
 		    &card->card, &card->state, layer_out, kind, ROWS, SESSIONS,
 		    ENCODE_CONTEXT, norms, frequencies) ||
@@ -401,6 +405,60 @@ static void encode_row_expect(uint32_t card_index, uint32_t row,
 	}
 }
 
+/* Each share's keys in both forms against the whole layer's fp16_keys and key_records; latent and pool: room for a
+ * run's */
+static void key_shares_case(struct test_card *card, uint16_t *latent,
+			    unsigned char *pool, const unsigned char *fp16_keys,
+			    const unsigned char *key_records)
+{
+	const uint32_t held = ds41f_key_entries_held(ENCODE_CONTEXT, 1u);
+	unsigned char *const own = malloc((size_t)SESSIONS * held *
+					  DS41F_KEY_BYTES),
+			     *const expected = malloc((size_t)SESSIONS * held *
+						      DS41F_KEY_BYTES);
+	bool same = own != NULL && expected != NULL;
+	uint32_t written = 0;
+	for (uint32_t run = 0; run < FORMS * DS41F_KEY_SHARES && same; run++) {
+		const uint32_t form = run / DS41F_KEY_SHARES,
+			       share = run % DS41F_KEY_SHARES;
+		const size_t bytes = DS41F_KEY_ENTRY_BYTES(form);
+		const unsigned char *const whole = form == 0 ? fp16_keys :
+							       key_records;
+		struct ds41f_test_attention_layer layer;
+		same = encode_run(card, form, share + 1u, latent, pool, own,
+				  &layer);
+		if (!same)
+			break;
+		memcpy(expected,
+		       card->card.image + layer.layer.keys.byte_offset,
+		       (size_t)SESSIONS * held * bytes);
+		for (uint32_t row = 0; row < ROWS; row++) {
+			const uint32_t entry =
+				(uint32_t)encode_rows[row].position;
+			const uint32_t place = ds41f_key_share_place(entry);
+			if (ds41f_key_share_entry(place, share) != entry)
+				continue;
+			memcpy(expected + ((size_t)encode_rows[row].session *
+						   held +
+					   place) *
+						  bytes,
+			       whole + ((size_t)encode_rows[row].session *
+						ENCODE_CONTEXT +
+					entry) *
+					       bytes,
+			       bytes);
+			written++;
+		}
+		same = memcmp(own, expected, (size_t)SESSIONS * held * bytes) ==
+		       0;
+	}
+	(void)test_linear_expect(
+		same && written == FORMS * ROWS,
+		"ENCODE: every share's keys the whole layer's of its tiles");
+	free(own);
+	free(expected);
+}
+
 static void encode_case(struct test_card *card)
 {
 	const uint64_t entries = ENCODE_CONTEXT,
@@ -424,9 +482,9 @@ static void encode_case(struct test_card *card)
 			  key_records != NULL;
 	(void)test_linear_expect(held, "the encode case's arrays are held");
 	if (!held ||
-	    !encode_run(card, 0, latents[0], (unsigned char *)fp16_pool,
+	    !encode_run(card, 0, 0, latents[0], (unsigned char *)fp16_pool,
 			(unsigned char *)fp16_keys, &layer) ||
-	    !encode_run(card, 1, latents[1], records, key_records, &layer)) {
+	    !encode_run(card, 1, 0, latents[1], records, key_records, &layer)) {
 		free(fp16_keys);
 		free(key_records);
 		free(latents[0]);
@@ -475,6 +533,8 @@ static void encode_case(struct test_card *card)
 		"ENCODE: every record the reference's rounding, pool and key");
 	(void)test_linear_expect(
 		moved == 0, "ENCODE: every entry no row writes as it went");
+	key_shares_case(card, latents[0], (unsigned char *)fp16_pool,
+			(const unsigned char *)fp16_keys, key_records);
 	(void)printf("card %" PRIu32 ": ENCODE %u records, %" PRIu64
 		     " mismatches, %" PRIu64 " moved entries\n",
 		     card->card.card_index, ROWS, mismatches, moved);

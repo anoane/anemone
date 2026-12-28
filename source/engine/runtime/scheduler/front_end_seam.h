@@ -227,7 +227,12 @@ struct session_state {
 
 /* The pointers stay valid, and what they point at unchanged, for as long as the engine lives. */
 /* The most BATCH programs a driver's step costs name (--batch_step_us). */
-#define SERVING_BATCH_COSTS 8u
+#define SERVING_BATCH_COSTS 10u
+/* The rows of a session in a step that several share (pair_users_from): its last token and a proposal behind it; and of
+ * the smallest such step, two sessions'. */
+#define SHARED_ROUND_LEAST_ROWS 2u
+#define SERVING_PAIR_LEAST_ROWS \
+	(SHARED_STEP_LEAST_USERS * SHARED_ROUND_LEAST_ROWS)
 /* prefill_order's value for the fewest rows left first (struct engine_description_record). */
 #define PREFILL_ORDER_SHORTEST 2u
 /* Shortest first, with short prompt tails sharing a thin step's existing row budget. */
@@ -238,6 +243,8 @@ struct session_state {
 #define PREFILL_ORDER_SERIAL_TIES 4u
 /* prefill_lead_chunks at most (struct engine_description_record) */
 #define PREFILL_LEAD_MOST_CHUNKS 4u
+/* prefill_mixed_chunks: mixed chunks and longer turns for a prompt beside a much longer one */
+#define PREFILL_MIXED_TURNS 2u
 
 #define PREFILL_DECODE_MOST_ROUNDS 64u
 #define PREFILL_DECODE_MOST_SHARE 100u
@@ -319,7 +326,9 @@ struct engine_description_record {
 	 * of the others too (scheduler_flights.c shared_turn_count), the short end of a front goes in full chunks
 	 * where those hold more rows (shared_chunk_kind), and a prompt's last rows, two thin steps' at most, go right
 	 * behind its chunk (ending_prompt): a short prompt beside a long one then waits for one chunk, not for one
-	 * behind each of its small steps. The same bits. 0: a chunk's rows are all front rows or none */
+	 * behind each of its small steps. The same bits. 0: a chunk's rows are all front rows or none.
+	 * PREFILL_MIXED_TURNS: as 1, and beside a prompt of more than four times its rows a prompt keeps its turn for
+	 * several chunks (scheduler_flights.c chunk_turn_after) */
 	uint32_t prefill_mixed_chunks;
 	/* 0, or with prefill_order (M12's decode cadence): while the head prompt has chunks left, after so many of its
 	 * chunk steps in a row a step of the decoding owners' rows comes first (each step's programs and rows as
@@ -416,6 +425,23 @@ struct engine_description_record {
 	 * that holds it, and the steps behind that one are void. 0 and 1: one step. The rate objective's, with a
 	 * pipeline; drafts only */
 	uint32_t draft_round_steps;
+	/* From so many sessions past their prompts on, and with more of them ready than steps may still take off, a
+	 * step of the pipeline takes several of them, each with its proposals and a draft behind them: the first in
+	 * turn and the next ones, at most as many as a program drafts for (step_drafting_users), and one is left for
+	 * every other step that may take off. The card with the head then drafts for each of them, and every other card
+	 * runs one step for all. The last step that may take off cuts rounds too long to share it. Not while a session
+	 * reads a prompt; each row has the bits of a step of its own. With steps of two rows a session, so
+	 * at least SERVING_PAIR_LEAST_ROWS; 0: one session a step */
+	uint32_t pair_users_from;
+	/* The same for the decode lane's steps beside a prompt, by its own steps in flight: more tokens for the
+	 * sessions that draw, a later first token for the prompt. With a lane whose driver has that program; 0: one
+	 * session a step */
+	uint32_t lane_pair_users_from;
+	/* The lane's steps in flight at most while so many sessions draw, so that a prompt keeps its share of the
+	 * cards; no effect without lane_pair_users_from. 0: as many as with fewer */
+	uint32_t lane_pair_steps;
+	struct shared_step_prices
+		pair_prices; /* a third and a fourth session's */
 	/* 1: the BATCH step plan cuts its list of drafts (most probable first) only between drafts of unequal reach,
 	 * so drafts of equal reach (identical commands' at the same place) are verified all or none and identical
 	 * commands keep identical depths; 0: anywhere (the earlier owner's draft first). Drafts only */

@@ -156,6 +156,7 @@ struct slot_history {
 	uint32_t checkpoint_count; /* a matching prompt may keep this boundary beyond the ordinary lag */
 	uint32_t decoder_from; /* final engine metadata: reuse must not cause a cone rewind */
 	uint32_t thin_count; /* its first tokens read in a thin step's forms (engine_thin_prefix); 0: none known */
+	uint32_t prompt_token_count; /* its last prompt's length; 0: not known (a snapshot's, a copy's) */
 	uint32_t cold_prompt_count; /* exact policy: original prompt length; zero when provenance is unknown */
 	bool from_snapshot;
 	uint8_t image_identity[SERVER_IMAGE_IDENTITY_BYTES];

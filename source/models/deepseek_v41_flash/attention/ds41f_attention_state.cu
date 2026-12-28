@@ -13,6 +13,7 @@
 
 #include "ds41f_attention_fp4.cuh"
 #include "ds41f_attention_state_records.h"
+#include "models/deepseek_v41_flash/indexer/ds41f_index_share_records.h"
 
 #define STATE_THREADS DS41F_ATTENTION_STATE_THREADS
 #define STATE_WARPS (DS41F_ATTENTION_STATE_THREADS / THREADS_PER_WARP)
@@ -512,7 +513,16 @@ state_key(struct ds41f_attention_key_arguments arguments, unsigned char *arena)
 	    ((uint32_t)own->position + 1u) % arguments.ratio != 0) {
 		return;
 	}
-    const uint32_t position = (uint32_t)own->position, pair = threadIdx.x, dim = pair * PAIR;
+	const uint32_t entry = (uint32_t)own->position / arguments.ratio;
+	if (arguments.key_share != 0 &&
+	    entry / DS41F_KEYS_PER_TILE % DS41F_KEY_SHARES !=
+		    arguments.key_share - 1u) {
+		return;
+	}
+	const size_t held = arguments.key_share == 0 ?
+				    entry :
+				    ds41f_key_share_place(entry);
+    const uint32_t pair = threadIdx.x, dim = pair * PAIR;
     const uint32_t *input = (const uint32_t *)(arena + arguments.key_input_offset) + blockIdx.x * INDEX_PAIRS;
     const float factor = state_norm_factor(input, INDEX_PAIRS, false);
     if (pair < INDEX_PAIRS) {
@@ -532,8 +542,7 @@ state_key(struct ds41f_attention_key_arguments arguments, unsigned char *arena)
 		unsigned char *const key =
 			arena + arguments.keys_offset +
 			own->session_slot * arguments.keys_session_stride +
-			(size_t)(position / arguments.ratio) *
-				DS41F_KEY_FP4_BYTES;
+			held * DS41F_KEY_FP4_BYTES;
 		uint32_t scale;
 		key[place] = (unsigned char)fp4_key_codes(value, &scale);
 		if (pair % DS41F_FP4_E8M0_LANES == 0)
@@ -544,7 +553,7 @@ state_key(struct ds41f_attention_key_arguments arguments, unsigned char *arena)
 			(uint32_t *)(arena + arguments.keys_offset +
 				     own->session_slot *
 					     arguments.keys_session_stride) +
-			(size_t)(position / arguments.ratio) * INDEX_PAIRS;
+			held * INDEX_PAIRS;
 		key[place] = state_half_pair(value);
 	}
     }

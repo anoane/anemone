@@ -23,30 +23,14 @@ enum ds41f_gate_sum {
 	DS41F_SUM_COUNT
 };
 
-__device__ static __forceinline__ void
-engram_gate(struct ds41f_engram_gate_arguments arguments, unsigned char *arena)
+/* The gate of a stream of one row, and its values as they were read (values t + i threads of thread t). Every thread
+ * returns the same gate. */
+__device__ static __forceinline__ float
+engram_stream_gate(const uint16_t *key, const uint16_t *query_weight,
+		   const uint16_t *key_weight, const uint16_t *stream,
+		   float (&values)[DS41F_VALUES_PER_THREAD])
 {
-	LINEAR_DEVICE_CHECK(blockDim.x == DS41F_ENGRAM_ROWS_GATE_THREADS &&
-			    gridDim.x == DS41F_STREAMS);
 	__shared__ float warp_sums[DS41F_SUM_COUNT][DS41F_GATE_WARPS];
-	const size_t row = blockIdx.y;
-	const size_t stream_offset = (size_t)blockIdx.x * DS41F_HIDDEN;
-	const uint16_t *const projection =
-		(const uint16_t *)(arena + arguments.projection_offset) +
-		row * DS41F_ENGRAM_ROWS_PROJECTION;
-	const uint16_t *const key = projection + stream_offset;
-	const uint16_t *const value =
-		projection + (size_t)DS41F_STREAMS * DS41F_HIDDEN;
-	const uint16_t *const query_weight =
-		(const uint16_t *)(arena + arguments.query_weight_offset) +
-		stream_offset;
-	const uint16_t *const key_weight =
-		(const uint16_t *)(arena + arguments.key_weight_offset) +
-		stream_offset;
-	uint16_t *const stream =
-		(uint16_t *)(arena + arguments.streams_offset) +
-		row * DS41F_STREAMS * DS41F_HIDDEN + stream_offset;
-	float values[DS41F_VALUES_PER_THREAD];
 	float sums[DS41F_SUM_COUNT] = { 0.0f, 0.0f, 0.0f };
 #pragma unroll
 	for (uint32_t step = 0; step < DS41F_VALUES_PER_THREAD; step++) {
@@ -91,7 +75,14 @@ engram_gate(struct ds41f_engram_gate_arguments arguments, unsigned char *arena)
 	const float root = sqrtf(magnitude < DS41F_SMALLEST_MAGNITUDE ?
 					 DS41F_SMALLEST_MAGNITUDE :
 					 magnitude); /* keeps a NaN */
-	const float gate = 1.0f / (1.0f + expf(-copysignf(root, dot)));
+	return 1.0f / (1.0f + expf(-copysignf(root, dot)));
+}
+
+/* gate times the row's value added into a stream whose values the thread holds */
+__device__ static __forceinline__ void
+engram_stream_add(const float (&values)[DS41F_VALUES_PER_THREAD], float gate,
+		  const uint16_t *value, uint16_t *stream)
+{
 #pragma unroll
 	for (uint32_t step = 0; step < DS41F_VALUES_PER_THREAD; step++) {
 		const uint32_t index =
@@ -100,6 +91,65 @@ engram_gate(struct ds41f_engram_gate_arguments arguments, unsigned char *arena)
 			values[step] +
 			gate * linear_bfloat16_value(value[index]));
 	}
+}
+
+__device__ static __forceinline__ void
+engram_gate(struct ds41f_engram_gate_arguments arguments, unsigned char *arena)
+{
+	LINEAR_DEVICE_CHECK(blockDim.x == DS41F_ENGRAM_ROWS_GATE_THREADS &&
+			    gridDim.x == DS41F_STREAMS);
+	const size_t row = blockIdx.y;
+	const size_t stream_offset = (size_t)blockIdx.x * DS41F_HIDDEN;
+	const uint16_t *const projection =
+		(const uint16_t *)(arena + arguments.projection_offset) +
+		row * DS41F_ENGRAM_ROWS_PROJECTION;
+	uint16_t *const stream =
+		(uint16_t *)(arena + arguments.streams_offset) +
+		row * DS41F_STREAMS * DS41F_HIDDEN + stream_offset;
+	float values[DS41F_VALUES_PER_THREAD];
+	const float gate = engram_stream_gate(
+		projection + stream_offset,
+		(const uint16_t *)(arena + arguments.query_weight_offset) +
+			stream_offset,
+		(const uint16_t *)(arena + arguments.key_weight_offset) +
+			stream_offset,
+		stream, values);
+	engram_stream_add(values, gate,
+			  projection + (size_t)DS41F_STREAMS * DS41F_HIDDEN,
+			  stream);
+}
+
+/* A rank's gates (ds41f_engram_rows_records.h's engram_own_gate_entry); is_kept: an image row, which takes no value */
+__device__ static __forceinline__ void
+engram_own_gate(struct ds41f_engram_own_gate_arguments arguments, bool is_kept,
+		unsigned char *arena)
+{
+	LINEAR_DEVICE_CHECK(blockDim.x == DS41F_ENGRAM_ROWS_GATE_THREADS &&
+			    gridDim.x == 1u &&
+			    arguments.stream < DS41F_STREAMS &&
+			    gridDim.y <= arguments.gate_rows);
+	const size_t row = blockIdx.y;
+	const size_t stream_offset = (size_t)arguments.stream * DS41F_HIDDEN;
+	float *const own = (float *)(arena + arguments.gates_offset) +
+			   (size_t)arguments.stream * arguments.gate_rows + row;
+	if (is_kept) {
+		if (threadIdx.x == 0)
+			*own = DS41F_ENGRAM_NO_GATE;
+		return;
+	}
+	float values[DS41F_VALUES_PER_THREAD];
+	const float gate = engram_stream_gate(
+		(const uint16_t *)(arena + arguments.key_offset) +
+			row * DS41F_HIDDEN,
+		(const uint16_t *)(arena + arguments.query_weight_offset) +
+			stream_offset,
+		(const uint16_t *)(arena + arguments.key_weight_offset) +
+			stream_offset,
+		(const uint16_t *)(arena + arguments.streams_offset) +
+			row * DS41F_STREAMS * DS41F_HIDDEN + stream_offset,
+		values);
+	if (threadIdx.x == 0)
+		*own = gate;
 }
 
 #endif

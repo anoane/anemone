@@ -64,6 +64,7 @@ struct ds41f_tp2_model_description {
 	bool draft_layers; /* default off, BF16 recipe, with draft_shards, no batch: the draft's layers TP
 			      (ds41f_tp_stage.h) */
 	bool batch; /* default off, QUAD_ALL or explicit original_batch: BATCH programs can be prepared */
+	uint32_t batch_most_rows; /* with batch: the most rows of a BATCH program or its drafts (ds41f_tp_stage.h) */
 	bool batch_wide_head; /* default off, with batch: BATCH heads by the wide dense_stream form, one launch */
 	bool batch_draft_rows; /* default off, with batch, no draft shards: one draft of all verifiers' rows in slabs */
 	bool batch_context_slabs; /* default off, with batch: a step's draft context in slabs of 8 rows
@@ -84,6 +85,7 @@ struct ds41f_tp2_model_description {
 	uint32_t batch_draft_wide; /* a batched draft's sites summed and posted once over its rows (ds41f_tp_stage.h) */
 	bool draft_bf16_operands; /* class 80: the draft's quantized products of BF16 operands (ds41f_tp_stage.h) */
 	bool ring_column_owners; /* the BF16 ring sums with column owners (ds41f_tp_stage.h) */
+	bool ring_live_rows; /* a BATCH step's sums carry its live rows alone (ds41f_tp_stage.h) */
 	bool head_stream; /* default off, QUAD_ALL only: the CMP head products by dense_stream's kernel (same bits) */
 	bool exl3_fast_products; /* EXL3 tensor layers: kernel_exl3_wide's transforms/products (identical words) */
 	bool exl3_wide_entry; /* EXL3 tensor layers, chunked steps: the experts once over the chunk (both recipes) */
@@ -162,11 +164,16 @@ struct ds41f_tp2_model_description {
 	bool chunk_core; /* default off, chunked steps: the attention core over the chunk (ds41f_tp_stage.h) */
 	bool replicated_embedding; /* QUAD_ALL: every rank embeds its own rows (the same bits; no streams leave card 0
 				      at a step's start through the host) */
+	bool embedding_in_host; /* --tp_embedding_in_host, with replicated_embedding: one copy of embed.weight in
+				   exchange memory (backend_seam.h), which every rank's kernels read over the bus, 10
+				   KiB a row, in place of 1,262.5 MiB a card */
 	bool images; /* default off, QUAD_ALL with replicated_embedding: images, their encoder on image_card
 			(ds41f_tp_vision.h) */
 	bool image_graphs; /* with images and --step_graphs=1: a static fit keeps the thin step graphs too */
 	bool decode_lane; /* --decode_lane: every stage with a decode lane's areas (ds41f_tp_stage.h) */
 	uint32_t index_share; /* --tp_index_share (ds41f_tp_stage.h) */
+	bool engram_split; /* --tp_engram_split (ds41f_tp_stage.h) */
+	bool index_key_shares; /* --tp_index_key_shares (ds41f_tp_stage.h); not with decode_lane */
 	uint32_t image_card;
 	uint32_t tensor_layout; /* ds41f_tp_program.h; zero retains the initial two pairs */
 };
@@ -202,6 +209,12 @@ struct ds41f_tp2_model {
 	uint64_t *extent_offsets; /* owned preparation map; host_offsets publishes it only after successful load */
 	void *host_arena; /* host_memory's bytes once ready, else NULL */
 	struct tp_host_arena host_memory; /* owns host_arena (tp_load.h) */
+	/* embedding_in_host: the backend's exchange memory with embed.weight's extent, ours until the model ends,
+	 * after its cards (NULL: none) */
+	void *embedding_memory;
+	uint64_t embedding_offset; /* embed.weight's in it */
+	struct tp_host_load_result embedding_result;
+	const struct backend_operations *embedding_backend;
 	const uint64_t *
 		host_offsets; /* NULL until ready; internal host_load.extent_offsets owns the allocation */
 	uint64_t host_bytes;

@@ -19,7 +19,7 @@
  *     draft_positions, 0); the draft's step area: block {sequence, draft_positions, 0} and rows
  *     j = 0 .. draft_positions - 1 {C' + j, j == 0 ? y_e : noise_token_id, s, STEP_ROW_LOGITS}; view j: block
  *     {sequence, 1, 0} and a copy of row j. Where row A asks for fewer positions (STEP_ROW_DRAFT_POSITIONS, without
- *     ROUND_TABLE), that count stands for draft_positions in all of it, and the views behind it hold no row. The
+ *     BATCHED), that count stands for draft_positions in all of it, and the views behind it hold no row. The
  *     draft's positions lie inside the context by the driver's rule (e)
  *     (DESIGN 5.1); the engine recomputes e and is the authority (DESIGN 7.1). Without a DRAFTS row the release modules
  *     write session STEP_NO_SESSION, e 0 and the step area and views with no rows.

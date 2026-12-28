@@ -201,6 +201,26 @@ static bool plan_lay_out(struct test_linear_card *card,
     return laid;
 }
 
+/* The values' launch by the kernel that holds the scores (--step_shell_kernels), which takes these launches */
+static bool
+scores_hold(struct test_linear_card *card,
+	    const struct ds41f_attention_core_description *description,
+	    struct kernel_launch *launches, uint32_t launch_count)
+{
+	uint32_t kernel = BACKEND_NO_KERNEL;
+	return test_linear_expect_status(
+		       backend_cuda_value.kernel_prepare(
+			       card->card, DS41F_MODULE_ATTENTION_CORE,
+			       DS41F_KERNEL_ATTENTION_CORE_VALUES_HELD,
+			       DS41F_ATTENTION_CORE_ARGUMENT_BYTES, &kernel),
+		       STATUS_OK,
+		       "the kernel that holds the scores is prepared") &&
+	       test_linear_expect(
+		       ds41f_attention_core_scores_hold(description, kernel,
+							launches, launch_count),
+		       "the kernel that holds the scores takes the launches");
+}
+
 bool ds41f_test_attention_plan_run(struct test_linear_card *card,
 			     const struct ds41f_attention_core_kernels *kernels,
 			     const struct ds41f_test_attention_case *data,
@@ -250,11 +270,14 @@ bool ds41f_test_attention_plan_run(struct test_linear_card *card,
     description.window_mode = plan->block_window ? DS41F_ATTENTION_CORE_WINDOW_BLOCK :
 						   DS41F_ATTENTION_CORE_WINDOW_CAUSAL;
     description.softmax_once = plan->softmax_once ? 1u : 0u;
-    description.row_blocks = plan->row_blocks ? 1u : 0u;
+    description.row_blocks = plan->row_blocks;
     description.output_compact = plan->is_step ? 1u : 0u;
     const bool in_three = plan->softmax_once &&
 			  order == LINEAR_ORDER_REFERENCE &&
 			  card->arithmetic_class == ARITHMETIC_CLASS_SM_80;
+    const bool is_joined = plan->row_blocks ==
+				   DS41F_ATTENTION_CORE_ROWS_JOINED &&
+			   plan->head_count == DS41F_HEADS_VALUE;
     return test_linear_card_has_room(card) &&
 	   plan_lay_out(card, data, plan, &description) &&
 	   test_linear_expect_status(
@@ -272,14 +295,19 @@ bool ds41f_test_attention_plan_run(struct test_linear_card *card,
 		   "a step's scores and its values") &&
 	   test_linear_expect(
 		   !in_three ||
-			   launch_count == DS41F_ATTENTION_CORE_MOST_LAUNCHES,
-		   "the softmax once a row: three launches") &&
+			   launch_count ==
+				   (is_joined ?
+					    DS41F_ATTENTION_CORE_REFERENCE_LAUNCHES :
+					    DS41F_ATTENTION_CORE_MOST_LAUNCHES),
+		   "the softmax once a row: three launches, two joined") &&
 	   test_linear_expect(
-		   !in_three || !plan->row_blocks ||
+		   !in_three || plan->row_blocks == 0 ||
 			   plan->head_count != DS41F_HEADS_VALUE ||
 			   launches[0].kernel ==
 				   kernels->attention_core_row_scores,
 		   "the row form's kernels") &&
+	   (!plan->scores_held ||
+	    scores_hold(card, &description, launches, launch_count)) &&
 	   test_linear_card_load(card) &&
 	   test_linear_card_run(card, launches, launch_count) &&
 	   test_linear_card_fetch(card) &&

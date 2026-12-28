@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
-/* ds41f_batch_index_share_test: --tp_index_share=2 in BATCH programs of 8, 12 and 24 rows at 256K, prepared on the host
- * memory backend from one EXL3 TP4 plan, the core a slab at a time and once over the step: each 8-row slab gathers the
- * selections of layers 2, 8, 14 and 20 and layer 20's candidates at its own rows, in the same order on every card, and
- * a rank past a slab's rows does not scan them; with 1 (the thin steps alone) the launches are those of 0. Then every
- * row capacity a plan can have (--rows with --wide_rows=0, and the widths of the fit ladders) with thin steps of 2 to
- * 8 rows and BATCH steps of 8 to 64: each gather writes inside its array, and below 8 rows of capacity none runs. */
+/* Exercise --tp_index_share on the host memory backend with one EXL3 TP4 plan at 256K, both with the core
+ * run a slab at a time and once over the step. At 2 each slab gathers selections for layers 2, 8, 14 and 20
+ * and candidates for layer 20 in order on all ranks. Ranks past the slab's rows skip the scan.
+ * At 1 all BATCH programs match 0. At 3 only the 8-row program with four verifiers matches 2. At 4 the
+ * programs of 8, 12, 16 and 24 rows with four verifiers and those of 32 and 48 rows with eight match 2, and with
+ * three verifiers every width matches 0.
+ * For all capacities on the fit ladder and --wide_rows=0, check that the gathers stay inside their arrays
+ * in thin steps of 2 to 8 rows and BATCH steps of 8 to 64. Below 8 rows of capacity no gather runs. */
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -25,16 +27,19 @@
 #define SESSIONS 8u
 #define WAIT_NS 1000000000ull
 #define CONTEXT 262144u
-#define ROW_COUNTS 3u
+#define ROW_COUNTS 6u
 #define SHORT_LAST_SLAB_ROWS \
 	12u /* a slab of 8, a slab of 4: ranks 2 and 3 have none of its rows */
 #define THREE_SLABS_ROWS 24u
-#define MOST_SLABS 3u
+#define EIGHT_USERS_ROWS \
+	32u /* from here on the shipped menu has eight verifiers */
+#define MOST_ROWS 48u
+#define MOST_SLABS (MOST_ROWS / LINEAR_MAXIMUM_ROWS)
 #define SHARED_LAYERS 4u /* 2, 8, 14 and 20 */
 #define CORE_LEVELS 2u
 #define CORE_ONCE \
 	3u /* --batch_core_once: the core, the windows and the pools over the step */
-#define SHARE_FORMS (DS41F_INDEX_SHARE_BATCH + 1u) /* 0, _THIN, _BATCH */
+#define SHARE_FORMS (DS41F_INDEX_SHARE_VERIFIERS + 1u)
 #define CAPACITIES 8u
 #define THIN_LEAST_ROWS 2u
 #define BATCH_ROWS_APART 4u
@@ -293,19 +298,31 @@ static bool capacities_check(const struct pack_record *pack,
 
 /* The shared form's programs of one row count against the plain form's. */
 static void compare(struct execution_program *const programs[SHARE_FORMS],
-		    uint32_t rows)
+		    uint32_t rows, uint32_t verifiers)
 {
 	const struct execution_program
 		*const none = programs[0],
 		       *const batch = programs[DS41F_INDEX_SHARE_BATCH];
 	const uint32_t slabs =
 		(rows + LINEAR_MAXIMUM_ROWS - 1u) / LINEAR_MAXIMUM_ROWS;
+	const bool many_share = rows == LINEAR_MAXIMUM_ROWS &&
+				verifiers == DS41F_INDEX_SHARE_SESSIONS;
 	const uint32_t last_rows = rows - (slabs - 1u) * LINEAR_MAXIMUM_ROWS;
 	for (uint32_t card = 0; card < CARDS; card++) {
 		expect(same_launches(none, programs[DS41F_INDEX_SHARE_THIN],
 				     card),
 		       "--tp_index_share=1 leaves a BATCH step as it was", rows,
 		       card);
+		expect(same_launches(many_share ? batch : none,
+				     programs[DS41F_INDEX_SHARE_MANY], card),
+		       "--tp_index_share=3 shares in 8 rows for four sessions alone",
+		       rows, card);
+		const bool four = verifiers >= DS41F_INDEX_SHARE_SESSIONS;
+		expect(same_launches(four ? batch : none,
+				     programs[DS41F_INDEX_SHARE_VERIFIERS],
+				     card),
+		       "--tp_index_share=4 follows the verifier count at every width",
+		       rows, card);
 		bool at_their_rows = true;
 		expect(share_gathers(batch, card, slabs,
 				     DS41F_SELECTION_ROW_BYTES,
@@ -333,11 +350,21 @@ static void compare(struct execution_program *const programs[SHARE_FORMS],
 	}
 }
 
+/* One session short of what --tp_index_share=3 and 4 ask for, then as many, and eight in the widest programs. */
+static uint32_t verifiers_of(uint32_t level, uint32_t rows)
+{
+	return level == 0	       ? DS41F_INDEX_SHARE_SESSIONS - 1u :
+	       rows < EIGHT_USERS_ROWS ? DS41F_INDEX_SHARE_SESSIONS :
+					 SESSIONS;
+}
+
 int main(void)
 {
-	static const uint32_t rows[ROW_COUNTS] = { LINEAR_MAXIMUM_ROWS,
-						   SHORT_LAST_SLAB_ROWS,
-						   THREE_SLABS_ROWS };
+	static const uint32_t rows[ROW_COUNTS] = {
+		LINEAR_MAXIMUM_ROWS,	  SHORT_LAST_SLAB_ROWS,
+		2u * LINEAR_MAXIMUM_ROWS, THREE_SLABS_ROWS,
+		EIGHT_USERS_ROWS,	  MOST_ROWS
+	};
 	struct pack_record *pack = NULL;
 	const struct ds41f_test_model_v41_change change = {
 		.kind = DS41F_TEST_MODEL_V41_CHANGE_EXL3
@@ -405,6 +432,8 @@ int main(void)
 			for (uint32_t at = 0; at < ROW_COUNTS && prepared;
 			     at++) {
 				struct step_companion_program companions = { 0 };
+				build.batch_verifiers =
+					verifiers_of(level, rows[at]);
 				prepared = ds41f_tp_program_prepare(
 						   &build,
 						   &test_host_memory_backend,
@@ -417,7 +446,8 @@ int main(void)
 		}
 		for (uint32_t at = 0; at < ROW_COUNTS; at++) {
 			if (prepared)
-				compare(programs[at], rows[at]);
+				compare(programs[at], rows[at],
+					verifiers_of(level, rows[at]));
 			for (uint32_t form = 0; form < SHARE_FORMS; form++)
 				free(programs[at][form]);
 		}

@@ -108,6 +108,30 @@ MUST_CHECK result_status
 ds41f_trunk_mma_wide(struct ds41f_builder *b, struct kernel_launch *launch,
 		     const struct linear_trunk_bfloat16_description *product);
 uint32_t ds41f_tc_most_rows(const struct ds41f_builder *b);
+/* --step_shell_kernels (ds41f_program_step_shell.c): each puts its kernel in a prepared launch where the step, the
+ * shape and the card take it, and leaves the launch as it is elsewhere */
+void ds41f_step_shell_wide_product(struct ds41f_builder *b,
+				   struct kernel_launch *product,
+				   struct kernel_launch *reduce);
+void ds41f_step_shell_thin_product(struct ds41f_builder *b,
+				   struct kernel_launch *launch,
+				   uint32_t splits);
+void ds41f_step_shell_pair(struct ds41f_builder *b,
+			   struct kernel_launch *launch);
+void ds41f_step_shell_core(
+	struct ds41f_builder *b,
+	const struct ds41f_attention_core_description *description,
+	struct kernel_launch *launches, uint32_t launch_count);
+void ds41f_step_shell_dense(struct ds41f_builder *b,
+			    const struct dense_linear_description *description,
+			    struct kernel_launch *launch);
+/* a quantized product of the draft's rows */
+void ds41f_step_shell_draft(struct ds41f_builder *b,
+			    struct kernel_launch *launch);
+/* the products of a pipeline's decoder layer, whose launches on the card, from first on, are prepared */
+void ds41f_step_shell_pipeline(struct ds41f_builder *b, uint32_t first);
+/* a slab's index scan of the step whose grid is cut (STEP_SHELL_INDEX_SEGMENTS) */
+bool ds41f_step_shell_scan(const struct ds41f_builder *b);
 MUST_CHECK result_status ds41f_trunk_mma_wide_rows(
 	struct ds41f_builder *b, struct kernel_launch *launch,
 	const struct linear_trunk_bfloat16_description *product);
@@ -248,6 +272,7 @@ MUST_CHECK result_status ds41f_exact_gather(struct ds41f_builder *b,
 					    struct linear_range input,
 					    struct linear_range output,
 					    uint32_t bytes, uint32_t vectors);
+MUST_CHECK result_status ds41f_key_picks_gather(struct ds41f_builder *b);
 MUST_CHECK result_status ds41f_index_share_gather(struct ds41f_builder *b,
 						  uint64_t bank,
 						  uint64_t offset,

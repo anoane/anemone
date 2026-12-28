@@ -4,10 +4,11 @@
  * activation quantizer and grouped BF16 layouts of the chunk program. The base launch selection is retained by
  * linear.h's direct prepare functions; the selected reference order must match every output byte at 64, 256 and
  * 1,024 rows. Joined projections and the complete shared expert also compare every intermediate, including the
- * unchanged quantizer's codes, exponents and operands. Attention, routed experts and recurrent state are outside
- * this trunk fixture; the host program test holds their slab order and data flow. --time adds base/ordered/relaxed
- * products and one-row decode, after an L2 flush, with trace markers for GPU timing (the host wait has a polling
- * floor).
+ * unchanged quantizer's codes, exponents and operands. All of it runs twice: with the reference order's kernels as a
+ * chunk has them, and with those that write whole words (--core_row_blocks=3), the quantizer's too. Attention, routed
+ * experts and recurrent state are outside this trunk fixture; the host program test holds their slab order and data
+ * flow. --time adds base/ordered/relaxed products and one-row decode, after an L2 flush, with trace markers for GPU
+ * timing (the host wait has a polling floor).
  * The process must see exactly one class-80 card at the supplied PCI address before opening any arena.
  */
 #include <inttypes.h>
@@ -90,6 +91,9 @@ enum shape_index {
 };
 #define REFERENCE_VARIANTS (ORDERED + 1u)
 static const char *const variant_names[] = { "base", "ordered", "relaxed" };
+
+/* The kernels of the reference order's rows: the card's, then with the quantizer that writes whole words */
+static struct linear_kernels_record chunk_kernels;
 
 struct shape_case {
 	const struct trunk_shape *shape;
@@ -455,6 +459,7 @@ static bool joined_rows_lay_out(struct test_linear_card *card,
 }
 
 static bool joined_quantize_prepare(const struct test_linear_card *card,
+				    const struct linear_kernels_record *kernels,
 				    const struct joined_rows *made,
 				    uint32_t width, uint32_t rows,
 				    struct kernel_launch *launch)
@@ -473,7 +478,7 @@ static bool joined_quantize_prepare(const struct test_linear_card *card,
 	};
 	return test_linear_expect_status(
 		linear_quantize_prepare(&description, card->arena_byte_count,
-					&card->kernels, launch),
+					kernels, launch),
 		STATUS_OK, "the joined activation quantizer is prepared");
 }
 
@@ -557,7 +562,7 @@ static void joined_projections_run(struct test_linear_card *card,
 			struct kernel_launch quantize = { 0 };
 			is_ready = is_ready &&
 				   joined_quantize_prepare(
-					   card, &input,
+					   card, &card->kernels, &input,
 					   products[0].shape->inputs, rows,
 					   &quantize) &&
 				   test_linear_card_run(card, &quantize, 1);
@@ -568,10 +573,12 @@ static void joined_projections_run(struct test_linear_card *card,
 			is_ready = launch_prepare(card, &products[0], rows,
 						  (enum variant)variant,
 						  &launches[0]) &&
-				   joined_quantize_prepare(card,
-							   &joined[variant],
-							   width, rows,
-							   &launches[1]);
+				   joined_quantize_prepare(
+					   card,
+					   variant == BASE ? &card->kernels :
+							     &chunk_kernels,
+					   &joined[variant], width, rows,
+					   &launches[1]);
 			for (uint32_t index = 1; index < count && is_ready;
 			     index++) {
 				struct shape_case consumer = products[index];
@@ -636,7 +643,7 @@ static void joined_shared_run(struct test_linear_card *card)
 						   gate_up.operands };
 		struct kernel_launch quantize = { 0 };
 		is_ready = test_linear_card_load(card) &&
-			   joined_quantize_prepare(card, &input,
+			   joined_quantize_prepare(card, &card->kernels, &input,
 						   gate_up.shape->inputs, rows,
 						   &quantize) &&
 			   test_linear_card_run(card, &quantize, 1);
@@ -698,7 +705,7 @@ static void joined_shared_run(struct test_linear_card *card)
 					linear_shared_expert_select_prepare(
 						&description,
 						card->arena_byte_count,
-						&card->kernels,
+						&chunk_kernels,
 						&relaxed_kernels,
 						card->arithmetic_class,
 						CMP_ORDER_REFERENCE, NULL,
@@ -728,6 +735,29 @@ static void joined_shared_run(struct test_linear_card *card)
 			card, gate_up.values,
 			"the shared expert's source rows are only read");
 		(void)test_linear_card_expect_weights_untouched(card);
+	}
+}
+
+/* Both joins, the shared expert and every product alone. */
+static void every_product_run(struct test_linear_card *card, bool is_timed)
+{
+	static const uint32_t query_join[] = { SHAPE_QUERY_A, SHAPE_QUERY_B,
+					       SHAPE_INDEXER };
+	static const uint32_t output_join[] = { SHAPE_OUTPUT_A,
+						SHAPE_OUTPUT_B };
+	joined_projections_run(card, query_join, COUNT_OF(query_join),
+			       "query and indexer projections");
+	joined_projections_run(card, output_join, COUNT_OF(output_join),
+			       "grouped output projections");
+	joined_shared_run(card);
+	for (uint32_t shape_index = 0; shape_index < COUNT_OF(shapes);
+	     shape_index++) {
+		struct shape_case made = { .shape = &shapes[shape_index] };
+		test_linear_context("%s", made.shape->name);
+		test_linear_card_clear(card);
+		if (shape_lay_out(card, &made, shape_index)) {
+			shape_run(card, &made, is_timed);
+		}
 	}
 }
 
@@ -785,27 +815,26 @@ int main(int argument_count, char **arguments)
 		(void)printf("card %s (%s), arena %" PRIu64 " MiB\n",
 			     description.name, description.bus_address,
 			     card.arena_byte_count >> MEBIBYTE_SHIFT);
-		static const uint32_t query_join[] = { SHAPE_QUERY_A,
-						       SHAPE_QUERY_B,
-						       SHAPE_INDEXER };
-		static const uint32_t output_join[] = { SHAPE_OUTPUT_A,
-							SHAPE_OUTPUT_B };
-		joined_projections_run(&card, query_join, COUNT_OF(query_join),
-				       "query and indexer projections");
-		joined_projections_run(&card, output_join,
-				       COUNT_OF(output_join),
-				       "grouped output projections");
-		joined_shared_run(&card);
-		for (uint32_t shape_index = 0; shape_index < COUNT_OF(shapes);
-		     shape_index++) {
-			struct shape_case made = {
-				.shape = &shapes[shape_index]
-			};
-			test_linear_context("%s", made.shape->name);
-			test_linear_card_clear(&card);
-			if (shape_lay_out(&card, &made, shape_index)) {
-				shape_run(&card, &made, is_timed);
-			}
+		chunk_kernels = card.kernels;
+		every_product_run(&card, is_timed);
+		if (test_linear_expect_status(
+			    relaxed_linear_words_prepare(
+				    &backend_cuda_value, card.card,
+				    DS41F_MODULE_TRUNK_RELAXED,
+				    &relaxed_kernels),
+			    STATUS_OK,
+			    "the ordered kernels of whole words are prepared") &&
+		    test_linear_expect_status(
+			    backend_cuda_value.kernel_prepare(
+				    card.card, KERNEL_FILE_ACTIVATION_QUANTIZE,
+				    KERNEL_ACTIVATION_QUANTIZE_WORDS,
+				    ACTIVATION_QUANTIZE_ARGUMENT_BYTES,
+				    &chunk_kernels.activation_quantize),
+			    STATUS_OK,
+			    "the quantizer of whole words is prepared")) {
+			(void)printf(
+				"WORDS: the kernels that write whole words\n");
+			every_product_run(&card, is_timed);
 		}
 	}
 	test_linear_card_close(&card);

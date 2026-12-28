@@ -168,7 +168,7 @@ struct ds41f_attention_key_arguments {
 	uint32_t ratio;
 	uint32_t session_capacity;
 	uint32_t context_token_limit;
-	uint32_t reserved_zero;
+	uint32_t key_share; /* 0, or the card's share of the key tiles + 1: another share's rows write nothing */
 };
 
 RECORD_HOLDS(sizeof(struct ds41f_attention_rotation_arguments) ==

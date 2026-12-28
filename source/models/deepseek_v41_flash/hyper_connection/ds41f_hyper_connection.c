@@ -169,10 +169,13 @@ ds41f_hyper_embed_prepare(const struct ds41f_hyper_embed_description *descriptio
 	    { "the step area", &description->step,
 	      STEP_BLOCK_BYTES_VALUE + rows * STEP_ROW_BYTES_VALUE, false },
 	    { "the embedding", &description->embedding,
-	      (uint64_t)description->vocabulary_size *
-		      (description->embedding_codes ?
-			       DS41F_HIDDEN + sizeof(float) :
-			       DS41F_HIDDEN_ROW_BYTES),
+	      description->embedding_form == DS41F_EMBEDDING_BY_ADDRESS ?
+		      BACKEND_ADDRESS_WORD_BYTES :
+		      (uint64_t)description->vocabulary_size *
+			      (description->embedding_form ==
+					       DS41F_EMBEDDING_CODES ?
+				       DS41F_HIDDEN + sizeof(float) :
+				       DS41F_HIDDEN_ROW_BYTES),
 	      true },
 	    { "the streams", &description->streams,
 	      rows * DS41F_STREAMS_ROW_BYTES, false },
@@ -198,7 +201,7 @@ ds41f_hyper_embed_prepare(const struct ds41f_hyper_embed_description *descriptio
 	    .streams_offset = description->streams.byte_offset,
 	    .pre_offset = description->carried_pre.byte_offset,
 	    .vocabulary_size = description->vocabulary_size,
-	    .embedding_codes = description->embedding_codes ? 1u : 0u
+	    .embedding_form = (uint32_t)description->embedding_form
     };
     prepare_launch_fill(launch_out, kernels->embed, DS41F_HYPER_PIECES,
 			description->row_count, DS41F_HYPER_PIECE_THREADS, 0, &record,

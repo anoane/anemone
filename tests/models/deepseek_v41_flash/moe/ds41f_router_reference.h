@@ -23,8 +23,8 @@
  *     6 entries): the experts walked in ascending order, each with the rows that chose it in ascending order, every
  *     byte not named zero.
  *   - ds41f_test_router_select_draft and ds41f_test_router_draft_jobs are the two above for the draft's router
- *     (ds41f_router_records.h: router_select_draft): 128 experts, 3 picks, the fixed order; row_count * 3 entries,
- *     pairs row * 3 + slot.
+ *     (ds41f_router_records.h: router_select_draft and router_select_draft_one): 128 experts, 3 picks or 1, the fixed
+ *     order; row_count * pick_count entries, pairs row * pick_count + slot; the choices of all rows one after another.
  *   - ds41f_test_router_jobs_differ counts the entries of two tables that differ: bytes, but for weights that are both
  *     a not-a-number (the card's and the host's differ in their payload).
  *   - ds41f_test_router_wide_sort is the wide select's arrays (ds41f_router_records.h, expert_tile_records.h) of
@@ -65,13 +65,14 @@ void ds41f_test_router_jobs(const uint32_t (*experts)[DS41F_EXPERTS_PER_ROW],
 uint32_t ds41f_test_router_jobs_differ(const struct expert_job_record *first,
 				 const struct expert_job_record *second,
 				 uint32_t job_count);
-void ds41f_test_router_select_draft(const float *affinities, const float *bias, uint32_t *experts_out,
+void ds41f_test_router_select_draft(const float *affinities, const float *bias,
+				    uint32_t pick_count, uint32_t *experts_out,
 				    float *weights_out);
-void ds41f_test_router_draft_jobs(
-	const uint32_t (*experts)[DS41F_DRAFT_EXPERTS_PER_ROW],
-	const float (*weights)[DS41F_DRAFT_EXPERTS_PER_ROW], uint32_t live_rows,
-	uint32_t row_count, const uint64_t *expert_offsets,
-	struct expert_job_record *jobs_out);
+void ds41f_test_router_draft_jobs(const uint32_t *experts, const float *weights,
+				  uint32_t pick_count, uint32_t live_rows,
+				  uint32_t row_count,
+				  const uint64_t *expert_offsets,
+				  struct expert_job_record *jobs_out);
 void ds41f_test_router_wide_sort(const uint32_t (*experts)[DS41F_EXPERTS_PER_ROW],
 			   const float (*weights)[DS41F_EXPERTS_PER_ROW],
 			   uint32_t live_rows, uint32_t row_count,

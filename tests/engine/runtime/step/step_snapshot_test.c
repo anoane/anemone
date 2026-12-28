@@ -206,25 +206,6 @@ static void test_moves(struct step_driver *driver,
 		expect(fault_disarm() != 0, "the fault point was reached");
 	}
 #endif
-	struct stream refused = stream_of(saved, true);
-	refused.failing_offset = FAILING_OFFSET;
-	expect(step_session_save(driver, 0, TOKENS, stream_moved, &refused) ==
-		       STATUS_INPUT_OUTPUT_ERROR,
-	       "a piece the caller refuses fails the save");
-	round_trip(driver, cards, program, tokens, given, saved,
-		   "after a failed save");
-	refused = stream_of(given, false);
-	refused.failing_offset = FAILING_OFFSET;
-	expect(step_session_load(driver, 1, tokens, TOKENS, stream_moved,
-				 &refused) == STATUS_INPUT_OUTPUT_ERROR,
-	       "a piece the caller refuses fails the load");
-	struct stream none = stream_of(saved, true);
-	expect(step_session_save(driver, 1, 1, stream_moved, &none) ==
-			       STATUS_INVALID_ARGUMENT &&
-		       atomic_load(&none.moved) == 0,
-	       "a failed load leaves its slot empty");
-	round_trip(driver, cards, program, tokens, given, saved,
-		   "after a failed load");
 }
 
 /* A caller whose disk does not answer: its calls wait until it does, and move nothing then (a save's late bytes go to
@@ -315,6 +296,16 @@ static bool held_is_freed(struct held_stream *held)
 	return held_count_freed(held) == 1u;
 }
 
+/* The first count held streams answer, and each context is back: a thread that comes to its call only now still moves
+ * its piece, so the memory is the test's again behind that and not before. */
+static void held_all_back(uint32_t count, const char *message)
+{
+	for (uint32_t index = 0; index < count; index++)
+		held_answers(&held_streams[index]);
+	for (uint32_t index = 0; index < count; index++)
+		expect(held_is_freed(&held_streams[index]), message);
+}
+
 static double seconds_now(void)
 {
 	struct timespec now = { 0 };
@@ -334,6 +325,42 @@ static struct step_move_request held_request(struct held_stream *held,
 					   .session_slot = slot,
 					   .token_count = TOKENS,
 					   .is_load = is_load };
+}
+
+/* A piece the caller refuses ends the move, whose other threads may still be in a call of theirs then (step.h): the
+ * caller's memory is its own again once the last has given the context back. */
+static void refused_move(struct step_driver *driver, struct held_stream *held,
+			 unsigned char *bytes, struct step_move_request request)
+{
+	held_begun(held, bytes, !request.is_load);
+	held->answers = true;
+	held->stream.failing_offset = FAILING_OFFSET;
+	request.limit_ns = TEST_MOVE_LIMIT_NS;
+	expect(test_session_move(driver, &request) ==
+			       STATUS_INPUT_OUTPUT_ERROR &&
+		       held_is_freed(held),
+	       request.is_load ? "a piece the caller refuses fails the load" :
+				 "a piece the caller refuses fails the save");
+}
+
+static void test_refused(struct step_driver *driver,
+			 struct device_card *const *cards,
+			 const struct execution_program *program,
+			 unsigned char *given, unsigned char *saved)
+{
+	const uint32_t tokens[TOKENS] = { 0 };
+	struct held_stream *const held = &held_streams[0];
+	refused_move(driver, held, saved, held_request(held, NULL, 0, false));
+	round_trip(driver, cards, program, tokens, given, saved,
+		   "after a failed save");
+	refused_move(driver, held, given, held_request(held, tokens, 1, true));
+	struct stream none = stream_of(saved, true);
+	expect(step_session_save(driver, 1, 1, stream_moved, &none) ==
+			       STATUS_INVALID_ARGUMENT &&
+		       atomic_load(&none.moved) == 0,
+	       "a failed load leaves its slot empty");
+	round_trip(driver, cards, program, tokens, given, saved,
+		   "after a failed load");
 }
 
 /* A move whose caller does not return, of held's calls (after the limit, or at once behind one that fails) or
@@ -419,6 +446,8 @@ static void test_hung(struct step_driver *driver,
 	held_begun(&pages, saved, true);
 	pages.answers = true;
 	request = held_request(&pages, tokens, 0, false);
+	request.limit_ns =
+		TEST_MOVE_LIMIT_NS; /* a busy machine's, no hung call's */
 	expect(step_session_page(driver, &request, &held_tokens, &moved) ==
 			       STATUS_OK &&
 		       moved == PAGE_STREAM_BYTES &&
@@ -447,13 +476,10 @@ static void test_hung(struct step_driver *driver,
 			       STATUS_OK &&
 		       slot_holds(cards, program, 0, given),
 	       "and come back");
-	for (uint32_t index = 0; index <= STEP_MOVES_HUNG_MOST; index++)
-		held_answers(&held_streams[index]);
+	held_all_back(STEP_MOVES_HUNG_MOST + 1u,
+		      "each context is given back once");
 	round_trip(driver, cards, program, tokens, given, saved,
 		   "once the callers are back");
-	for (uint32_t index = 0; index <= STEP_MOVES_HUNG_MOST; index++)
-		expect(held_is_freed(&held_streams[index]),
-		       "each context is given back once");
 	/* a load ends as a save does: its slot is empty, and what its late calls write is still theirs. Then one whose
 	 * disk says so in one call and not in the others. */
 	for (uint32_t index = 0; index < STEP_MOVES_HUNG_MOST; index++) {
@@ -468,13 +494,10 @@ static void test_hung(struct step_driver *driver,
 			       atomic_load(&none.moved) == 0,
 		       "a load given up leaves its slot empty");
 	}
-	for (uint32_t index = 0; index < STEP_MOVES_HUNG_MOST; index++)
-		held_answers(&held_streams[index]);
+	held_all_back(STEP_MOVES_HUNG_MOST,
+		      "each load's context is given back once");
 	round_trip(driver, cards, program, tokens, given, saved,
 		   "once the loads' callers are back");
-	for (uint32_t index = 0; index < STEP_MOVES_HUNG_MOST; index++)
-		expect(held_is_freed(&held_streams[index]),
-		       "each load's context is given back once");
 }
 
 /* A card that fails while a session of it is saved: the last thing its driver does. */
@@ -603,6 +626,7 @@ int main(void)
 	       "driver prepares");
 	if (driver != NULL) {
 		test_moves(driver, cards, &program, given, saved);
+		test_refused(driver, cards, &program, given, saved);
 		test_hung(driver, cards, &program, given, saved);
 	}
 	step_driver_destroy(driver);

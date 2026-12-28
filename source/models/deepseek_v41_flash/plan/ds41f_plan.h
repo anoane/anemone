@@ -6,6 +6,7 @@
 #define DS41F_PLAN_H
 
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "models/deepseek_v41_flash/options/ds41f_fitq2_fast.h"
 #include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
 #include "models/deepseek_v41_flash/head_offload/ds41f_head.h"
 #include "common/hooks.h"
@@ -59,7 +60,8 @@ struct ds41f_packing;
  *     two arrays share a byte. In order: where a layer of the card keeps routed experts in host memory, the slots
  *     of model_program.h's expert pauses (DS41F_EXPERTS_PER_ROW times a slab's rows, each slot_byte_count:
  *     such an expert's bytes, aligned), the expert table of each of its walk layers, the arrays of
- *     DS41F_ARRAYS it holds, then for each walk layer the selection of an index layer whose group has a layer
+ *     DS41F_ARRAYS it holds, with round_slots the draft arrays of a step's second drafting session
+ *     (pair_draft_offset), then for each walk layer the selection of an index layer whose group has a layer
  *     on the card, the ring and prompt-checkpoint window of a walk layer on it, the compressor's slots of a 2-to-1
  *     source on it, and of a source the pool if a layer on the card reads it and the key tiles if an index layer on
  *     it scores them. A layer reads
@@ -121,9 +123,14 @@ struct ds41f_card {
 	uint64_t pool_offset[DS41F_WALK_LAYERS]; /* pool_session_bytes a session */
 	uint64_t key_tiles_offset
 		[DS41F_WALK_LAYERS]; /* key_session_bytes a session */
+	uint64_t key_share; /* 0, or 1 + the share of DS41F_KEY_SHARE_LAYERS' key tiles the card holds
+			     * (ds41f_index_share_records.h); as wide as its neighbours: compared by its bytes */
 	uint64_t state_offset; /* the weights of the card; its slots, if any */
 	uint64_t arena_byte_count; /* weights and state */
 	uint64_t official_scratch_offset; /* exact recipe only; shared by serial layer passes */
+	uint64_t pair_draft_offset; /* round_slots: the draft arrays of a thin step's second drafting session
+				     * (ds41f_batch_draft_offset), so that the drafts run side by side; NOWHERE: one
+				     * behind the other over the same arrays */
 	uint64_t front_scratch_offset; /* serial thin fronts; zero counters at each thin visit */
 	uint64_t exl3_scratch_offset; /* cold EXL3 routed passes; NOWHERE for native weights and where no layer takes
 				       * them (the PP_EXL3_TC word, ds41f_plan.exl3_tc_only) */
@@ -172,6 +179,15 @@ static inline uint64_t ds41f_walk_layers(const struct ds41f_card *card)
 				       0);
 }
 
+/* The key_share of a layer's keys on the card (ds41f_index_scan.h): 0 where it holds every tile */
+static inline uint32_t ds41f_key_share_of(const struct ds41f_card *card,
+					  uint32_t layer)
+{
+	return (DS41F_KEY_SHARE_LAYERS >> layer & 1u) != 0 ?
+		       (uint32_t)card->key_share :
+		       0u;
+}
+
 /* DIAG_MOE_ROWS: where a card records a layer's rows (its count header first); 0: it does not */
 static inline uint64_t ds41f_moe_rows_region(const struct ds41f_card *card,
 					     uint32_t layer)
@@ -186,14 +202,24 @@ static inline uint64_t ds41f_moe_rows_region(const struct ds41f_card *card,
 		       0;
 }
 
-/* --fitq2_fast: the bits of the programs whose FITQ 2.0 experts run their fast launches, and of a pipeline card's step
- * whose shared expert runs beside them; with any bit so do the folder's dense matrices. Without, the same outputs bit
- * for bit */
-enum ds41f_fitq2_fast_programs {
-	DS41F_FITQ2_FAST_STEP = 1,
-	DS41F_FITQ2_FAST_CHUNK = 2,
-	DS41F_FITQ2_FAST_BESIDE = 4,
-	DS41F_FITQ2_FAST_ALL = 7
+/* --step_shell_kernels: the bits of a decode step's launches outside the routed experts that run by kernels of fixed
+ * shapes (ds41f_program_step_shell.c), with the general ones' bits: a TP BATCH step's, and the pipeline's */
+enum ds41f_step_shell_parts {
+	DS41F_STEP_SHELL_EIGHT =
+		1, /* a step of 8 rows: the attention's products and its core's values */
+	DS41F_STEP_SHELL_TRUNK =
+		2, /* of 12, 16 or 24: the trunk's products and their reduction */
+	DS41F_STEP_SHELL_VALUES =
+		4, /* of more than 8: the attention core's values */
+	DS41F_STEP_SHELL_DENSE =
+		8, /* of 12, 16 or 24: the router and the pooled layers' index projections */
+	DS41F_STEP_SHELL_SCANS =
+		16, /* of more than 8: the index scans, at most 256 segments */
+	DS41F_STEP_SHELL_PIPELINE =
+		32, /* a pipeline's step of 8 rows: a layer's products */
+	DS41F_STEP_SHELL_DRAFT =
+		64, /* a draft of more than 8 rows: its wq_a, wkv and wo_b */
+	DS41F_STEP_SHELL_ALL = 127
 };
 
 /* Per walk layer: a draft stage's members are those of a layer that has no source, index or n-gram table. */
@@ -241,8 +267,13 @@ struct ds41f_plan {
 	/* a layer of ds41f_fitq2_ffn: the least step of its experts' activations (fitq2_moe.h fitq2_moe_step_floor),
 	 * from its ffn norm read back behind the load (ds41f_arena_initialise); 0 before it and for every other one */
 	float fitq2_step_floor[DS41F_WALK_LAYERS];
-	uint32_t fitq2_fast; /* enum ds41f_fitq2_fast_programs (--fitq2_fast) */
+	uint32_t fitq2_fast; /* --fitq2_fast's bits (ds41f_fitq2_fast.h) */
 	uint32_t routed_first; /* 1: the routed experts' launches in front of a shared expert's beside them */
+	uint32_t pair_draft_top1; /* one expert per draft row on paired visits only */
+	uint32_t step_shell_kernels; /* enum ds41f_step_shell_parts (--step_shell_kernels) */
+	/* what the rows of the n-gram tables are, as the pack states it: engram_description's row_code and a table's
+	 * row_unit_bits */
+	uint32_t engram_row_code, engram_row_unit_bits[ENGRAM_MAXIMUM_TABLES];
 	uint64_t pool_session_bytes[DS41F_WALK_LAYERS]; /* of a source; else 0 */
 	uint64_t key_session_bytes[DS41F_WALK_LAYERS];
 	uint32_t layer_card
@@ -263,6 +294,9 @@ struct ds41f_plan {
 	uint32_t head_screen; /* 1: a thin step's tokens by the screened head, packed likewise (--head_screen) */
 	uint32_t lane_rows; /* the decode lane's most rows a step (--decode_lane); 0: no lane */
 	uint32_t lane_hold; /* a chunk's holds for the lane, in percent of its own time (--decode_lane_hold) */
+	uint32_t pair_max_users; /* the prepared thin drafts, at most four */
+	uint32_t round_slots; /* the draft rounds the result card keeps, one a session slot, where two sessions may
+			       * draft in one step (--pair_users_from, --lane_pair_users_from); 0: one round */
 	bool borrows_images; /* a lane's plan: its cards' images and packing are the plan's it was made from */
 	struct ds41f_packing *
 		packing; /* the experts' scale codes packed behind the load (ds41f_packing.h), or NULL */
@@ -279,6 +313,8 @@ struct ds41f_plan {
 	bool core_softmax_once; /* a chunk's attention core runs a row's softmax once (--core_softmax_once) */
 	bool core_row_blocks; /* with both: a chunk's spans of up to DS41F_CORE_SPAN_ROWS rows in the pair arrays, a CMP
 			       * card's core in the row form (--core_row_blocks) */
+	bool core_row_joined; /* with it: that form's softmax in its values' block, and a chunk's dense products'
+			       * inputs and results in whole words on a CMP card (--core_row_blocks=3) */
 	bool core_by_load; /* with it: the chunks beside enough decoders keep the core's other form
 			    * (ds41f_beside_program_prepare), over the same arrays */
 	bool exl3_tc_only; /* a TP stage whose EXL3 layers take the tensor-core MoE in every program (exl3_tc_moe on
@@ -287,13 +323,59 @@ struct ds41f_plan {
 			    * which hold the rows of a draft's site (DS41F_ROWS_SITE); a rank's part of the shared
 			    * expert has its hidden vectors behind its gate's product (shared_launches). Never on a PP
 			    * plan, whose chunks' shared expert takes the pair arrays whole */
+	bool heads_narrow; /* pairs_narrow on a stage whose chunks take their queries from wq_b's compact rows
+			    * (queries_piece): the heads' array holds the rows of a draft's site, a BATCH step or a
+			    * thin tail (DS41F_ROWS_SITE), whose queries may lie apart from wq_b */
+	bool engram_split; /* a TP stage of four ranks (--tp_engram_split): the rank holds the key rows of its own
+			    * stream and the value rows of engram.wkv, and the ranks exchange their streams' gates;
+			    * the projection's array is ds41f_engram_part's */
 	uint32_t index_scan_segments; /* a CMP card's index scans of 16 rows and more: the most segments a launch
 				       * cuts its rows into, or 0 (--index_scan_segments) */
+	uint32_t index_span_kernels; /* a CMP card's pooled index scans of a chunk's spans by the span forms
+				      * (--index_span_kernels) */
 	uint32_t expert_tile_rows; /* the rows from which a chunk's original routed experts on a CMP card take the
 				    * ordered tiles (--expert_tile_rows) */
 	uint32_t dense_staged; /* a PP plan's CMP cards: 0, or the staged wide dense form's outputs a block
 				  (--dense_staged; a TP stage's: ds41f_tp_stage.h) */
 };
+
+/* engram_split: DS41F_ARRAY_ENGRAM_PROJECTION of a chunk of row_capacity rows holds the key of the rank's stream and
+ * the value, bfloat16 [row][hidden] each, then the four streams' gates (ds41f_engram_rows_records.h), whose rows a
+ * stream are one of three counts: a thin step's, a slab's, the chunk's */
+#define DS41F_ENGRAM_PARTS \
+	(DS41F_STREAMS + 1u) /* engram.wkv's: a key a stream, and the value */
+enum ds41f_engram_area {
+	DS41F_ENGRAM_AREA_KEY,
+	DS41F_ENGRAM_AREA_VALUE,
+	DS41F_ENGRAM_AREA_GATES,
+	DS41F_ENGRAM_AREAS
+};
+enum { DS41F_ENGRAM_GATE_FORMS = 3 };
+static inline uint32_t ds41f_engram_gate_rows(uint32_t row_capacity,
+					      uint32_t form)
+{
+	return form == 0 ? LINEAR_MAXIMUM_ROWS :
+	       form == 1u || row_capacity < STEP_WIDE_LEAST_ROWS ?
+			   STEP_WIDE_LEAST_ROWS :
+			   (uint32_t)size_round_up(row_capacity,
+						   STEP_WIDE_LEAST_ROWS);
+}
+static inline uint64_t ds41f_engram_gate_bytes(uint32_t gate_rows)
+{
+	return (uint64_t)DS41F_STREAMS * gate_rows * sizeof(float);
+}
+/* Where an area starts in the array; DS41F_ENGRAM_AREAS: the array's bytes */
+static inline uint64_t ds41f_engram_area_offset(uint32_t row_capacity,
+						uint32_t area)
+{
+	const uint32_t rows =
+		area < DS41F_ENGRAM_AREA_GATES ? area : DS41F_ENGRAM_AREA_GATES;
+	return (uint64_t)rows * row_capacity * DS41F_HIDDEN_ROW_BYTES +
+	       (area == DS41F_ENGRAM_AREAS ?
+			ds41f_engram_gate_bytes(ds41f_engram_gate_rows(
+				row_capacity, DS41F_ENGRAM_GATE_FORMS - 1u)) :
+			0u);
+}
 
 _Static_assert(DS41F_EXPERTS <= EXL3_LAYER_MOST_EXPERTS,
 	       "a layer's width list has a place for every expert");
@@ -316,6 +398,18 @@ static inline bool ds41f_fitq2_layer(const struct ds41f_plan *plan,
 static inline bool ds41f_fitq2_matrix(const struct ds41f_tensor *tensor)
 {
 	return tensor->weight_format == WEIGHT_FORMAT_FITQ2;
+}
+
+/* Whether any dense matrix of the layer is one: such a product takes a launch more than the original's */
+static inline bool ds41f_fitq2_dense_layer(const struct ds41f_tensor *tensors)
+{
+	return ds41f_fitq2_matrix(&tensors[DS41F_TENSOR_SHARED_GATE]) ||
+	       ds41f_fitq2_matrix(&tensors[DS41F_TENSOR_QUERY_DOWN]) ||
+	       ds41f_fitq2_matrix(&tensors[DS41F_TENSOR_WINDOW]) ||
+	       ds41f_fitq2_matrix(&tensors[DS41F_TENSOR_QUERY_UP]) ||
+	       ds41f_fitq2_matrix(&tensors[DS41F_TENSOR_INDEX_QUERY_UP]) ||
+	       ds41f_fitq2_matrix(&tensors[DS41F_TENSOR_OUTPUT_GROUPS]) ||
+	       ds41f_fitq2_matrix(&tensors[DS41F_TENSOR_OUTPUT]);
 }
 
 /* A layer whose routed experts or whose shared one are a FITQ 2.0 map's: it has a least step (fitq2_step_floor) */
@@ -427,6 +521,15 @@ MUST_CHECK result_status ds41f_beside_program_prepare(
 	enum program_kind kind, uint32_t row_count, bool has_images,
 	struct execution_program **program_out);
 
+/* With round_slots: the thin program of row_count rows that drafts for two sessions in one step (model_program.h's
+ * pair_program_prepare). Up to its draft it is the ordinary one, launch for launch; its draft tail then drafts for the
+ * step's first DRAFTS row and, by the same launches again, for its second. */
+MUST_CHECK result_status ds41f_pair_program_prepare(
+	const struct ds41f_plan *plan, const struct backend_operations *backend,
+	struct device_card *const *cards,
+	const struct card_description_record *descriptions, uint32_t row_count,
+	uint32_t sessions, struct execution_program **program_out);
+
 /* The words of both thetas (ds41f_geometry.h), bit for bit those REF:376-387 forms on the card: the reference's own,
  * a table in ds41f_rope_frequencies.c. */
 void ds41f_frequency_words(float words_out[DS41F_THETAS][DS41F_FREQUENCIES]);
@@ -478,8 +581,15 @@ void ds41f_layer_prefix_of(uint32_t layer,
  * (expert 0's w1 no EXL3 trellis: a hybrid map's original_layers, PP5_A4NX's PRO), DS41F_LAYERS where the last's
  * are EXL3 */
 uint32_t ds41f_original_tail(const struct pack_record *pack);
+/* The plan's engram_row_code and _unit_bits: what the tables' tensors state (engram.h), 0 where they state nothing or
+ * the pack has none. */
+void ds41f_engram_rows_take(const struct pack_record *pack,
+			    struct ds41f_plan *plan);
 /* The codebook of a map's first layer (enum exl3_codebook), a hybrid map's too; EXL3_CODEBOOKS: the original weights */
 uint32_t ds41f_map_codebook(const struct pack_record *pack);
+/* What the routed experts in front of a map's original tail hold, in thousandths of a bit a weight, their scales
+ * among it; 0: all are the original format's */
+uint32_t ds41f_map_expert_millibits(const struct pack_record *pack);
 
 /* The model's limit words (program_limits.model_words), image_rows aside: the pinned reference HC rows (0: the existing
  * HC; 1, 3, 4 or 8), the original serial M1 reference arithmetic (0 or 1), and a pipeline plan's EXL3 routed

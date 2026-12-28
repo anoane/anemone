@@ -21,6 +21,7 @@
 #include "engine/formats/weights/weight_format_seam.h"
 #include "support/memory_storage.h"
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "models/deepseek_v41_flash/engram/ds41f_engram_rows_records.h"
 #include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
 #include "models/deepseek_v41_flash/vision/ds41f_vision_records.h"
 
@@ -38,6 +39,7 @@
 #define TEST_HYBRID_ORIGINAL_LAYERS UINT64_C(0x837000200)
 #define TEST_HYBRID_UNIFORM_LAYERS UINT64_C(0xF008400000)
 #define TEST_HYBRID_DOWN_NAME "w2.weight"
+#define TEST_FITQ2_LAYER_CODES 3u /* neighbours, as a layer of a map has them */
 /* with a value, PP5_A4NX's hybrid map: layers from the value on original (the PRO's), the CMPs' layers A4NX of one
  * width each, K2.5 on TEST_EXL3_K2_LAYERS and K2 on the others (the 2.2 bpw map's two widths) */
 #define TEST_HYBRID_PIPELINE_ORIGINAL(first) (~UINT64_C(0) << (first))
@@ -682,6 +684,7 @@ struct built_tensor {
     char name[NAME_CAPACITY];
     struct ds41f_test_model_v41_tensor spec;
     uint32_t unit;
+    uint32_t row_unit_bits; /* pack_tensor's */
     uint64_t byte_offset_in_extent;
 };
 
@@ -744,10 +747,17 @@ static uint32_t fitq2_bits(const struct ds41f_test_model_v41_change *change,
 			   uint32_t expert, const char *name, const char *whole)
 {
 	const bool down = strcmp(name, TEST_HYBRID_DOWN_NAME) == 0;
+	if ((change->value & DS41F_TEST_FITQ2_EVERY_PAIR) != 0)
+		return EXL3_FITQ2_FQ0P5 +
+		       (down ? expert : expert / EXL3_LAYER_JOB_WIDTHS) %
+			       EXL3_LAYER_JOB_WIDTHS;
+	if ((change->value & DS41F_TEST_FITQ2_THREE_CODES) != 0)
+		return EXL3_FITQ2_FQ1P5 + expert % TEST_FITQ2_LAYER_CODES;
 	const uint32_t width =
 		change->value & (DS41F_TEST_FITQ2_ORIGINAL_FROM(1u) - 1u) &
 		~(DS41F_TEST_FITQ2_DENSE | DS41F_TEST_FITQ2_NARROW_DOWN |
-		  DS41F_TEST_FITQ2_MANY_DOWNS);
+		  DS41F_TEST_FITQ2_NARROWER | DS41F_TEST_FITQ2_TABLES |
+		  DS41F_TEST_FITQ2_ORIGINAL_TABLES);
 	const bool takes_value = change->name == NULL ?
 					 width != 0 && !down :
 					 strcmp(change->name, whole) == 0;
@@ -755,9 +765,6 @@ static uint32_t fitq2_bits(const struct ds41f_test_model_v41_change *change,
 		return width;
 	if (!down)
 		return EXL3_FITQ2_FQ2P5;
-	if ((change->value & DS41F_TEST_FITQ2_MANY_DOWNS) != 0)
-		return EXL3_FITQ2_FQ0P5 +
-		       expert % (EXL3_LAYER_WIDTH_PAIRS + 1u);
 	return (change->value & DS41F_TEST_FITQ2_NARROW_DOWN) != 0 ?
 		       EXL3_FITQ2_FQ1 :
 		       EXL3_FITQ2_FQ3;
@@ -795,14 +802,52 @@ static uint32_t tower_list(struct built_tensor *tensors)
 	return count;
 }
 
-/* The code of a dense matrix of the original weights in DS41F_TEST_FITQ2_DENSE's map, by the name behind its layer's */
-static uint32_t dense_code(const char *name)
+/* The stored width of a dense matrix of the original weights in DS41F_TEST_FITQ2_DENSE's map, by the name behind its
+ * layer's; 0: with DS41F_TEST_FITQ2_NARROWER it keeps the original weights */
+static uint32_t dense_width(uint32_t value, uint32_t layer, const char *name)
 {
+	const bool is_even = layer % DS41F_TEST_FITQ2_NARROWER_PERIOD == 0;
+	const bool is_narrower =
+		strncmp(name, "ffn.", sizeof("ffn.") - 1u) == 0 ||
+		strcmp(name, "attn.wq_b.weight") == 0 ||
+		strcmp(name, "attn.wo_b.weight") == 0 ||
+		(is_even && strcmp(name, "attn.wo_a.weight") == 0) ||
+		(is_even && strcmp(name, "attn.wkv.weight") == 0) ||
+		(!is_even && strcmp(name, "attn.wq_a.weight") == 0);
+	if ((value & DS41F_TEST_FITQ2_NARROWER) != 0 && !is_narrower)
+		return 0;
 	return strncmp(name, "engram.", sizeof("engram.") - 1u) == 0 ?
 		       EXL3_FITQ2_PLAIN8 :
 	       strncmp(name, "ffn.", sizeof("ffn.") - 1u) == 0 ?
 		       EXL3_FITQ2_FQ4 :
 		       EXL3_FITQ2_FQ6;
+}
+
+/* A block of each n-gram layer's table, its rows the original's or in fq6 with a unit of the layer's own, into tensors;
+ * their count */
+static uint32_t tables_list(struct built_tensor *tensors, bool is_coded)
+{
+	uint32_t count = 0;
+	for (uint32_t layer = 0; layer < DS41F_LAYERS; layer++) {
+		const float unit = DS41F_TEST_FITQ2_TABLE_UNIT(layer);
+		if ((DS41F_ENGRAM_LAYERS >> layer & 1u) == 0)
+			continue;
+		struct built_tensor *const own = &tensors[count++];
+		*own = (struct built_tensor){
+			.spec = { .name = DS41F_ENGRAM_ROWS_NAME,
+				  .element_type = PACK_ELEMENT_UINT8,
+				  .dimensions = { 1u, PACK_BLOCK_BYTES },
+				  .weight_format = PLAIN,
+				  .bits_per_weight = is_coded ? EXL3_FITQ2_FQ6 :
+								0u },
+			.unit = DS41F_TEST_MODEL_V41_LAYER_UNIT(layer)
+		};
+		if (is_coded)
+			memcpy(&own->row_unit_bits, &unit, sizeof(unit));
+		(void)snprintf(own->name, NAME_CAPACITY,
+			       "layers.%" PRIu32 ".%s", layer, own->spec.name);
+	}
+	return count;
 }
 
 /* Every tensor of the model (with has_draft its draft head's too, with has_tower the image encoder's) with the change,
@@ -821,7 +866,7 @@ static uint32_t tensors_list(struct ds41f_test_model_v41_change change,
 			 DS41F_DRAFT_EXPERTS *
 				 DS41F_TEST_MODEL_V41_EXPERT_TENSORS) +
 		DS41F_TEST_MODEL_V41_DRAFT_GLOBAL_TENSORS +
-		DS41F_TEST_MODEL_V41_TOWER_TENSORS;
+		DS41F_TEST_MODEL_V41_TOWER_TENSORS + DS41F_LAYERS;
 	struct built_tensor *const tensors = calloc(most, sizeof(*tensors));
 	uint32_t count = 0;
 	if (tensors == NULL) {
@@ -844,14 +889,20 @@ static uint32_t tensors_list(struct ds41f_test_model_v41_change change,
 				    .spec = *spec,
 				    .unit = DS41F_TEST_MODEL_V41_LAYER_UNIT(layer)
 			    };
-			    if (change.kind ==
-					DS41F_TEST_MODEL_V41_CHANGE_FITQ2 &&
-				(change.value & DS41F_TEST_FITQ2_DENSE) != 0 &&
-				spec->weight_format == E4M3) {
+			    const uint32_t width =
+				    change.kind == DS41F_TEST_MODEL_V41_CHANGE_FITQ2 &&
+						    (change.value &
+						     DS41F_TEST_FITQ2_DENSE) !=
+							    0 &&
+						    spec->weight_format ==
+							    E4M3 ?
+					    dense_width(change.value, layer,
+							spec->name) :
+					    0u;
+			    if (width != 0) {
 				    tensors[count].spec.weight_format =
 					    WEIGHT_FORMAT_FITQ2;
-				    tensors[count].spec.bits_per_weight =
-					    dense_code(spec->name);
+				    tensors[count].spec.bits_per_weight = width;
 			    }
 			    (void)snprintf(tensors[count].name, NAME_CAPACITY,
 					   "layers.%" PRIu32 ".%s", layer,
@@ -988,6 +1039,11 @@ static uint32_t tensors_list(struct ds41f_test_model_v41_change change,
         count++;
     }
     count += has_tower ? tower_list(tensors + count) : 0u;
+    if (change.kind == DS41F_TEST_MODEL_V41_CHANGE_FITQ2 &&
+	(change.value &
+	 (DS41F_TEST_FITQ2_TABLES | DS41F_TEST_FITQ2_ORIGINAL_TABLES)) != 0)
+	    count += tables_list(tensors + count,
+				 (change.value & DS41F_TEST_FITQ2_TABLES) != 0);
     for (uint32_t index = 0; index < count; index++) {
         struct ds41f_test_model_v41_tensor *const spec = &tensors[index].spec;
         if (change.name == NULL || strcmp(tensors[index].name, change.name) != 0) {
@@ -1078,7 +1134,7 @@ static bool tables_write(struct built_tensor *tensors, uint32_t count,
 		{ spec->dimensions[0], spec->dimensions[1], 0, 0 },
 		spec->weight_format,
 		spec->bits_per_weight,
-		{ 0 }
+		tensors[index].row_unit_bits
 	};
 	memcpy(cursor, &record, sizeof(record));
         cursor += sizeof(record);

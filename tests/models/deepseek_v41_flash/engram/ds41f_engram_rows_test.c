@@ -14,6 +14,12 @@
  *     any of them, or an arena one byte short, is refused. Refused besides, each alone, with one error line that holds
  *     the words of its rule and the launches left untouched: a NULL argument, a kernel not prepared, rows_per_token 0
  *     and 65, a row_count 0 and 4,097, an offset off the alignment, two ranges that share a byte.
+ *   - ds41f_engram_split_kernels_prepare and ds41f_engram_split_prepare, a rank's launches: the two further kernels
+ *     beside the first two's handles, each failure named; for 1 to 4,096 rows, every gate form that holds them and the
+ *     four streams, the three launches against launches built by hand; the refusals above for its eight ranges, and a
+ *     stream or a row count of the gates out of its range.
+ *   - Rows in each code of FITQ 2.0: fitq2_table.h's launch in the values' place, from rows of the code's bytes; a unit
+ *     of zero, a number that is no code's and a range one byte short are refused; a rank's launches likewise.
  *   - The constants of the records against the model's numbers, engram.h's rows and the reference's float32
  *     epsilon.
  *   - The table rows of the card test's values case: each holds every byte once, and 8 rows of
@@ -33,6 +39,8 @@
 #include "engine/backend/backend_seam.h"
 #include "support/log_expectation.h"
 #include "engine/engram/engram.h"
+#include "engine/formats/weights/exl3_storage.h"
+#include "engine/library/fitq2/fitq2_table.h"
 #include "models/deepseek_v41_flash/engram/ds41f_engram_rows.h"
 #include "models/deepseek_v41_flash/engram/ds41f_engram_rows_records.h"
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
@@ -62,11 +70,25 @@
 #define VALUES_RECORD_BYTES 16u
 #define GATE_RECORD_BYTES 32u
 #define TABLE_ROW_COUNTS 3u
+#define SPLIT_RANGE_COUNT 8u
+#define SPLIT_PROJECTION \
+	2u /* of range_at's order: the stream's key alone in a rank's launches */
+#define HIDDEN_ROW_BYTES 10240u
+#define GATE_BYTES 4u
+#define ODD_ROWS 5u
+#define TOO_FEW_GATE_ROWS 4u /* for ODD_ROWS */
+#define UNEVEN_GATE_ROWS \
+	6u /* no multiple of 4: a quarter of the ring's 16-byte packs */
+#define OWN_RECORD_BYTES 48u
+#define ADD_RECORD_BYTES 32u
+#define HIGH_WORD 32u /* a record's second 32-bit field of an 8-byte word */
 #define TOO_MANY_ROWS (STEP_WIDE_MOST_ROWS + 1u)
 #define RANGE_COUNT 6u
 #define REFERENCE_EPSILON 1e-20                 /* model.py:346 norm_eps, a double the reference turns to float32 */
 #define FAILING_CALL_COUNT 2u
 #define ROOM_FOR_A_MOVED_RANGE (1ull << 20u)    /* more than the largest range: a range moved onto another fits */
+#define ROOM_FOR_A_MOVED_SPLIT_RANGE \
+	(1ull << 28u) /* a chunk's streams: 4,096 rows of 40 KiB */
 #define HIDDEN DS41F_HIDDEN
 #define STREAM_VALUES 20480u                    /* of a row: 4 streams of 5,120 */
 #define CASES DS41F_TEST_ENGRAM_ROWS_GATE_CASE_COUNT
@@ -78,6 +100,7 @@
 #define PERCENT 100.0
 #define CLAMP 1.0e-6                            /* model.py:341 */
 #define BFLOAT16_NOT_A_NUMBER 0x7FC0u
+#define CODED_UNIT 0.25f
 #define BFLOAT16_INFINITY 0x7F80u
 #define BFLOAT16_ONE 0x3F80u
 #define BFLOAT16_448 0x43E0u
@@ -99,6 +122,7 @@
 #define RULE_ARENA "leaves the arena"
 #define RULE_TOUCHED "the launches touch"
 #define RULE_SHARED "share a byte"
+#define RULE_GATES "gates of"
 
 enum dimension { DIMENSION_X, DIMENSION_Y, DIMENSION_Z };
 enum ds41f_gate_sum { DS41F_STREAM_SQUARES, DS41F_KEY_SQUARES, DS41F_DOT, DS41F_SUM_COUNT };
@@ -216,9 +240,9 @@ test_kernels_prepare(struct ds41f_engram_rows_kernels *kernels_out)
 			{ &test_host_memory_backend, card, NULL } };
     for (size_t case_index = 0; case_index < COUNT_OF(missing); case_index++) {
         capture_begin();
-	expect(ds41f_engram_rows_kernels_prepare(missing[case_index].backend,
-					   missing[case_index].card,
-					   missing[case_index].kernels_out) ==
+	expect(ds41f_engram_rows_kernels_prepare(
+		       missing[case_index].backend, missing[case_index].card, 0,
+		       missing[case_index].kernels_out) ==
 		       STATUS_INVALID_ARGUMENT,
 	       "a missing argument is refused");
 	capture_end(logged, sizeof(logged));
@@ -226,8 +250,8 @@ test_kernels_prepare(struct ds41f_engram_rows_kernels *kernels_out)
     }
     /* a card of no class has no build of any kernel: the status comes back as it is */
     capture_begin();
-    expect(ds41f_engram_rows_kernels_prepare(&test_host_memory_backend, card,
-				       &kernels) == STATUS_UNSUPPORTED,
+    expect(ds41f_engram_rows_kernels_prepare(&test_host_memory_backend, card, 0,
+					     &kernels) == STATUS_UNSUPPORTED,
 	   "a card without a build of the kernels");
     capture_end(logged, sizeof(logged));
     expect_one_error_line_with(logged, DS41F_KERNEL_ENGRAM_VALUES " is not prepared",
@@ -237,7 +261,8 @@ test_kernels_prepare(struct ds41f_engram_rows_kernels *kernels_out)
         calls_before_failure = failing;
         call_count = 0;
         capture_begin();
-	expect(ds41f_engram_rows_kernels_prepare(&failing_table, card, &kernels) ==
+	expect(ds41f_engram_rows_kernels_prepare(&failing_table, card, 0,
+						 &kernels) ==
 		       STATUS_DEVICE_ERROR,
 	       "the status of the kernel_prepare that fails");
 	capture_end(logged, sizeof(logged));
@@ -248,10 +273,11 @@ test_kernels_prepare(struct ds41f_engram_rows_kernels *kernels_out)
 	expect(call_count == failing + 1, "the first failure ends the preparation");
     }
     expect(memcmp(&kernels, &untouched, sizeof(kernels)) == 0, "a refusal or a failure leaves the handles untouched");
-    expect(ds41f_engram_rows_kernels_prepare(&test_host_memory_backend, card,
-				       &kernels) == STATUS_OK &&
-		   ds41f_engram_rows_kernels_prepare(&test_host_memory_backend, card,
-					       &again) == STATUS_OK,
+    expect(ds41f_engram_rows_kernels_prepare(&test_host_memory_backend, card, 0,
+					     &kernels) == STATUS_OK &&
+		   ds41f_engram_rows_kernels_prepare(&test_host_memory_backend,
+						     card, 0,
+						     &again) == STATUS_OK,
 	   "both kernels are prepared, twice");
     expect(kernel_is(kernels.values, "engram_values_entry",
 		     VALUES_RECORD_BYTES) &&
@@ -421,6 +447,79 @@ static void test_launches(struct device_card *card,
     }
 }
 
+/* Rows in a code of FITQ 2.0: the table launch of fitq2_table.h in the values' place, the gate's as ever, from rows of
+ * the code's bytes. */
+static void test_coded_launches(struct device_card *card)
+{
+	context_text = "rows in a code";
+	for (uint32_t code = EXL3_FITQ2_FQ0P5; code <= EXL3_FITQ2_FQ6; code++) {
+		const float unit = CODED_UNIT;
+		struct ds41f_engram_rows_kernels kernels;
+		struct ds41f_engram_rows_description description;
+		struct kernel_launch launches[DS41F_ENGRAM_ROWS_LAUNCH_COUNT],
+			table_launch, original[DS41F_ENGRAM_ROWS_LAUNCH_COUNT];
+		struct test_host_memory_backend_kernel kernel;
+		const uint64_t arena_byte_count = lay_out(&description,
+							  DS41F_TEST_TABLE_ROWS,
+							  STEP_WIDE_MOST_ROWS);
+		const uint64_t row_bytes = (uint64_t)STEP_WIDE_MOST_ROWS *
+					   DS41F_TEST_TABLE_ROWS *
+					   engram_row_bytes_of(code);
+		expect(ds41f_engram_rows_kernels_prepare(
+			       &test_host_memory_backend, card, code,
+			       &kernels) == STATUS_OK &&
+			       test_host_memory_backend_kernel_of(
+				       0, kernels.values, &kernel) &&
+			       strcmp(kernel.function_name,
+				      "fitq2_table_values") == 0 &&
+			       kernel_is(kernels.gate, "engram_gate_entry",
+					 GATE_RECORD_BYTES),
+		       "the table's kernel and the gate's");
+		expect(ds41f_engram_rows_prepare(&description, arena_byte_count,
+						 &kernels,
+						 original) == STATUS_OK,
+		       "the original rows' launches");
+		description.row_code = code;
+		memcpy(&description.row_unit_bits, &unit, sizeof(unit));
+		description.rows.byte_count = row_bytes;
+		const struct fitq2_table_description table = {
+			.rows = description.rows,
+			.values = description.values,
+			.columns = DS41F_TEST_TABLE_ROWS,
+			.row_count = STEP_WIDE_MOST_ROWS,
+			.code = code - EXL3_FITQ2_FQ0P5,
+			.unit = unit
+		};
+		expect(ds41f_engram_rows_prepare(&description, arena_byte_count,
+						 &kernels,
+						 launches) == STATUS_OK &&
+			       fitq2_table_prepare(&table, arena_byte_count,
+						   kernels.values,
+						   &table_launch) == STATUS_OK,
+		       "rows of exactly their bytes are accepted");
+		expect(memcmp(&launches[DS41F_ENGRAM_ROWS_VALUES_LAUNCH],
+			      &table_launch, sizeof(table_launch)) == 0 &&
+			       memcmp(&launches[DS41F_ENGRAM_ROWS_GATE_LAUNCH],
+				      &original[DS41F_ENGRAM_ROWS_GATE_LAUNCH],
+				      sizeof(table_launch)) == 0,
+		       "the table's launch, then the gate's as ever");
+		expect(test_host_memory_backend.launch_run(
+			       card, launches,
+			       DS41F_ENGRAM_ROWS_LAUNCH_COUNT) == STATUS_OK,
+		       "the card takes the launches");
+		description.rows.byte_count--;
+		expect_refused(&description, arena_byte_count, &kernels,
+			       RULE_TOUCHED, "rows one byte short");
+		description.rows.byte_count++;
+		description.row_unit_bits = 0;
+		expect_refused(&description, arena_byte_count, &kernels,
+			       "unit 0", "a unit of zero");
+		description.row_code = EXL3_FITQ2_FQ6 + 1u;
+		expect_refused(&description, arena_byte_count, &kernels,
+			       "which is none", "a number that is no code's");
+	}
+}
+
 static void test_refusals(const struct ds41f_engram_rows_kernels *kernels)
 {
     static const struct {
@@ -428,10 +527,9 @@ static void test_refusals(const struct ds41f_engram_rows_kernels *kernels)
         uint32_t row_count;
     } refused_counts[] = {{0, 1}, {MOST_TABLE_ROWS + 1, 1}, {1, 0}, {1, TOO_MANY_ROWS}};
     struct ds41f_engram_rows_description description;
-    const struct ds41f_engram_rows_kernels no_values = { BACKEND_NO_KERNEL,
-						   kernels->gate };
-    const struct ds41f_engram_rows_kernels no_gate = { kernels->values,
-						 BACKEND_NO_KERNEL };
+    struct ds41f_engram_rows_kernels no_values = *kernels, no_gate = *kernels;
+    no_values.values = BACKEND_NO_KERNEL;
+    no_gate.gate = BACKEND_NO_KERNEL;
     char logged[CAPTURE_CAPACITY];
     const uint64_t arena_byte_count =
 	    lay_out(&description, DS41F_TEST_TABLE_ROWS, LINEAR_MAXIMUM_ROWS);
@@ -470,6 +568,286 @@ static void test_refusals(const struct ds41f_engram_rows_kernels *kernels)
 		}
         }
     }
+}
+
+/* ---- a rank's launches ---- */
+
+static struct linear_range *
+split_range_at(struct ds41f_engram_split_description *description,
+	       uint32_t index)
+{
+	return index < RANGE_COUNT  ? range_at(&description->rows, index) :
+	       index == RANGE_COUNT ? &description->addend :
+				      &description->gates;
+}
+
+/* lay_out for a rank's launches, a table row a token */
+static uint64_t
+split_lay_out(struct ds41f_engram_split_description *description,
+	      uint32_t row_count, uint32_t gate_rows)
+{
+	uint64_t byte_offset = FIRST_OFFSET;
+	memset(description, 0, sizeof(*description));
+	description->rows.rows_per_token = 1;
+	description->rows.row_count = row_count;
+	description->gate_rows = gate_rows;
+	for (uint32_t index = 0; index < SPLIT_RANGE_COUNT; index++) {
+		const uint64_t byte_count =
+			index == SPLIT_PROJECTION || index == RANGE_COUNT ?
+				(uint64_t)row_count * HIDDEN_ROW_BYTES :
+			index < RANGE_COUNT ?
+				touched_byte_count(index, 1, row_count) :
+				(uint64_t)STREAM_COUNT * gate_rows * GATE_BYTES;
+		*split_range_at(description, index) =
+			(struct linear_range){ byte_offset, byte_count };
+		byte_offset =
+			(byte_offset + byte_count + LAYOUT_ALIGNMENT - 1) /
+			LAYOUT_ALIGNMENT * LAYOUT_ALIGNMENT;
+	}
+	return byte_offset;
+}
+
+static void
+expect_split_refused(const struct ds41f_engram_split_description *description,
+		     uint64_t arena_byte_count,
+		     const struct ds41f_engram_rows_kernels *kernels,
+		     const char *words, const char *what)
+{
+	struct kernel_launch launches[DS41F_ENGRAM_SPLIT_LAUNCH_COUNT];
+	struct kernel_launch untouched[DS41F_ENGRAM_SPLIT_LAUNCH_COUNT];
+	char logged[CAPTURE_CAPACITY];
+	memset(launches, UNTOUCHED_BYTE, sizeof(launches));
+	memset(untouched, UNTOUCHED_BYTE, sizeof(untouched));
+	capture_begin();
+	const result_status status = ds41f_engram_split_prepare(
+		description, arena_byte_count, kernels, launches);
+	capture_end(logged, sizeof(logged));
+	expect(status == STATUS_INVALID_ARGUMENT, what);
+	expect(memcmp(launches, untouched, sizeof(launches)) == 0,
+	       "a refusal leaves a rank's launches untouched");
+	expect_one_error_line_with(logged, words, what);
+}
+
+/* The rank's three launches against the records header's, and the ranges each a byte short, off the alignment and
+ * over one another. */
+static void
+split_launches_checked(struct device_card *card,
+		       const struct ds41f_engram_rows_kernels *kernels,
+		       uint32_t row_count, uint32_t gate_rows)
+{
+	struct ds41f_engram_split_description description;
+	struct kernel_launch launches[DS41F_ENGRAM_SPLIT_LAUNCH_COUNT];
+	const uint64_t arena_byte_count =
+		split_lay_out(&description, row_count, gate_rows);
+	const struct ds41f_engram_rows_description *const own =
+		&description.rows;
+	context_text = "a rank's description of exact ranges";
+	for (uint32_t stream = 0; stream < STREAM_COUNT; stream++) {
+		const uint64_t values_record[] = { own->rows.byte_offset,
+						   own->values.byte_offset };
+		const uint64_t own_record[] = {
+			own->projection.byte_offset,
+			own->query_weight.byte_offset,
+			own->key_weight.byte_offset,
+			own->streams.byte_offset,
+			description.gates.byte_offset,
+			stream | (uint64_t)gate_rows << HIGH_WORD
+		};
+		const uint64_t add_record[] = { description.gates.byte_offset,
+						description.addend.byte_offset,
+						own->streams.byte_offset,
+						gate_rows };
+		const struct kernel_launch
+			expected[DS41F_ENGRAM_SPLIT_LAUNCH_COUNT] = {
+				launch_by_hand(kernels->values, 1, row_count,
+					       VALUES_BLOCK, values_record,
+					       VALUES_RECORD_BYTES),
+				launch_by_hand(kernels->own_gate, 1, row_count,
+					       GATE_BLOCK, own_record,
+					       OWN_RECORD_BYTES),
+				launch_by_hand(kernels->add, STREAM_COUNT,
+					       row_count, GATE_BLOCK,
+					       add_record, ADD_RECORD_BYTES)
+			};
+		description.stream = stream;
+		memset(launches, UNTOUCHED_BYTE, sizeof(launches));
+		expect(ds41f_engram_split_prepare(&description,
+						  arena_byte_count, kernels,
+						  launches) == STATUS_OK &&
+			       memcmp(launches, expected, sizeof(launches)) ==
+				       0,
+		       "a rank's three launches are those the records header gives, every byte");
+		expect(test_host_memory_backend.launch_run(
+			       card, launches,
+			       DS41F_ENGRAM_SPLIT_LAUNCH_COUNT) == STATUS_OK,
+		       "the card that prepared the kernels takes a rank's launches");
+	}
+	expect_split_refused(&description, arena_byte_count - 1, kernels,
+			     RULE_ARENA, "a rank's arena one byte short");
+	for (uint32_t index = 0; index < SPLIT_RANGE_COUNT; index++) {
+		struct linear_range *const range =
+			split_range_at(&description, index);
+		const struct linear_range kept = *range;
+		context_text = "a rank's range that breaks a rule";
+		range->byte_count--;
+		expect_split_refused(&description, arena_byte_count, kernels,
+				     RULE_TOUCHED, "a range one byte short");
+		*range = kept;
+		range->byte_offset += MISALIGNMENT;
+		expect_split_refused(&description,
+				     arena_byte_count + MISALIGNMENT, kernels,
+				     RULE_ALIGNMENT,
+				     "an offset off the alignment");
+		for (uint32_t other = 0; other < SPLIT_RANGE_COUNT; other++) {
+			if (other == index)
+				continue;
+			range->byte_offset =
+				split_range_at(&description, other)->byte_offset;
+			expect_split_refused(
+				&description,
+				arena_byte_count + ROOM_FOR_A_MOVED_SPLIT_RANGE,
+				kernels, RULE_SHARED,
+				"two ranges of a rank share a byte");
+		}
+		*range = kept;
+	}
+}
+
+/* A rank's rows in a code: the table's launch as a whole card's description of these rows has it, then the rank's own
+ * two as ever; a number that is no code's and a unit of zero are refused. */
+static void test_coded_split(struct device_card *card,
+			     const struct ds41f_engram_rows_kernels *split)
+{
+	context_text = "a rank's rows in a code";
+	for (uint32_t code = EXL3_FITQ2_FQ0P5; code <= EXL3_FITQ2_FQ6; code++) {
+		const float unit = CODED_UNIT;
+		struct ds41f_engram_rows_kernels kernels = *split, coded;
+		struct ds41f_engram_split_description description;
+		struct kernel_launch launches[DS41F_ENGRAM_SPLIT_LAUNCH_COUNT],
+			original[DS41F_ENGRAM_SPLIT_LAUNCH_COUNT], table_launch;
+		const uint64_t arena_byte_count = split_lay_out(
+			&description, ODD_ROWS, LINEAR_MAXIMUM_ROWS);
+		expect(ds41f_engram_rows_kernels_prepare(
+			       &test_host_memory_backend, card, code, &coded) ==
+				       STATUS_OK &&
+			       ds41f_engram_split_prepare(
+				       &description, arena_byte_count, &kernels,
+				       original) == STATUS_OK,
+		       "the original rows' launches of a rank");
+		kernels.values = coded.values;
+		description.rows.row_code = code;
+		memcpy(&description.rows.row_unit_bits, &unit, sizeof(unit));
+		description.rows.rows.byte_count =
+			(uint64_t)ODD_ROWS * engram_row_bytes_of(code);
+		const struct fitq2_table_description table = {
+			.rows = description.rows.rows,
+			.values = description.rows.values,
+			.columns = 1u,
+			.row_count = ODD_ROWS,
+			.code = code - EXL3_FITQ2_FQ0P5,
+			.unit = unit
+		};
+		expect(ds41f_engram_split_prepare(&description,
+						  arena_byte_count, &kernels,
+						  launches) == STATUS_OK &&
+			       fitq2_table_prepare(&table, arena_byte_count,
+						   kernels.values,
+						   &table_launch) == STATUS_OK,
+		       "a rank's rows of exactly their bytes are accepted");
+		expect(memcmp(&launches[DS41F_ENGRAM_SPLIT_VALUES_LAUNCH],
+			      &table_launch, sizeof(table_launch)) == 0 &&
+			       memcmp(&launches[DS41F_ENGRAM_SPLIT_OWN_LAUNCH],
+				      &original[DS41F_ENGRAM_SPLIT_OWN_LAUNCH],
+				      sizeof(table_launch)) == 0 &&
+			       memcmp(&launches[DS41F_ENGRAM_SPLIT_ADD_LAUNCH],
+				      &original[DS41F_ENGRAM_SPLIT_ADD_LAUNCH],
+				      sizeof(table_launch)) == 0,
+		       "the table's launch, then the rank's two as ever");
+		description.rows.rows.byte_count--;
+		expect_split_refused(&description, arena_byte_count, &kernels,
+				     RULE_TOUCHED,
+				     "a rank's coded rows one byte short");
+		description.rows.rows.byte_count++;
+		description.rows.row_unit_bits = 0;
+		expect_split_refused(&description, arena_byte_count, &kernels,
+				     "unit 0", "a rank's unit of zero");
+		description.rows.row_code = EXL3_FITQ2_FQ6 + 1u;
+		expect_split_refused(&description, arena_byte_count, &kernels,
+				     "which is none",
+				     "a rank's number that is no code's");
+	}
+}
+
+static void test_split(struct device_card *card,
+		       struct ds41f_engram_rows_kernels *kernels)
+{
+	static const uint32_t gate_forms[] = { LINEAR_MAXIMUM_ROWS,
+					       MOST_TABLE_ROWS,
+					       STEP_WIDE_MOST_ROWS };
+	static const uint32_t row_counts[] = { 1, ODD_ROWS, LINEAR_MAXIMUM_ROWS,
+					       MOST_TABLE_ROWS,
+					       STEP_WIDE_MOST_ROWS };
+	static const struct {
+		uint32_t stream, row_count, gate_rows;
+	} refused[] = { { STREAM_COUNT, 1, LINEAR_MAXIMUM_ROWS },
+			{ 0, ODD_ROWS, TOO_FEW_GATE_ROWS },
+			{ 0, ODD_ROWS, UNEVEN_GATE_ROWS },
+			{ 0, 1, STEP_WIDE_MOST_ROWS + STREAM_COUNT } };
+	struct backend_operations failing_table = test_host_memory_backend;
+	const struct ds41f_engram_rows_kernels first = *kernels;
+	struct ds41f_engram_split_description description;
+	char logged[CAPTURE_CAPACITY];
+	context_text = "a rank's kernels";
+	failing_table.kernel_prepare = failing_kernel_prepare;
+	for (uint32_t failing = 0; failing < FAILING_CALL_COUNT; failing++) {
+		calls_before_failure = failing;
+		call_count = 0;
+		capture_begin();
+		expect(ds41f_engram_split_kernels_prepare(&failing_table, card,
+							  kernels) ==
+				       STATUS_DEVICE_ERROR &&
+			       memcmp(kernels, &first, sizeof(first)) == 0,
+		       "a rank's kernel that fails leaves the handles untouched");
+		capture_end(logged, sizeof(logged));
+		expect_one_error_line_with(
+			logged,
+			failing == 0 ? DS41F_KERNEL_ENGRAM_OWN_GATE :
+				       DS41F_KERNEL_ENGRAM_ADD,
+			"the function that fails is named");
+	}
+	expect(ds41f_engram_split_kernels_prepare(&test_host_memory_backend,
+						  card, kernels) == STATUS_OK &&
+		       kernels->values == first.values &&
+		       kernels->gate == first.gate &&
+		       kernel_is(kernels->own_gate, "engram_own_gate_entry",
+				 OWN_RECORD_BYTES) &&
+		       kernel_is(kernels->add, "engram_add_entry",
+				 ADD_RECORD_BYTES),
+	       "a rank's two kernels come beside the first two");
+	for (size_t rows = 0; rows < COUNT_OF(row_counts); rows++) {
+		for (size_t form = 0; form < COUNT_OF(gate_forms); form++) {
+			if (row_counts[rows] <= gate_forms[form])
+				split_launches_checked(card, kernels,
+						       row_counts[rows],
+						       gate_forms[form]);
+		}
+	}
+	context_text = "a rank's refusal";
+	const uint64_t arena_byte_count = split_lay_out(
+		&description, LINEAR_MAXIMUM_ROWS, LINEAR_MAXIMUM_ROWS);
+	expect_split_refused(NULL, arena_byte_count, kernels, RULE_MISSING,
+			     "no description");
+	expect_split_refused(&description, arena_byte_count, &first,
+			     DS41F_KERNEL_ENGRAM_OWN_GATE " " RULE_NOT_PREPARED,
+			     "a rank's kernels not prepared");
+	for (size_t row = 0; row < COUNT_OF(refused); row++) {
+		(void)split_lay_out(&description, refused[row].row_count,
+				    refused[row].gate_rows);
+		description.stream = refused[row].stream;
+		expect_split_refused(
+			&description, UINT64_MAX, kernels, RULE_GATES,
+			"a stream or the gates' rows out of their range");
+	}
 }
 
 static void test_constants(void)
@@ -681,7 +1059,10 @@ int main(void)
 	}
 	struct device_card *const card = test_kernels_prepare(&kernels);
 	test_launches(card, &kernels);
+	test_coded_launches(card);
 	test_refusals(&kernels);
+	test_split(card, &kernels);
+	test_coded_split(card, &kernels);
 	test_constants();
 	test_rows_fill();
 	test_references();

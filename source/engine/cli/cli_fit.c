@@ -166,9 +166,10 @@ MUST_CHECK result_status plan_made(const struct pack_record *made_pack,
 
 MUST_CHECK static result_status
 tensor_plan_tried(const struct program_limits *limits, uint64_t kept_free_bytes,
-		  uint32_t *unit_homes, bool without_images, bool second_thin)
+		  uint32_t *unit_homes, bool without_images, bool second_thin,
+		  bool second_optional,
+		  const struct engine_option_values values)
 {
-	const struct engine_option_values values = engine_values();
 	/* the elastic pool's budget (cli_engine_start.c's pool_attached): every slot's first step, STEP_POOL_SAFETY_MIB
 	 * more kept free on each card and the split's least on the first */
 	const bool elastic = session_pool != 0;
@@ -188,6 +189,7 @@ tensor_plan_tried(const struct program_limits *limits, uint64_t kept_free_bytes,
 		.without_images = without_images,
 		.step_graphs = step_graphs != 0,
 		.second_thin = second_thin,
+		.second_optional = second_optional,
 		.elastic_floor_tokens =
 			elastic ? step_pool_first_reach(
 					  session_pool_ahead,
@@ -219,12 +221,14 @@ MUST_CHECK result_status tensor_plan_prepare(const struct program_limits *limits
 					     uint32_t *unit_homes)
 {
 	const bool second = step_rows[1] != 0;
+	const bool optional = second && !second_rows_given && !second_rows_kept;
 	result_status status = tensor_plan_tried(limits, kept_free_bytes,
-						 unit_homes, false, second);
-	if (status == STATUS_OUT_OF_MEMORY && second && !second_rows_given &&
-	    !second_rows_kept) {
+						 unit_homes, false, second,
+						 optional, engine_values());
+	if (status == STATUS_OUT_OF_MEMORY && optional) {
 		status = tensor_plan_tried(limits, kept_free_bytes, unit_homes,
-					   false, false);
+					   false, false, false,
+					   engine_values());
 		if (status == STATUS_OK) {
 			second_rows_left_out = step_rows[1];
 			step_rows[1] = 0;
@@ -264,6 +268,20 @@ struct model_tensor_facts tensor_facts(void)
 
 #define FIT_BISECTION_PARTS 2u /* each trial halves what is left */
 
+static uint32_t batch_menu_kept(uint32_t sessions,
+				uint32_t rows[PROGRAM_BATCH_COSTS],
+				uint32_t walks[PROGRAM_BATCH_COSTS],
+				uint32_t prices[PROGRAM_BATCH_COSTS]);
+
+/* The options a serve of so many sessions plans with: its BATCH menu as batch_menu_trim leaves it */
+static struct engine_option_values trial_values(uint32_t sessions)
+{
+	struct engine_option_values values = engine_values();
+	(void)batch_menu_kept(sessions, values.batch_rows,
+			      values.batch_verifiers, values.batch_step_us);
+	return values;
+}
+
 /* The TP model and its plan, where one is made: destroyed, none left */
 static void tensor_plan_drop(void)
 {
@@ -287,7 +305,8 @@ MUST_CHECK static result_status slots_fit(const struct slot_fit *fit,
 	tensor_plan_drop();
 	const result_status status = tensor_plan_tried(
 		limits, fit->kept_free_bytes, fit->unit_homes,
-		fit->without_images, second_rows_given || second_rows_kept);
+		fit->without_images, second_rows_given || second_rows_kept,
+		false, trial_values(limits->session_capacity));
 	tensor_plan_drop();
 	return status;
 }
@@ -663,47 +682,51 @@ uint32_t tensor_served_sessions(const struct program_limits *limits)
  * whole step of them (draft_positions + 1 rows and a walk each), the larger ones dropped with their step prices: a
  * step takes the fewest-row program holding its rows and its drafting sessions, so no step of that many sessions takes
  * them. A menu where none holds such a step keeps every program; without the device draft a session's step is one row;
- * without --batch_verifiers a program's walks are its rows / (draft positions + 1) (the driver's rule). */
-void batch_menu_trim(uint32_t sessions)
+ * without --batch_verifiers a program's walks are its rows / (draft positions + 1) (the driver's rule). The count of
+ * the programs kept, 0 where the menu stays as it is. */
+static uint32_t batch_menu_kept(uint32_t sessions,
+				uint32_t rows[PROGRAM_BATCH_COSTS],
+				uint32_t walks[PROGRAM_BATCH_COSTS],
+				uint32_t prices[PROGRAM_BATCH_COSTS])
 {
-	if (!is_serving || batch_rows[0] == 0 || batch_count_fixed() ||
-	    sessions == 0)
-		return;
+	if (!is_serving || rows[0] == 0 || batch_count_fixed() || sessions == 0)
+		return 0;
 	if (sessions > STEP_BATCH_MAXIMUM_SESSIONS)
 		sessions = STEP_BATCH_MAXIMUM_SESSIONS;
 	const uint32_t session_rows =
 		speculative >= SPECULATIVE_DEVICE ? draft_positions + 1u : 1u;
-	uint32_t rows[PROGRAM_BATCH_COSTS] = { 0 },
-		 walks[PROGRAM_BATCH_COSTS] = { 0 },
-		 prices[SERVING_BATCH_COSTS] = { 0 };
 	uint32_t kept = 0;
-	for (uint32_t index = 0;
-	     index < PROGRAM_BATCH_COSTS && batch_rows[index] != 0; index++) {
-		const uint32_t given = batch_verifiers[index];
+	bool holds = false;
+	for (uint32_t index = 0; index < PROGRAM_BATCH_COSTS; index++) {
+		const uint32_t own_rows = rows[index], given = walks[index],
+			       price = prices[index];
 		const uint32_t own =
 			given != 0 ? (given < sessions ? given : sessions) : 0u;
-		bool repeated = false;
+		bool dropped = holds || own_rows == 0;
 		for (uint32_t other = 0; other < kept; other++)
-			repeated = repeated ||
-				   (rows[other] == batch_rows[index] &&
-				    walks[other] == own);
-		if (repeated)
+			dropped = dropped || (rows[other] == own_rows &&
+					      walks[other] == own);
+		rows[index] = walks[index] = prices[index] = 0;
+		if (dropped)
 			continue;
-		rows[kept] = batch_rows[index];
+		rows[kept] = own_rows;
 		walks[kept] = own;
-		prices[kept] =
-			index < SERVING_BATCH_COSTS ? batch_step_us[index] : 0u;
-		kept++;
-		const uint32_t steps_walks =
-			own != 0 ? own : batch_rows[index] / session_rows;
-		if (batch_rows[index] >= sessions * session_rows &&
-		    steps_walks >= sessions)
-			break;
+		prices[kept++] = price;
+		holds = own_rows >= sessions * session_rows &&
+			(own != 0 ? own : own_rows / session_rows) >= sessions;
 	}
-	(void)memcpy(batch_rows, rows, sizeof(rows));
-	(void)memcpy(batch_verifiers, walks, sizeof(walks));
-	if (batch_step_us[0] != 0 && batch_step_us[1] != 0)
-		(void)memcpy(batch_step_us, prices, sizeof(prices));
+	return kept;
+}
+
+/* cli_state.h */
+void batch_menu_trim(uint32_t sessions)
+{
+	uint32_t prices[PROGRAM_BATCH_COSTS] = { 0 };
+	(void)memcpy(prices, batch_step_us, sizeof(batch_step_us));
+	if (batch_menu_kept(sessions, batch_rows, batch_verifiers, prices) !=
+		    0 &&
+	    batch_step_us[0] != 0 && batch_step_us[1] != 0)
+		(void)memcpy(batch_step_us, prices, sizeof(batch_step_us));
 }
 
 /* cli_state.h */
@@ -758,7 +781,9 @@ struct images_fit images_fit_tried(const struct slot_fit *fit,
 			limits->session_capacity;
 	if (images.sessions_without != 0 &&
 	    tensor_plan_tried(&trial, fit->kept_free_bytes, fit->unit_homes,
-			      true, second_rows_given) == STATUS_OK) {
+			      true, second_rows_given, false,
+			      trial_values(trial.session_capacity)) ==
+		    STATUS_OK) {
 		const struct model_tensor_facts facts = tensor_facts();
 		images.card = facts.image_card;
 		images.free_bytes = facts.image_card_free_bytes;
@@ -855,6 +880,18 @@ void tp_queue_depth_report(void)
 			pipeline_steps_defaulted ?
 				" (the default for several serving slots with the device draft)" :
 				"");
+}
+
+/* Several BATCH programs without a step's cost each: nobody measured this list, and the user did not turn the step
+ * plan off (--batch_step_us=0). */
+void batch_costs_report(void)
+{
+	if (tensor_placement_selected() && batch_rows[0] != 0 &&
+	    batch_rows[1] != 0 && batch_step_us[0] == 0 &&
+	    !batch_costs_were_given && speculative >= SPECULATIVE_DEVICE)
+		(void)printf(
+			"BATCH programs: no step costs are known for this --batch_rows and --batch_verifiers "
+			"(--batch_step_us gives them): a step takes the smallest program that holds its rows\n");
 }
 
 /* --session_slots=max resolved to one session: the defaults of --session_slots=1
@@ -1472,6 +1509,18 @@ static bool fit_word_given(const struct axis_arguments_record *arguments)
 }
 
 /* cli_state.h */
+const char *savings_open(result_status planned)
+{
+	const struct model_options_operations *const model = model_options();
+	const struct engine_option_values values = engine_values();
+	return is_serving && !session_slots_max && !session_savings &&
+			       planned == STATUS_OUT_OF_MEMORY &&
+			       model->savings_left != NULL ?
+		       model->savings_left(&values) :
+		       NULL;
+}
+
+/* cli_state.h */
 bool batch_unheld_thin(const struct axis_arguments_record *arguments,
 		       result_status planned, const char *rung)
 {
@@ -1780,11 +1829,13 @@ bool sessions_refused(const struct slot_fit *fit,
 		      " tokens do not fit the cards",
 		      limits->session_capacity, limits->context_token_limit);
 	if (!batch)
-		(void)fprintf(
-			stderr, "; at this context %" PRIu32 " fit%s", most,
-			best_named ?
-				" with thin steps" :
-				" (--session_slots=max, the default, takes them)");
+		(void)fprintf(stderr, "; at this context %" PRIu32 " fit%s",
+			      most, best_named ? " with thin steps" : "");
+	/* the count itself: max may hold fewer, as it plans without what a model saves for a given count alone */
+	if (!batch && !best_named && most != 0u)
+		(void)fprintf(stderr,
+			      " (--session_slots=%" PRIu32 " takes them)",
+			      most);
 	if (context != 0)
 		(void)fprintf(stderr,
 			      "; %" PRIu32

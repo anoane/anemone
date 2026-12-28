@@ -99,6 +99,8 @@ enum mixed_case {
 #define STOPPED_SECONDS 12
 #define BEHIND_THE_STOP_NANOSECONDS \
 	200000000l /* the card's part of the step ends so long after the process goes on */
+#define RETURN_MARKS \
+	2u /* of card 1's runs that the interleaved layout's return to card 0 follows */
 #define STEPS_BESIDE_A_WAIT 2u /* the one waited for, then the one that comes */
 #define OTHERS_QUIET_NANOSECONDS \
 	100000000l /* the other cards end their part of a step within it */
@@ -1651,6 +1653,11 @@ static void test_interleaved_pipeline(void)
 		    STEP_GROUP_SLACK_FINE },
 		  true,
 		  false },
+		{ { STEP_PIPELINE_ORDER_DIAGONAL, STEP_PIPELINE_ARRIVAL_RETURNS,
+		    STEP_PIPELINE_RETIRE_DRAIN, STEP_SIDE_COPIES_OFF,
+		    STEP_GROUP_SLACK_FINE },
+		  false,
+		  false },
 		{ { STEP_PIPELINE_ORDER_OLDEST, STEP_PIPELINE_ARRIVAL_ALL,
 		    STEP_PIPELINE_RETIRE_MARK, STEP_SIDE_COPIES_ALL,
 		    STEP_GROUP_SLACK_FINE },
@@ -1976,6 +1983,168 @@ static bool reaches(const _Atomic uint64_t *count, uint64_t least)
 	     waited += GATE_POLL_NANOSECONDS)
 		(void)nanosleep(&pause, NULL);
 	return atomic_load(count) >= least;
+}
+
+/* The marks a worker asks for, and those of card 1 that card 0 follows; while return_is_held card 1's have not
+ * passed. return_seen: card 0 asked for one of those or followed it. */
+static _Atomic uint64_t marks_asked, returns_followed, return_seen;
+static _Atomic bool return_is_held;
+
+MUST_CHECK static result_status counted_mark_passed(struct device_card *card,
+						    uint32_t mark, bool *passed)
+{
+	const result_status status =
+		test_host_memory_backend.mark_passed(card, mark, passed);
+	(void)atomic_fetch_add(&marks_asked, 1);
+	if (card == cards[1] && atomic_load(&return_is_held)) {
+		*passed = false;
+		(void)atomic_fetch_add(&return_seen, 1);
+	}
+	return status;
+}
+
+MUST_CHECK static result_status counted_mark_follow(struct device_card *card,
+						    struct device_card *owner,
+						    uint32_t mark)
+{
+	if (card == cards[0] && owner == cards[1]) {
+		(void)atomic_fetch_add(&returns_followed, 1);
+		(void)atomic_fetch_add(&return_seen, 1);
+	}
+	return test_host_memory_backend.mark_follow(card, owner, mark);
+}
+
+static struct backend_operations counted_marks(void)
+{
+	struct backend_operations backend = test_host_memory_backend;
+	backend.mark_passed = counted_mark_passed;
+	backend.mark_follow = counted_mark_follow;
+	atomic_store(&return_is_held, false);
+	atomic_store(&marks_asked, 0);
+	atomic_store(&returns_followed, 0);
+	atomic_store(&return_seen, 0);
+	return backend;
+}
+
+/* Two sessions' thin steps on the layout that comes back to card 0, under the arrival FRONT or RETURNS. A step alone
+ * queues its return behind card 1's marks and asks for none. Then session 0's return waits for card 1 while session
+ * 1's step lands and its next one comes: RETURNS runs that one's first visit meanwhile, FRONT behind the return it
+ * queued. A step into the empty pipeline asks for no mark again. */
+static void test_return_beside_a_step(enum step_pipeline_arrival arrival)
+{
+	enum { ALONE, HELD, NEXT, LAST, STEPS }; /* the sequences less one */
+	static const struct interleaved_step plan[STEPS] = {
+		[ALONE] = { 1, 0, ROW_CAPACITY, false },
+		[HELD] = { 0, 0, ROW_CAPACITY, false },
+		[NEXT] = { 1, ROW_CAPACITY, ROW_CAPACITY, false },
+		[LAST] = { 0, ROW_CAPACITY, ROW_CAPACITY, false }
+	};
+	const bool gates = arrival == STEP_PIPELINE_ARRIVAL_RETURNS;
+	const struct step_pipeline_schedule schedule = {
+		.order = STEP_PIPELINE_ORDER_DIAGONAL, .arrival = arrival
+	};
+	const struct backend_operations backend = counted_marks();
+	struct interleaved made;
+	struct step_row_record rows[STEPS][ROW_CAPACITY];
+	struct step_row_result results[ROW_CAPACITY];
+	uint64_t asked = 0;
+	context_text = "a step's return beside another session's steps";
+	interleaved_build(&made, cards_open());
+	struct step_driver *const driver = interleaved_driver(&backend, &made);
+	expect_status(step_pipeline_schedule_choose(driver, &schedule),
+		      STATUS_OK, "the schedule is chosen");
+	expect_status(step_pipeline_start(driver, PIPELINE_DEPTH), STATUS_OK,
+		      "a pipeline starts");
+	for (uint32_t step = 0; step < STEPS; step++) {
+		const uint32_t row_count =
+			interleaved_rows(&plan[step], rows[step]);
+		if (step >= NEXT) { /* the oldest step makes room */
+			expect_status(step_finish(driver, results), STATUS_OK,
+				      "the oldest step lands");
+			expect(interleaved_results_hold(rows[step - NEXT],
+							ROW_CAPACITY, results),
+			       "with the interleaved model's results");
+		}
+		if (step == LAST) {
+			expect_status(step_finish(driver, results), STATUS_OK,
+				      "the pipeline is empty");
+			expect(interleaved_results_hold(rows[NEXT],
+							ROW_CAPACITY, results),
+			       "the last of the two has its results");
+			asked = atomic_load(&marks_asked);
+		}
+		expect_status(step_submit(driver, rows[step], row_count),
+			      STATUS_OK, "a step goes in flight");
+		if (step == ALONE) {
+			expect(reaches(&returns_followed, RETURN_MARKS) &&
+				       atomic_load(&marks_asked) == 0,
+			       "a step alone queues its return, no mark asked for");
+			atomic_store(&return_seen, 0);
+			atomic_store(&return_is_held, true);
+		} else if (step == HELD) {
+			expect(reaches(&return_seen, 1),
+			       "card 0 came to the held step's return");
+		} else if (step == NEXT) {
+			expect(!gates || reaches(&embedded_sequence, NEXT + 1u),
+			       "the gate lets the next step in meanwhile");
+			atomic_store(&return_is_held, false);
+		}
+	}
+	expect_status(step_finish(driver, results), STATUS_OK,
+		      "the last step lands");
+	expect(interleaved_results_hold(rows[LAST], ROW_CAPACITY, results),
+	       "with its results");
+	expect(atomic_load(&marks_asked) == asked && gates == (asked != 0),
+	       "marks are asked for only by the gate, and not for a step alone");
+	const uint32_t came_back = run_seen_at(HELD + 1u, 0,
+					       OPERATION_MIRROR_LAYER),
+		       embedded = run_seen_at(NEXT + 1u, 0, OPERATION_EMBED);
+	expect(came_back < MOST_RUNS_SEEN && embedded < MOST_RUNS_SEEN &&
+		       gates == (embedded < came_back),
+	       "the next step's first visit runs first with the gate alone");
+	step_driver_destroy(driver);
+	cards_close();
+}
+
+/* The layout that visits every card once has no return: with RETURNS and steps in flight beside each other no mark is
+ * asked for, so its cards' calls stay those of FRONT. */
+static void test_no_return_no_gate(void)
+{
+	const struct step_pipeline_schedule schedule = {
+		.order = STEP_PIPELINE_ORDER_DIAGONAL,
+		.arrival = STEP_PIPELINE_ARRIVAL_RETURNS
+	};
+	const struct backend_operations backend = counted_marks();
+	struct fixture fixture;
+	struct step_row_record rows[PIPELINE_DEPTH][PIPELINE_ROWS];
+	struct step_row_result results[ROW_CAPACITY];
+	struct step_driver *driver = NULL;
+	context_text = "a layout without a return";
+	fixture_build(&fixture, cards_open());
+	expect_status(step_driver_create(&backend, cards, fixture.pointers,
+					 PROGRAMS, engram,
+					 &test_step_model_numbers,
+					 LONG_PIPELINE_WAIT, &driver),
+		      STATUS_OK, "a driver");
+	expect_status(step_pipeline_schedule_choose(driver, &schedule),
+		      STATUS_OK, "the schedule is chosen");
+	expect_status(step_pipeline_start(driver, PIPELINE_DEPTH), STATUS_OK,
+		      "a pipeline starts");
+	for (uint32_t step = 0; step < PIPELINE_DEPTH; step++) {
+		pipeline_rows(step, rows[step]);
+		expect_status(step_submit(driver, rows[step], PIPELINE_ROWS),
+			      STATUS_OK, "a step goes in flight");
+	}
+	for (uint32_t step = 0; step < PIPELINE_DEPTH; step++) {
+		expect_status(step_finish(driver, results), STATUS_OK,
+			      "the oldest step lands");
+		expect(results_are_the_models(rows[step], PIPELINE_ROWS,
+					      results),
+		       "with its results");
+	}
+	expect(atomic_load(&marks_asked) == 0, "no mark was asked for");
+	step_driver_destroy(driver);
+	cards_close();
 }
 
 /* A step that comes while card 0's worker waits for its card to retire the step before (the pipeline's lock is away
@@ -3222,6 +3391,9 @@ int main(void)
 	test_arena_run();
 	test_interleaved_steps();
 	test_interleaved_pipeline();
+	test_return_beside_a_step(STEP_PIPELINE_ARRIVAL_FRONT);
+	test_return_beside_a_step(STEP_PIPELINE_ARRIVAL_RETURNS);
+	test_no_return_no_gate();
 	test_interleaved_lease();
 	test_interleaved_lane();
 	test_pipeline_deadline();

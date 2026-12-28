@@ -119,11 +119,17 @@ uint32_t prefill_shared_chunks_applied(void)
 							    0u;
 }
 
+/* --prefill_mixed_chunks where it is not given and chunks are shared; PREFILL_MIXED_TURNS reads short prompts behind
+ * a long one sooner and costs the users beside them 1 to 1.6 % (KNOBS.md) */
+#define PREFILL_MIXED_CHUNKS_DEFAULT 1u
 uint32_t prefill_mixed_chunks_applied(void)
 {
-	return prefill_mixed_chunks != PREFILL_MIXED_CHUNKS_AUTO ?
-		       prefill_mixed_chunks :
-		       prefill_shared_chunks_applied();
+	if (prefill_mixed_chunks != PREFILL_MIXED_CHUNKS_AUTO) {
+		return prefill_mixed_chunks;
+	}
+	return prefill_shared_chunks_applied() != 0 ?
+		       PREFILL_MIXED_CHUNKS_DEFAULT :
+		       0u;
 }
 
 /* Every peer reader must retire before either arena of its pair can close. Unknown completion retains the

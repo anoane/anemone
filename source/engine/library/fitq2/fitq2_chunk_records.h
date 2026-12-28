@@ -142,6 +142,24 @@ enum fitq2_chunk_form {
 	ONCE(fq6, FITQ2_FQ6)     \
 	ONCE(plain8, FITQ2_CODES)
 
+/* A wide step: a decode step of more rows than FITQ2_MOE_FEW_ROWS over a tensor split's slices, on class 80
+ * (kernel_fitq2_wide_step.cuh). A chunk's tiles, record and combine; most of so few rows' tiles have one pair. The
+ * parts of gate's and up's inputs are a block each, whose sums meet in the step's scratch: a launch needs it.
+ * SET(the first code's to the last's name, the first of three codes) */
+#define FITQ2_WIDE_STEP_THREADS 128u
+#define FITQ2_WIDE_STEP_PARTS 2u
+#define FITQ2_WIDE_STEP_DOWN_CELLS 2u /* rows of cells a block of down has */
+#define FITQ2_WIDE_STEP_MOST_ROWS 64u
+#define FITQ2_WIDE_STEP_MOST_BLOCKS 5u /* of a slice */
+#define FITQ2_WIDE_STEP_SHARED_BYTES 2048u
+#define FITQ2_WIDE_STEP_SETS(SET)        \
+	SET(fq1p25_fq1p75, FITQ2_FQ1P25) \
+	SET(fq1p5_fq2, FITQ2_FQ1P5)      \
+	SET(fq1p75_fq2p5, FITQ2_FQ1P75)  \
+	SET(fq2_fq3, FITQ2_FQ2)          \
+	SET(fq2p5_fq3p5, FITQ2_FQ2P5)    \
+	SET(fq3_fq4, FITQ2_FQ3)
+
 struct fitq2_chunk_shared {
 	uint32_t gate_values, quanta, sums, units, byte_count;
 };

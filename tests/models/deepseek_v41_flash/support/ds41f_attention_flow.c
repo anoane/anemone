@@ -17,6 +17,7 @@
 #include "engine/library/fitq2/fitq2_dense_records.h"
 #include "engine/library/fitq2/fitq2_moe_records.h"
 #include "engine/library/moe/moe_dispatch_records.h"
+#include "engine/library/rings/exact_ring_records.h"
 #include "engine/library/tensor_parallel/tp_join_records.h"
 #include "models/deepseek_v41_flash/attention/ds41f_attention_core_records.h"
 #include "models/deepseek_v41_flash/attention/ds41f_attention_output_records.h"
@@ -25,6 +26,7 @@
 #include "models/deepseek_v41_flash/hyper_connection/ds41f_site_front_records.h"
 #include "models/deepseek_v41_flash/indexer/ds41f_index_scan_records.h"
 #include "models/deepseek_v41_flash/support/ds41f_attention_flow.h"
+#include "models/deepseek_v41_flash/support/ds41f_span_names.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_stage.h"
 #include "support/host_memory_backend.h"
 
@@ -316,7 +318,8 @@ static const struct flow_access {
 };
 
 /* What the core's one record, and a dense FITQ 2.0 product's, names for its other launches: these neither read nor
- * write it; and a word of a row count and a decoder layer, which can have the value of an array's address */
+ * write it; and a word of a row count and a decoder layer, or of cycles, which can have the value of an array's
+ * address */
 #define FLOW_IDLE(function, field) \
 	{ function, FLOW_AT(ds41f_attention_core_arguments_record, field) }
 static const struct flow_idle {
@@ -335,6 +338,7 @@ static const struct flow_idle {
 	{ FLOW_FITQ2_PRODUCTS, FLOW_AT(fitq2_dense_record, values_offset) },
 	{ KERNEL_ROUTER_WIDE_CONE,
 	  FLOW_AT(router_wide_cone_arguments, row_count) },
+	{ KERNEL_EXACT_RING, FLOW_AT(exact_ring_arguments, deadline_cycles) },
 };
 
 /* The step rows that a launch of these kernels reads begin at its record's step_offset, the first member; the launch's
@@ -438,9 +442,13 @@ static uint32_t flow_array_at(const struct flow_card *own, uint64_t offset,
 	for (uint32_t held = 0; held < FLOW_COMPACT_HEADS; held++) {
 		const enum ds41f_array array = flow_arrays[held].array;
 		*start_out = own->plan->cards[own->card].array_offset[array];
+		const uint32_t capacity = own->plan->limits.row_capacity;
+		const uint64_t rows = array == DS41F_ARRAY_HEADS &&
+						      own->plan->heads_narrow ?
+					      ds41f_site_rows(capacity) :
+					      capacity;
 		if (*start_out != PROGRAM_NOWHERE && offset >= *start_out &&
-		    offset - *start_out < own->plan->limits.row_capacity *
-						  flow_row_bytes[array])
+		    offset - *start_out < rows * flow_row_bytes[array])
 			return held;
 	}
 	*start_out = compact.byte_offset;
@@ -695,6 +703,13 @@ static bool flow_is_of(const struct flow_access *access,
 		access->record_bytes == kernel->argument_byte_count);
 }
 
+/* A word of a record that two counts share (an input's size and 12 rows, 12 << 32), which can have the value of an
+ * array's address: no launch names a place with so small a low half, but for one array in 65,536 */
+static bool flow_is_counts(uint64_t word)
+{
+	return word > UINT32_MAX && (uint32_t)word <= UINT16_MAX;
+}
+
 /* The array held that the launch's record names where the table has no access of its kernel, but for the hidden rows,
  * which the experts and the head read too; DS41F_ATTENTION_FLOW_ARRAYS for none */
 static uint32_t
@@ -705,8 +720,8 @@ flow_unknown_of(const struct flow_card *own, const struct kernel_launch *launch,
 	     at + sizeof(uint64_t) <= kernel->argument_byte_count;
 	     at += (uint32_t)sizeof(uint64_t)) {
 		uint64_t word = 0, start = 0;
-		bool is_known = false;
 		memcpy(&word, launch->argument + at, sizeof(word));
+		bool is_known = flow_is_counts(word);
 		const uint32_t held = flow_array_at(own, word, &start);
 		for (uint32_t access = 0;
 		     access < COUNT_OF(flow_accesses) && !is_known; access++)
@@ -774,7 +789,7 @@ static void flow_walk(const struct execution_program *program,
 	for (uint32_t index = 0; index < own->made->launch_count; index++) {
 		const struct kernel_launch *const launch =
 			&own->made->launches[index];
-		struct test_host_memory_backend_kernel kernel;
+		struct test_host_memory_backend_kernel prepared, kernel;
 		struct exchange_copy_arguments copy;
 		uint64_t start = 0;
 		memcpy(&copy, launch->argument, sizeof(copy));
@@ -785,8 +800,12 @@ static void flow_walk(const struct execution_program *program,
 			       own->rows[FLOW_HIDDEN],
 			       sizeof(own->rows[FLOW_HIDDEN]));
 		if (!test_host_memory_backend_kernel_of(card, launch->kernel,
-							&kernel))
+							&prepared))
 			continue;
+		kernel = prepared;
+		(void)snprintf(kernel.function_name,
+			       sizeof(kernel.function_name), "%s",
+			       ds41f_test_usual_name(prepared.function_name));
 		uint32_t row = flow_step_row(own, launch, kernel.function_name);
 		if (row != FLOW_NO_ROW) {
 			row += change.launch == index &&

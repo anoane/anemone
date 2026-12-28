@@ -12,6 +12,7 @@
 #include "engine/library/rings/exact_ring_records.h"
 #include "engine/library/exl3/exl3.h"
 #include "engine/library/fitq2/fitq2_dense.h"
+#include "models/deepseek_v41_flash/engram/ds41f_engram_rows_records.h"
 #include "engine/library/fitq2/fitq2_moe_records.h"
 #include "engine/library/exl3/exl3_codebooks.h"
 #include "engine/formats/weights/exl3_storage.h"
@@ -183,19 +184,15 @@ tensor_place(const struct pack_record *pack,
 	return STATUS_OK;
 }
 
-/* A layer's dense matrices are all the original's or all a FITQ 2.0 folder's: its launches read rows of one kind. */
-static bool dense_matrices_are_alike(const struct ds41f_tensor *tensors)
+/* A layer's shared expert is the original's or a FITQ 2.0 folder's, whole: its launches read rows of one kind. */
+static bool shared_expert_is_whole(const struct ds41f_tensor *tensors)
 {
-	bool original = false, folder = false;
-	for (uint32_t tensor = 0; tensor < DS41F_TENSOR_LAYER_COUNT; tensor++) {
-		if (ds41f_layer_rules[tensor].weight_format !=
-			    WEIGHT_FORMAT_E4M3_SCALED ||
-		    tensors[tensor].stored.byte_count == 0)
-			continue;
-		folder = folder || ds41f_fitq2_matrix(&tensors[tensor]);
-		original = original || !ds41f_fitq2_matrix(&tensors[tensor]);
-	}
-	return !original || !folder;
+	const bool is_fitq2 =
+		ds41f_fitq2_matrix(&tensors[DS41F_TENSOR_SHARED_GATE]);
+	return ds41f_fitq2_matrix(&tensors[DS41F_TENSOR_SHARED_UP]) ==
+		       is_fitq2 &&
+	       ds41f_fitq2_matrix(&tensors[DS41F_TENSOR_SHARED_DOWN]) ==
+		       is_fitq2;
 }
 
 /* Where a card's image begins: behind its slots. */
@@ -228,13 +225,12 @@ static uint32_t core_span_rows_of(const struct ds41f_plan *plan)
 
 /* The bytes of an array (ds41f_tensors.h) on a card of those holders: its kind of rows, but those sized apart. A chunk
  * of one slab runs no wide select and needs no views: their arrays take none. */
-static uint64_t array_bytes_of(const struct program_limits *limits,
-			       bool chunk_attention_arrays, bool span_core,
-			       bool core_overlay, bool pairs_narrow,
-			       bool embedding_codes, uint32_t array,
-			       uint64_t index_entries, uint64_t span_entries,
-			       uint64_t engram_tables, uint32_t holders,
-			       bool reads_candidates)
+static uint64_t
+array_bytes_of(const struct program_limits *limits, bool chunk_attention_arrays,
+	       bool span_core, bool core_overlay, bool pairs_narrow,
+	       bool heads_narrow, bool embedding_codes, bool engram_split,
+	       uint32_t array, uint64_t index_entries, uint64_t span_entries,
+	       uint64_t engram_tables, uint32_t holders, bool reads_candidates)
 {
 	const struct array_rule *const rule = &array_rules[array];
 	const uint64_t rows = limits->row_capacity,
@@ -245,7 +241,7 @@ static uint64_t array_bytes_of(const struct program_limits *limits,
 		(uint64_t)ROUTER_WIDE_JOBS(limits->row_capacity);
 	const enum ds41f_rows kind = ds41f_array_rows(
 		chunk_attention_arrays, span_core, core_overlay, pairs_narrow,
-		(enum ds41f_array)array, (enum ds41f_rows)rule->rows);
+		heads_narrow, (enum ds41f_array)array, (enum ds41f_rows)rule->rows);
 	const uint64_t kind_rows =
 		kind == DS41F_ROWS_DRAFT ?
 			limits->draft_positions :
@@ -293,7 +289,13 @@ static uint64_t array_bytes_of(const struct program_limits *limits,
 			return span_bytes > slab_bytes ? span_bytes :
 							 slab_bytes;
 		}
+	case DS41F_ARRAY_ENGRAM_PROJECTION:
+		return engram_split ?
+			       ds41f_engram_area_offset(limits->row_capacity,
+							DS41F_ENGRAM_AREAS) :
+			       rowed;
 	case DS41F_ARRAY_ENGRAM_ROWS:
+		/* the original's rows, the longest of any code */
 		return engram_tables * rows * DS41F_ENGRAM_ROWS_PER_TOKEN *
 		       ENGRAM_ROW_BYTES;
 	case DS41F_ARRAY_JOBS:
@@ -371,6 +373,52 @@ static void fitq2_workspace_take(const struct ds41f_plan *plan,
 _Static_assert(DS41F_ARRAY_ROW_SUMS == DS41F_ARRAY_PAIR_OUTPUT + 1,
 	       "the row sums follow the pair arrays");
 
+/* A TP plan's draft context (ds41f_program_head.c: a chunk's rows, between the last layer and the draft's own) keeps
+ * its products' arrays in the attention core's scratch, which no launch reads across it: a chunk's rows both. */
+#define DRAFT_CONTEXT_ARRAYS 5u
+#define DRAFT_CONTEXT_ROW_BYTES                           \
+	(DS41F_DRAFT_FEATURES +                           \
+	 DS41F_DRAFT_FEATURES / LINEAR_VALUES_PER_BLOCK + \
+	 DS41F_DRAFT_FEATURES * DS41F_BF16 + 2u * DS41F_HIDDEN_ROW_BYTES)
+_Static_assert(
+	DS41F_ARRAY_DRAFT_MAIN_X - DS41F_ARRAY_DRAFT_TAP_CODES + 1 ==
+			DRAFT_CONTEXT_ARRAYS &&
+		DRAFT_CONTEXT_ROW_BYTES + DRAFT_CONTEXT_ARRAYS *
+						  DS41F_ARRAY_ALIGNMENT_BYTES <=
+			DS41F_HEADS_VALUE * (DS41F_WINDOW + DS41F_SELECTED) *
+				DS41F_F32,
+	"the draft context's arrays follow each other and fit a row of the core's scratch");
+static bool in_core_scratch(const struct ds41f_plan *plan,
+			    const struct ds41f_card *card, uint32_t array)
+{
+	return plan->chunk_attention_arrays &&
+	       (card->holders & DS41F_BIT(DS41F_HOLDER_LAYER)) != 0 &&
+	       array >= DS41F_ARRAY_DRAFT_TAP_CODES &&
+	       array <= DS41F_ARRAY_DRAFT_MAIN_X;
+}
+
+/* The place of pair_draft_offset on the draft's card. The drafts run side by side with the draft's coded head and
+ * the original's matrices alone: a folder's or an EXL3 map's products of a step share one workspace a card. The
+ * second one's working rows lie in the sampler's weights of a whole step (pair_rows_select): a plan of fewer rows
+ * (--wide_rows=0 with a short --rows) has no such place, and the drafts run one behind the other. */
+static uint64_t pair_draft_take(const struct ds41f_plan *plan,
+				const struct ds41f_card *card, uint64_t *next)
+{
+	bool has_place = plan->limits.row_capacity >= LINEAR_MAXIMUM_ROWS &&
+			 plan->round_slots != 0 && plan->draft_codes != 0 &&
+			 (card->holders & DS41F_BIT(DS41F_HOLDER_DRAFT)) != 0;
+	for (uint32_t layer = DS41F_DRAFT_FIRST_LAYER;
+	     layer < DS41F_WALK_LAYERS; layer++)
+		has_place =
+			has_place && !ds41f_exl3_layer(plan, layer) &&
+			!ds41f_fitq2_dense_layer(plan->layer_tensors[layer]);
+	return ds41f_take(
+		next, has_place ?
+			      ds41f_pair_offset(plan->pair_max_users,
+						plan->limits.draft_positions) :
+			      0);
+}
+
 /* Lays out a card's state from state_offset on (ds41f_plan.h); false when it does not fit 64 bits. A draft stage reads
  * no pool, selection or keys and has no n-gram table: it takes its table, ring and prompt-checkpoint window. */
 bool ds41f_card_lay_out_attention(struct ds41f_plan *plan,
@@ -384,6 +432,7 @@ bool ds41f_card_lay_out_attention(struct ds41f_plan *plan,
 	card->slots_byte_count =
 		size_multiply(card->slot_count, plan->slot_byte_count);
 	uint64_t next = size_add(card->state_offset, card->slots_byte_count);
+	uint64_t scratch = PROGRAM_NOWHERE; /* in_core_scratch's next */
 	uint64_t sources_read = 0, sources_scored = 0, groups_read = 0,
 		 index_entries = 0, span_entries = 0, engram_tables = 0;
 	for (uint32_t layer = 0; layer < DS41F_WALK_LAYERS; layer++) {
@@ -421,17 +470,28 @@ bool ds41f_card_lay_out_attention(struct ds41f_plan *plan,
 						  0);
 	}
 	for (uint32_t array = 0; array < DS41F_ARRAY_COUNT; array++) {
-		const uint64_t bytes = array_bytes_of(
-			&plan->limits, plan->chunk_attention_arrays,
-			plan->span_core, card->core_span_rows != 0,
-			plan->pairs_narrow, plan->embedding_codes != 0, array,
-			index_entries, span_entries, engram_tables,
-			card->holders,
-			(card->layers & DS41F_CANDIDATE_READERS) != 0);
+		const uint64_t bytes =
+			array == DS41F_ARRAY_ROUND && plan->round_slots != 0 ?
+				(uint64_t)plan->round_slots * STEP_ROUND_BYTES :
+				array_bytes_of(&plan->limits,
+					       plan->chunk_attention_arrays,
+					       plan->span_core,
+					       card->core_span_rows != 0,
+					       plan->pairs_narrow,
+					       plan->heads_narrow,
+					       plan->embedding_codes != 0,
+					       plan->engram_split, array,
+					       index_entries, span_entries,
+					       engram_tables, card->holders,
+					       (card->layers &
+						DS41F_CANDIDATE_READERS) != 0);
 		const bool holds = (card->holders &
 				    DS41F_BIT(array_rules[array].holder)) != 0;
-		card->array_offset[array] =
-			ds41f_take(&next, holds ? bytes : 0);
+		card->array_offset[array] = ds41f_take(
+			in_core_scratch(plan, card, array) ? &scratch : &next,
+			holds ? bytes : 0);
+		if (array == DS41F_ARRAY_ATTENTION_SCORES)
+			scratch = card->array_offset[array];
 		if (array == DS41F_ARRAY_PAIR_OUTPUT)
 			fitq2_workspace_take(plan, card, &next);
 		card->index_scores_byte_count =
@@ -451,6 +511,7 @@ bool ds41f_card_lay_out_attention(struct ds41f_plan *plan,
 		DS41F_OFFICIAL_REFERENCE(plan->limits) != 0 ?
 			ds41f_take(&next, DS41F_OFFICIAL_SCRATCH_BYTES) :
 			PROGRAM_NOWHERE;
+	card->pair_draft_offset = pair_draft_take(plan, card, &next);
 	for (uint32_t layer = 0; layer < DS41F_WALK_LAYERS; layer++) {
 		const uint64_t bit = DS41F_BIT(layer);
 		const bool on_card = (attention_layers & bit) != 0;
@@ -655,6 +716,32 @@ static uint32_t experts_codebook(const struct pack_record *pack, uint32_t layer)
 				       .weight_format);
 }
 
+void ds41f_engram_rows_take(const struct pack_record *pack,
+			    struct ds41f_plan *plan)
+{
+	uint32_t table = 0;
+	for (uint32_t layer = 0; layer < DS41F_LAYERS; layer++) {
+		if ((DS41F_ENGRAM_LAYERS & DS41F_BIT(layer)) == 0)
+			continue;
+		char prefix[DS41F_LAYER_PREFIX_CAPACITY],
+			name[DS41F_NAME_CAPACITY];
+		ds41f_layer_prefix_of(layer, prefix);
+		const int length = snprintf(name, sizeof(name), "%s%s", prefix,
+					    DS41F_ENGRAM_ROWS_NAME);
+		const uint32_t found =
+			length > 0 && length < DS41F_NAME_CAPACITY ?
+				pack_find_tensor(pack, name, (uint32_t)length) :
+				PACK_NOT_FOUND;
+		if (found != PACK_NOT_FOUND) {
+			const struct pack_tensor *const rows =
+				&pack_tensors_of(pack)[found];
+			plan->engram_row_code = rows->bits_per_weight;
+			plan->engram_row_unit_bits[table] = rows->row_unit_bits;
+		}
+		table++;
+	}
+}
+
 uint32_t ds41f_original_tail(const struct pack_record *pack)
 {
 	uint32_t tail = DS41F_LAYERS;
@@ -666,6 +753,27 @@ uint32_t ds41f_original_tail(const struct pack_record *pack)
 uint32_t ds41f_map_codebook(const struct pack_record *pack)
 {
 	return experts_codebook(pack, 0);
+}
+
+#define MILLIBITS_A_BYTE 8000u
+#define EXPERT_WEIGHTS \
+	((uint64_t)DS41F_EXPERT_MATRICES * DS41F_HIDDEN * DS41F_EXPERT_INNER)
+uint32_t ds41f_map_expert_millibits(const struct pack_record *pack)
+{
+	const struct pack_unit_record_2 *const units = pack_units_of(pack);
+	const uint32_t tail = ds41f_original_tail(pack);
+	uint64_t experts = 0, bytes = 0;
+	for (uint32_t unit = 0; unit < pack_header_of(pack)->unit_count;
+	     unit++) {
+		if (units[unit].unit_kind != PLACEMENT_UNIT_ON_DEMAND ||
+		    units[unit].layer_index >= tail)
+			continue;
+		experts++;
+		bytes += units[unit].byte_count;
+	}
+	return experts == 0 ? 0 :
+			      (uint32_t)(bytes * MILLIBITS_A_BYTE /
+					 (experts * EXPERT_WEIGHTS));
 }
 
 /* An expert's matrix in the pack, or NULL */
@@ -702,23 +810,14 @@ static bool expert_widths_take(const struct pack_record *pack,
 	}
 	const struct exl3_width_pair pair = { bits[DS41F_TENSOR_GATE],
 					      bits[DS41F_TENSOR_DOWN] };
-	const bool is_pair = widths->is_width_a_job &&
-			     bits[DS41F_TENSOR_UP] == pair.gate_up;
-	if (is_pair ? exl3_layer_widths_add(widths, expert, pair) :
-		      !widths->is_width_a_job && is_same) {
+	if (widths->is_width_a_job ?
+		    bits[DS41F_TENSOR_UP] == pair.gate_up &&
+			    exl3_layer_widths_add(widths, expert, pair) :
+		    is_same) {
 		for (uint32_t matrix = 0; matrix < DS41F_EXPERT_MATRICES;
 		     matrix++)
 			rules[matrix].bits_per_weight = bits[matrix];
 		return true;
-	}
-	if (is_pair) {
-		LOG_ERROR(
-			"%s: widths %" PRIu32 " (gate and up) and %" PRIu32
-			" (down) are the layer's pair %" PRIu32
-			": a layer holds at most %u (gate and up, down) width pairs in this build",
-			prefix, pair.gate_up, pair.down,
-			widths->pair_count + 1u, EXL3_LAYER_WIDTH_PAIRS);
-		return false;
 	}
 	LOG_ERROR("%s: EXL3 widths %" PRIu32 ", %" PRIu32 " and %" PRIu32
 		  " (gate, down, up), the layer's first %" PRIu32
@@ -1012,11 +1111,12 @@ plan_place(const struct pack_record *pack,
 		}
 		plan->layer_card[layer] =
 			tensors[DS41F_TENSOR_ATTENTION_NORM].card;
-		if (status == STATUS_OK && !dense_matrices_are_alike(tensors)) {
-			LOG_ERROR("layer %" PRIu32
-				  " has dense matrices of the original weights "
-				  "and of a FITQ 2.0 folder",
-				  layer);
+		if (status == STATUS_OK && !shared_expert_is_whole(tensors)) {
+			LOG_ERROR(
+				"layer %" PRIu32
+				"'s shared expert has matrices of the original "
+				"weights and of a FITQ 2.0 folder",
+				layer);
 			status = STATUS_UNSUPPORTED;
 		}
 		if (is_draft) {
@@ -1319,12 +1419,19 @@ result_status ds41f_plan_create(const struct pack_record *pack,
 					plan->span_core &&
 					plan->core_softmax_once;
 		plan->core_by_load = plan->core_row_blocks &&
-				     ds41f_core_row_blocks ==
+				     ds41f_core_row_blocks >=
 					     DS41F_CORE_ROW_BLOCKS_BY_LOAD;
+		plan->core_row_joined = plan->core_row_blocks &&
+					ds41f_core_row_blocks ==
+						DS41F_CORE_ROW_BLOCKS_JOINED;
 		plan->index_scan_segments = ds41f_index_scan_segments;
+		plan->index_span_kernels = ds41f_index_span_kernels;
+		plan->pair_draft_top1 = ds41f_pair_draft_top1;
+		plan->step_shell_kernels = ds41f_step_shell_kernels;
 		plan->expert_tile_rows = ds41f_expert_tile_rows;
 		plan->fitq2_fast = ds41f_fitq2_fast;
 		plan->routed_first = ds41f_routed_first;
+		ds41f_engram_rows_take(pack, plan);
 		plan->dense_staged =
 			ds41f_official_reference == 0 ? ds41f_dense_staged : 0u;
 		/* PP5's defaults, which these recipes go without: the reference is a serial route of its own head, and
@@ -1337,6 +1444,21 @@ result_status ds41f_plan_create(const struct pack_record *pack,
 					  0;
 		plan->lane_hold =
 			plan->lane_rows != 0 ? ds41f_decode_lane_hold : 0u;
+		plan->pair_max_users =
+			ds41f_pair_max_users < limits->session_capacity ?
+				ds41f_pair_max_users :
+				limits->session_capacity;
+		plan->round_slots =
+			plain_head &&
+					(ds41f_pair_users_from != 0 ||
+					 (ds41f_lane_pair_users_from != 0 &&
+					  plan->lane_rows != 0)) &&
+					limits->draft_positions != 0 &&
+					limits->session_capacity > 1u &&
+					limits->session_capacity <=
+						STEP_BATCH_MOST_SLOTS ?
+				limits->session_capacity :
+				0u;
 		status = plan_build(pack, layout, plan);
 	}
 	uint64_t staging_bytes = 0;

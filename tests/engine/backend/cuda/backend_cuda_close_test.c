@@ -50,6 +50,11 @@
 #define LOOK_NANOSECONDS \
 	1000000 /* between two looks for a thread that is lost */
 #define WORK_ROWS 1024u
+#define MAPPED_DISTANCE (1ull << 40)
+#define HALF_BLOCK (BLOCK_BYTES / 2u)
+#define EXCHANGE_AND_STAGING 2 /* the blocks of exchange_run */
+#define WORD_HALVES 2u
+#define WORD_HALF_BITS 32u
 #define UNREADY_QUERIES 3u /* the one that stops, and looks after the stop */
 #define STOPPED_LIMIT_NANOSECONDS \
 	5000000000ull /* more seconds than that wait has looks: a busy machine does not use it up */
@@ -67,6 +72,11 @@ static uint32_t stream_count;
 static enum stream_state made_state; /* the next streams' */
 static int64_t device_blocks, registered_blocks, retained_contexts;
 static int64_t reserved_ranges, memory_handles, mapped_runs;
+static unsigned int registered_flags; /* the last block's */
+static CUdeviceptr word_places[WORD_HALVES];
+static unsigned int
+	word_halves[WORD_HALVES]; /* the last two 32-bit words written */
+static uint32_t words_written;
 static uint32_t handles_left; /* a further cuMemCreate finds the card full */
 static uint32_t events_recorded, waits_inside;
 static bool records_hang; /* cuEventRecord does not return */
@@ -211,7 +221,7 @@ CUresult CUDAAPI cuMemFree(CUdeviceptr address)
 CUresult CUDAAPI cuMemHostRegister(void *memory, size_t byte_count,
 				   unsigned int flags)
 {
-	(void)flags;
+	registered_flags = flags;
 	registered_blocks++;
 	return memory != NULL && byte_count != 0 ? CUDA_SUCCESS :
 						   CUDA_ERROR_INVALID_VALUE;
@@ -221,6 +231,27 @@ CUresult CUDAAPI cuMemHostUnregister(void *memory)
 {
 	registered_blocks--;
 	return memory != NULL ? CUDA_SUCCESS : CUDA_ERROR_INVALID_VALUE;
+}
+
+/* a mapped block's address on a card: the host's, moved, so that a caller that takes the host's own is found */
+CUresult CUDAAPI cuMemHostGetDevicePointer(CUdeviceptr *address, void *memory,
+					   unsigned int flags)
+{
+	*address = (CUdeviceptr)(uintptr_t)memory + MAPPED_DISTANCE;
+	return flags == 0 && (registered_flags &
+			      CU_MEMHOSTREGISTER_DEVICEMAP) != 0 ?
+		       CUDA_SUCCESS :
+		       CUDA_ERROR_INVALID_VALUE;
+}
+
+CUresult CUDAAPI cuMemsetD32Async(CUdeviceptr to, unsigned int value,
+				  size_t count, CUstream stream)
+{
+	word_halves[words_written % WORD_HALVES] = value;
+	word_places[words_written % WORD_HALVES] = to;
+	words_written++;
+	return count == 1u && stream != NULL ? CUDA_SUCCESS :
+					       CUDA_ERROR_INVALID_VALUE;
 }
 
 CUresult CUDAAPI cuMemcpyHtoDAsync(CUdeviceptr to, const void *from,
@@ -540,6 +571,74 @@ static void side_download_run(void)
 	       "and goes with the card");
 }
 
+/* Exchange memory: one block at a time, its address on the card, moved as the driver moves it, written in two halves
+ * into the card's word, from any byte of it on; every other address and word is refused, nothing written. */
+static void exchange_run(void)
+{
+	struct device_card *const card = opened(0);
+	void *exchange = NULL, *second = NULL, *staging = NULL;
+	const uint64_t word = ARENA_BYTES - BACKEND_ADDRESS_WORD_BYTES;
+	expect(backend_cuda_value.staging_allocate(BLOCK_BYTES, &staging) ==
+			       STATUS_OK &&
+		       (registered_flags & CU_MEMHOSTREGISTER_DEVICEMAP) == 0 &&
+		       backend_cuda_value.exchange_attach(
+			       card, staging, word) == STATUS_INVALID_ARGUMENT,
+	       "a staging block is no exchange memory");
+	expect(backend_cuda_value.exchange_allocate(0, &exchange) ==
+			       STATUS_INVALID_ARGUMENT &&
+		       backend_cuda_value.exchange_allocate(
+			       BLOCK_BYTES, NULL) == STATUS_INVALID_ARGUMENT &&
+		       backend_cuda_value.exchange_allocate(
+			       BLOCK_BYTES, &exchange) == STATUS_OK &&
+		       exchange != NULL && *(unsigned char *)exchange == 0,
+	       "exchange memory begins as zeros");
+	expect(backend_cuda_value.exchange_allocate(BLOCK_BYTES, &second) ==
+			       STATUS_BUSY_VALUE &&
+		       second == NULL &&
+		       registered_blocks == EXCHANGE_AND_STAGING,
+	       "one block at a time");
+	const unsigned char *const inside =
+		(const unsigned char *)exchange + HALF_BLOCK;
+	const uint32_t before = words_written;
+	expect(backend_cuda_value.exchange_attach(card, NULL, word) ==
+			       STATUS_INVALID_ARGUMENT &&
+		       backend_cuda_value.exchange_attach(
+			       card,
+			       (const unsigned char *)exchange + BLOCK_BYTES,
+			       word) == STATUS_INVALID_ARGUMENT &&
+		       backend_cuda_value.exchange_attach(card, exchange,
+							  word + 1u) ==
+			       STATUS_INVALID_ARGUMENT &&
+		       backend_cuda_value.exchange_attach(card, exchange,
+							  ARENA_BYTES) ==
+			       STATUS_INVALID_ARGUMENT &&
+		       words_written == before,
+	       "no address and no word outside theirs");
+	expect(backend_cuda_value.exchange_attach(card, inside, word) ==
+			       STATUS_OK &&
+		       words_written == before + WORD_HALVES,
+	       "the card's word is written");
+	const uint32_t low = before % WORD_HALVES, high = 1u - low;
+	expect(((uint64_t)word_halves[high] << WORD_HALF_BITS |
+		word_halves[low]) ==
+			       (uint64_t)(uintptr_t)inside + MAPPED_DISTANCE &&
+		       word_places[high] == word_places[low] + sizeof(uint32_t),
+	       "it holds the card's own address of that byte");
+	expect(closed(card, 0), "the card closes");
+	backend_cuda_value.exchange_free(staging);
+	expect(registered_blocks == EXCHANGE_AND_STAGING,
+	       "a staging block is not freed so");
+	backend_cuda_value.exchange_free(exchange);
+	backend_cuda_value.exchange_free(NULL);
+	expect(registered_blocks == 1 &&
+		       backend_cuda_value.exchange_allocate(
+			       BLOCK_BYTES, &exchange) == STATUS_OK,
+	       "the block goes back, and the next one is given");
+	backend_cuda_value.exchange_free(exchange);
+	backend_cuda_value.staging_free(staging);
+	expect(registered_blocks == 0, "and all of it goes");
+}
+
 /* An elastic open whose second run the card has no room for: a card that answers is closed again; one that hangs on
  * the first run's zeros stays open and is the caller's, who closes it once it answers. */
 static void elastic_open_run(enum stream_state state)
@@ -814,6 +913,7 @@ int main(void)
 	one_card_run(HANGS, true);
 	one_card_run(FAILS, false);
 	side_download_run();
+	exchange_run();
 	elastic_open_run(ANSWERS);
 	elastic_open_run(HANGS);
 	machine_run(0);

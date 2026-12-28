@@ -5,6 +5,7 @@
 #include <inttypes.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <string.h>
 
 #include "common/hooks.h"
 #include "engine/library/prepare_checks.h"
@@ -28,6 +29,7 @@ ds41f_draft_head_kernels_prepare(const struct backend_operations *backend,
 	}
 	struct ds41f_draft_head_kernels kernels = { BACKEND_NO_KERNEL,
 						    BACKEND_NO_KERNEL,
+						    BACKEND_NO_KERNEL,
 						    BACKEND_NO_KERNEL };
 	const struct {
 		const char *function_name;
@@ -38,6 +40,9 @@ ds41f_draft_head_kernels_prepare(const struct backend_operations *backend,
 		  DS41F_DRAFT_CODES_PACK_ARGUMENT_BYTES, &kernels.pack },
 		{ DS41F_KERNEL_DRAFT_CODES_PRODUCT,
 		  DS41F_DRAFT_CODES_PRODUCT_ARGUMENT_BYTES, &kernels.product },
+		{ DS41F_KERNEL_DRAFT_CODES_PAIR,
+		  sizeof(struct ds41f_draft_codes_pair_arguments),
+		  &kernels.pair },
 		{ DS41F_KERNEL_DRAFT_POSITION,
 		  DS41F_DRAFT_POSITION_ARGUMENT_BYTES, &kernels.position },
 	};
@@ -208,5 +213,68 @@ ds41f_draft_head_prepare(const struct ds41f_draft_head_description *description,
 				    DS41F_DRAFT_HEAD_THREADS, 0, &record,
 				    sizeof(record));
 	}
+	return STATUS_OK;
+}
+
+result_status
+ds41f_draft_products_prepare(const struct kernel_launch *const *products,
+			     uint32_t count,
+			     const struct ds41f_draft_head_kernels *kernels,
+			     struct kernel_launch *launch_out)
+{
+	static const char what[] = "drafts' products by codes";
+	struct ds41f_draft_codes_pair_arguments pair = { .count = count };
+	if (products == NULL || count < DS41F_DRAFT_PAIR ||
+	    count > DS41F_DRAFT_GROUP ||
+	    !prepare_arguments_are_given(what, products[0], kernels,
+					 launch_out) ||
+	    !prepare_kernel_is_prepared(what, kernels->pair,
+					DS41F_KERNEL_DRAFT_CODES_PAIR))
+		return STATUS_INVALID_ARGUMENT;
+	for (uint32_t draft = 0; draft < count; draft++) {
+		struct ds41f_draft_codes_product_arguments own;
+		if (products[draft] == NULL ||
+		    products[draft]->kernel != kernels->product ||
+		    products[draft]->argument_byte_count != sizeof(own)) {
+			LOG_ERROR("%s: launch %" PRIu32 " is no such product",
+				  what, draft);
+			return STATUS_INVALID_ARGUMENT;
+		}
+		memcpy(&own, products[draft]->argument, sizeof(own));
+		if (draft == 0) {
+			pair.codes_offset = own.codes_offset;
+			pair.steps_offset = own.steps_offset;
+			pair.vocabulary_size = own.vocabulary_size;
+			pair.inputs = own.inputs;
+		}
+		bool is_apart = own.codes_offset == pair.codes_offset &&
+				own.steps_offset == pair.steps_offset &&
+				own.vocabulary_size == pair.vocabulary_size &&
+				own.inputs == pair.inputs;
+		for (uint32_t other = 0; other < draft; other++)
+			is_apart =
+				is_apart &&
+				own.hidden_offset !=
+					pair.drafts[other].hidden_offset &&
+				own.draft_step_offset !=
+					pair.drafts[other].draft_step_offset &&
+				own.logits_offset !=
+					pair.drafts[other].logits_offset &&
+				own.scratch_offset !=
+					pair.drafts[other].scratch_offset;
+		if (!is_apart) {
+			LOG_ERROR(
+				"%s: two heads, or arrays of one draft for both",
+				what);
+			return STATUS_INVALID_ARGUMENT;
+		}
+		pair.drafts[draft].hidden_offset = own.hidden_offset;
+		pair.drafts[draft].draft_step_offset = own.draft_step_offset;
+		pair.drafts[draft].logits_offset = own.logits_offset;
+		pair.drafts[draft].scratch_offset = own.scratch_offset;
+		pair.drafts[draft].row_count = own.row_count;
+	}
+	prepare_launch_fill(launch_out, kernels->pair, products[0]->grid[0], 1,
+			    DS41F_DRAFT_HEAD_THREADS, 0, &pair, sizeof(pair));
 	return STATUS_OK;
 }

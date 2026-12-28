@@ -6,6 +6,7 @@
 
 #include "common/hooks.h"
 #include "engine/library/prepare_checks.h"
+#include "engine/program/step_records.h"
 
 static const char *const what = "the exact ring";
 
@@ -81,18 +82,30 @@ exact_ring_prepare(const struct exact_ring_description *description,
 			what);
 		return STATUS_INVALID_ARGUMENT;
 	}
+	const bool live = d->live_step.byte_count != 0;
+	if (live &&
+	    (d->mode != EXACT_RING_BF16_SUM_COLUMNS ||
+	     d->live_step.byte_offset % _Alignof(struct step_block) != 0)) {
+		LOG_ERROR("%s: only a sum with column owners has live rows",
+			  what);
+		return STATUS_INVALID_ARGUMENT;
+	}
 	const bool in_place =
 		d->input.byte_offset == d->output.byte_offset &&
 		(d->mode != EXACT_RING_GATHER || d->vectors == 1u);
+	/* the step first and the input last: each left out from its end where the ring has none of its own */
 	const struct checked_range ranges[] = {
+		{ "step", &d->live_step, STEP_BLOCK_BYTES_VALUE, false },
 		{ "output", &d->output, d->byte_count, false },
 		{ "bank", &d->bank, d->bank.byte_count, false },
 		{ "input", &d->input, d->byte_count, false }
 	};
-	const uint32_t range_count =
-		(uint32_t)(sizeof(ranges) / sizeof(ranges[0]));
-	if (!prepare_ranges_are_valid(what, ranges,
-				      in_place ? range_count - 1u : range_count,
+	const uint32_t first_range = live ? 0u : 1u,
+		       ranges_end =
+			       (uint32_t)(sizeof(ranges) / sizeof(ranges[0])) -
+			       (in_place ? 1u : 0u);
+	if (!prepare_ranges_are_valid(what, ranges + first_range,
+				      ranges_end - first_range,
 				      arena_byte_count))
 		return STATUS_INVALID_ARGUMENT;
 	/* enough blocks for a pack a thread, as a power of 2 */
@@ -112,7 +125,8 @@ exact_ring_prepare(const struct exact_ring_description *description,
 			.packs_per_owner = owners.widest,
 			.vectors = d->vectors,
 			.rank = d->rank,
-			.mode = d->mode
+			.mode = d->mode,
+			.live_step = live ? d->live_step.byte_offset + 1u : 0u
 		};
 		prepare_launch_fill(launch_out, kernel, blocks, 1u,
 				    ORDERED_COLLECTIVE_THREADS, 0, &arguments,

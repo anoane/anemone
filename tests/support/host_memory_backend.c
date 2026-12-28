@@ -518,6 +518,64 @@ static void staging_free(void *page_locked_memory)
     }
 }
 
+/* backend_seam.h's exchange memory: a staging block that the stand-ins read by its own address. */
+static void *exchange_block = NULL;
+
+MUST_CHECK static result_status exchange_allocate(uint64_t byte_count,
+						  void **exchange_out)
+{
+	void *memory = NULL;
+	if (exchange_out == NULL)
+		return STATUS_INVALID_ARGUMENT;
+	backend_lock();
+	const bool is_taken = exchange_block != NULL;
+	backend_unlock();
+	if (is_taken)
+		return STATUS_BUSY_VALUE;
+	const result_status status = staging_allocate(byte_count, &memory);
+	if (status != STATUS_OK)
+		return status;
+	memset(memory, 0, (size_t)byte_count);
+	backend_lock();
+	exchange_block = memory;
+	backend_unlock();
+	*exchange_out = memory;
+	return STATUS_OK;
+}
+
+static void exchange_free(void *exchange)
+{
+	backend_lock();
+	const bool is_known = exchange != NULL && exchange == exchange_block;
+	exchange_block = is_known ? NULL : exchange_block;
+	backend_unlock();
+	if (is_known)
+		staging_free(exchange);
+	else if (exchange != NULL)
+		LOG_ERROR("exchange_free: not the exchange memory");
+}
+
+MUST_CHECK static result_status
+exchange_attach(struct device_card *card, const void *exchange, uint64_t word)
+{
+	result_status status = STATUS_INVALID_ARGUMENT;
+	backend_lock();
+	const uint32_t block =
+		exchange != NULL ? block_that_holds(exchange, 1) : NO_BLOCK;
+	if (card_is_open(card) && block != NO_BLOCK &&
+	    staging_blocks[block].memory == exchange_block &&
+	    word % BACKEND_ADDRESS_WORD_BYTES == 0 &&
+	    word <= card->arena_byte_count &&
+	    BACKEND_ADDRESS_WORD_BYTES <= card->arena_byte_count - word) {
+		const uint64_t address = (uint64_t)(uintptr_t)exchange;
+		status = card->has_failed ? STATUS_DEVICE_ERROR : STATUS_OK;
+		if (status == STATUS_OK)
+			memcpy(card->arena + word, &address, sizeof(address));
+	}
+	backend_unlock();
+	return status;
+}
+
 /* Makes one copy between a range of the arena and a range of one staging block, and gives it the next ticket: a
  * download when it has a destination, else an upload from source. */
 MUST_CHECK static result_status
@@ -1096,6 +1154,9 @@ const struct backend_operations test_host_memory_backend = {
 	.card_close = card_close,
 	.staging_allocate = staging_allocate,
 	.staging_free = staging_free,
+	.exchange_allocate = exchange_allocate,
+	.exchange_free = exchange_free,
+	.exchange_attach = exchange_attach,
 	.upload_begin = upload_begin,
 	.upload_wait = upload_wait,
 	.digest = digest,

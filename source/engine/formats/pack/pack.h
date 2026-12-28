@@ -37,12 +37,13 @@
  *       a tensor's extent exists; it lies inside it and begins on a multiple of
  *       WEIGHT_FORMAT_MATRIX_ALIGNMENT_BYTES; it has at most PACK_MAXIMUM_DIMENSIONS dimensions and
  *       the unused ones are zero; its element type is known; a plain tensor's byte count is the product of its
- *       dimensions times the size of an element, with no overflow, and its bits_per_weight is zero; a matrix of a
+ *       dimensions times the size of an element, with no overflow, and its bits_per_weight is zero unless it is an
+ *       n-gram table's rows, UINT8 [blocks, PACK_BLOCK_BYTES], in a code that engram.h checks; a matrix of a
  *       weight format has a format this build carries (one it does not is refused like a value outside the
  *       enumeration, until a build exists that carries another), two dimensions (outputs, then inputs), elements of
  *       PACK_ELEMENT_UINT8 and exactly the bytes its format's stored_byte_count gives for that shape and
  *       its bits_per_weight; its name is not empty, lies inside the name bytes and sorts after the name before it;
- *       every reserved field is zero.
+ *       every reserved field is zero, and so is row_unit_bits but where the rows of a table are in a code.
  *     A matrix whose bits_per_weight its format defines but this build does not decode (an EXL3 width outside
  *     EXL3_SUPPORTED_BITS_X2) is refused with STATUS_UNSUPPORTED instead, with one error line naming the tensor.
  *     Any other failure keeps its own status (input or output, memory, an invalid argument): a reader that
@@ -72,7 +73,6 @@
 #define PACK_MAXIMUM_TABLES_BYTES \
 	1073741824ull /* 1 GiB: the tables are held in memory; far above any model */
 #define PACK_MAXIMUM_DIMENSIONS 4
-#define PACK_TENSOR_RESERVED_WORDS 1
 #define PACK_NO_LAYER \
 	UINT32_MAX /* layer_index of a unit that belongs to no layer */
 #define PACK_NOT_FOUND UINT32_MAX /* in place of a tensor index */
@@ -148,10 +148,12 @@ struct pack_tensor {
 	uint32_t dimension_count;
 	uint32_t dimensions[PACK_MAXIMUM_DIMENSIONS];
 	uint32_t weight_format; /* enum weight_format_code; NONE for a plain tensor */
-	/* of a matrix of a weight format; 0 for a plain tensor. EXL3 stores a width: K for a whole K, 16 K
-	 * (EXL3_HALF_WIDTH_SCALE K, the tile's uint16 count) for a half K; exl3_bits_x2 decodes it (exl3_records.h) */
+	/* of a matrix of a weight format. EXL3 stores a width: K for a whole K, 16 K
+	 * (EXL3_HALF_WIDTH_SCALE K, the tile's uint16 count) for a half K; exl3_bits_x2 decodes it (exl3_records.h).
+	 * Of a plain tensor 0, but for the rows of an n-gram table in a code of FITQ 2.0: that code's number, as
+	 * WEIGHT_FORMAT_FITQ2 stores it (engram.h) */
 	uint32_t bits_per_weight;
-	uint32_t reserved_zero[PACK_TENSOR_RESERVED_WORDS];
+	uint32_t row_unit_bits; /* of such rows: the float32 step between their values; else 0 */
 };
 
 _Static_assert(sizeof(struct pack_header) == PACK_HEADER_BYTES,

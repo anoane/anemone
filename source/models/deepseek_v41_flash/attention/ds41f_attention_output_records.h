@@ -32,6 +32,8 @@
  *       kernel                              grid[0]            block[0]   shared bytes
  *       attention_groups_<S>        output_size / 32   64 S       64 block[0]
  *       attention_projection_<S>    output_size / 16   32 S       64 block[0]
+ *     attention_projection_4_n32 (--step_shell_kernels) is attention_projection_4 for 8 rows of 8,192 inputs, on
+ *     class 80 alone: the same record, launch and bits (linear_records.h, the fixed forms).
  *     The exact profile on class 120 emulates class 80's sums: there both take at most
  *     LINEAR_CLASS_120_EXACT_MOST_SLICES slices a tile, as its separate products do (its bits are those of
  *     any count: the reference order of linear_thread_chains); an instance of more is a stub never launched.

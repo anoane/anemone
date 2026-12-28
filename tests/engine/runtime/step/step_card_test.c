@@ -170,6 +170,7 @@ MUST_CHECK static result_status program_build(struct card_program *made,
 		    count,
 		    NULL,
 		    0,
+		    0,
 		    PROGRAM_NOWHERE
 	    };
 	    made->segments[card] =

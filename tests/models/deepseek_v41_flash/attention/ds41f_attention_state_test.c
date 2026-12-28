@@ -72,7 +72,10 @@
 #define RECORD_FORMS 2u /* the pools' FP16 entries and their FP4 records */
 #define KEYS_FORM \
 	2u /* the keys' FP4 records beside FP16 pools (--index_keys_fp4) */
-#define LAYER_FORMS 3u
+#define SHARE_FORM 3u /* FP16 keys of one share alone (--tp_index_key_shares) */
+#define SHARE_GIVEN 2u
+#define SHARE_CARDS 4u
+#define LAYER_FORMS 4u
 #define KEY_RECORD 68ull
 #define RING_SESSION 4194304ull                 /* 4,096 slots of 1,024 bytes */
 #define INDEX_ROW 8192ull
@@ -217,12 +220,24 @@ static struct ds41f_attention_state_kernels without_kernel(uint32_t launch)
 	return kernels;
 }
 
+/* A session's keys of a layer: every entry, or a tile of 8 of every 32 */
+static uint64_t
+keys_held_of(const struct ds41f_attention_state_description *layer)
+{
+	const uint64_t entries =
+		layer->pool_ratio == 0 ?
+			0 :
+			layer->context_token_limit / layer->pool_ratio;
+	return layer->key_share == 0 ? entries : entries / SHARE_CARDS;
+}
+
 /* The bytes of range index of a layer, counted by hand; 0 for a range the layer has not. */
 static uint64_t bytes_of(const struct ds41f_attention_state_description *layer,
 			 uint32_t index)
 {
     const uint64_t rows = layer->row_count, sessions = layer->session_capacity;
     const uint64_t entries = layer->pool_ratio == 0 ? 0 : layer->context_token_limit / layer->pool_ratio;
+    const uint64_t keys_held = keys_held_of(layer);
     const uint64_t counts[RANGES] = {
 	    STEP_BLOCK + STEP_ROW * rows,
 	    ROTATION_ROW * rows,
@@ -242,7 +257,7 @@ static uint64_t bytes_of(const struct ds41f_attention_state_description *layer,
 		    sessions,
 	    KEY * rows,
 	    KEY,
-	    (layer->key_records != 0 ? KEY_RECORD : KEY) * entries * sessions,
+	    (layer->key_records != 0 ? KEY_RECORD : KEY) * keys_held * sessions,
 	    (layer->pool_ratio == 1 ? STATE_ROW : FLOAT_STATE_ROW) * rows,
 	    FLOAT_STATE_ROW * rows,
 	    SLOTS_SESSION * sessions
@@ -266,8 +281,9 @@ static struct layer_case records_layer_of(uint32_t theta, uint32_t has_index,
 	    .head_count = HEADS,
 	    .has_index = has_index,
 	    .pool_ratio = ratio,
-	    .pool_records = records != KEYS_FORM ? records : 0u,
-	    .key_records = records == KEYS_FORM ? 1u : 0u
+	    .pool_records = records < KEYS_FORM ? records : 0u,
+	    .key_records = records == KEYS_FORM ? 1u : 0u,
+	    .key_share = records == SHARE_FORM ? SHARE_GIVEN : 0u
     };
     layer.range_count = prefixes[ratio != 0 ? 1u + ratio : has_index];
     for (uint32_t index = 0; index < layer.range_count; index++) {
@@ -372,11 +388,11 @@ static void expect_layer_launches(const struct layer_case *layer,
 		d->key_input.byte_offset,
 		d->key_norm.byte_offset,
 		d->keys.byte_offset,
-		(d->key_records != 0 ? KEY_RECORD : KEY) * entries,
+		(d->key_records != 0 ? KEY_RECORD : KEY) * keys_held_of(d),
 		ratio,
 		d->session_capacity,
 		CONTEXT,
-		0
+		d->key_share
 	};
 	const uint32_t index_heads = d->has_index != 0 ? DS41F_INDEX_HEADS : 0;
 	struct kernel_launch zero;
@@ -385,12 +401,18 @@ static void expect_layer_launches(const struct layer_case *layer,
 		      made_up_kernels.prepare, d->row_count,
 		      DS41F_ATTENTION_PREPARE_PARTS, DS41F_ATTENTION_STATE_THREADS,
 		      &prepare, sizeof(prepare), "the prepare's launch");
-	expect_launch(&launches[DS41F_ATTENTION_STATE_QUERIES],
-		      d->key_records != 0 ? made_up_kernels.queries_rounded :
-					    made_up_kernels.queries,
-		      d->head_count + index_heads, d->row_count,
-		      DS41F_ATTENTION_STATE_THREADS, &queries, sizeof(queries),
-		      "the queries' launch");
+	if (d->head_count == 0)
+		expect(memcmp(&launches[DS41F_ATTENTION_STATE_QUERIES], &zero,
+			      sizeof(zero)) == 0,
+		       "no heads: the queries' launch of no block");
+	else
+		expect_launch(&launches[DS41F_ATTENTION_STATE_QUERIES],
+			      d->key_records != 0 ?
+				      made_up_kernels.queries_rounded :
+				      made_up_kernels.queries,
+			      d->head_count + index_heads, d->row_count,
+			      DS41F_ATTENTION_STATE_THREADS, &queries,
+			      sizeof(queries), "the queries' launch");
 	if (ratio == 0) {
 		expect(memcmp(&launches[DS41F_ATTENTION_STATE_COMPRESSOR], &zero,
 			      sizeof(zero)) == 0 &&
@@ -433,6 +455,32 @@ static void layer_refused(const struct layer_case *layer,
 	       "a refusal leaves the launches untouched");
 }
 
+/* The layer with no heads: its queries' four ranges may be none, every other one is looked at as before. */
+static void headless_layer_checked(struct layer_case layer)
+{
+	enum { QUERIES_FROM = 8, QUERIES_END = 12 };
+	struct kernel_launch launches[DS41F_ATTENTION_STATE_LAUNCH_COUNT];
+	layer.description.head_count = 0;
+	for (uint32_t index = QUERIES_FROM; index < QUERIES_END; index++)
+		*range_at(&layer.description, index) =
+			(struct linear_range){ UINT64_MAX, 1u };
+	context_text = "a layer with no heads";
+	const bool is_taken = ds41f_attention_state_prepare(
+				      &layer.description,
+				      layer.arena_byte_count, &made_up_kernels,
+				      launches) == STATUS_OK;
+	expect(is_taken, "accepted");
+	if (is_taken)
+		expect_layer_launches(&layer, launches);
+	for (uint32_t index = 0; index < layer.range_count; index++) {
+		struct layer_case short_range = layer;
+		range_at(&short_range.description, index)->byte_count -= 1u;
+		if (index < QUERIES_FROM || index >= QUERIES_END)
+			layer_refused(&short_range, &made_up_kernels, "holds",
+				      "a range one byte short is refused");
+	}
+}
+
 static void test_layers(void)
 {
     static const struct {
@@ -448,7 +496,7 @@ static void test_layers(void)
 		     sessions < COUNT_OF(session_counts) * LAYER_FORMS;
 		     sessions++) {
 			/* the pools' FP16 entries, then (a layer with a pool) their FP4 records, then (one with an
-			 * indexer) the keys' */
+			 * indexer) the keys', then (one with a pool) a share of the keys */
 			const uint32_t records =
 				(uint32_t)(sessions / COUNT_OF(session_counts));
 			if ((records == KEYS_FORM ?
@@ -488,6 +536,7 @@ static void test_layers(void)
 					&short_range, &made_up_kernels, "holds",
 					"a range one byte short is refused");
 			}
+			headless_layer_checked(layer);
 			struct layer_case short_arena = layer;
 			short_arena.arena_byte_count -= 1u;
 			context_text = "an arena one byte short";
@@ -525,7 +574,6 @@ static const struct member_refusal member_refusals[] = {
 	{ MEMBER(context_token_limit),
 	  CONTEXT + DS41F_CONTEXT_GRANULE / DS41F_POOLED_RATIO, " of ",
 	  " tokens," },
-	{ MEMBER(head_count), 0, ", ", " heads from head" },
 	{ MEMBER(head_count), HEADS + 1u, ", ", " heads from head" },
 	{ MEMBER(first_head), 1, "from head ", ", theta" },
 	{ MEMBER(theta), DS41F_THETAS, ", theta ", ", indexer" },
@@ -604,6 +652,18 @@ static void test_layer_refusals(void)
     layer_refused(&layer, &without_records,
 		  DS41F_KERNEL_ATTENTION_QUERIES_ROUNDED " is not prepared",
 		  "key records without the rounded queries");
+    layer = base;
+    layer.description.key_share = SHARE_CARDS + 1u;
+    layer_refused(
+	    &layer, &made_up_kernels,
+	    "key share 5 of pool ratio 2: 0, or 1 to 4 on a layer with a pool",
+	    "a share beyond the cards'");
+    layer = layer_of(1, 1, 0, 1, 1);
+    layer.description.key_share = 1;
+    layer_refused(
+	    &layer, &made_up_kernels,
+	    "key share 1 of pool ratio 0: 0, or 1 to 4 on a layer with a pool",
+	    "a share of no pool's keys");
     for (size_t index = 0; index < COUNT_OF(member_refusals); index++) {
         const struct member_refusal *const refusal = &member_refusals[index];
         char words[CAPTURE_CAPACITY];

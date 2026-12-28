@@ -36,6 +36,7 @@
 #include "models/deepseek_v41_flash/hyper_connection/ds41f_hyper_connection.h"
 #include "engine/library/tensor_parallel/peer_row_copy.h"
 #include "models/deepseek_v41_flash/indexer/ds41f_index_scan.h"
+#include "models/deepseek_v41_flash/indexer/ds41f_index_share_records.h"
 #include "models/deepseek_v41_flash/vision/ds41f_image_routing.h"
 #include "models/deepseek_v41_flash/moe/ds41f_router.h"
 #include "engine/library/block_scaled_linear/relaxed_linear.h"
@@ -109,12 +110,15 @@ static void half_select(struct ds41f_builder *b, uint32_t half,
 }
 
 /* split_overlap's pipeline (ds41f_tp_stage.h) applies to the card's layer: split_layer takes its attention too
- * (spans of whole half views), layer 20's behind its front. */
+ * (spans of whole half views), layer 20's behind its front. A layer of key shares whose picks would need a ring
+ * (index_gather's copies do not apply) stays out of it: no ring may run beside another exchange. */
 static bool pipelined(const struct ds41f_builder *b, uint32_t layer)
 {
 	return split_applies(b, layer) &&
 	       b->tensor_layer->split_overlap >= DS41F_SPLIT_PIPELINE &&
-	       b->half_rows % DS41F_SPAN_ROWS == 0;
+	       b->half_rows % DS41F_SPAN_ROWS == 0 &&
+	       (ds41f_key_share_of(&b->plan->cards[b->card], layer) == 0 ||
+		(b->tensor_layer->chunk_core && ds41f_copies_apply(b)));
 }
 
 /* Exact original attention deliberately clears tensor_layer: its products and query/core arrays retain all
@@ -183,11 +187,11 @@ static bool index_span_applies(const struct ds41f_builder *b)
  * slabs
  * - 1: each a slab at a time through its view, or (index_span) up to index_rows rows a launch through the chunk's view
  * from their first row on (ds41f_index_scan.h's step_row_first), each row's selection by a slab's kernels
- * (split_rows). */
+ * (split_rows). scan: SCAN, or with SCAN_PICKS. */
 MUST_CHECK static result_status index_scans(struct ds41f_builder *b,
 					    uint32_t layer, uint32_t source,
 					    uint32_t group, uint32_t first_slab,
-					    uint32_t slabs)
+					    uint32_t slabs, uint32_t scan)
 {
 	const bool spans = index_span_applies(b);
 	const uint32_t step =
@@ -221,56 +225,97 @@ MUST_CHECK static result_status index_scans(struct ds41f_builder *b,
 			b->index_row_first = first;
 			b->index_grouped = true;
 		}
-		status = ds41f_layer_steps(b, layer, source, group, DS41F_SCAN);
+		status = ds41f_layer_steps(b, layer, source, group, scan);
 		b->index_grouped = false;
 	}
 	return status;
 }
 
+/* The layer's scans are of the card's share of its keys (--tp_index_key_shares) */
+static bool keys_are_shared(const struct ds41f_builder *b, uint32_t layer,
+			    uint32_t group)
+{
+	return group == layer &&
+	       ds41f_key_share_of(&b->plan->cards[b->card], layer) != 0;
+}
+
 /* index_gather applies to the selected half of an index layer: the attention site's sums by copy engines (direct
- * routes, four ranks, BF16) and whole quarters of slabs. Layer 20's candidates have no gather: every rank scans. */
+ * routes, four ranks, BF16) and whole quarters of slabs; key shares: the first alone, which pipelined asks. Layer 20's
+ * candidates have no gather: every rank scans. */
 static bool index_gather_applies(const struct ds41f_builder *b, uint32_t layer,
 				 uint32_t group)
 {
 	return group == layer && layer != 0 &&
-	       layer != DS41F_CANDIDATE_SOURCE && ds41f_gathers_apply(b);
+	       layer != DS41F_CANDIDATE_SOURCE &&
+	       (keys_are_shared(b, layer, group) || ds41f_gathers_apply(b));
 }
 
 /* split_overlap's pipeline, an index layer's half behind every slab's pool writes: the rank's quarter of its slabs
  * scanned (each row's selection by the scan every rank runs), those selection rows gathered at GATHER_INDEX_PHASE
  * (half A on the attention site's channel, beside it the FFN sums of the layer before; half B on the FFN site's,
- * beside it half A's attention sums): every rank holds every row's selection for a quarter of the scans. */
+ * beside it half A's attention sums): every rank holds every row's selection for a quarter of the scans. Key shares:
+ * every row scanned over the card's quarter of the keys, the cards' picks gathered and merged, half B's in rows of
+ * their own, since a peer may send them while this card's half A still runs. */
 MUST_CHECK static result_status index_gather(struct ds41f_builder *b,
 					     uint32_t layer, uint32_t source,
 					     uint32_t group)
 {
 	const struct ds41f_tp2_layer_plan *const tensor = b->tensor_layer;
-	uint32_t slabs = 0, first_slab = 0;
-	ds41f_gather_share(b, b->slab_count, 1u, &first_slab, &slabs);
+	const bool shares = keys_are_shared(b, layer, group);
+	uint32_t slabs = b->slab_count, first_slab = 0;
+	if (!shares)
+		ds41f_gather_share(b, b->slab_count, 1u, &first_slab, &slabs);
 	result_status status =
-		index_scans(b, layer, source, group, first_slab, slabs);
+		index_scans(b, layer, source, group, first_slab, slabs,
+			    DS41F_SCAN | (shares ? DS41F_SCAN_PICKS : 0u));
 	ds41f_chunk_select(b);
-	const uint64_t into = ((uint64_t)b->chunk_first +
-			       (uint64_t)first_slab * LINEAR_MAXIMUM_ROWS) *
-			      DS41F_SELECTION_ROW_BYTES;
-	const uint64_t bytes = (uint64_t)slabs * LINEAR_MAXIMUM_ROWS *
-			       DS41F_SELECTION_ROW_BYTES;
+	/* the rows' selections, or the card's picks of every row in its share of the picks */
+	const uint64_t row_bytes = shares ? DS41F_INDEX_PICKS_ROW_BYTES :
+					    DS41F_SELECTION_ROW_BYTES;
+	const uint64_t into =
+		((uint64_t)b->chunk_first +
+		 (uint64_t)first_slab * LINEAR_MAXIMUM_ROWS) *
+			row_bytes +
+		(shares ? tensor->rank * ds41f_key_picks_stride(
+						 b->plan->limits.row_capacity) :
+			  0u);
+	const uint64_t bytes =
+		(shares ? b->chunk_rows : slabs * LINEAR_MAXIMUM_ROWS) *
+		row_bytes;
 	struct tp_exchange_range range = { 0 };
 	for (uint32_t rank = 0; rank < DS41F_TP4_RANKS; rank++) {
 		const uint32_t card = tensor->card - tensor->rank + rank;
 		range.source[rank] =
-			b->plan->cards[b->card].selection_offset[layer] + into;
-		range.destination[rank] = b->tp_description->views[card]
-						  ->cards[card]
-						  .selection_offset[layer] +
-					  into;
+			(shares ? tensor->key_picks :
+				  b->plan->cards[b->card]
+					  .selection_offset[layer]) +
+			into;
+		range.destination[rank] =
+			(shares ? b->tp_description->stages[card]
+					  ->key_picks.byte_offset :
+				  b->tp_description->views[card]
+					  ->cards[card]
+					  .selection_offset[layer]) +
+			into;
 		range.byte_count[rank] = rank != tensor->rank ? bytes : 0u;
 	}
-	return DS41F_THEN(ds41f_rows_gather(
+	status = DS41F_THEN(ds41f_rows_gather(
 		b, b->chunk_view == b->half_view_first + 1u ? 1u : 0u,
 		DS41F_TP_EXCHANGE_LAYER_PHASES * tensor->layer_index +
 			GATHER_INDEX_PHASE,
 		&range, 1u));
+	return shares ? DS41F_THEN(ds41f_layer_steps(b, layer, source, group,
+						     DS41F_SCAN_MERGE)) :
+			status;
+}
+
+/* engram_split: an n-gram layer's rows end in a ring, which may not run beside another exchange: ranks that take the
+ * two in different orders wait for each other. split_layer's pipeline puts each half's before the side run that would
+ * be beside it. */
+static bool engram_is_apart(const struct ds41f_builder *b, uint32_t layer)
+{
+	return b->plan->engram_split &&
+	       (DS41F_ENGRAM_LAYERS >> layer & 1u) != 0;
 }
 
 /* The selected chunk's (split_overlap's pipeline: half's) attention to its wo_a and wo_b: its pieces' products, its
@@ -296,9 +341,13 @@ MUST_CHECK static result_status attention_half(struct ds41f_builder *b,
 	/* index_span: the slabs' scans after the slab loop, a span at a time (index_scans) */
 	const bool scans = chunk_core && !gather && !dead,
 		   spans = scans && index_span_applies(b);
+	const uint32_t ahead_steps =
+		engram_is_apart(b, layer) ?
+			AHEAD_STEPS & ~(uint32_t)DS41F_ENGRAM_STEPS :
+			AHEAD_STEPS;
 	result_status status = ds41f_steps_over(
 		b, layer, source, group,
-		(fronted ? 0u : AHEAD_STEPS | DS41F_QUERY_NORM) | QUERY_STEPS |
+		(fronted ? 0u : ahead_steps | DS41F_QUERY_NORM) | QUERY_STEPS |
 			piece_queries,
 		true);
 	ds41f_chunk_select(b);
@@ -319,7 +368,7 @@ MUST_CHECK static result_status attention_half(struct ds41f_builder *b,
 				      (scans && !spans ? DS41F_SCAN : 0u),
 		false));
 	status = spans ? DS41F_THEN(index_scans(b, layer, source, group, 0,
-						b->slab_count)) :
+						b->slab_count, DS41F_SCAN)) :
 			 status;
 	status = gather ? DS41F_THEN(index_gather(b, layer, source, group)) :
 			  status;
@@ -333,6 +382,8 @@ MUST_CHECK static result_status attention_half(struct ds41f_builder *b,
 }
 
 #define HALF_ATTENTION UINT32_MAX /* split_part's steps: attention_half's */
+#define SPLIT_HALF_B_ATTENTION \
+	1u /* split_layer's part ahead of whose side run B's n-gram rows stand */
 
 /* One part of split_layer: half h's launches of steps, or of the FFN's phases ffn; its first marked branch (a side
  * run's every one). */
@@ -469,6 +520,12 @@ MUST_CHECK static result_status split_layer(struct ds41f_builder *b,
 				    part >= SPLIT_FFN_FIRST_PART &&
 				    part <= SPLIT_FFN_LAST_PART);
 		const uint32_t half = parts[part].half;
+		/* the pipeline's halves: A's n-gram rows before its attention, B's before A's sum beside B's */
+		if (pipeline && part <= SPLIT_HALF_B_ATTENTION &&
+		    engram_is_apart(b, layer))
+			status = split_part(b, layer, source, group, part,
+					    chunk_rows, DS41F_ENGRAM_STEPS, 0,
+					    LAUNCH_CHAIN);
 		if (half < DS41F_CHUNK_HALVES && dead[half] &&
 		    (parts[part].steps == DS41F_SITE_SUM ||
 		     parts[part].ffn == DS41F_FFN_SUM)) {
@@ -482,12 +539,12 @@ MUST_CHECK static result_status split_layer(struct ds41f_builder *b,
 			unforked = branch != LAUNCH_JOIN;
 			branch = LAUNCH_CHAIN;
 		}
-		status = split_part(
+		status = DS41F_THEN(split_part(
 			b, layer, source, group, half, chunk_rows,
 			pipeline && parts[part].steps == DS41F_OUTPUT_PRODUCTS ?
 				HALF_ATTENTION :
 				parts[part].steps,
-			parts[part].ffn, branch);
+			parts[part].ffn, branch));
 	}
 	b->ahead_layer[b->card] = 0;
 	const uint32_t last_ffn = dead[1] ? parts[last].ffn &
@@ -498,6 +555,13 @@ MUST_CHECK static result_status split_layer(struct ds41f_builder *b,
 					       parts[last].half, chunk_rows, 0,
 					       last_ffn, LAUNCH_CHAIN));
 	} else { /* the next layer's attention of A through its tensor plan, its pool's source and selection's group */
+		if (engram_is_apart(b, next)) {
+			status = DS41F_THEN(ds41f_tp2_layer_select(b, next));
+			status = DS41F_THEN(split_part(
+				b, next, source, group, 0, chunk_rows,
+				DS41F_ENGRAM_STEPS, 0, LAUNCH_CHAIN));
+			status = DS41F_THEN(ds41f_tp2_layer_select(b, layer));
+		}
 		status = dead[1] ? status :
 				   DS41F_THEN(split_part(b, layer, source,
 							 group, 1u, chunk_rows,
@@ -605,9 +669,9 @@ tp2_program_layer_steps_inner(struct ds41f_builder *build, uint32_t layer,
 				(divided ? 0u : span_queries | slab_core),
 			false));
 		status = spans && !divided ?
-				 DS41F_THEN(index_scans(build, layer, source,
-							group, 0,
-							build->slab_count)) :
+				 DS41F_THEN(index_scans(
+					 build, layer, source, group, 0,
+					 build->slab_count, DS41F_SCAN)) :
 				 status;
 	} else {
 		status = ds41f_steps_over(build, layer, source, group,
@@ -615,9 +679,9 @@ tp2_program_layer_steps_inner(struct ds41f_builder *build, uint32_t layer,
 		status = DS41F_THEN(
 			ds41f_steps_over(build, layer, source, group,
 					 span_queries | slab_core, false));
-		status = spans ? DS41F_THEN(index_scans(build, layer, source,
-							group, 0,
-							build->slab_count)) :
+		status = spans ? DS41F_THEN(index_scans(
+					 build, layer, source, group, 0,
+					 build->slab_count, DS41F_SCAN)) :
 				 status;
 	}
 	if (chunk_core && (!divided || !front) && status == DS41F_OK) {

@@ -88,12 +88,14 @@ struct staging_block {
 	bool released, reclaiming, registered;
 };
 static pthread_mutex_t staging_mutex =
-	PTHREAD_MUTEX_INITIALIZER; /* guards the three below */
+	PTHREAD_MUTEX_INITIALIZER; /* guards the four below */
 static struct staging_block
 	staging_blocks[BACKEND_MAXIMUM_STAGING_BLOCKS]; /* the first are alive: */
 static uint32_t staging_block_count = 0; /* this many */
 static uint32_t staging_blocks_awaited =
 	0; /* being page-locked by the driver now: the limit counts them too */
+static void *exchange_block =
+	NULL; /* the block exchange_allocate gave, one of them; staging_mutex */
 
 uint64_t cuda_monotonic_nanoseconds(void)
 {
@@ -976,8 +978,10 @@ static uint32_t staging_block_holding(const void *range, uint64_t byte_count)
 	return staging_block_count;
 }
 
-MUST_CHECK static result_status staging_allocate(uint64_t byte_count,
-						 void **page_locked_memory_out)
+/* staging_allocate's block, registered with flags */
+MUST_CHECK static result_status block_allocate(uint64_t byte_count,
+					       unsigned int flags,
+					       void **page_locked_memory_out)
 {
 	const uint64_t alignment = BACKEND_STAGING_ALIGNMENT_BYTES;
 	const bool is_valid = page_locked_memory_out != NULL &&
@@ -1023,9 +1027,8 @@ MUST_CHECK static result_status staging_allocate(uint64_t byte_count,
 		address != NULL &&
 		DRIVER_CALL(cuCtxPushCurrent, cards[0].context);
 	if (address != NULL &&
-	    !(has_context &&
-	      DRIVER_CALL(cuMemHostRegister, address, (size_t)byte_count,
-			  CU_MEMHOSTREGISTER_PORTABLE))) {
+	    !(has_context && DRIVER_CALL(cuMemHostRegister, address,
+					 (size_t)byte_count, flags))) {
 		(void)munmap(address, (size_t)byte_count);
 		address = NULL;
 	}
@@ -1047,6 +1050,13 @@ MUST_CHECK static result_status staging_allocate(uint64_t byte_count,
 		*page_locked_memory_out = address;
 	}
 	return address != NULL ? STATUS_OK : STATUS_OUT_OF_MEMORY;
+}
+
+MUST_CHECK static result_status staging_allocate(uint64_t byte_count,
+						 void **page_locked_memory_out)
+{
+	return block_allocate(byte_count, CU_MEMHOSTREGISTER_PORTABLE,
+			      page_locked_memory_out);
 }
 
 /* Staging mutex guards ownership and copy readers. Card operations take their
@@ -1173,6 +1183,46 @@ static void staging_free(void *page_locked_memory)
 		return;
 	}
 	staging_reclaim();
+}
+
+/* Exchange memory (backend_seam.h): a staging block that every card's kernels reach too. */
+MUST_CHECK static result_status exchange_allocate(uint64_t byte_count,
+						  void **exchange_out)
+{
+	void *memory = NULL;
+	if (exchange_out == NULL)
+		return STATUS_INVALID_ARGUMENT;
+	const result_status status = block_allocate(
+		byte_count,
+		CU_MEMHOSTREGISTER_PORTABLE | CU_MEMHOSTREGISTER_DEVICEMAP,
+		&memory);
+	if (status != STATUS_OK)
+		return status;
+	if (pthread_mutex_lock(&staging_mutex) != 0)
+		return STATUS_DEVICE_ERROR;
+	const bool is_first = exchange_block == NULL;
+	exchange_block = is_first ? memory : exchange_block;
+	(void)pthread_mutex_unlock(&staging_mutex);
+	if (!is_first) {
+		staging_free(memory);
+		return STATUS_BUSY_VALUE;
+	}
+	*exchange_out = memory;
+	return STATUS_OK;
+}
+
+static void exchange_free(void *exchange)
+{
+	if (exchange == NULL || pthread_mutex_lock(&staging_mutex) != 0)
+		return;
+	const bool is_known = exchange == exchange_block;
+	exchange_block = is_known ? NULL : exchange_block;
+	(void)pthread_mutex_unlock(&staging_mutex);
+	if (is_known)
+		staging_free(exchange);
+	else
+		LOG_ERROR("exchange_free: %p is not the exchange memory",
+			  exchange);
 }
 
 /* A side upload (backend_seam.h) queued, its ticket event behind it on the card's stream: source -> mailbox on the copy
@@ -1941,6 +1991,64 @@ backing_connect(struct open_card_state *state,
 	return mark_status(state, is_reached);
 }
 
+/* Whether word names a whole aligned address word of the card's arena (backend_seam.h's address words). */
+static bool address_word_fits(const struct open_card_state *state,
+			      uint64_t word)
+{
+	return word % BACKEND_ADDRESS_WORD_BYTES == 0 &&
+	       word <= state->arena_byte_count &&
+	       BACKEND_ADDRESS_WORD_BYTES <= state->arena_byte_count - word;
+}
+
+/* Queues address into the card's address word, for every launch queued after. */
+MUST_CHECK static result_status
+address_word_write(struct open_card_state *state, uint64_t word,
+		   CUdeviceptr address)
+{
+	return mark_status(
+		state,
+		DRIVER_CALL(cuMemsetD32Async, state->arena_address + word,
+			    (unsigned int)address, 1, state->stream) &&
+			DRIVER_CALL(
+				cuMemsetD32Async,
+				state->arena_address + word + sizeof(uint32_t),
+				(unsigned int)(address >> ADDRESS_HALF_BITS), 1,
+				state->stream));
+}
+
+/* The exchange block's address in this card's context, from the byte exchange names on. */
+MUST_CHECK static result_status
+exchange_attach(struct device_card *card, const void *exchange, uint64_t word)
+{
+	if (exchange == NULL || pthread_mutex_lock(&staging_mutex) != 0)
+		return STATUS_INVALID_ARGUMENT;
+	void *const block = exchange_block;
+	const uint32_t index = staging_block_holding(exchange, 1);
+	const bool is_inside = block != NULL && index < staging_block_count &&
+			       staging_blocks[index].address == block;
+	(void)pthread_mutex_unlock(&staging_mutex);
+	if (!is_inside)
+		return STATUS_INVALID_ARGUMENT;
+	result_status status = STATUS_OK;
+	struct open_card_state *const state =
+		cuda_card_enter(card, true, &status);
+	if (state == NULL)
+		return status;
+	CUdeviceptr address = 0;
+	if (!address_word_fits(state, word))
+		status = STATUS_INVALID_ARGUMENT;
+	else if (state->first_failed_ticket != 0)
+		status = STATUS_DEVICE_ERROR;
+	else if (!DRIVER_CALL(cuMemHostGetDevicePointer, &address, block, 0))
+		status = mark_status(state, false);
+	else
+		status = address_word_write(
+			state, word,
+			address + ((uintptr_t)exchange - (uintptr_t)block));
+	cuda_card_leave(card);
+	return status;
+}
+
 /* Load-time opt-in. Group drain before close/rewrite is the caller's contract; never hold two card locks. */
 MUST_CHECK static result_status peer_connect(struct device_card *accessor,
 					     struct device_card *owner,
@@ -1970,9 +2078,7 @@ MUST_CHECK static result_status peer_connect(struct device_card *accessor,
 	state = cuda_card_enter(accessor, true, &status);
 	if (state == NULL)
 		return status;
-	if (word % BACKEND_ADDRESS_WORD_BYTES != 0 ||
-	    word > state->arena_byte_count ||
-	    BACKEND_ADDRESS_WORD_BYTES > state->arena_byte_count - word) {
+	if (!address_word_fits(state, word)) {
 		status = STATUS_INVALID_ARGUMENT;
 	} else if (state->first_failed_ticket != 0) {
 		status = STATUS_DEVICE_ERROR;
@@ -2026,17 +2132,7 @@ MUST_CHECK static result_status peer_connect(struct device_card *accessor,
 	}
 	if (status == STATUS_OK) {
 		const CUdeviceptr address = owner_address + owner_offset;
-		status = mark_status(
-			state,
-			DRIVER_CALL(cuMemsetD32Async,
-				    state->arena_address + word,
-				    (unsigned int)address, 1, state->stream) &&
-				DRIVER_CALL(cuMemsetD32Async,
-					    state->arena_address + word +
-						    sizeof(uint32_t),
-					    (unsigned int)(address >>
-							   ADDRESS_HALF_BITS),
-					    1, state->stream));
+		status = address_word_write(state, word, address);
 	}
 	cuda_card_leave(accessor);
 	return status;
@@ -2259,6 +2355,9 @@ const struct backend_operations backend_cuda_value = {
 	.side_open = side_open,
 	.side_download_begin = side_download_begin,
 	.side_upload_begin = side_upload_begin,
+	.exchange_allocate = exchange_allocate,
+	.exchange_free = exchange_free,
+	.exchange_attach = exchange_attach,
 	.peer_connect = peer_connect,
 	.card_open_elastic = card_open_elastic,
 	.arena_hold = arena_hold,

@@ -35,6 +35,12 @@
  *     chains to the sums that warp w - 1 left a turn before, so the row's queries and keys are read once and the
  *     slices are added in their order; its values' block is a row too, a warp 64 dims. The softmax once a row runs
  *     between them. Each score and value is the same chain: the same bits.
+ *   - The values with the scores held (--step_shell_kernels, 16 heads over an FP16 pool): the block's softmax keeps the
+ *     scores in registers until the maximum is known and stores the weights and the groups' sums alone, so the block
+ *     has no scores in shared memory (two blocks a multiprocessor in place of one): the same sums in the same order.
+ *   - The row form with its softmax joined (--core_row_blocks=3): the values' block forms the weights itself, from the
+ *     scores into registers and shared memory (core_joined_softmax): one launch and the weights' way through the
+ *     card's memory less, the same sums in the same order.
  *   - The pool's FP4 records (the records' kernels, the reference order alone): a pool key is its record
  *     (ds41f_attention_state_records.h), turned into the FP16 rows above exactly (fp4_halves): the scores take its
  *     group's records by plain loads into the warp's stage; the values copy each group's codes and scale words of
@@ -149,6 +155,12 @@
 #define CORE_SOFTMAX_HEADS (CORE_SOFTMAX_TILES * CORE_HEADS)
 #define CORE_WEIGHTS_HEAD_BYTES (CORE_KEYS * sizeof(uint16_t))
 #define CORE_KEPT_DENOMINATORS (CORE_SOFTMAX_HEADS * CORE_WEIGHTS_HEAD_BYTES)
+/* the values with the scores held: a warp's lanes hold a head's scores, four keys a lane and turn, four lanes a
+ * group */
+#define CORE_HELD_TURNS (CORE_KEYS / CORE_SOFTMAX_STRIDE)
+#define CORE_HELD_LANES (CORE_GROUP_KEYS / CORE_CHUNK_FLOATS)
+#define CORE_HELD_GROUPS (THREADS_PER_WARP / CORE_HELD_LANES) /* a turn's */
+#define CORE_HELD_HALF_LANES (CORE_HALF_GROUP / CORE_CHUNK_FLOATS)
 #define CORE_KEPT_GROUP_HALVES \
 	(CORE_SOFTMAX_HEADS * CORE_GROUP_KEYS) /* a group's weights */
 #define CORE_KEPT_GROUP_CHUNKS (CORE_KEPT_GROUP_HALVES / CORE_CHUNK_HALVES)
@@ -281,6 +293,14 @@ static_assert(
 	"the softmax once a row: the record header's sizes; the weights and denominators lie within the scores they "
 	"replace; the values' epilogue stages over the weights");
 static_assert(
+	CORE_VALUES_SHARED_END(DS41F_ATTENTION_CORE_VALUE_TILES_MOST) -
+				DS41F_ATTENTION_CORE_VALUE_TILES_MOST *
+					CORE_VALUE_PROBS_OFFSET ==
+			DS41F_ATTENTION_CORE_HELD_SHARED_BYTES &&
+		CORE_HELD_TURNS * CORE_SOFTMAX_STRIDE == CORE_KEYS &&
+		CORE_HELD_LANES == CORE_CHUNK_FLOATS,
+	"the values with the scores held: the record header's size; whole turns; as many lanes a group as keys a lane");
+static_assert(
 	CORE_SLICE_WARPS * CORE_SCORE_TILES * CORE_HEADS == DS41F_HEADS_VALUE &&
 		CORE_SCORE_STAGES >= CORE_VALUE_AHEAD &&
 #if !defined(__CUDA_ARCH_FEAT_SM120_ALL)
@@ -304,6 +324,16 @@ static_assert(
 			CORE_WEIGHTS_HEAD_BYTES &&
 		CORE_ROW_STAGES >= CORE_VALUE_AHEAD &&
 		CORE_ROW_VALUE_STAGES >= CORE_VALUE_AHEAD &&
+		DS41F_ATTENTION_CORE_ROW_JOINED_SHARED_BYTES -
+				DS41F_ATTENTION_CORE_ROW_VALUES_SHARED_BYTES ==
+			(DS41F_ATTENTION_CORE_ROW_JOINED_STAGES -
+			 DS41F_ATTENTION_CORE_ROW_VALUE_STAGES) *
+				CORE_GROUP_KEYS * DS41F_HEAD_DIMS *
+				sizeof(uint16_t) &&
+		DS41F_HEADS_VALUE * (CORE_GROUPS + 1u) * sizeof(float) <=
+			DS41F_ATTENTION_CORE_ROW_JOINED_STAGES *
+				CORE_GROUP_KEYS * DS41F_HEAD_DIMS *
+				sizeof(uint16_t) &&
 		CORE_LINE_BYTES % CORE_ROW_VALUE_KEY_BYTES == 0 &&
 		DS41F_HEAD_DIMS == CORE_ROW_VALUE_WARPS * CORE_ROW_DIM_STEPS *
 					   CORE_STEP_DIMS &&
@@ -1965,13 +1995,104 @@ core_weights_copy(const float *row_scores, uint16_t *all_probs,
 	}
 }
 
+/* p's sum of key j and key j + 8, in the lanes of the group's first half; the other half's is not read. */
+__device__ static __forceinline__ float core_held_half_sum(float p)
+{
+	return (0.0f + p) +
+	       __shfl_xor_sync(CORE_EVERY_LANE, p, CORE_HELD_HALF_LANES);
+}
+
+/* core_block_softmax from the scores in the arena, held in registers: warp w heads w, w + 8, ..; the same maximum,
+ * weights in the same places, and each group's 16 p added in the same order, by its four lanes: key j with key j + 8,
+ * then the eight sums 1, 2 and 4 apart. A key of no group of the row has p 0, which nothing reads. */
+template <uint32_t tiles>
+__device__ static __forceinline__ void
+core_held_softmax(const float *row_scores, uint16_t *all_probs, float *maxima,
+		  float *group_sums, uint32_t first_group, uint32_t end_group)
+{
+	const uint32_t warp = threadIdx.x / THREADS_PER_WARP,
+		       lane = threadIdx.x % THREADS_PER_WARP;
+	const uint32_t group_lane = lane % CORE_HELD_LANES,
+		       turn_group = lane / CORE_HELD_LANES;
+#pragma unroll 1
+	for (uint32_t tile = 0; tile < tiles; tile++) {
+		const uint32_t head = tile * CORE_HEADS + warp;
+		const float4 *const head_scores =
+			(const float4 *)(row_scores + head * CORE_KEYS);
+		float4 held[CORE_HELD_TURNS];
+		float largest = DS41F_ATTENTION_CORE_SCORE_FLOOR;
+#pragma unroll
+		for (uint32_t turn = 0; turn < CORE_HELD_TURNS; turn++) {
+			const uint32_t group =
+				turn * CORE_HELD_GROUPS + turn_group;
+			const float4 four =
+				group >= first_group && group < end_group ?
+					head_scores[turn * THREADS_PER_WARP +
+						    lane] :
+					make_float4(-INFINITY, -INFINITY,
+						    -INFINITY, -INFINITY);
+			held[turn] = four;
+			largest = fmaxf(fmaxf(largest, fmaxf(four.x, four.y)),
+					fmaxf(four.z, four.w));
+		}
+#pragma unroll
+		for (uint32_t distance = 1u; distance < THREADS_PER_WARP;
+		     distance <<= 1u) {
+			largest =
+				fmaxf(largest,
+				      __shfl_xor_sync(CORE_EVERY_LANE, largest,
+						      (int)distance));
+		}
+		if (lane == 0) {
+			maxima[head] = largest;
+		}
+#pragma unroll
+		for (uint32_t turn = 0; turn < CORE_HELD_TURNS; turn++) {
+			const uint32_t group =
+				turn * CORE_HELD_GROUPS + turn_group;
+			const float4 four = held[turn];
+			const float4 p = make_float4(expf(four.x - largest),
+						     expf(four.y - largest),
+						     expf(four.z - largest),
+						     expf(four.w - largest));
+			uint2 *const head_probs =
+				(uint2 *)(all_probs +
+					  ((group * tiles + tile) * CORE_HEADS +
+					   warp) * CORE_GROUP_KEYS);
+			head_probs[group_lane ^
+				   (((warp >> CORE_PROBS_SWIZZLE_SHIFT) & 1u) *
+				    CORE_HELD_HALF_LANES)] =
+				make_uint2(
+					core_weight<true>(p.x) |
+						(uint32_t)core_weight<true>(p.y)
+							<< BITS_PER_HALF,
+					core_weight<true>(p.z) |
+						(uint32_t)core_weight<true>(p.w)
+							<< BITS_PER_HALF);
+			const float four_sum = (core_held_half_sum(p.x) +
+						core_held_half_sum(p.y)) +
+					       (core_held_half_sum(p.z) +
+						core_held_half_sum(p.w));
+			const float group_sum =
+				four_sum +
+				__shfl_xor_sync(CORE_EVERY_LANE, four_sum, 1);
+			if (group_lane == 0) {
+				group_sums[head * CORE_GROUPS + group] =
+					group_sum;
+			}
+		}
+	}
+}
+
 /* The reference order's softmax and values of a block (ds41f_attention_core_records.h): its row, `tiles` tiles of 8
  * heads and the tile of dims z. The heads' scores of the row's groups from scores; the softmax (core_block_softmax);
  * warp w's 16 dims of each group's keys through its ring, the groups in order, one instruction a group and tile; the
  * epilogue (core_output_bits; a pair's partner is lane 4 (g ^ 1) + t) through the warp's staging rows, 16-byte
  * stores. With records, a pool group's records come through the warp's ring of records into its stage. weighted: the
- * weights and denominators are core_row_softmax's, and no softmax runs here. */
-template <uint32_t tiles, bool records = false, bool weighted = false>
+ * weights and denominators are core_row_softmax's, and no softmax runs here. held: the softmax is core_held_softmax,
+ * and the weights stand where the scores would. */
+template <uint32_t tiles, bool records = false, bool weighted = false,
+	  bool held = false>
 __device__ static __forceinline__ void
 core_tile_values(const struct ds41f_attention_core_arguments_record arguments,
 		 unsigned char *arena, unsigned char *shared)
@@ -1994,16 +2115,18 @@ core_tile_values(const struct ds41f_attention_core_arguments_record arguments,
 	const uint32_t first_head = arguments.first_head + blockIdx.y * heads;
 	const uint32_t warp_dim =
 		blockIdx.z * DS41F_ATTENTION_CORE_TILE_DIMS + warp * CORE_WARP_DIMS;
+	constexpr bool scores_staged = !weighted && !held;
 	float *const scores = (float *)
 		shared; /* [head][key]: the scores, then p; then the epilogue's staging */
 	uint16_t *const all_probs =
-		(uint16_t *)(shared +
-			     (weighted ? 0u : tiles * CORE_VALUE_PROBS_OFFSET));
+		(uint16_t *)(shared + (scores_staged ?
+					       tiles * CORE_VALUE_PROBS_OFFSET :
+					       0u));
 	const unsigned char **const key_rows =
 		(const unsigned char *
-			 *)(shared + (weighted ?
-					      heads * CORE_WEIGHTS_HEAD_BYTES :
-					      tiles * CORE_VALUE_ROWS_OFFSET));
+			 *)(shared + (scores_staged ?
+					      tiles * CORE_VALUE_ROWS_OFFSET :
+					      heads * CORE_WEIGHTS_HEAD_BYTES));
 	float *const denominators =
 		(float *)((unsigned char *)key_rows + CORE_VALUE_ROWS_BYTES);
 	float *const maxima = denominators + heads;
@@ -2020,7 +2143,7 @@ core_tile_values(const struct ds41f_attention_core_arguments_record arguments,
 	if (weighted) {
 		core_weights_copy(row_scores, all_probs, denominators, heads,
 				  first_group, end_group);
-	} else {
+	} else if (!held) {
 		core_scores_copy(row_scores, scores, heads, first_group,
 				 end_group);
 	}
@@ -2045,8 +2168,15 @@ core_tile_values(const struct ds41f_attention_core_arguments_record arguments,
 		CORE_VALUE_STAGES>(); /* the scores (the weights); the groups' batches behind them may still fly */
 	__syncthreads();
 	if (!weighted) {
-		core_block_softmax<tiles>(scores, all_probs, maxima, group_sums,
-					  first_group, end_group);
+		if (held) {
+			core_held_softmax<tiles>(row_scores, all_probs, maxima,
+						 group_sums, first_group,
+						 end_group);
+		} else {
+			core_block_softmax<tiles>(scores, all_probs, maxima,
+						  group_sums, first_group,
+						  end_group);
+		}
 		__syncthreads(); /* the weights and the groups' sums; p is read no more */
 		core_denominators(
 			maxima, group_sums, denominators,
@@ -2154,9 +2284,121 @@ core_tile_values(const struct ds41f_attention_core_arguments_record arguments,
 	}
 }
 
-/* The values of core_row_softmax's weights in one block a row (ds41f_attention_core_records.h: the row form):
- * core_tile_values's weighted form of all heads. Keys and weights
+/* The softmax of all of a row's heads by its values' own block (--core_row_blocks=3), warp w heads w, w + 16, ..: what
+ * core_block_softmax and core_denominators form, from the scores in the arena. A lane holds four keys of a group a
+ * turn, four lanes a group, and the four add its 16 p in the same order: key j with key j + 8 (two lanes on), then the
+ * eight sums 1, 2 and 4 apart. A head's weights lie in the place of head ^ (group % CORE_JOINED_SKEW) of their group,
+ * so that the groups of one store lie apart in the banks. work: room for the groups' sums ([head][group]) and the
+ * maxima behind them, free again behind the last barrier. */
+#define CORE_JOINED_SKEW 4u
+#define CORE_JOINED_LANES (CORE_GROUP_KEYS / CORE_CHUNK_FLOATS) /* a group's */
+#define CORE_JOINED_GROUPS (THREADS_PER_WARP / CORE_JOINED_LANES) /* a turn's */
+#define CORE_JOINED_TURNS (CORE_KEYS / CORE_SOFTMAX_STRIDE)
+#define CORE_JOINED_GROUP_LANES 0xFu /* a group's lanes in a shuffle's mask */
+#define CORE_LANES_HALF_GROUP (CORE_HALF_GROUP / CORE_CHUNK_FLOATS)
+/* p of key j and p of key j + 8, a group's lanes `mask`, in a lane of the first half; the other half's is not read */
+__device__ static __forceinline__ float core_half_sum(float p, uint32_t mask)
+{
+	return (0.0f + p) + __shfl_xor_sync(mask, p, CORE_LANES_HALF_GROUP);
+}
+
+__device__ static __forceinline__ void
+core_joined_softmax(const float *row_scores, const float *sinks,
+		    uint16_t *all_probs, float *denominators, float *work,
+		    uint32_t first_group, uint32_t end_group)
+{
+	static_assert(CORE_JOINED_TURNS * CORE_SOFTMAX_STRIDE == CORE_KEYS &&
+			      CORE_JOINED_LANES == CORE_CHUNK_FLOATS,
+		      "whole turns; as many lanes a group as keys a lane");
+	const uint32_t lane = threadIdx.x % THREADS_PER_WARP,
+		       group_lane = lane % CORE_JOINED_LANES,
+		       turn_group = lane / CORE_JOINED_LANES;
+	const uint32_t group_mask = CORE_JOINED_GROUP_LANES
+				    << (lane - group_lane);
+	float *const maxima = work + DS41F_HEADS_VALUE * CORE_GROUPS;
+#pragma unroll 1
+	for (uint32_t head = threadIdx.x / THREADS_PER_WARP;
+	     head < DS41F_HEADS_VALUE; head += CORE_ROW_VALUE_WARPS) {
+		const float4 *const head_scores =
+			(const float4 *)(row_scores + head * CORE_KEYS);
+		float4 held[CORE_JOINED_TURNS] = {};
+		float largest = DS41F_ATTENTION_CORE_SCORE_FLOOR;
+#pragma unroll
+		for (uint32_t turn = 0; turn < CORE_JOINED_TURNS; turn++) {
+			const uint32_t group =
+				turn * CORE_JOINED_GROUPS + turn_group;
+			if (group < first_group || group >= end_group) {
+				continue;
+			}
+			const float4 four =
+				head_scores[turn * THREADS_PER_WARP + lane];
+			held[turn] = four;
+			largest = fmaxf(fmaxf(largest, fmaxf(four.x, four.y)),
+					fmaxf(four.z, four.w));
+		}
+#pragma unroll
+		for (uint32_t distance = 1u; distance < THREADS_PER_WARP;
+		     distance <<= 1u) {
+			largest =
+				fmaxf(largest,
+				      __shfl_xor_sync(CORE_EVERY_LANE, largest,
+						      (int)distance));
+		}
+		if (lane == 0) {
+			maxima[head] = largest;
+		}
+#pragma unroll
+		for (uint32_t turn = 0; turn < CORE_JOINED_TURNS; turn++) {
+			const uint32_t group =
+				turn * CORE_JOINED_GROUPS + turn_group;
+			if (group < first_group || group >= end_group) {
+				continue; /* all four lanes of the group */
+			}
+			const float4 four = held[turn];
+			const float4 p = make_float4(expf(four.x - largest),
+						     expf(four.y - largest),
+						     expf(four.z - largest),
+						     expf(four.w - largest));
+			uint2 *const group_probs =
+				(uint2 *)(all_probs +
+					  (group * DS41F_HEADS_VALUE +
+					   (head ^ (group % CORE_JOINED_SKEW))) *
+						  CORE_GROUP_KEYS);
+			group_probs[group_lane ^
+				    ((head >> CORE_PROBS_SWIZZLE_SHIFT & 1u) *
+				     CORE_LANES_HALF_GROUP)] =
+				make_uint2(
+					core_weight<true>(p.x) |
+						(uint32_t)core_weight<true>(p.y)
+							<< BITS_PER_HALF,
+					core_weight<true>(p.z) |
+						(uint32_t)core_weight<true>(p.w)
+							<< BITS_PER_HALF);
+			const float4 sums =
+				make_float4(core_half_sum(p.x, group_mask),
+					    core_half_sum(p.y, group_mask),
+					    core_half_sum(p.z, group_mask),
+					    core_half_sum(p.w, group_mask));
+			const float four_sum =
+				(sums.x + sums.y) + (sums.z + sums.w);
+			const float group_sum =
+				four_sum +
+				__shfl_xor_sync(group_mask, four_sum, 1);
+			if (group_lane == 0) {
+				work[head * CORE_GROUPS + group] = group_sum;
+			}
+		}
+	}
+	__syncthreads(); /* every sum and maximum */
+	core_denominators(maxima, work, denominators, sinks, DS41F_HEADS_VALUE,
+			  first_group, end_group);
+	__syncthreads(); /* the rings may take work's place */
+}
+
+/* The values in one block a row (ds41f_attention_core_records.h: the row form), of core_row_softmax's weights or, with
+ * is_joined, of its own: core_tile_values's weighted form of all heads. Keys and weights
  * are read once, each group's weights once a warp for its CORE_ROW_DIM_STEPS steps of 16 dims. */
+template <bool is_joined>
 __device__ static __forceinline__ void core_row_form_values(
 	const struct ds41f_attention_core_arguments_record arguments,
 	unsigned char *arena, unsigned char *shared)
@@ -2169,6 +2411,9 @@ __device__ static __forceinline__ void core_row_form_values(
 	LINEAR_DEVICE_CHECK(blockDim.x == CORE_ROW_VALUE_THREADS &&
 			    gridDim.y == 1u && arguments.first_head == 0 &&
 			    arguments.heads_per_block == DS41F_HEADS_VALUE);
+	constexpr uint32_t stages =
+		is_joined ? DS41F_ATTENTION_CORE_ROW_JOINED_STAGES :
+			    CORE_ROW_VALUE_STAGES;
 	const uint32_t heads = DS41F_HEADS_VALUE;
 	const uint32_t warp = threadIdx.x / THREADS_PER_WARP,
 		       lane = threadIdx.x % THREADS_PER_WARP;
@@ -2183,42 +2428,50 @@ __device__ static __forceinline__ void core_row_form_values(
 					 heads * CORE_WEIGHTS_HEAD_BYTES);
 	float *const denominators =
 		(float *)((unsigned char *)key_rows + CORE_VALUE_ROWS_BYTES);
-	unsigned char *const ring =
-		(unsigned char *)(denominators + heads) +
-		warp * CORE_ROW_VALUE_STAGES * CORE_ROW_VALUE_STAGE_BYTES;
-	core_weights_copy<CORE_ROW_VALUE_THREADS>(
-		core_row_scores(arguments, arena, 0), all_probs, denominators,
-		heads, first_group, end_group);
-	core_commit_copies();
+	unsigned char *const ring = (unsigned char *)(denominators + heads) +
+				    warp * stages * CORE_ROW_VALUE_STAGE_BYTES;
+	if (is_joined) {
+		core_joined_softmax(
+			core_row_scores(arguments, arena, 0),
+			(const float *)(arena + arguments.sinks_offset),
+			all_probs, denominators, denominators + heads,
+			first_group, end_group);
+	} else {
+		core_weights_copy<CORE_ROW_VALUE_THREADS>(
+			core_row_scores(arguments, arena, 0), all_probs,
+			denominators, heads, first_group, end_group);
+		core_commit_copies();
+	}
 	core_key_rows<CORE_ROW_VALUE_THREADS>(&row,
 					      first_group * CORE_GROUP_KEYS,
 					      end_group * CORE_GROUP_KEYS,
 					      key_rows);
 	__syncthreads(); /* the row's keys */
 #pragma unroll
-	for (uint32_t ahead = 0; ahead + 1u < CORE_ROW_VALUE_STAGES; ahead++) {
+	for (uint32_t ahead = 0; ahead + 1u < stages; ahead++) {
 		core_stage_copy<CORE_ROW_VALUE_KEY_BYTES>(
 			key_rows, row.ring,
 			ring + ahead * CORE_ROW_VALUE_STAGE_BYTES,
 			first_group + ahead, end_group,
 			warp_dim * sizeof(uint16_t), lane);
 	}
-	core_wait_batches<CORE_ROW_VALUE_STAGES - 1u>(); /* the weights */
+	if (!is_joined) {
+		core_wait_batches<stages - 1u>(); /* the weights */
+	}
 	__syncthreads();
 	float values[CORE_ROW_DIM_STEPS][CORE_ROW_TILES][ELEMENTS_PER_LANE] = {};
 #pragma unroll 1
 	for (uint32_t group = first_group; group < end_group; group++) {
 		unsigned char *const stage =
-			ring + (group - first_group) % CORE_ROW_VALUE_STAGES *
+			ring + (group - first_group) % stages *
 				       CORE_ROW_VALUE_STAGE_BYTES;
-		core_wait_batches<CORE_ROW_VALUE_STAGES - CORE_VALUE_AHEAD>();
+		core_wait_batches<stages - CORE_VALUE_AHEAD>();
 		__syncwarp(); /* every lane's copies of the group; every lane past the one before */
 		core_stage_copy<CORE_ROW_VALUE_KEY_BYTES>(
 			key_rows, row.ring,
-			ring + (group - first_group + CORE_ROW_VALUE_STAGES -
-				1u) % CORE_ROW_VALUE_STAGES *
+			ring + (group - first_group + stages - 1u) % stages *
 					CORE_ROW_VALUE_STAGE_BYTES,
-			group + CORE_ROW_VALUE_STAGES - 1u, end_group,
+			group + stages - 1u, end_group,
 			warp_dim * sizeof(uint16_t), lane);
 		uint32_t dims[CORE_ROW_DIM_STEPS][REGISTERS_PER_OPERAND_A];
 		uint32_t weights[CORE_ROW_TILES][CORE_OPERAND_B_REGISTERS];
@@ -2243,7 +2496,12 @@ __device__ static __forceinline__ void core_row_form_values(
 			core_load_two_matrices(
 				weights[tile],
 				probs +
-					(tile * CORE_HEADS + matrix_row) *
+					(tile * CORE_HEADS +
+					 (is_joined ?
+						  matrix_row ^
+							  (group %
+							   CORE_JOINED_SKEW) :
+						  matrix_row)) *
 						CORE_GROUP_KEYS +
 					(matrix % CORE_KEY_HALVES ^
 					 ((matrix_row >>
@@ -2669,6 +2927,24 @@ extern "C" __global__ void attention_core_weighted_values_entry(
 	}
 }
 
+/* The softmax and values of blocks of 16 heads with the scores held (--step_shell_kernels), on class 80 alone. */
+#define CORE_HELD_ARCHITECTURE 800
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ == CORE_HELD_ARCHITECTURE
+extern "C" __global__ void attention_core_values_held_entry(
+	struct ds41f_attention_core_arguments_record arguments,
+	unsigned char *arena)
+{
+	extern __shared__ __align__(
+		CORE_CHUNK_BYTES) unsigned char core_shared[];
+	LINEAR_DEVICE_CHECK(arguments.heads_per_block ==
+				    DS41F_ATTENTION_CORE_VALUE_TILES_MOST *
+					    CORE_HEADS &&
+			    arguments.pool_ratio != 0);
+	core_tile_values<DS41F_ATTENTION_CORE_VALUE_TILES_MOST, false, false,
+			 true>(arguments, arena, core_shared);
+}
+#endif
+
 /* The row form: a row's scores by one block, its values by one block. */
 extern "C" __global__ void attention_core_row_scores_entry(
 	struct ds41f_attention_core_arguments_record arguments,
@@ -2685,7 +2961,17 @@ extern "C" __global__ void attention_core_row_values_entry(
 {
 	extern __shared__ __align__(
 		CORE_CHUNK_BYTES) unsigned char core_shared[];
-	core_row_form_values(arguments, arena, core_shared);
+	core_row_form_values<false>(arguments, arena, core_shared);
+}
+
+/* The row form's values with the softmax in their block (--core_row_blocks=3). */
+extern "C" __global__ void attention_core_row_joined_values_entry(
+	struct ds41f_attention_core_arguments_record arguments,
+	unsigned char *arena)
+{
+	extern __shared__ __align__(
+		CORE_CHUNK_BYTES) unsigned char core_shared[];
+	core_row_form_values<true>(arguments, arena, core_shared);
 }
 
 /* The same over a pool of FP4 records (ds41f_attention_core_records.h). */

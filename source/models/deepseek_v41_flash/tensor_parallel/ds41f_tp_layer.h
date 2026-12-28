@@ -27,10 +27,14 @@
 #define DS41F_TP4_LARGE_INNER \
 	(DS41F_EXPERT_INNER / DS41F_TP2_RANKS - DS41F_TP4_SMALL_INNER)
 #define DS41F_TP2_SITES 2u
-/* index_share (ds41f_tp_stage.h): the steps that share (the thin ones; the BATCH steps' slabs too), a rank's rows of 8,
- * and the fewest entries a shared layer may hold: below it a scan costs no more than the gather */
+/* index_share (ds41f_tp_stage.h): the steps that share (the thin ones; the BATCH steps' slabs too; the thin ones and
+ * BATCH programs with at least SHARE_SESSIONS verifiers at 8 rows or at every width), the rows per rank and the fewest
+ * entries a shared layer may hold: below it a scan costs no more than the gather */
 #define DS41F_INDEX_SHARE_THIN 1u
 #define DS41F_INDEX_SHARE_BATCH 2u
+#define DS41F_INDEX_SHARE_MANY 3u
+#define DS41F_INDEX_SHARE_VERIFIERS 4u
+#define DS41F_INDEX_SHARE_SESSIONS 4u
 #define DS41F_INDEX_SHARE_ROWS 2u
 #define DS41F_INDEX_SHARE_LEAST_ENTRIES 131072u
 #define DS41F_TP2_LAYER_JOBS \
@@ -88,6 +92,9 @@ struct ds41f_tp2_layer_plan {
 	/* index_share: the stage's channel 0's region and peer table, the banks' addresses on the peers (the
 	 * banks follow that channel's ring; a thin stage's later layers own channels behind the banks) */
 	uint64_t index_share_region_offset, index_share_peer_table_offset;
+	uint64_t engram_banks; /* ds41f_tp_stage.h: engram_split's ring banks, or 0; peers by the same channel 0 */
+	uint64_t key_picks,
+		key_picks_bank; /* ds41f_tp_stage.h: key shares' picks and their ring's bank, or 0; peers likewise */
 	uint32_t split_overlap; /* ds41f_tp_stage.h: a chunked layer in two halves, the sums beside the other
 				   half */
 	uint32_t split_least_rows; /* ds41f_tp_stage.h: split_overlap's least chunk rows */

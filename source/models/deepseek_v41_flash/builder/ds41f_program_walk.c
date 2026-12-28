@@ -100,8 +100,8 @@ static bool kernel_among(uint32_t kernel, const uint32_t *ids, uint32_t count)
 
 /* The launches a chunk's holds stand before: the routed experts' products and the wide ones of the trunk and of the
  * dense weights, in either order on a CMP card and in the PRO's own forms: at 1,024 rows 0.3 to 3.6 ms each on a
- * CMP card and up to 4.3 on the PRO. The others take about 0.1 ms or less, but for the experts' of EXL3 (exl3_tcp, on
- * PP5_A4NX's CMP cards), which have no hold. */
+ * CMP card and up to 4.3 on the PRO; and the FITQ 2.0 experts' products (fitq2_products_note). The others take about
+ * 0.1 ms or less, but for the experts' of EXL3 (exl3_tcp, on PP5_A4NX's CMP cards), which have no hold. */
 static bool kernel_is_long(const struct ds41f_builder *b, uint32_t kernel)
 {
 	const struct expert_relaxed_kernels *const expert = &b->expert;
@@ -115,7 +115,9 @@ static bool kernel_is_long(const struct ds41f_builder *b, uint32_t kernel)
 				     expert->ordered_wide_small_down };
 	/* 0 is a family this card has not prepared, and as a kernel the load's own */
 	return kernel != 0 &&
-	       (kernel_among(kernel, experts,
+	       (kernel_among(kernel, b->fitq2_products,
+			     b->fitq2_product_count) ||
+		kernel_among(kernel, experts,
 			     sizeof(experts) / sizeof(experts[0])) ||
 		kernel_among(kernel, b->linear.expert_gate_up,
 			     LINEAR_SLICE_INSTANCES) ||
@@ -203,6 +205,7 @@ MUST_CHECK static result_status visit_hold(struct ds41f_builder *b,
 		segment->first_launch = to;
 		segment->launch_count = last - to;
 	}
+	b->fitq2_product_count = 0; /* the next card's kernels are others */
 	return added == 0 || to == begin ? DS41F_OK : STATUS_INVALID_ARGUMENT;
 }
 
@@ -261,6 +264,7 @@ MUST_CHECK static result_status program_walk(struct ds41f_builder *b)
 			first_launch = b->made->cards[b->card].launch_count;
 		}
 		if (status == DS41F_OK && layer < DS41F_LAYERS) {
+			const uint32_t layer_first = first_launch;
 			source = (DS41F_SOURCE_LAYERS >> layer & 1u) != 0 ?
 					 layer :
 					 source;
@@ -287,6 +291,8 @@ MUST_CHECK static result_status program_walk(struct ds41f_builder *b)
 			}
 			status = DS41F_THEN(
 				ds41f_ffn_launches(b, layer, &first_launch));
+			if (status == DS41F_OK)
+				ds41f_step_shell_pipeline(b, layer_first);
 			ds41f_segment_add(b, layer, first_launch);
 			ds41f_copies_hand_off(
 				b, layer,
@@ -315,9 +321,17 @@ MUST_CHECK static result_status program_walk(struct ds41f_builder *b)
 			}
 		}
 	}
-	status = plan->limits.draft_positions != 0 ?
-			 DS41F_THEN(ds41f_draft_walk(b)) :
-			 status;
+	const bool is_pair = b->draft_sessions > 1u;
+	b->batch_draft = is_pair;
+	for (uint32_t session = 0;
+	     session < b->draft_sessions && plan->limits.draft_positions != 0;
+	     session++) {
+		b->batch_verifier = session;
+		status = DS41F_THEN(ds41f_draft_walk(b));
+	}
+	b->batch_draft = false;
+	if (is_pair)
+		status = DS41F_THEN(ds41f_pair_drafts_join(b));
 	return DS41F_THEN(visit_hold(b, false));
 }
 
@@ -668,7 +682,8 @@ MUST_CHECK static result_status program_prepare_mode(
 	struct device_card *const *cards,
 	const struct card_description_record *descriptions,
 	enum program_kind kind, uint32_t row_count, bool vision_active,
-	bool core_tiles, struct execution_program **program_out)
+	bool core_tiles, uint32_t draft_sessions,
+	struct execution_program **program_out)
 {
 	if (plan == NULL || backend == NULL || cards == NULL ||
 	    descriptions == NULL || program_out == NULL ||
@@ -768,9 +783,7 @@ MUST_CHECK static result_status program_prepare_mode(
 					DS41F_EXL3_ATTENTION_EXTRA_LAUNCHES *
 					slabs;
 			if ((plan->cards[card].layers >> layer & 1u) != 0 &&
-			    ds41f_fitq2_matrix(
-				    &plan->layer_tensors
-					     [layer][DS41F_TENSOR_SHARED_GATE]))
+			    ds41f_fitq2_dense_layer(plan->layer_tensors[layer]))
 				launch_capacity[card] +=
 					DS41F_FITQ2_DENSE_EXTRA_LAUNCHES *
 					slabs;
@@ -792,8 +805,10 @@ MUST_CHECK static result_status program_prepare_mode(
 				DS41F_DRAFT_STAGES +
 				(is_wide ?
 					 0 :
-					 DS41F_DRAFT_MOST_LAUNCHES(
-						 plan->limits.draft_positions));
+					 draft_sessions *
+						 DS41F_DRAFT_MOST_LAUNCHES(
+							 plan->limits
+								 .draft_positions));
 		}
 		if (DS41F_OFFICIAL_REFERENCE(plan->limits) != 0)
 			launch_capacity[card] += layers * LINEAR_MAXIMUM_ROWS +
@@ -833,6 +848,7 @@ MUST_CHECK static result_status program_prepare_mode(
 				     .slab_count = slabs,
 				     .vision_active = vision_active,
 				     .core_tiles = core_tiles,
+				     .draft_sessions = draft_sessions,
 				     .head_stream_kernel = BACKEND_NO_KERNEL,
 				     .head_mma_kernel = BACKEND_NO_KERNEL };
 	/* the launches ask for it while they are made: a full program's decoder layers keep to the prefill cone */
@@ -873,6 +889,7 @@ MUST_CHECK static result_status program_prepare_mode(
 			0,
 			has_views ? made->views[card] : NULL,
 			has_views ? slabs : 0,
+			plan->engram_row_code,
 			!is_wide && plan->limits.draft_positions != 0 &&
 					card == plan->result_card ?
 				arrays[DS41F_ARRAY_ROUND] :
@@ -914,7 +931,8 @@ MUST_CHECK static result_status program_prepare_mode(
 						    DS41F_LAYERS,
 			.checkpoints = made->checkpoints,
 			.leases = made->leases,
-			.draft_segment_first = draft_first
+			.draft_segment_first = draft_first,
+			.draft_sessions = is_wide ? 0u : draft_sessions
 		};
 		ds41f_checkpoints_make(plan, made->checkpoints);
 		made->program.lease_count = leases_make(plan, made);
@@ -949,7 +967,7 @@ MUST_CHECK result_status ds41f_program_prepare(
 	struct execution_program **program_out)
 {
 	return program_prepare_mode(plan, backend, cards, descriptions, kind,
-				    row_count, false, false, program_out);
+				    row_count, false, false, 1u, program_out);
 }
 
 result_status
@@ -961,7 +979,7 @@ ds41f_image_program_prepare(const struct ds41f_plan *plan,
 			    struct execution_program **program_out)
 {
 	return program_prepare_mode(plan, backend, cards, descriptions, kind,
-				    row_count, true, false, program_out);
+				    row_count, true, false, 1u, program_out);
 }
 
 result_status ds41f_beside_program_prepare(
@@ -989,8 +1007,26 @@ result_status ds41f_beside_program_prepare(
 	return plan->core_by_load && has_row_form && kind != PROGRAM_THIN ?
 		       program_prepare_mode(plan, backend, cards, descriptions,
 					    kind, row_count, has_images, true,
-					    program_out) :
+					    1u, program_out) :
 		       STATUS_OK;
+}
+
+result_status ds41f_pair_program_prepare(
+	const struct ds41f_plan *plan, const struct backend_operations *backend,
+	struct device_card *const *cards,
+	const struct card_description_record *descriptions, uint32_t row_count,
+	uint32_t sessions, struct execution_program **program_out)
+{
+	if (plan == NULL || program_out == NULL)
+		return STATUS_INVALID_ARGUMENT;
+	*program_out = NULL;
+	return plan->round_slots == 0 || sessions < DS41F_DRAFT_PAIR ||
+			       sessions > plan->pair_max_users ||
+			       sessions > row_count / DS41F_DRAFT_PAIR ?
+		       STATUS_OK :
+		       program_prepare_mode(plan, backend, cards, descriptions,
+					    PROGRAM_THIN, row_count, false,
+					    false, sessions, program_out);
 }
 
 void ds41f_program_destroy(struct execution_program *program)

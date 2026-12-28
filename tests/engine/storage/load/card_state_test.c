@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* A card's state (card_state.h) on the host-memory backend: the image and the zeros over garbage, holes left as they
- * were, an extent that is no hole refused, and an upload that arrives wrong. */
+ * were, an extent that is no hole refused, an upload that arrives wrong, and a state long enough for the threads of
+ * the zeros' digest, whole and with one word that is no zero. */
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
@@ -13,6 +14,8 @@
 #define TEST_IMAGE_OFFSET 4096u
 #define TEST_IMAGE_BYTES 1024u
 #define TEST_END 65536u
+#define TEST_LONG_END \
+	12582936u /* 12 MiB and three words: no equal parts, no whole vectors */
 #define TEST_MIDDLE 32768u
 #define TEST_GARBAGE 0xC3
 #define TEST_WAIT_NANOSECONDS 1000000000ull
@@ -24,6 +27,7 @@ typedef uint64_t test_extent[BACKEND_EXTENT_WORDS];
 static unsigned char image[TEST_IMAGE_BYTES];
 static struct device_card *card;
 static unsigned failures, states, refused;
+static uint64_t left_byte; /* 0, or a byte of the arena the zeros leave out */
 
 static void expect(bool value, const char *message)
 {
@@ -46,7 +50,9 @@ static bool fill_stand_in(const struct kernel_launch *launch,
 	if (record.value != 0 || record.arena_byte_offset > arena_byte_count ||
 	    bytes > arena_byte_count - record.arena_byte_offset)
 		return false;
+	const unsigned char left = arena[left_byte];
 	memset(arena + record.arena_byte_offset, 0, (size_t)bytes);
+	arena[left_byte] = left_byte != 0 ? left : arena[left_byte];
 	return true;
 }
 
@@ -55,9 +61,11 @@ static void *card_opened(uint64_t arena_bytes)
 {
 	const struct backend_operations *const backend =
 		&test_host_memory_backend;
+	const uint64_t staging_bytes = arena_bytes > TEST_END ? arena_bytes :
+								TEST_END;
 	void *staging = NULL;
 	uint64_t ticket = 0;
-	test_host_memory_backend_reset(1u, TEST_END);
+	test_host_memory_backend_reset(1u, staging_bytes);
 	test_host_memory_backend_set_arithmetic_class(0,
 						      ARITHMETIC_CLASS_SM_80);
 	const bool ready =
@@ -65,10 +73,11 @@ static void *card_opened(uint64_t arena_bytes)
 						      KERNEL_FILL_WORDS,
 						      fill_stand_in,
 						      NULL) == STATUS_OK &&
-		backend->staging_allocate(TEST_END, &staging) == STATUS_OK &&
+		backend->staging_allocate(staging_bytes, &staging) ==
+			STATUS_OK &&
 		backend->card_open(0, arena_bytes, &card) == STATUS_OK;
 	if (ready)
-		memset(staging, TEST_GARBAGE, TEST_END);
+		memset(staging, TEST_GARBAGE, staging_bytes);
 	expect(ready &&
 		       backend->upload_begin(card, 0, staging, arena_bytes,
 					     &ticket) == STATUS_OK &&
@@ -86,16 +95,24 @@ static void card_closed(void *staging)
 	card = NULL;
 }
 
-MUST_CHECK static result_status state_set(const struct arena_holes *holes,
-					  void *staging, bool *staging_is_read)
+MUST_CHECK static result_status state_set_to(uint64_t end,
+					     const struct arena_holes *holes,
+					     void *staging,
+					     bool *staging_is_read)
 {
 	const struct card_state state = { .image_offset = TEST_IMAGE_OFFSET,
 					  .image_byte_count = TEST_IMAGE_BYTES,
-					  .end = TEST_END,
+					  .end = end,
 					  .image = image,
 					  .holes = holes };
 	return card_state_set(&state, 0, &test_host_memory_backend, card,
 			      staging, TEST_WAIT_NANOSECONDS, staging_is_read);
+}
+
+MUST_CHECK static result_status state_set(const struct arena_holes *holes,
+					  void *staging, bool *staging_is_read)
+{
+	return state_set_to(TEST_END, holes, staging, staging_is_read);
 }
 
 /* What byte `at` of the arena holds behind card_state_set: garbage before the state and in a hole */
@@ -141,6 +158,26 @@ static void refuses(const struct arena_holes *holes, const char *message)
 		       !staging_is_read,
 	       message);
 	refused++;
+	card_closed(staging);
+}
+
+static void long_state(uint64_t left, result_status wanted, const char *message)
+{
+	void *const staging = card_opened(TEST_LONG_END);
+	bool staging_is_read = false;
+	left_byte = left;
+	bool holds = state_set_to(TEST_LONG_END, NULL, staging,
+				  &staging_is_read) == wanted &&
+		     !staging_is_read;
+	const unsigned char *const arena =
+		test_host_memory_backend_arena_of(card);
+	for (uint64_t at = 0; holds && at < TEST_LONG_END; at++)
+		holds = arena[at] == (left != 0 && at == left ?
+					      TEST_GARBAGE :
+					      byte_expected(NULL, at));
+	expect(holds, message);
+	left_byte = 0;
+	states++;
 	card_closed(staging);
 }
 
@@ -202,6 +239,11 @@ int main(void)
 	expect(state_set(NULL, staging, &staging_is_read) != STATUS_OK,
 	       "an arena a word short of the state");
 	card_closed(staging);
+	long_state(0, STATUS_OK, "a long state");
+	long_state(TEST_LONG_END - 1u, STATUS_DEVICE_ERROR,
+		   "a long state whose last word is no zero");
+	long_state(TEST_LONG_END / TEST_MOST_HOLES, STATUS_DEVICE_ERROR,
+		   "a long state with a word in the middle that is no zero");
 	(void)printf("card_state_test: %u states, %u refused, %u failures\n",
 		     states, refused, failures);
 	return failures == 0 ? 0 : 1;

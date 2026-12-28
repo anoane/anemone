@@ -109,14 +109,19 @@ FILE_SHIFTS = {
     # a pair's row in the thin step (pair / pick_count, below LINEAR_MAXIMUM_ROWS: 8) and an expert's place in its word
     # of 32 (expert - start, under THREADS_PER_WARP)
     'source/models/deepseek_v41_flash/moe/ds41f_router.cuh': {'pair', 'expert'},
+    # a score of a thread's run (load * KEYS_PER_LOAD + key, SPAN_MOST_LOADS loads: 31 at most), and the ties' count above
+    # the greater ones' in one sum (16)
+    'source/models/deepseek_v41_flash/indexer/ds41f_index_scan.cu': {'load', 'SPAN_TIE_SHIFT'},
     # an expert's matrix, a bit each (gate, up, down: below DS41F_EXPERT_MATRICES, 3), and a code's bits
     'source/models/deepseek_v41_flash/plan/ds41f_packing.c': {'DS41F_EXPERT_MATRICES', 'place', 'EXPERT_SCALE_CODE_BITS'},
 }
 SESSION_SLOT = ('slot', 'session_slot', 'row->session_slot', 'owner')
-# The session-slot shifts allowed: BATCH round tables only (slot < STEP_BATCH_MOST_SLOTS <= 32), by file.
-BATCH_SITES = Counter({('source/engine/runtime/scheduler/scheduler_flights.c', 'row->session_slot'): 1,
-                       ('source/engine/runtime/scheduler/scheduler_flights.c', 'slot'): 1,
+# The session-slot shifts allowed, by file: the round tables of a BATCH step and of a pipeline's step in which several
+# sessions draft. Both take STEP_BATCH_MOST_SLOTS (32) session slots at most: step_program_problem refuses such a
+# program with more, and an engine asked for either is not made with more (scheduler_flights.c).
+BATCH_SITES = Counter({('source/engine/runtime/scheduler/scheduler_flights.c', 'slot'): 2,
                        ('source/engine/runtime/step/step.c', 'session_slot'): 1,
+                       ('source/engine/runtime/step/step.c', 'slot'): 1,
                        ('source/engine/runtime/step/step_rounds.c', 'slot'): 1,
                        ('source/engine/runtime/step/step_sessions.c', 'session_slot'): 1})
 classified = {amount: kind for kind, amounts in KINDS.items() for amount in amounts}

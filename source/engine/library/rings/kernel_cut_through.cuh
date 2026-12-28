@@ -321,9 +321,12 @@ ring_output(uint32_t packs, uint32_t vectors, uint4 *output, uint32_t owner,
 /* One block's threads own disjoint packet indices at every hop. Only the initial
  * generation broadcast synchronizes a block. There is no inter-rank phase barrier.
  * All blocks must be resident; prepared grids are capped below physical SM count.
+ * active_packs: the packs of an owner that a BF16 sum carries, its first ones, maximum_packs for all; a gather carries
+ * all. The slots of the others stay as they are: cleared.
  */
 __device__ static __forceinline__ void
-cut_through_execute(const struct bb_cut_through arguments)
+cut_through_execute(const struct bb_cut_through arguments,
+		    uint32_t active_packs)
 {
 	__shared__ uint32_t generation;
 	const uint64_t start = clock64();
@@ -379,8 +382,7 @@ cut_through_execute(const struct bb_cut_through arguments)
 	}
 	const uint32_t initial_owner = (rank + RING_LAST_RANK) % TP_GROUP_MOST_RANKS;
 	const uint32_t row_packs = arguments.sum_row_packs;
-	for (uint32_t pack = first; pack < arguments.maximum_packs;
-	     pack += stride)
+	for (uint32_t pack = first; pack < active_packs; pack += stride)
 		if (!ring_send(arguments, 0, pack, generation,
 			       input[ring_sum_place(arguments.maximum_packs,
 						    row_packs, initial_owner,
@@ -391,7 +393,7 @@ cut_through_execute(const struct bb_cut_through arguments)
 		const uint32_t owner =
 			(rank + TP_GROUP_MOST_RANKS + RING_LAST_RANK - 1u - hop) %
 			TP_GROUP_MOST_RANKS;
-		for (uint32_t pack = first; pack < arguments.maximum_packs;
+		for (uint32_t pack = first; pack < active_packs;
 		     pack += stride) {
 			uint4 value;
 			if (!ring_receive(arguments, hop, pack, generation,
@@ -414,7 +416,7 @@ cut_through_execute(const struct bb_cut_through arguments)
 		const uint32_t owner =
 			(rank + TP_GROUP_MOST_RANKS + RING_LAST_RANK - 1u - hop) %
 			TP_GROUP_MOST_RANKS;
-		for (uint32_t pack = first; pack < arguments.maximum_packs;
+		for (uint32_t pack = first; pack < active_packs;
 		     pack += stride) {
 			uint4 value;
 			if (!ring_receive(arguments, hop, pack, generation,

@@ -64,6 +64,12 @@ MUST_CHECK result_status relaxed_linear_kernels_prepare(
 	const char *module, uint32_t arithmetic_class,
 	struct relaxed_linear_kernels *kernels_out);
 
+/* Puts the instances that write whole chunks (relaxed_linear_records.h) in the places of the reference order's two of
+ * 64 rows. kernels: what relaxed_linear_kernels_prepare gave for the same card and module. */
+MUST_CHECK result_status relaxed_linear_words_prepare(
+	const struct backend_operations *backend, struct device_card *card,
+	const char *module, struct relaxed_linear_kernels *kernels);
+
 enum relaxed_rows_code {
 	RELAXED_QUANTIZED_ROWS = 0,
 	RELAXED_BFLOAT16_ROWS = 1

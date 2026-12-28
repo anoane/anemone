@@ -56,6 +56,7 @@
 #define FITQ2_FIELD_BIAS 127
 #define FITQ2_NORMED_SHIFT 8u /* k at most, of a normed row */
 #define FITQ2_ROW_SHIFT 7u /* of any other */
+#define FITQ2_QUANTUM_SHIFTS 31u /* an int32's powers of two */
 #define FITQ2_HALF 0.5f
 #define FITQ2_HALF_SIGN \
 	0x8000u /* an FP16's sign bit, and its way to an FP32's */
@@ -156,13 +157,13 @@ FITQ2_FUNCTION int32_t fitq2_code_of_value(float value, float inverse)
 {
 	return (int32_t)rintf(value * inverse);
 }
-/* A step's quantum: 2^k, k the binades from the unit up to it; 0 below the unit */
+/* A step's quantum: 2^k, k the binades from the unit up to it, FITQ2_NORMED_SHIFT at most; 0 below the unit, and where
+ * a block that is not finite has its step past an int32's binades */
 FITQ2_FUNCTION int32_t fitq2_quantum(float step, float unit)
 {
-	const int32_t shift =
-		(int32_t)(fitq2_bits_of(step) >> FITQ2_FIELD_SHIFT) -
-		(int32_t)(fitq2_bits_of(unit) >> FITQ2_FIELD_SHIFT);
-	return shift < 0 ? 0 : 1 << shift;
+	const uint32_t shift = (fitq2_bits_of(step) >> FITQ2_FIELD_SHIFT) -
+			       (fitq2_bits_of(unit) >> FITQ2_FIELD_SHIFT);
+	return shift < FITQ2_QUANTUM_SHIFTS ? 1 << shift : 0;
 }
 /* Whether a sum needs more than 32 bits: over a normed row, and over a row with a unit of its own */
 FITQ2_FUNCTION bool fitq2_normed_sum_is_wide(uint32_t centre_x2)

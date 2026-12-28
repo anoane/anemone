@@ -22,6 +22,7 @@
  *   - No atomic operation; nothing depends on timing. Every thread of a block passes every barrier.
  */
 #include "engine/library/block_scaled_linear/kernel_activation_quantize.cuh"
+#include "engine/library/block_scaled_linear/kernel_ordered_tile.cuh"
 
 #include "ds41f_attention_output_records.h"
 
@@ -354,3 +355,87 @@ attention_projection(struct ds41f_attention_projection_arguments arguments,
 	}
 LINEAR_EVERY_SLICE_COUNT
 #undef LINEAR_SLICE_STAMP
+
+/* attention_projection_4_n32 (ds41f_attention_output_records.h), on class 80 alone: the tile by linear_ordered_tile,
+ * and the post of a coordinate and row by the thread that has its value, from the block's copies. */
+#define PROJECTION_FIXED_ARCHITECTURE 800
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ == PROJECTION_FIXED_ARCHITECTURE
+enum projection_fixed_form {
+	PROJECTION_SLICES = 4,
+	PROJECTION_ROUNDS = 32,
+	PROJECTION_TURNS = 1
+};
+struct projection_fixed_results {
+	uint16_t *output, *streams; /* of the tile in row 0 */
+	const struct post_inputs *row_inputs;
+	__device__ __forceinline__ void
+	operator()(uint32_t row, uint32_t tile_output, float sum) const
+	{
+		const struct post_inputs &inputs = row_inputs[row];
+		const uint32_t bits = linear_bfloat16_bits(sum);
+		const float value = linear_bfloat16_value(bits);
+		output[(size_t)row * HIDDEN + tile_output] = (uint16_t)bits;
+#pragma unroll
+		for (uint32_t target = 0; target < STREAMS; target++) {
+			float combined = 0.0f;
+#pragma unroll
+			for (uint32_t source = 0; source < STREAMS; source++)
+				combined =
+					combined +
+					inputs.comb[source * STREAMS + target] *
+						linear_bfloat16_value(
+							inputs.streams
+								[source]
+								[tile_output]);
+			streams[((size_t)row * STREAMS + target) * HIDDEN +
+				tile_output] =
+				(uint16_t)linear_bfloat16_bits(
+					inputs.post[target] * value + combined);
+		}
+	}
+};
+
+extern "C" __global__ void attention_projection_4_n32(
+	struct ds41f_attention_projection_arguments arguments,
+	unsigned char *arena)
+{
+	constexpr uint32_t input_size =
+		PROJECTION_SLICES * PROJECTION_ROUNDS * VALUES_PER_LOAD;
+	__shared__ __align__(
+		ASYNC_COPY_BYTES) struct post_inputs row_inputs[MOST_ROWS];
+	LINEAR_DEVICE_CHECK(blockDim.x ==
+				    PROJECTION_SLICES * THREADS_PER_WARP &&
+			    arguments.input_size == input_size &&
+			    arguments.output_size == HIDDEN &&
+			    arguments.row_count == MOST_ROWS);
+	post_inputs_copy(&arguments, arena, row_inputs);
+	const uint32_t lane_index = threadIdx.x % THREADS_PER_WARP,
+		       lane_place = lane_index % LANES_PER_LANE_GROUP;
+	struct linear_lane lane;
+	lane.column_count = MOST_ROWS;
+	linear_lane_weights<LINEAR_WEIGHTS_E4M3>(
+		&lane, arena + arguments.weights_offset, HIDDEN, input_size,
+		blockIdx.x, lane_index);
+	linear_lane_quantized<LINEAR_TRUNK_FORM>(
+		&lane, arena + arguments.codes_offset,
+		arena + arguments.exponents_offset,
+		arena + arguments.operands_offset, input_size, lane_place,
+		lane_index / LANES_PER_LANE_GROUP,
+		lane_place * COLUMNS_PER_LANE,
+		lane_place * COLUMNS_PER_LANE + 1u);
+	asm volatile(
+		"cp.async.wait_all;"
+		:
+		:
+		: "memory"); /* the thread's copies, behind the tile's first barrier */
+	const struct projection_fixed_results results = {
+		(uint16_t *)(arena + arguments.output_offset) +
+			blockIdx.x * OUTPUTS_PER_TILE,
+		(uint16_t *)(arena + arguments.streams_offset) +
+			blockIdx.x * OUTPUTS_PER_TILE,
+		row_inputs
+	};
+	linear_ordered_tile<PROJECTION_SLICES, PROJECTION_ROUNDS,
+			    LINEAR_TRUNK_FORM, PROJECTION_TURNS>(lane, results);
+}
+#endif

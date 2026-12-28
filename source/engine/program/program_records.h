@@ -283,7 +283,7 @@ struct window_checkpoint {
 };
 
 /* What one card runs, and where it keeps what the step driver and the teacher-forced harness move. The n-gram rows
- * of table t for row r lie at engram_rows_offset + (k row capacity + r) rows per token ENGRAM_ROW_BYTES, k
+ * of table t for row r lie at engram_rows_offset + (k row capacity + r) rows per token times a row's bytes, k
  * the number of the card's tables below t. */
 struct program_card_record {
 	const struct kernel_launch
@@ -303,6 +303,7 @@ struct program_card_record {
 	const struct step_view
 		*views; /* view_count, in their order; none in a thin program */
 	uint32_t view_count;
+	uint32_t engram_row_code; /* what its launches read the table rows as: engram_description.row_code */
 	uint64_t round_offset; /* the draft round record, or PROGRAM_NOWHERE */
 };
 
@@ -347,6 +348,23 @@ struct execution_program {
 	uint32_t cone_rows; /* a prompt's last rows, which no front step may carry */
 	uint32_t checkpoint_count;
 	uint32_t draft_segment_first; /* DRAFTS-only tail, or segment_count without one */
+	/* of a thin program: the sessions its draft tail drafts for in one step; from 2 on their rounds lie in a table
+	 * by session slot at round_offset, else one round does (0 and 1 alike). A BATCH program's: its verifiers */
+	uint32_t draft_sessions;
+};
+
+/* The sessions that draw in one step of a pipeline which several share (draft_sessions of a thin program) */
+#define SHARED_STEP_LEAST_USERS 2u
+#define SHARED_STEP_MOST_USERS 4u
+
+/* What a step that several users share costs, so that one more joins only where the step then brings more tokens a
+ * second. All zero: every step costs the same. */
+struct shared_step_prices {
+	double visit_us[SHARED_STEP_MOST_USERS +
+			1u]; /* the drafting card's time with full rows, by users */
+	double row_us; /* less for each row below the step's most */
+	double wait_us,
+		lane_wait_us; /* the rest of the time between two steps, without a prompt and on the lane beside one */
 };
 
 _Static_assert(sizeof(struct hand_off_record) == HAND_OFF_BYTES,
@@ -368,6 +386,6 @@ _Static_assert(sizeof(struct visit_lease) == VISIT_LEASE_BYTES,
 #define PROGRAM_MOST_VOCABULARY 2097152u /* 2^21 tokens */
 
 #define PROGRAM_BATCH_COSTS \
-	8u /* --batch_rows: BATCH programs in place of the thin ones (model_program.h) */
+	10u /* --batch_rows: BATCH programs in place of the thin ones (model_program.h) */
 
 #endif

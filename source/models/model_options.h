@@ -27,6 +27,15 @@ enum speculative_mode {
 	SPECULATIVE_HYBRID
 };
 
+/* On a split of a FITQ 2.0 folder, which matrices beside the routed experts are the folder's: none, every one it has,
+ * those it has in fewer bits than the original, or all of these but the shared experts */
+enum fitq2_dense_source {
+	FITQ2_DENSE_ORIGINAL,
+	FITQ2_DENSE_WHOLE,
+	FITQ2_DENSE_NARROWER,
+	FITQ2_DENSE_NARROWER_UNSHARED
+};
+
 struct engine_option_values {
 	enum gpu_split_code split; /* --placement */
 	enum numerics_code numerics;
@@ -39,6 +48,7 @@ struct engine_option_values {
 	uint32_t tp_pipeline_overlap;
 	bool numerics_was_given, is_generating;
 	uint32_t context_tokens, step_rows, full_steps;
+	uint32_t row_capacity; /* the most rows of any program it prepares: a step's, a chunk's, the draft's block */
 	bool is_serving;
 	bool is_capturing; /* capture: generate's path, which reads whole logits */
 	uint32_t chunks_in_flight, prefill_fast_plan, prefill_chunk_rows,
@@ -53,6 +63,7 @@ struct engine_option_values {
 	/* what the serve's cross-owner rules read: --session_slots=max, a --session_directory, the prefix
 	 * reuses and the session fork, and --batch_step_us (0 past the given programs) */
 	bool session_slots_max, session_directory_given;
+	bool session_savings; /* the plan may take its savings of the cards' memory (savings_left) */
 	uint32_t prefix_reuse, prefix_reuse_exact, session_fork;
 	uint32_t batch_step_us[PROGRAM_BATCH_COSTS];
 	/* the engine's number a model's rule compares with: the scheduler's prefix-stable slab phase
@@ -64,7 +75,7 @@ struct engine_option_values {
  * state and values, in their order, their count returned (MODEL_GROUP_NO_ROOM for a missing argument, or too little
  * room, which the cli refuses, so that no group's rows are ever dropped); the cli evaluates each group where its rows
  * stood among the engine's, so every refusal is printed as before */
-#define MODEL_GROUP_MOST_REFUSALS 16u /* the most rows of one group */
+#define MODEL_GROUP_MOST_REFUSALS 24u /* the most rows of one group */
 #define MODEL_GROUP_NO_ROOM \
 	UINT32_MAX /* a group's count: none written, the command line refused */
 typedef uint32_t (*model_refusals)(const struct engine_option_values *values,
@@ -196,7 +207,7 @@ enum model_written_place {
 	MODEL_WRITTEN_REFERENCE,
 	MODEL_WRITTEN_PLACES
 };
-#define MODEL_NUMBER_OPTIONS_MOST 112u /* a model's rows of the scan at most */
+#define MODEL_NUMBER_OPTIONS_MOST 128u /* a model's rows of the scan at most */
 
 /* The bounded BATCH scheduling's values, where a model's recipe takes it (scheduling_defaults) */
 #define PREFILL_DECODE_DEFAULT_ROWS 1024u
@@ -212,6 +223,15 @@ struct engine_scheduling {
 	uint32_t prefill_tail_rows, prefill_decode_rows, prefill_decode_rounds,
 		prefill_decode_waiters, prefill_decode_share;
 	bool tail_applies, bounded_batch;
+};
+
+/* An option word of a split's own beside the axis rows it takes from another split (model_split_support.axis_words) */
+struct axis_split_word {
+	/* the rows' word it stands in for; NULL: a serve takes it, in place of any word of the rows with its key */
+	const char *word;
+	const char *focus,
+		*concurrency; /* the axis values it goes with; NULL: every one */
+	const char *here; /* the split's word; NULL: the table's end */
 };
 
 /* A GPU split as a model runs it: its policy there (startup_policy_prepare and _admit) and the defaults the engine
@@ -232,9 +252,9 @@ struct model_split_support {
 	bool batch_most_sessions;
 	/* with it: every session counts, also those above a full step, before the wide rows do */
 	bool batch_every_session;
-	/* on another split's axis rows (gpu_splits.h axes_of): a word of their sets and the word this split takes in
-	 * its place, both or neither */
-	const char *axis_word, *axis_word_here;
+	/* on another split's axis rows (gpu_splits.h axes_of): this split's own words, up to the one without here;
+	 * NULL: none */
+	const struct axis_split_word *axis_words;
 	/* there too: the class a start prints and the refusal of exactness=exact in this split's own words, for the
 	 * rows name the other split and its map's figures; NULL on a split with rows of its own */
 	const char *axis_class, *axis_exact_refusal;
@@ -412,11 +432,19 @@ struct model_options_operations {
 	bool (*map_layout)(const struct pack_record *pack, bool focus_prefill,
 			   uint32_t *tail_out, const char **layout_out,
 			   const char **name_out);
+	/* optional (NULL: none has): the knobs, by name, that save memory of the cards only for a count of sessions
+	 * that a serve's command gives and that fits in no form without them; NULL where the values leave none. The
+	 * serve then runs again with session_savings. */
+	const char *(*savings_left)(const struct engine_option_values *values);
 	/* optional (NULL: none does): on a split of a FITQ 2.0 folder, the first of the layers whose routed experts
-	 * keep the original weights, to the last one; the count of layers where none does */
-	uint32_t (*fitq2_original_from)(void);
-	/* optional (NULL: none are): there too, whether the matrices beside the routed experts come from the folder */
-	bool (*fitq2_dense)(void);
+	 * keep the original weights, to the last one; the count of layers where none does. The folder's matrices hold
+	 * folder_millibits thousandths of a bit a weight: a default may follow them (*is_by_folder). */
+	uint32_t (*fitq2_original_from)(uint32_t folder_millibits,
+					bool *is_by_folder);
+	/* optional (NULL: none are): there too, which matrices beside the routed experts come from the folder */
+	enum fitq2_dense_source (*fitq2_dense)(void);
+	/* optional (NULL: the original's): there too, whether the n-gram tables are the folder's own */
+	bool (*fitq2_tables)(void);
 };
 
 #endif

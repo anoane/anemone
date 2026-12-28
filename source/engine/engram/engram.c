@@ -10,11 +10,13 @@
 #include "engram.h"
 #include "engram_disk.h"
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "common/hooks.h"
 #include "engine/formats/digest/pack_digest.h"
+#include "engine/formats/weights/exl3_storage.h"
 #include "engram_step.h"
 
 #define ENGRAM_CACHE_LINE_BYTES 64u /* prefetch: one request a line of a row */
@@ -42,6 +44,82 @@ struct engram_record {
 };
 _Static_assert(sizeof(struct engram_record) <= PACK_BLOCK_BYTES,
 	       "the constants begin one block behind it");
+_Static_assert(ENGRAM_VALUE_BYTES_VALUE == EXL3_TILE * EXL3_TILE,
+	       "a coded row is one ring");
+
+uint32_t engram_row_bytes_of(uint32_t row_code)
+{
+	return row_code == 0 ? ENGRAM_ROW_BYTES :
+	       row_code > EXL3_FITQ2_FQ6 ?
+			       0u :
+			       exl3_tile_words(EXL3_CODEBOOK_FITQ2, row_code) *
+					       (uint32_t)sizeof(uint32_t) +
+				       ENGRAM_CODED_SCALE_BYTES;
+}
+
+/* What the tables' rows are, as their tensors state it, into the description; the rule they break, or NULL. A table
+ * whose unit is none is left to open's rule of units. */
+static const char *rows_form_read(const struct pack_record *pack,
+				  const uint32_t *table_units,
+				  struct engram_description *description)
+{
+	const struct pack_tensor *const tensors = pack_tensors_of(pack);
+	const struct pack_header *const header = pack_header_of(pack);
+	uint32_t coded = 0;
+	for (uint32_t table = 0; table < description->table_count; table++) {
+		const uint32_t unit = table_units[table];
+		for (uint32_t index = 0;
+		     unit < header->unit_count && index < header->tensor_count;
+		     index++) {
+			const struct pack_tensor *const tensor =
+				&tensors[index];
+			if (tensor->extent_index !=
+				    pack_units_of(pack)[unit]
+					    .first_extent_index ||
+			    tensor->weight_format != WEIGHT_FORMAT_NONE ||
+			    tensor->bits_per_weight == 0)
+				continue;
+			float unit_value = 0.0f;
+			memcpy(&unit_value, &tensor->row_unit_bits,
+			       sizeof(unit_value));
+			if (coded++ != 0 &&
+			    description->row_code != tensor->bits_per_weight)
+				return "the rows of every table are in one code";
+			if (!(unit_value > 0.0f) || isinf(unit_value))
+				return "the unit of coded rows is a positive number";
+			description->row_code = tensor->bits_per_weight;
+			description->row_unit_bits[table] =
+				tensor->row_unit_bits;
+		}
+	}
+	description->row_bytes = engram_row_bytes_of(description->row_code);
+	if (description->row_bytes == 0)
+		return "the code of the tables' rows is one of FITQ 2.0's";
+	description->rows_per_block = PACK_BLOCK_BYTES / description->row_bytes;
+	return coded != 0 && coded != description->table_count ?
+		       "the rows of every table are in one code" :
+		       NULL;
+}
+
+/* A row's bytes; the original's length is the compiler's to know. */
+static inline void row_copy(unsigned char *to, const unsigned char *from,
+			    uint32_t row_bytes)
+{
+	if (row_bytes == ENGRAM_ROW_BYTES)
+		memcpy(to, from, ENGRAM_ROW_BYTES);
+	else
+		memcpy(to, from, row_bytes);
+}
+
+/* Where a row of an attached table lies. */
+static inline const unsigned char *row_at(const struct engram_record *engram,
+					  uint32_t table_index, uint64_t row_id)
+{
+	const uint32_t per_block = engram->description.rows_per_block;
+	return engram->rows[table_index] +
+	       row_id / per_block * PACK_BLOCK_BYTES +
+	       row_id % per_block * engram->description.row_bytes;
+}
 
 result_status engram_open(const struct storage_operations_record *storage,
 			  const struct storage_reader *reader,
@@ -154,6 +232,9 @@ result_status engram_open(const struct storage_operations_record *storage,
 	    .offsets = values[OFFSETS],
 	    .pad_id = rule == NULL ? *(const int32_t *)values[PAD_ID] : 0
     };
+    if (rule == NULL)
+	    rule = rows_form_read(pack, values[TABLE_UNITS],
+				  &engram->description);
     for (uint32_t factor_index = 0; rule == NULL && factor_index < table_count * lookback; factor_index++) {
         const int64_t multiplier = engram->multipliers[factor_index];
         rule = multiplier <= 0 || ((uint64_t)multiplier & 1u) == 0 ? "a multiplier is odd and positive" : NULL;
@@ -173,7 +254,8 @@ result_status engram_open(const struct storage_operations_record *storage,
 			       extents[units[unit_index].first_extent_index]
 						       .byte_count /
 					       PACK_BLOCK_BYTES !=
-				       (row_count - 1) / ENGRAM_ROWS_PER_BLOCK +
+				       (row_count -
+					1) / engram->description.rows_per_block +
 					       1 ?
 		       "the unit of a table is host-only and one extent of the blocks its row count needs" :
 	       engram->primes[row] < ENGRAM_SMALLEST_PRIME ?
@@ -310,20 +392,18 @@ void engram_prefetch_entry(const struct engram_record *engram,
         return;
     }
     TIMER_BEGIN(engram_prefetch);
+    const uint32_t row_bytes = engram->description.row_bytes;
     for (uint32_t row_index = 0; row_index < row_count; row_index++) {
         const uint64_t row_id = row_ids[row_index];
         if (row_id >= engram->description.row_count[table_index]) {
             continue;
         }
-	const unsigned char *const row =
-		engram->rows[table_index] +
-		row_id / ENGRAM_ROWS_PER_BLOCK * PACK_BLOCK_BYTES +
-		row_id % ENGRAM_ROWS_PER_BLOCK * ENGRAM_ROW_BYTES;
-	for (uint32_t line = 0; line < ENGRAM_ROW_BYTES;
+	const unsigned char *const row = row_at(engram, table_index, row_id);
+	for (uint32_t line = 0; line < row_bytes;
 	     line += ENGRAM_CACHE_LINE_BYTES) {
 		__builtin_prefetch(row + line, 0, 0);
 	}
-	__builtin_prefetch(row + ENGRAM_ROW_BYTES - 1u, 0, 0);
+	__builtin_prefetch(row + row_bytes - 1u, 0, 0);
     }
     TIMER_END(engram_prefetch);
 }
@@ -341,18 +421,16 @@ result_status engram_gather_entry(const struct engram_record *engram,
 		return STATUS_INVALID_ARGUMENT;
 	}
     TIMER_BEGIN(engram_gather);
+    const uint32_t row_bytes = engram->description.row_bytes;
     for (uint32_t row_index = 0; row_index < row_count; row_index++) {
         const uint64_t row_id = row_ids[row_index];
         if (row_id >= engram->description.row_count[table_index]) {
 		return STATUS_INVALID_ARGUMENT;
 	}
-	memcpy((unsigned char *)rows_out + (size_t)row_index * ENGRAM_ROW_BYTES,
-	       engram->rows[table_index] +
-		       row_id / ENGRAM_ROWS_PER_BLOCK * PACK_BLOCK_BYTES +
-		       row_id % ENGRAM_ROWS_PER_BLOCK * ENGRAM_ROW_BYTES,
-	       ENGRAM_ROW_BYTES);
+	row_copy((unsigned char *)rows_out + (size_t)row_index * row_bytes,
+		 row_at(engram, table_index, row_id), row_bytes);
     }
-    COUNTER_ADD(engram_gather_bytes, (uint64_t)row_count * ENGRAM_ROW_BYTES);
+    COUNTER_ADD(engram_gather_bytes, (uint64_t)row_count * row_bytes);
     TIMER_END(engram_gather);
     return STATUS_OK;
 }

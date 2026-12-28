@@ -22,6 +22,9 @@
  *     there (the streams must differ, the groups must not).
  *   - On the classes whose bits do not depend on the slice count (class 80 and class 120's emulation): the fused
  *     launches at every count their kernels run there, each held to today's bytes at 1 to 8 rows.
+ *   - The forms of fixed shapes of a pipeline's step of 8 rows (--step_shell_kernels, on class 80): wo_a's in today's
+ *     chain and wo_b's in the fused launches, each beside the other set's general launch: 8 rows' bytes equal and
+ *     both controls caught again.
  *   - The guards behind every range, the ranges a launch only reads, and the card's digest of the matrices.
  * With --time (for a release build, the cards' clocks locked), at 1 and 8 rows: each form of a part captured as one
  * graph for each of RING_COPIES copies of the matrices, so that a run reads weights that the RING_COPIES - 1 runs
@@ -64,6 +67,7 @@
 #define COUNT_OF(table) ((uint32_t)(sizeof(table) / sizeof((table)[0])))
 #define ROWS LINEAR_MAXIMUM_ROWS
 #define STREAMS DS41F_STREAMS
+#define FIXED_SLICES 4u /* of the kernels of fixed shapes */
 #define HIDDEN DS41F_HIDDEN
 #define GROUPS_OUTPUTS 8192u /* attn.wo_a: 8 groups of 1,024 outputs */
 #define GROUP_INPUTS 4096u /* of a group: 8 heads of 512 values */
@@ -157,6 +161,9 @@ struct span_case {
 	struct linear_kernels_record linear;
 	struct ds41f_hyper_kernels_record hyper;
 	struct ds41f_attention_output_kernels fused;
+	/* the kernels of fixed shapes of wo_a and wo_b, launched where is_fixed */
+	uint32_t fixed[MATRICES];
+	bool is_fixed;
 	struct linear_matrix matrices[MATRICES];
 	/* the matrices as the fused launches name them: their slices */
 	struct linear_matrix fused_matrices[MATRICES];
@@ -458,6 +465,10 @@ static bool span_prepare(struct span_case *span, uint32_t row_count,
 				&span->fused, &fused[FUSED_PROJECTION]),
 			STATUS_OK, "the fused projection is prepared");
 	today[TODAY_POST] = site[DS41F_HYPER_SITE_POST];
+	if (is_prepared && span->is_fixed) {
+		today[TODAY_GROUPS].kernel = span->fixed[GROUPS_MATRIX];
+		fused[FUSED_PROJECTION].kernel = span->fixed[PROJECTION_MATRIX];
+	}
 	return is_prepared;
 }
 
@@ -740,6 +751,55 @@ static void slices_sweep(struct span_case *span)
 	memcpy(span->fused_matrices, span->matrices, sizeof(span->matrices));
 }
 
+static void negative_controls(struct span_case *span)
+{
+	negative_control(span, "the sign of the first value of row 0 flipped",
+			 VALUES, BFLOAT16_SIGN_BYTE, BFLOAT16_SIGN_BYTE_BIT,
+			 GROUP_VALUES, COMB);
+	negative_control(span, "comb's first coefficient of row 0 negated",
+			 COMB, FLOAT32_SIGN_BYTE, FLOAT32_SIGN_BYTE_BIT,
+			 RESIDUALS, GROUP_VALUES);
+}
+
+/* The forms of fixed shapes on class 80, of ROWS rows in FIXED_SLICES slices, each beside the other set's general
+ * launch */
+static void fixed_test(struct span_case *span)
+{
+	const int failures_before = test_linear_failures();
+	test_linear_context("card %" PRIu32 ", the forms of fixed shapes",
+			    span->card.card_index);
+	if (!test_linear_expect(
+		    span->matrices[GROUPS_MATRIX].slice_count == FIXED_SLICES &&
+			    span->matrices[PROJECTION_MATRIX].slice_count ==
+				    FIXED_SLICES,
+		    "the class's slice counts are the fixed forms'") ||
+	    !test_linear_expect_status(
+		    backend->kernel_prepare(
+			    span->card.card, KERNEL_FILE_TRUNK_LINEAR,
+			    KERNEL_TRUNK_LINEAR_BFLOAT16_STEM "4_n16",
+			    TRUNK_LINEAR_BFLOAT16_ARGUMENT_BYTES,
+			    &span->fixed[GROUPS_MATRIX]),
+		    STATUS_OK, "wo_a's kernel is prepared") ||
+	    !test_linear_expect_status(
+		    backend->kernel_prepare(
+			    span->card.card, DS41F_MODULE_ATTENTION_OUTPUT,
+			    DS41F_KERNEL_ATTENTION_PROJECTION_STEM "4_n32",
+			    DS41F_ATTENTION_PROJECTION_ARGUMENT_BYTES,
+			    &span->fixed[PROJECTION_MATRIX]),
+		    STATUS_OK, "wo_b's kernel is prepared"))
+		return;
+	span->is_fixed = true;
+	if (span_run(span, ROWS))
+		span_expect_equal(span, ROWS);
+	negative_controls(span);
+	(void)printf("card %" PRIu32
+		     ": the forms of fixed shapes at %u rows, every byte equal "
+		     "and both controls caught: %s\n",
+		     span->card.card_index, ROWS,
+		     test_linear_failures() == failures_before ? "yes" : "NO");
+	span->is_fixed = false;
+}
+
 /* One class on a card opened for it alone (a card prepares at most BACKEND_MAXIMUM_KERNELS kernels). */
 static void class_test(uint32_t card_index, uint32_t arithmetic_class,
 		       bool is_timed)
@@ -777,14 +837,7 @@ static void class_test(uint32_t card_index, uint32_t arithmetic_class,
 			     span.matrices[PROJECTION_MATRIX].slice_count);
 		const int failures_before = test_linear_failures();
 		(void)rows_test(&span);
-		negative_control(&span,
-				 "the sign of the first value of row 0 flipped",
-				 VALUES, BFLOAT16_SIGN_BYTE,
-				 BFLOAT16_SIGN_BYTE_BIT, GROUP_VALUES, COMB);
-		negative_control(&span,
-				 "comb's first coefficient of row 0 negated",
-				 COMB, FLOAT32_SIGN_BYTE, FLOAT32_SIGN_BYTE_BIT,
-				 RESIDUALS, GROUP_VALUES);
+		negative_controls(&span);
 		test_linear_context("card %" PRIu32 ", class %" PRIu32,
 				    card_index, arithmetic_class);
 		(void)test_linear_card_expect_weights_untouched(&span.card);
@@ -798,6 +851,9 @@ static void class_test(uint32_t card_index, uint32_t arithmetic_class,
 			span.card.digest);
 		if (arithmetic_class != ARITHMETIC_CLASS_SM_120_NATIVE) {
 			slices_sweep(&span);
+		}
+		if (arithmetic_class == ARITHMETIC_CLASS_SM_80) {
+			fixed_test(&span);
 		}
 		if (is_timed) {
 			span_time(&span);

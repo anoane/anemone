@@ -3,11 +3,17 @@
 #include "card_state.h"
 
 #include <inttypes.h>
+#include <pthread.h>
 #include <string.h>
 
 #include "common/hooks.h"
 #include "engine/backend/fill_records.h"
 #include "engine/formats/digest/pack_digest.h"
+
+#define ZERO_WORDS 512u /* a block of zeros, digested again and again */
+#define ZERO_THREADS 8u
+#define ZERO_THREADS_LEAST_WORDS \
+	1048576u /* fewer are done before a thread would start */
 
 /* fill_words_entry's zeros over arena bytes [from, to) of the card */
 MUST_CHECK static result_status
@@ -31,12 +37,55 @@ zeros_launch(const struct backend_operations *backend, struct device_card *card,
 	return backend->launch_run(card, &fill, 1);
 }
 
-/* The host's digest of digest words [first, end) that hold zeros. */
+/* Digest words [first, end) of zeros, and their digest */
+struct zeros_part {
+	uint64_t first, end, digest;
+};
+
+static void *zeros_part_run(void *argument)
+{
+	static const uint64_t zeros[ZERO_WORDS];
+	struct zeros_part *const part = argument;
+	for (uint64_t word = part->first; word < part->end;
+	     word += ZERO_WORDS) {
+		const uint64_t left = part->end - word;
+		part->digest += pack_digest_of_piece(
+			zeros,
+			(left < ZERO_WORDS ? left : ZERO_WORDS) *
+				PACK_DIGEST_WORD_BYTES,
+			word);
+	}
+	return NULL;
+}
+
+/* The host's digest of digest words [first, end) that hold zeros, in equal parts on threads of its own: the states of
+ * a start have some 20 thousand million of them. A part whose thread cannot be created is done here. */
 static uint64_t zeros_digest(uint64_t first, uint64_t end)
 {
+	struct zeros_part parts[ZERO_THREADS];
+	pthread_t threads[ZERO_THREADS];
+	bool is_apart[ZERO_THREADS];
+	const uint64_t share = (end - first) / ZERO_THREADS + 1u;
 	uint64_t sum = 0;
-	for (uint64_t word = first; word < end; word++)
-		sum += pack_digest_term(0, word);
+	for (uint32_t index = 0; index < ZERO_THREADS; index++) {
+		const uint64_t from = first + index * share;
+		parts[index] = (struct zeros_part){
+			.first = from < end ? from : end,
+			.end = end > from && end - from > share ? from + share :
+								  end
+		};
+		is_apart[index] = end - first > ZERO_THREADS_LEAST_WORDS &&
+				  pthread_create(&threads[index], NULL,
+						 zeros_part_run,
+						 &parts[index]) == 0;
+		if (!is_apart[index])
+			(void)zeros_part_run(&parts[index]);
+	}
+	for (uint32_t index = 0; index < ZERO_THREADS; index++) {
+		if (is_apart[index])
+			(void)pthread_join(threads[index], NULL);
+		sum += parts[index].digest;
+	}
 	return sum;
 }
 

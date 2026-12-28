@@ -194,7 +194,7 @@ extern "C" __global__ void __launch_bounds__(DS41F_VERIFY_MATCHES_THREADS, 1)
 	const uint32_t positions = asked != 0 ? asked :
 						arguments.draft_positions;
 	LINEAR_DEVICE_CHECK(positions <= arguments.draft_positions &&
-			    (asked == 0 || !table));
+			    (asked == 0 || !batched));
 	int32_t drawn = STEP_NO_TOKEN, proposal = STEP_NO_TOKEN;
 	bool has_proposal = false;
 	for (uint32_t row = 0; row < row_count; row++) {
@@ -481,10 +481,10 @@ extern "C" __global__ void __launch_bounds__(DS41F_DRAFT_CONFIDENCE_THREADS, 1)
 			->row_count;
 	const bool table = (arguments.flags & DS41F_DRAFT_ROUND_TABLE) != 0;
 	const bool batched = (arguments.flags & DS41F_DRAFT_BATCHED) != 0;
-	/* ROUND_TABLE: a draft step of any row stands for its draft_positions rows; BATCHED: view 0, the verifier's
-	 * slot below its row count (ds41f_dspark_records.h) */
+	/* BATCHED: view 0, whose verifier's slot below its row count stands for its draft_positions rows
+	 * (ds41f_dspark_records.h) */
 	const bool drafts = batched ? arguments.verifier < step_rows : step_rows != 0;
-	const uint32_t rows = table ? (drafts ? arguments.draft_positions : 0u) :
+	const uint32_t rows = batched ? (drafts ? arguments.draft_positions : 0u) :
 			      step_rows < arguments.draft_positions ? step_rows :
 								     arguments.draft_positions;
 	if (table && !drafts)

@@ -149,6 +149,25 @@ static int place_order(const void *first, const void *second)
 			       (a->byte_offset < b->byte_offset);
 }
 
+/* Whether the replacement can take the tensor's place: the shape and the kind are the tensor's, the blocks of a
+ * table's rows its own. */
+static bool takes_place_of(const struct overlay_tensor *other,
+			   const struct pack_tensor *tensor)
+{
+	const bool is_plain = other->weight_format == WEIGHT_FORMAT_NONE;
+	if (tensor->dimension_count != MATRIX_DIMENSIONS ||
+	    (tensor->weight_format == WEIGHT_FORMAT_NONE) != is_plain ||
+	    tensor->dimensions[1] != other->inputs)
+		return false;
+	if (is_plain && other->bits_per_weight != 0)
+		return tensor->element_type == PACK_ELEMENT_UINT8 &&
+		       other->inputs == PACK_BLOCK_BYTES &&
+		       other->byte_count ==
+			       (uint64_t)other->outputs * PACK_BLOCK_BYTES;
+	return tensor->dimensions[0] == other->outputs &&
+	       (!is_plain || other->byte_count == tensor->byte_count);
+}
+
 /* Which tensor of the base each replacement takes the place of: both lists by name, walked together. */
 MUST_CHECK static result_status replacements_find(struct builder *builder)
 {
@@ -173,13 +192,7 @@ MUST_CHECK static result_status replacements_find(struct builder *builder)
 				tensor->name_byte_count, other->name,
 				other->name_byte_count) != 0)
 			continue;
-		if (tensor->dimension_count != MATRIX_DIMENSIONS ||
-		    (tensor->weight_format == WEIGHT_FORMAT_NONE) !=
-			    (other->weight_format == WEIGHT_FORMAT_NONE) ||
-		    (other->weight_format == WEIGHT_FORMAT_NONE &&
-		     other->byte_count != tensor->byte_count) ||
-		    tensor->dimensions[0] != other->outputs ||
-		    tensor->dimensions[1] != other->inputs)
+		if (!takes_place_of(other, tensor))
 			break;
 		builder->placed[index].replacement = next++;
 	}
@@ -268,12 +281,17 @@ static bool source_is_known(const struct overlay_request *request,
 		       exl3_tile_words(EXL3_CODEBOOK_FITQ2,
 				       segment->stored_width) != 0 &&
 		       segment->file_index < request->path_count;
+	case SNAPSHOT_TABLE_ROWS:
+		return segment->file_index < request->table_count &&
+		       request->tables[segment->file_index].values_file <
+			       request->path_count &&
+		       request->tables[segment->file_index].scales_file <
+			       request->path_count;
 	case SNAPSHOT_FILE_BYTES:
 	case SNAPSHOT_FILE_SCALES:
 	case SNAPSHOT_E2M1_CODES:
 	case SNAPSHOT_E2M1_SCALES:
 	case SNAPSHOT_E4M3_CODES:
-	case SNAPSHOT_TABLE_ROWS:
 	case SNAPSHOT_SIGN_BITS:
 	case SNAPSHOT_SCALED_FLOATS:
 		break;
@@ -291,6 +309,8 @@ replacement_add(struct builder *builder, const struct overlay_tensor *from,
 	tensor->byte_count = from->byte_count;
 	tensor->weight_format = from->weight_format;
 	tensor->bits_per_weight = from->bits_per_weight;
+	tensor->row_unit_bits = from->row_unit_bits;
+	tensor->dimensions[0] = from->outputs;
 	for (uint32_t index = 0; index < from->segment_count; index++) {
 		struct snapshot_segment segment =
 			request->segments[from->first_segment + index];
@@ -307,7 +327,10 @@ replacement_add(struct builder *builder, const struct overlay_tensor *from,
 		}
 		filled_to = segment.byte_offset + segment.byte_count;
 		segment.byte_offset += byte_offset;
-		segment.file_index += request->base_bytes->folder.file_count;
+		segment.file_index +=
+			segment.kind == SNAPSHOT_TABLE_ROWS ?
+				request->base_bytes->table_count :
+				request->base_bytes->folder.file_count;
 		if (segment.kind == SNAPSHOT_MEMORY_BYTES)
 			segment.file_offset += builder->memory_begin;
 		if (segment.kind == SNAPSHOT_BYTE_ROWS)
@@ -429,11 +452,13 @@ MUST_CHECK static result_status head_seal(struct builder *builder)
 	result_status status = pack_digest_of_host_bytes(
 		pack->memory + PACK_BLOCK_BYTES, header.tables_byte_count,
 		&header.tables_digest);
+	if (status != STATUS_OK)
+		return status;
 	memcpy(pack->memory, &header, sizeof(header));
+	status = pack_digest_of_host_bytes(pack->memory, PACK_BLOCK_BYTES,
+					   &header.header_digest);
 	if (status == STATUS_OK)
-		status = pack_digest_of_host_bytes(
-			pack->memory, PACK_BLOCK_BYTES, &header.header_digest);
-	memcpy(pack->memory, &header, sizeof(header));
+		memcpy(pack->memory, &header, sizeof(header));
 	return status;
 }
 
@@ -460,6 +485,13 @@ MUST_CHECK static result_status pack_fill(struct builder *builder)
 	pack->matrix_count = base->matrix_count;
 	pack->table_count = base->table_count;
 	memcpy(pack->tables, base->tables, sizeof(pack->tables));
+	for (uint32_t table = 0; table < request->table_count; table++) {
+		struct snapshot_table *const added =
+			&pack->tables[pack->table_count++];
+		*added = request->tables[table];
+		added->values_file += base->folder.file_count;
+		added->scales_file += base->folder.file_count;
+	}
 	result_status status = replacements_find(builder);
 	for (uint32_t file = 0;
 	     status == STATUS_OK &&
@@ -501,6 +533,9 @@ result_status overlay_pack_build(const struct overlay_request *request,
 	    request->path_count == 0 || request->tensors == NULL ||
 	    request->segments == NULL || pack_out == NULL || problem == NULL ||
 	    (request->memory == NULL && request->memory_byte_count != 0) ||
+	    (request->tables == NULL && request->table_count != 0) ||
+	    request->table_count >
+		    SNAPSHOT_TABLES_MOST - request->base_bytes->table_count ||
 	    request->base_bytes->byte_count !=
 		    pack_header_of(request->base)->file_byte_count)
 		return STATUS_INVALID_ARGUMENT;

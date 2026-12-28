@@ -27,6 +27,9 @@
  *     The annex is checked against the arena and every other range, and is reused by ordinary and candidate
  *     selection in stream order. No other launch may use it concurrently. ds41f_plan.c reserves it at load.
  *     A missing split handle, annex overflow, truncation or overlap is refused before publishing any output.
+ *   - by_span takes the span forms (ds41f_index_scan_records.h) for the scan and, where the selection splits, for its
+ *     histograms and output: the same grids, records and bytes written. Refused with a candidate role, with key
+ *     records or without the handles of ds41f_index_span_kernels_prepare.
  */
 #ifndef DS41F_INDEX_SCAN_H
 #define DS41F_INDEX_SCAN_H
@@ -75,13 +78,18 @@ enum ds41f_index_split_launch {
 	DS41F_INDEX_SPLIT_OUTPUT
 };
 
-/* The legacy handles, then the five split stages, on one card; then the scan of the keys' FP4 records. */
+/* The legacy handles, then the five split stages, on one card; then those of the prepare functions of their own. */
 struct ds41f_index_scan_kernels {
 	uint32_t scan;
 	uint32_t select;
 	uint32_t candidates;
 	uint32_t split[DS41F_INDEX_SPLIT_LAUNCH_COUNT];
 	uint32_t scan_records; /* --index_keys_fp4's: ds41f_index_scan_records_prepare */
+	uint32_t picks,
+		merge; /* --tp_index_key_shares': ds41f_index_share_kernels_prepare */
+	uint32_t span_scan; /* --index_span_kernels': ds41f_index_span_kernels_prepare */
+	uint32_t span_split
+		[DS41F_INDEX_SPLIT_LAUNCH_COUNT]; /* likewise; the cuts are split's */
 };
 
 /* First user: the model's load, once for each open card that runs an index layer; on a card of class
@@ -93,6 +101,16 @@ MUST_CHECK result_status ds41f_index_scan_kernels_prepare(
 /* scan_records into kernels (a plan with the index keys' FP4 records), which the function above leaves
  * BACKEND_NO_KERNEL. */
 MUST_CHECK result_status ds41f_index_scan_records_prepare(
+	const struct backend_operations *backend, struct device_card *card,
+	uint32_t arithmetic_class, struct ds41f_index_scan_kernels *kernels);
+
+#define DS41F_INDEX_SPAN_LEAST_ROWS \
+	32u /* ours: the builders give launches of so many rows and more the span forms: half a span, as a card scans
+	     * them of a TP split's chunk of 512 rows at 1M; a decode step's launches have fewer */
+
+/* span_scan and span_split into kernels, whose split the first function above has prepared and which it leaves
+ * BACKEND_NO_KERNEL. Only a card of class ARITHMETIC_CLASS_SM_80 has them; another class is refused. */
+MUST_CHECK result_status ds41f_index_span_kernels_prepare(
 	const struct backend_operations *backend, struct device_card *card,
 	uint32_t arithmetic_class, struct ds41f_index_scan_kernels *kernels);
 
@@ -140,6 +158,9 @@ struct ds41f_index_scan_description {
 	uint32_t most_segments; /* the most segments a scan without candidates cuts its rows' tiles into; 0: one per
 				 * DS41F_INDEX_SEGMENT_TILES tiles of the context limit. The bits are the same at any */
 	uint32_t key_records; /* 1: the keys are FP4 records (--index_keys_fp4), by scan_records; else 0 */
+	uint32_t key_share; /* 0, or the card's share of a layer's key tiles + 1 (ds41f_index_share_records.h), without
+			     * candidates: keys, scores and the selection are of its entries alone */
+	uint32_t by_span; /* 1: by the span forms (--index_span_kernels); else 0. The bits are the same */
 };
 /* launches_out holds DS41F_INDEX_SCAN_LAUNCH_COUNT slots: run the published count in order. Legacy shapes have
  * two launches (three for a source); split shapes six (seven or eleven for a source). A refusal leaves both intact. */

@@ -7,13 +7,15 @@
  * Contract:
  *   - A pass has a launch a group of codes: those below five bits, whose sums stay inside int32, the quarter codes
  *     apart in blocks that have no registers for them beside the others; and the wider ones, whose sums are int64.
- *     Each takes its codes' jobs; a layer has the launches its codes need, in any order in a pass.
+ *     Each takes its codes' jobs; a layer has the launches its codes need, in any order in a pass. The kernels of
+ *     exactly three neighbours take a layer of them alone, quarter codes too.
  *   - A block takes one job, no wait between blocks: any number of them may be resident.
  *   - A warp has one cell on its way into its own shared buffer and the one before in registers; where it has one cell
  *     in all, or sums of int64, it reads by halves. The card's memory is kept busy by many small blocks, which the
  *     launch bounds hold the compiler to.
- *   - The rows of a job run one behind the other and read its words again: few jobs of a step have two, and sums a
- *     row would cost half the blocks.
+ *   - The rows of a job run one behind the other and read its words again; the kernels `by_twos` read them once for
+ *     two rows, whose digits or bytes share the lanes' columns: a gate block fewer a multiprocessor for the second
+ *     row's sums.
  *   - For class 80 alone: the blocks a multiprocessor are its registers' and shared memory's. Class 120 has a step of
  *     its own (kernel_fitq2_pro.cuh).
  */
@@ -39,9 +41,13 @@
 /* blocks a multiprocessor; the checks of a checking build have registers of their own */
 #define FITQ2_ROWS_GATE_RESIDENT (CHECKING_HOOKS_ENABLED ? 3u : 4u)
 #define FITQ2_ROWS_WIDE_GATE_RESIDENT 3u
+#define FITQ2_ROWS_WIDE_TWOS_GATE_RESIDENT 2u
+/* a second row's operands and sums cost the fourth */
+#define FITQ2_ROWS_TWOS_GATE_RESIDENT (CHECKING_HOOKS_ENABLED ? 2u : 3u)
 #define FITQ2_ROWS_DOWN_RESIDENT 2u
 #define FITQ2_ROWS_SHORT_RESIDENT 4u
 #define FITQ2_ROWS_DIGIT_SHORT_RESIDENT 3u
+#define FITQ2_ROWS_TWOS_SHORT_RESIDENT 3u
 #define FITQ2_ROWS_WIDE_SHORT_RESIDENT 2u
 #define FITQ2_ROWS_HALF_TILE (FITQ2_TILE / FITQ2_TWICE)
 #define FITQ2_ROWS_RUN 4u /* of a cell's eight pairs of outputs */
@@ -60,9 +66,9 @@ struct fitq2_rows_scratch {
 		       FITQ2_STEP_MOST_INNER_BLOCKS];
 	uint32_t arrivals[FITQ2_ROWS_MOST * FITQ2_STEP_INPUTS];
 	uint32_t live[FITQ2_ROWS_MOST];
-	uint4 partial[FITQ2_ROWS_MOST * FITQ2_MOE_ROUTES *
-		      FITQ2_STEP_MOST_INNER_BLOCKS * FITQ2_ROWS_SPLITS *
-		      FITQ2_MOE_PROJECTIONS * FITQ2_WARP * FITQ2_TWICE];
+	__align__(FITQ2_RING_LANE_BYTES) struct fitq2_rows_parts
+		parts[FITQ2_ROWS_MOST * FITQ2_MOE_ROUTES *
+		      FITQ2_STEP_MOST_INNER_BLOCKS];
 };
 
 static_assert(sizeof(struct fitq2_rows_scratch) <= FITQ2_MOE_SCRATCH_PLACES *
@@ -253,25 +259,25 @@ fitq2_rows_input(const struct fitq2_moe_record &call,
 	}
 }
 
-/* The lane's column of the second factor for half `half` of a cell. Low digits, high digits biased by eight and ones
- * reconstruct the signed byte. A half's 64 inputs lie in four of the eight columns, the other four are zero: the first
- * or the last four, or, `by_digit`, the even ones for both halves, so that a lane's even sums always count the same
- * digit and its odd ones nothing. */
-template <bool by_digit>
+/* The lane's column of the second factor for half `half` of a cell, from a block's 128 codes. Low digits, high digits
+ * biased by eight and ones reconstruct the signed byte. A half's 64 inputs lie in four of the eight columns, the other
+ * four are zero: the first or the last four, or, `by_digit`, the even ones for both halves, so that a lane's even sums
+ * always count the same digit and its odd ones nothing. `by_twos`: a digit a lane, the odd columns another row's
+ * (fitq2_rows_side). */
+template <bool by_digit, bool by_twos = false>
 __device__ __forceinline__ struct fitq2_fed_columns
-fitq2_rows_feed(const struct fitq2_rows_operand &input, uint32_t half)
+fitq2_rows_feed(const void *codes, uint32_t half)
 {
 	const uint32_t lane = threadIdx.x % FITQ2_WARP,
 		       group = lane / FITQ2_FED,
 		       column = by_digit ? group / FITQ2_TWICE :
 					   group % FITQ2_FED,
 		       own_half = by_digit ? half : group / FITQ2_FED;
-	const bool is_fed = by_digit ? group % FITQ2_TWICE == 0 &&
+	const bool is_fed = by_digit ? (by_twos || group % FITQ2_TWICE == 0) &&
 					       column != FITQ2_NO_COLUMN :
 				       half == own_half;
 	const uint4 packed =
-		((const uint4 *)
-			 input.codes)[own_half * FITQ2_FED + lane % FITQ2_FED];
+		((const uint4 *)codes)[own_half * FITQ2_FED + lane % FITQ2_FED];
 	const uint32_t values[] = { packed.x, packed.y, packed.z, packed.w };
 	const uint32_t shift = column == FITQ2_HIGH_DIGITS ? FITQ2_NIBBLE : 0u;
 	const uint32_t flip =
@@ -333,21 +339,19 @@ __device__ __forceinline__ void fitq2_rows_factors(uint32_t &even,
 	odd = has_digits ? FITQ2_TWICE * FITQ2_DIGIT : 0u;
 }
 
-/* A half's products of a wide code: the signed bytes in every column. The lanes of a warp's eight fours keep two
- * pairs' sums each. A half's term is at most 256 x 127 x 128 x 256, inside int32; the first half's has the block's
- * bias. */
-template <uint32_t code>
+/* A half's products of a wide code, added to the sums the lanes of a warp's eight fours hold, two pairs' each: the
+ * signed bytes in every column. Of two rows, the lanes' even columns have the first one's `codes`, the odd ones the
+ * second's (fitq2_rows_side) */
+template <uint32_t code, uint32_t row_count>
 __device__ __forceinline__ void
-fitq2_rows_wide_half(const unsigned char *local,
-		     const struct fitq2_rows_operand &input, uint32_t half,
-		     uint32_t quantum, struct fitq2_rows_sums<int64_t> &sums)
+fitq2_rows_wide_products(const unsigned char *local, const uint32_t *codes,
+			 uint32_t half,
+			 uint32_t (&held)[row_count][FITQ2_LANE_VALUES])
 {
 	const struct fitq2_plain_shape shape = fitq2_plain_shape_of(code);
 	const uint32_t lane = threadIdx.x % FITQ2_FED;
-	const uint4 packed =
-		((const uint4 *)input.codes)[half * FITQ2_FED + lane];
+	const uint4 packed = ((const uint4 *)codes)[half * FITQ2_FED + lane];
 	const uint32_t values[] = { packed.x, packed.y, packed.z, packed.w };
-	uint32_t held[FITQ2_LANE_VALUES] = {};
 	uint32_t fields[fitq2_rows_code<code>::words];
 	__syncwarp();
 	fitq2_rows_hold<code>(local, 0, fields);
@@ -378,16 +382,22 @@ fitq2_rows_wide_half(const unsigned char *local,
 			      "r"(values[side * FITQ2_TWICE]),
 			      "r"(values[side * FITQ2_TWICE + 1u]));
 		}
-		if (lane == pair / FITQ2_PAIR_ROWS) {
-			const uint32_t at =
-				pair % FITQ2_PAIR_ROWS * FITQ2_PAIR_ROWS;
-			held[at] = products[FITQ2_X];
-			held[at + 1u] = products[FITQ2_Z];
+		if (lane != pair / FITQ2_PAIR_ROWS)
+			continue;
+		const uint32_t at = pair % FITQ2_PAIR_ROWS * FITQ2_PAIR_ROWS;
+#pragma unroll
+		for (uint32_t which = 0; which < row_count; which++) {
+			held[which][at] += products[FITQ2_X + which];
+			held[which][at + 1u] += products[FITQ2_Z + which];
 		}
 	}
-	const uint32_t bias =
-		half == 0 ? (uint32_t)input.sum * (uint32_t)shape.centre_x2 :
-			    0u;
+}
+/* Such sums times their quantum into a run's: twice a half's or a whole cell's products less the block's bias, at most
+ * 256 x 127 x 128 x 256, inside int32 */
+__device__ __forceinline__ void
+fitq2_rows_wide_add(const uint32_t (&held)[FITQ2_LANE_VALUES], uint32_t bias,
+		    uint32_t quantum, struct fitq2_rows_sums<int64_t> &sums)
+{
 #pragma unroll
 	for (uint32_t at = 0; at < FITQ2_LANE_VALUES; at++)
 		sums.of[at] +=
@@ -497,7 +507,7 @@ fitq2_rows_long_run(const struct fitq2_moe_record &call,
 			}
 			fitq2_rows_pairs<code, run>(
 				fields,
-				fitq2_rows_feed<by_digit>(operand[offset],
+				fitq2_rows_feed<by_digit>(operand[offset].codes,
 							  half),
 				at % FITQ2_ROW_PAIRS, even, odd, whole);
 		}
@@ -507,6 +517,305 @@ fitq2_rows_long_run(const struct fitq2_moe_record &call,
 	if constexpr (!is_broken)
 		fitq2_rows_fold(whole, halved);
 	return fitq2_rows_close<code>(halved, bias);
+}
+
+/* Two rows' sums: the first row's in a lane's even columns, the second's in its odd ones */
+template <typename whole> struct fitq2_rows_two {
+	struct fitq2_rows_sums<whole> of[FITQ2_TWICE];
+};
+/* The row of two that a lane's columns count */
+__device__ __forceinline__ int32_t fitq2_rows_side()
+{
+	return (int32_t)(threadIdx.x / FITQ2_FED % FITQ2_TWICE);
+}
+
+/* Both rows' blocks of a stretch into the block's shared operands, `apart` places from one to the other: returns that
+ * distance, 0 for a row alone, which is encoded once and feeds both sides */
+__device__ __forceinline__ int32_t fitq2_rows_two_inputs(
+	const struct fitq2_moe_record &call, const unsigned char *arena,
+	const uint32_t (&rows)[FITQ2_TWICE], uint32_t first,
+	struct fitq2_rows_operand *operand, int32_t apart)
+{
+	const bool is_alone = rows[0] == rows[1];
+#pragma unroll 1
+	for (int32_t which = 0; which < (is_alone ? 1 : FITQ2_TWICE); which++)
+		fitq2_rows_input(call, arena, which == 0 ? rows[0] : rows[1],
+				 first, operand + which * apart);
+	__syncthreads();
+	return is_alone ? 0 : apart;
+}
+
+/* fitq2_rows_long_run for two rows of a job at once, a digit a lane: each cell is read and decoded once, a pair's even
+ * sums are the first row's and its odd ones the second's. A row alone feeds both. operand: the first row's blocks,
+ * the second's `apart` places behind them. */
+template <uint32_t code, bool down, uint32_t cells>
+__device__ __forceinline__ struct fitq2_rows_two<uint32_t>
+fitq2_rows_two_run(const struct fitq2_moe_record &call,
+		   const unsigned char *arena, const unsigned char *source,
+		   unsigned char *buffer, struct fitq2_rows_operand *operand,
+		   int32_t apart, const uint32_t (&rows)[FITQ2_TWICE],
+		   uint32_t part, uint32_t stretch)
+{
+	constexpr uint32_t words = fitq2_rows_code<code>::words,
+			   blocks = down ? FITQ2_STEP_MOST_INNER_BLOCKS :
+					   FITQ2_STEP_INPUTS,
+			   count = down ? blocks : FITQ2_ROWS_STRETCH,
+			   stride = count / cells;
+	const uint32_t warp = threadIdx.x / FITQ2_WARP,
+		       first = down ? 0u : stretch * FITQ2_ROWS_STRETCH,
+		       start = down ? warp : warp % stride;
+	unsigned char *local =
+		buffer + warp * fitq2_rows_code<code>::cell_bytes;
+	fitq2_rows_read_cell<code>(local, source,
+				   part * blocks + first + start);
+	if constexpr (!down)
+		apart = fitq2_rows_two_inputs(call, arena, rows, first, operand,
+					      apart);
+	const float units[] = {
+		down ? fitq2_rows_unit(operand, blocks) : call.step_floor,
+		down ? fitq2_rows_unit(operand + apart, blocks) :
+		       call.step_floor
+	};
+	uint32_t factor, unused;
+	fitq2_rows_factors<true>(factor, unused);
+	uint32_t halved[FITQ2_TWICE][FITQ2_ROWS_HALF_TILE] = {};
+	uint32_t whole[FITQ2_TWICE][FITQ2_TILE] = {}, bias[FITQ2_TWICE] = {};
+#pragma unroll 1
+	for (uint32_t offset = start; offset < count; offset += stride) {
+		asm volatile("cp.async.wait_group 0;" ::: "memory");
+		__syncwarp();
+		uint32_t factors[FITQ2_TWICE];
+#pragma unroll
+		for (int32_t which = 0; which < FITQ2_TWICE; which++) {
+			const struct fitq2_rows_operand &input =
+				operand[which * apart + offset];
+			const uint32_t quantum = (uint32_t)fitq2_quantum(
+				input.step, units[which]);
+			bias[which] += quantum * (uint32_t)input.sum;
+			factors[which] = quantum * factor;
+		}
+#pragma unroll
+		for (uint32_t half = 0; half < FITQ2_HALVES; half++) {
+			uint32_t fields[words];
+			fitq2_rows_hold<code>(local, half * words, fields);
+			if (half + 1u == FITQ2_HALVES &&
+			    offset + stride < count) {
+				__syncwarp();
+				fitq2_rows_read_cell<code>(
+					local, source,
+					part * blocks + first + offset +
+						stride);
+			}
+			const struct fitq2_fed_columns fed =
+				fitq2_rows_feed<true, true>(
+					operand[fitq2_rows_side() * apart +
+						offset]
+						.codes,
+					half);
+#pragma unroll
+			for (uint32_t pair = 0; pair < FITQ2_ROW_PAIRS;
+			     pair++) {
+				uint32_t sums[FITQ2_FACTORS];
+				fitq2_pair_products<code, true>(sums, fields,
+								pair, fed);
+				const uint32_t at = pair * FITQ2_PAIR_ROWS;
+				whole[0][at] += sums[FITQ2_X] * factors[0];
+				whole[0][at + 1u] += sums[FITQ2_Z] * factors[0];
+				whole[1][at] += sums[FITQ2_Y] * factors[1];
+				whole[1][at + 1u] += sums[FITQ2_W] * factors[1];
+			}
+		}
+	}
+	struct fitq2_rows_two<uint32_t> sums;
+#pragma unroll
+	for (uint32_t which = 0; which < FITQ2_TWICE; which++) {
+		fitq2_rows_fold(whole[which], halved[which]);
+		sums.of[which] =
+			fitq2_rows_close<code>(halved[which], bias[which]);
+	}
+	return sums;
+}
+
+/* fitq2_rows_short_run for two rows of a job at once (fitq2_rows_two_run): a slice's down, one cell a warp */
+template <uint32_t code>
+__device__ __forceinline__ struct fitq2_rows_two<uint32_t>
+fitq2_rows_two_short(const struct fitq2_moe_record &call,
+		     const unsigned char *source, unsigned char *buffer,
+		     const struct fitq2_rows_operand *operand, int32_t apart,
+		     uint32_t part)
+{
+	using form = fitq2_rows_code<code>;
+	const uint32_t warp = threadIdx.x / FITQ2_WARP,
+		       inner = call.intermediate / FITQ2_BLOCK;
+	unsigned char *local = buffer + warp * FITQ2_HALVES * form::bytes;
+#pragma unroll
+	for (uint32_t half = 0; half < FITQ2_HALVES; half++)
+		fitq2_rows_read<code>(local + half * form::bytes, source,
+				      part * inner + warp, half);
+	uint32_t factor, unused;
+	fitq2_rows_factors<true>(factor, unused);
+	uint32_t factors[FITQ2_TWICE], bias[FITQ2_TWICE];
+#pragma unroll
+	for (int32_t which = 0; which < FITQ2_TWICE; which++) {
+		const struct fitq2_rows_operand *const input =
+			operand + which * apart;
+		const uint32_t quantum = (uint32_t)fitq2_quantum(
+			input[warp].step, fitq2_rows_unit(input, inner));
+		bias[which] = quantum * (uint32_t)input[warp].sum;
+		factors[which] = quantum * factor;
+	}
+	uint32_t whole[FITQ2_TWICE][FITQ2_TILE] = {};
+#pragma unroll
+	for (uint32_t half = 0; half < FITQ2_HALVES; half++) {
+		if (half == 0)
+			asm volatile("cp.async.wait_group 1;" ::: "memory");
+		else
+			asm volatile("cp.async.wait_group 0;" ::: "memory");
+		const struct fitq2_fed_columns fed = fitq2_rows_feed<true, true>(
+			operand[fitq2_rows_side() * apart + warp].codes, half);
+#pragma unroll
+		for (uint32_t first = 0; first < FITQ2_ROW_PAIRS;
+		     first += FITQ2_ROWS_RUN) {
+			uint32_t fields[form::words];
+			__syncwarp();
+			fitq2_rows_hold<code>(
+				local + half * form::bytes,
+				half * form::words % FITQ2_LANE_WORDS, fields);
+#pragma unroll
+			for (uint32_t pair = first;
+			     pair < first + FITQ2_ROWS_RUN; pair++) {
+				uint32_t sums[FITQ2_FACTORS];
+				fitq2_pair_products<code, true>(sums, fields,
+								pair, fed);
+				const uint32_t at = pair * FITQ2_PAIR_ROWS;
+				whole[0][at] += sums[FITQ2_X] * factors[0];
+				whole[0][at + 1u] += sums[FITQ2_Z] * factors[0];
+				whole[1][at] += sums[FITQ2_Y] * factors[1];
+				whole[1][at + 1u] += sums[FITQ2_W] * factors[1];
+			}
+		}
+	}
+	struct fitq2_rows_two<uint32_t> sums;
+#pragma unroll
+	for (uint32_t which = 0; which < FITQ2_TWICE; which++) {
+		uint32_t halved[FITQ2_ROWS_HALF_TILE] = {};
+		fitq2_rows_fold(whole[which], halved);
+		sums.of[which] = fitq2_rows_close<code>(halved, bias[which]);
+	}
+	return sums;
+}
+
+/* fitq2_rows_two_run of a wide code: by halves, a row's bytes a lane, a cell's sums kept in 32 bits until both its
+ * halves are in */
+template <uint32_t code, bool down, uint32_t cells>
+__device__ __forceinline__ struct fitq2_rows_two<int64_t>
+fitq2_rows_wide_two_run(const struct fitq2_moe_record &call,
+			const unsigned char *arena, const unsigned char *source,
+			unsigned char *buffer,
+			struct fitq2_rows_operand *operand, int32_t apart,
+			const uint32_t (&rows)[FITQ2_TWICE], uint32_t part,
+			uint32_t stretch)
+{
+	constexpr uint32_t stride = down ? FITQ2_ROWS_DOWN_WARPS :
+					   FITQ2_ROWS_WARPS_SIDE,
+			   blocks = down ? FITQ2_STEP_MOST_INNER_BLOCKS :
+					   FITQ2_STEP_INPUTS;
+	const uint32_t warp = threadIdx.x / FITQ2_WARP,
+		       first = down ? 0u : stretch * FITQ2_ROWS_STRETCH,
+		       start = down ? warp : warp % stride,
+		       cell_of_first = part * blocks + first + start;
+	unsigned char *local = buffer + warp * fitq2_rows_code<code>::bytes;
+	fitq2_rows_read<code>(local, source, cell_of_first, 0);
+	if constexpr (!down)
+		apart = fitq2_rows_two_inputs(call, arena, rows, first, operand,
+					      apart);
+	const float units[] = {
+		down ? fitq2_rows_unit(operand, blocks) : call.step_floor,
+		down ? fitq2_rows_unit(operand + apart, blocks) :
+		       call.step_floor
+	};
+	struct fitq2_rows_two<int64_t> sums = {};
+#pragma unroll 1
+	for (uint32_t cell = 0; cell < cells; cell++) {
+		const struct fitq2_rows_operand *const input =
+			operand + start + cell * stride;
+		uint32_t held[FITQ2_TWICE][FITQ2_LANE_VALUES] = {};
+#pragma unroll
+		for (uint32_t half = 0; half < FITQ2_HALVES; half++) {
+			asm volatile("cp.async.wait_group 0;" ::: "memory");
+			fitq2_rows_wide_products<code>(
+				local, input[fitq2_rows_side() * apart].codes,
+				half, held);
+			__syncwarp();
+			const uint32_t next = cell + half;
+			if (next < cells)
+				fitq2_rows_read<code>(local, source,
+						      cell_of_first +
+							      next * stride,
+						      half ^ 1u);
+		}
+#pragma unroll
+		for (int32_t which = 0; which < FITQ2_TWICE; which++) {
+			const struct fitq2_rows_operand &own =
+				input[which * apart];
+			fitq2_rows_wide_add(
+				held[which],
+				(uint32_t)own.sum *
+					(uint32_t)fitq2_plain_shape_of(code)
+						.centre_x2,
+				(uint32_t)fitq2_quantum(own.step, units[which]),
+				sums.of[which]);
+		}
+	}
+	return sums;
+}
+
+template <uint32_t code, bool down, uint32_t cells>
+__device__ __forceinline__ auto
+fitq2_rows_two_cells(const struct fitq2_moe_record &call,
+		     const unsigned char *arena, const unsigned char *source,
+		     unsigned char *buffer, struct fitq2_rows_operand *operand,
+		     int32_t apart, const uint32_t (&rows)[FITQ2_TWICE],
+		     uint32_t part, uint32_t stretch)
+{
+	if constexpr (code >= FITQ2_FQ5)
+		return fitq2_rows_wide_two_run<code, down, cells>(
+			call, arena, source, buffer, operand, apart, rows, part,
+			stretch);
+	else if constexpr (cells == 1u)
+		return fitq2_rows_two_short<code>(call, source, buffer, operand,
+						  apart, part);
+	else
+		return fitq2_rows_two_run<code, down, cells>(
+			call, arena, source, buffer, operand, apart, rows, part,
+			stretch);
+}
+
+/* The lowest of a set of codes */
+__device__ constexpr uint32_t fitq2_rows_lowest(uint32_t codes)
+{
+	return (codes & 1u) != 0 ? 0u : 1u + fitq2_rows_lowest(codes >> 1u);
+}
+
+/* Two rows of a job whose code is one of `codes` */
+template <uint32_t codes, bool down, uint32_t cells>
+__device__ __forceinline__ auto
+fitq2_rows_two_of(uint32_t code, const struct fitq2_moe_record &call,
+		  const unsigned char *arena, const unsigned char *source,
+		  unsigned char *buffer, struct fitq2_rows_operand *operand,
+		  int32_t apart, const uint32_t (&rows)[FITQ2_TWICE],
+		  uint32_t part, uint32_t stretch)
+{
+	constexpr uint32_t lowest = fitq2_rows_lowest(codes),
+			   others = codes & (codes - 1u);
+	if constexpr (others != 0)
+		if (code != lowest)
+			return fitq2_rows_two_of<others, down, cells>(
+				code, call, arena, source, buffer, operand,
+				apart, rows, part, stretch);
+	return fitq2_rows_two_cells<lowest, down, cells>(call, arena, source,
+							 buffer, operand, apart,
+							 rows, part, stretch);
 }
 
 /* The same of a narrow code with one cell a warp: a slice's down. Pairs in runs, whose words are read when the run
@@ -539,7 +848,7 @@ fitq2_rows_short_run(const struct fitq2_moe_record &call,
 		else
 			asm volatile("cp.async.wait_group 0;" ::: "memory");
 		const struct fitq2_fed_columns fed =
-			fitq2_rows_feed<by_digit>(operand[warp], half);
+			fitq2_rows_feed<by_digit>(operand[warp].codes, half);
 #pragma unroll
 		for (uint32_t first = 0; first < FITQ2_ROW_PAIRS;
 		     first += FITQ2_ROWS_RUN) {
@@ -574,6 +883,8 @@ fitq2_rows_wide_run(const struct fitq2_moe_record &call,
 	const uint32_t start = down ? warp : warp % FITQ2_ROWS_WARPS_SIDE;
 	unsigned char *local = buffer + warp * fitq2_rows_code<code>::bytes;
 	const uint32_t cell_of_first = part * blocks + first + start;
+	const uint32_t centre_x2 =
+		(uint32_t)fitq2_plain_shape_of(code).centre_x2;
 	fitq2_rows_read<code>(local, source, cell_of_first, 0);
 	if constexpr (!down) {
 		fitq2_rows_input(call, arena, row, first, operand);
@@ -591,8 +902,14 @@ fitq2_rows_wide_run(const struct fitq2_moe_record &call,
 #pragma unroll
 		for (uint32_t half = 0; half < FITQ2_HALVES; half++) {
 			asm volatile("cp.async.wait_group 0;" ::: "memory");
-			fitq2_rows_wide_half<code>(local, input, half, quantum,
-						   sums);
+			uint32_t held[1][FITQ2_LANE_VALUES] = {};
+			fitq2_rows_wide_products<code>(local, input.codes, half,
+						       held);
+			fitq2_rows_wide_add(held[0],
+					    half == 0 ? (uint32_t)input.sum *
+								centre_x2 :
+							0u,
+					    quantum, sums);
 			__syncwarp();
 			const uint32_t next = cell + half;
 			if (next < cells)
@@ -688,13 +1005,23 @@ fitq2_rows_weights(const struct fitq2_moe_record &call,
 			 call.tile_count * (call.intermediate / FITQ2_BLOCK));
 }
 
-template <uint32_t codes, bool by_digit = false>
+/* The place in a job of the row that shares a read with an even one: the next, or, behind the last, itself */
+__device__ __forceinline__ uint32_t
+fitq2_rows_second(const struct expert_job_record &job, uint32_t row)
+{
+	return row + 1u < job.row_count ? row + 1u : row;
+}
+
+/* by_twos: two rows of a job share a read */
+template <uint32_t codes, bool by_digit = false, bool by_twos = false>
 __device__ __forceinline__ void
 fitq2_rows_gate_pass(const struct fitq2_step_record &record,
 		     unsigned char *arena)
 {
-	using sums_of = fitq2_rows_sums<typename fitq2_rows_whole<
-		(codes & FITQ2_ROWS_WIDE_CODES) != 0>::type>;
+	using whole =
+		typename fitq2_rows_whole<(codes & FITQ2_ROWS_WIDE_CODES) !=
+					  0>::type;
+	using sums_of = fitq2_rows_sums<whole>;
 	const struct fitq2_moe_record &call = record.call;
 	const struct expert_job_record &job = ((
 		const struct expert_job_record *)(arena +
@@ -713,11 +1040,32 @@ fitq2_rows_gate_pass(const struct fitq2_step_record &record,
 				    record.stage_bytes * FITQ2_ROWS_GATE_WARPS);
 	struct fitq2_rows_operand *input =
 		(struct fitq2_rows_operand *)(sums + FITQ2_ROWS_GATE_THREADS);
+	[[maybe_unused]] struct fitq2_rows_two<whole> two;
 #pragma unroll 1
 	for (uint32_t row = 0; row < job.row_count; row++) {
-		sums[threadIdx.x] =
-			fitq2_rows_run<codes, false, FITQ2_ROWS_GATE_CELLS,
-				       by_digit>(
+		if constexpr (by_twos) {
+			if (row % FITQ2_TWICE == 0) {
+				const uint32_t rows[] = {
+					job.pair_index[row] / FITQ2_MOE_ROUTES,
+					job.pair_index[fitq2_rows_second(job,
+									 row)] /
+						FITQ2_MOE_ROUTES
+				};
+				two = fitq2_rows_two_of<codes, false,
+							FITQ2_ROWS_GATE_CELLS>(
+					code, call, arena,
+					arena + EXPERT_SCALE_MATRIX_OFFSET(
+							warp < FITQ2_ROWS_WARPS_SIDE ?
+								job.gate_offset :
+								job.up_offset),
+					storage, input, FITQ2_ROWS_STRETCH,
+					rows, part, stretch);
+			}
+			sums[threadIdx.x] = row % FITQ2_TWICE == 0 ? two.of[0] :
+								     two.of[1];
+		} else {
+			sums[threadIdx.x] = fitq2_rows_run<
+				codes, false, FITQ2_ROWS_GATE_CELLS, by_digit>(
 				code, call, arena,
 				arena + EXPERT_SCALE_MATRIX_OFFSET(
 						warp < FITQ2_ROWS_WARPS_SIDE ?
@@ -726,6 +1074,7 @@ fitq2_rows_gate_pass(const struct fitq2_step_record &record,
 				storage, input,
 				job.pair_index[row] / FITQ2_MOE_ROUTES, part,
 				stretch);
+		}
 		__syncthreads();
 		/* what follows the products: no pointer of it lives beside their registers */
 		struct fitq2_rows_scratch *scratch =
@@ -737,10 +1086,12 @@ fitq2_rows_gate_pass(const struct fitq2_step_record &record,
 		const uint32_t pair = job.pair_index[row],
 			       tile = pair * inner + part;
 		LINEAR_DEVICE_CHECK(pair < call.tile_count);
-		sums_of *partial = (sums_of *)scratch->partial +
-				   tile * FITQ2_ROWS_SPLITS *
-					   FITQ2_MOE_PROJECTIONS * FITQ2_WARP +
-				   lane;
+		static_assert(sizeof(sums_of) * FITQ2_ROWS_SPLITS *
+					      FITQ2_MOE_PROJECTIONS *
+					      FITQ2_WARP <=
+				      sizeof(struct fitq2_rows_parts),
+			      "a tile's sums lie in its own bytes");
+		sums_of *partial = (sums_of *)(scratch->parts + tile) + lane;
 		if (warp < FITQ2_MOE_PROJECTIONS) {
 			const sums_of *of_lane =
 				sums +
@@ -821,13 +1172,16 @@ fitq2_rows_absent(const struct fitq2_moe_record &call, unsigned char *arena,
 		fitq2_row_put(call, arena, row * FITQ2_MOE_HIDDEN + at, zeros);
 }
 
-template <uint32_t codes, uint32_t cells, bool by_digit = false>
+template <uint32_t codes, uint32_t cells, bool by_digit = false,
+	  bool by_twos = false>
 __device__ __forceinline__ void
 fitq2_rows_down_pass(const struct fitq2_step_record &record,
 		     unsigned char *arena)
 {
-	using sums_of = fitq2_rows_sums<typename fitq2_rows_whole<
-		(codes & FITQ2_ROWS_WIDE_CODES) != 0>::type>;
+	using whole =
+		typename fitq2_rows_whole<(codes & FITQ2_ROWS_WIDE_CODES) !=
+					  0>::type;
+	using sums_of = fitq2_rows_sums<whole>;
 	const struct fitq2_moe_record &call = record.call;
 	struct fitq2_rows_scratch *scratch =
 		(struct fitq2_rows_scratch *)(arena + call.scratch_offset);
@@ -844,21 +1198,60 @@ fitq2_rows_down_pass(const struct fitq2_step_record &record,
 	const uint32_t warps = blockDim.x / FITQ2_WARP, part = blockIdx.x,
 		       lane = threadIdx.x % FITQ2_WARP;
 	const uint32_t inner = call.intermediate / FITQ2_BLOCK;
+	/* a slice's warps, a cell each, lay their sums over their words once every warp has used its own: beside them
+	 * a block of the slice of 640 with a code of four bits leaves no room for four a multiprocessor. A whole
+	 * matrix's two blocks have room, and no registers for sums over a barrier */
+	constexpr bool is_over = cells == 1u;
 	extern __shared__ __align__(
 		FITQ2_RING_LANE_BYTES) unsigned char storage[];
-	sums_of *sums = (sums_of *)(storage + record.stage_bytes * warps);
+	sums_of *sums =
+		(sums_of *)(storage +
+			    (is_over ? 0u : record.stage_bytes * warps));
+	[[maybe_unused]] struct fitq2_rows_two<whole> two;
 #pragma unroll 1
 	for (uint32_t index = 0; index < job.row_count; index++) {
 		if (index != 0)
 			__syncthreads();
-		sums[threadIdx.x] = fitq2_rows_run<codes, true, cells, by_digit>(
-			code, call, arena,
-			arena + EXPERT_SCALE_MATRIX_OFFSET(job.down_offset),
-			storage,
-			(struct fitq2_rows_operand *)(arena +
-						      call.workspace_offset) +
-				job.pair_index[index] * inner,
-			0, part, 0);
+		if constexpr (by_twos) {
+			if (index % FITQ2_TWICE == 0) {
+				const uint32_t
+					pair = job.pair_index[index],
+					second =
+						job.pair_index[fitq2_rows_second(
+							job, index)];
+				two = fitq2_rows_two_of<codes, true, cells>(
+					code, call, arena,
+					arena + EXPERT_SCALE_MATRIX_OFFSET(
+							job.down_offset),
+					storage,
+					(struct fitq2_rows_operand
+						 *)(arena +
+						    call.workspace_offset) +
+						pair * inner,
+					(int32_t)((second - pair) * inner),
+					{ 0, 0 }, part, 0);
+				if constexpr (is_over)
+					__syncthreads();
+			}
+			sums[threadIdx.x] = index % FITQ2_TWICE == 0 ?
+						    two.of[0] :
+						    two.of[1];
+		} else {
+			const sums_of own =
+				fitq2_rows_run<codes, true, cells, by_digit>(
+					code, call, arena,
+					arena + EXPERT_SCALE_MATRIX_OFFSET(
+							job.down_offset),
+					storage,
+					(struct fitq2_rows_operand
+						 *)(arena +
+						    call.workspace_offset) +
+						job.pair_index[index] * inner,
+					0, part, 0);
+			if constexpr (is_over)
+				__syncthreads();
+			sums[threadIdx.x] = own;
+		}
 		__syncthreads();
 		if (threadIdx.x >= FITQ2_WARP)
 			continue;
@@ -962,6 +1355,33 @@ FITQ2_ROWS_KERNEL(fitq2_rows_digit_quarter_down, FITQ2_ROWS_DOWN_THREADS,
 FITQ2_ROWS_KERNEL(fitq2_rows_digit_short_down, FITQ2_ROWS_SHORT_THREADS,
 		  FITQ2_ROWS_DIGIT_SHORT_RESIDENT,
 		  (fitq2_rows_down_pass<FITQ2_ROWS_DIGIT_CODES, 1u, true>))
+FITQ2_ROWS_KERNEL(fitq2_rows_twos_gate_wide, FITQ2_ROWS_GATE_THREADS,
+		  FITQ2_ROWS_WIDE_TWOS_GATE_RESIDENT,
+		  (fitq2_rows_gate_pass<FITQ2_ROWS_WIDE_CODES, false, true>))
+FITQ2_ROWS_KERNEL(fitq2_rows_twos_down_wide, FITQ2_ROWS_DOWN_THREADS,
+		  FITQ2_ROWS_DOWN_RESIDENT,
+		  (fitq2_rows_down_pass<FITQ2_ROWS_WIDE_CODES,
+					FITQ2_ROWS_DOWN_CELLS, false, true>))
+/* a multiprocessor has as many warps of a whole matrix's down in either size of block */
+#define FITQ2_ROWS_OWN_KERNELS(name, first, warps)                            \
+	FITQ2_ROWS_KERNEL(fitq2_rows_twos_short_down_##name,                  \
+			  FITQ2_ROWS_SHORT_THREADS,                           \
+			  FITQ2_ROWS_TWOS_SHORT_RESIDENT,                     \
+			  (fitq2_rows_down_pass<FITQ2_ROWS_OWN_CODES(first),  \
+						1u, true, true>))             \
+	FITQ2_ROWS_KERNEL(fitq2_rows_twos_gate_##name,                        \
+			  FITQ2_ROWS_GATE_THREADS,                            \
+			  FITQ2_ROWS_TWOS_GATE_RESIDENT,                      \
+			  (fitq2_rows_gate_pass<FITQ2_ROWS_OWN_CODES(first),  \
+						true, true>))                 \
+	FITQ2_ROWS_KERNEL(                                                    \
+		fitq2_rows_twos_down_##name, (warps) * FITQ2_WARP,            \
+		FITQ2_ROWS_DOWN_RESIDENT * FITQ2_ROWS_DOWN_WARPS / (warps),   \
+		(fitq2_rows_down_pass<FITQ2_ROWS_OWN_CODES(first),            \
+				      FITQ2_STEP_MOST_INNER_BLOCKS / (warps), \
+				      true, true>))
+FITQ2_ROWS_OWN_SETS(FITQ2_ROWS_OWN_KERNELS)
+#undef FITQ2_ROWS_OWN_KERNELS
 #undef FITQ2_ROWS_KERNEL
 #endif
 #endif

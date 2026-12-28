@@ -265,6 +265,9 @@ RECORD_HOLDS(DS41F_EXPERTS_PER_ROW <= EXPERT_MOST_ROUTES_PER_ROW);
 	0x104104ull /* bit l for layer l: CFG:27 kv_source_layers 2, 8, 14, 20 */
 #define DS41F_POOLED_LAYERS \
 	0x4104ull /* the sources of ratio 2 (CFG:52): 2, 8, 14 */
+/* the layers whose key tiles four tensor-parallel cards may hold in turn (--tp_index_key_shares): the pooled ones,
+ * whose scans no other layer's candidates come from */
+#define DS41F_KEY_SHARE_LAYERS DS41F_POOLED_LAYERS
 #define DS41F_INDEX_LAYERS \
 	0x1111104104ull /* CFG:28 index_source_layers 2, 8, .. 36 */
 #define DS41F_CANDIDATE_READERS \

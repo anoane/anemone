@@ -690,6 +690,67 @@ static void host_load(enum host_fault fault)
 	fixture_close(&fixture);
 }
 
+/* tp_host_extent_run: a card's extent and the host-only one alike, from the first sound copy; refusals leave the result
+ * and the memory. */
+static void host_extent(void)
+{
+	struct fixture fixture;
+	uint64_t offsets[TEST_UNITS];
+	struct tp_host_load_plan plan;
+	unsigned char *const memory =
+		aligned_alloc(PACK_BLOCK_BYTES, TEST_EXTENT_BYTES);
+	if (!fixture_open(&fixture) || memory == NULL ||
+	    !checked(tp_host_load_prepare(fixture.pack, offsets, TEST_UNITS,
+					  &plan),
+		     "one extent: the pack's plan")) {
+		expect(false, "one extent: the fixture");
+		free(memory);
+		fixture_close(&fixture);
+		return;
+	}
+	const struct pack_extent *const extents = pack_extents_of(fixture.pack);
+	struct tp_host_load_request request = { .plan = &plan,
+						.storage = &test_memory_storage,
+						.reader = fixture.reader,
+						.host_arena = memory,
+						.host_arena_byte_count =
+							TEST_EXTENT_BYTES,
+						.worker_count = test_workers };
+	struct tp_host_load_result result = { UINT64_MAX, UINT64_MAX,
+					      UINT64_MAX, UINT32_MAX,
+					      UINT32_MAX };
+	request.host_arena_byte_count = TEST_EXTENT_BYTES - 1u;
+	expect(tp_host_extent_run(&request, 0, &result) ==
+			       STATUS_INVALID_ARGUMENT &&
+		       host_result_is_poison(&result),
+	       "one extent: refused in memory too small for it");
+	request.host_arena_byte_count = TEST_EXTENT_BYTES;
+	expect(tp_host_extent_run(&request, TEST_UNITS, &result) ==
+			       STATUS_INVALID_ARGUMENT &&
+		       host_result_is_poison(&result),
+	       "one extent: refused past the pack's extents");
+	/* the first extent's first copy is damaged */
+	test_memory_storage_flip_bit(0, extents[0].byte_offset +
+						TEST_CORRUPT_BYTE);
+	for (uint32_t extent = 0; extent < TEST_UNITS; extent++) {
+		const uint64_t copies = extent == 0 ? TEST_COPIES : 1u;
+		memset(memory, 0, TEST_EXTENT_BYTES);
+		expect(tp_host_extent_run(&request, extent, &result) ==
+				       STATUS_OK &&
+			       result.extents_verified == 1u &&
+			       result.copy_retries == copies - 1u &&
+			       result.requested_bytes ==
+				       TEST_EXTENT_BYTES * copies &&
+			       memcmp(memory,
+				      (const unsigned char *)fixture.bytes +
+					      extents[extent].byte_offset,
+				      TEST_EXTENT_BYTES) == 0,
+		       "one extent: its bytes, checked by its digest");
+	}
+	free(memory);
+	fixture_close(&fixture);
+}
+
 /* A modest two-chunk extent plus a second extent checks digest positions across chunks and reset per extent. */
 static void host_chunk_boundary(void)
 {
@@ -1272,6 +1333,7 @@ static void suite(void)
 	host_load(HOST_DIGEST_FALLBACK);
 	host_load(HOST_ALL_READS_FAIL);
 	host_load(HOST_ALL_DIGESTS_FAIL);
+	host_extent();
 	host_chunk_boundary();
 	host_chunk_sizes();
 	host_refusals();

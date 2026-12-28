@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
  * kernel_fitq2_pro.cuh: the PRO's short steps over whole matrices. The module includes kernel_fitq2_chunk.cuh
- * first. The ordinary launches are operands, gate and up, down. No block waits on another block in its grid.
+ * first. The ordinary launches are operands, gate and up, down. No block waits on another block in its grid. A step
+ * by jobs reads an expert's matrices once for its rows: tables and rows, a chunk's gate and up, its down, the sums.
  *
  * The places here are the row's route slots. A warp takes one activation block and one cell of weights. A
  * block of warps leaves its part of 128 outputs in scratch. The last writer of a gate and up block makes the
@@ -33,17 +34,125 @@ static_assert(FITQ2_PRO_INNER_BLOCKS <= FITQ2_WARP &&
 		      FITQ2_MOE_ROUTES <= FITQ2_PRO_WARPS,
 	      "one warp for the unit, one per route for the sum");
 
+/* A step's rows, an activation block a warp, in the blocks behind the one that makes the tables */
+__device__ __forceinline__ void
+fitq2_pro_row_values(const struct fitq2_moe_record &record,
+		     const struct fitq2_workspace &w, unsigned char *arena)
+{
+	const uint32_t task =
+		(blockIdx.x - 1u) * FITQ2_PRO_WARPS + threadIdx.x / FITQ2_WARP;
+	if (task < record.row_count * FITQ2_PRO_INPUT_BLOCKS)
+		fitq2_row_block(record, w, arena, task / FITQ2_PRO_INPUT_BLOCKS,
+				task % FITQ2_PRO_INPUT_BLOCKS);
+}
+
+/* The tables of a step by jobs: a tile a job, whose pairs lie behind those of the jobs before it */
+#define FITQ2_PRO_JOB_WARPS 2u
+static_assert(FITQ2_PRO_ROWS *FITQ2_MOE_ROUTES <=
+			      FITQ2_PRO_JOB_WARPS * FITQ2_WARP &&
+		      FITQ2_PRO_JOB_WARPS <= FITQ2_PRO_WARPS,
+	      "a thread a job, in two warps");
+extern "C" __global__ void __launch_bounds__(FITQ2_PRO_THREADS)
+	fitq2_pro_job_operands(struct fitq2_moe_record record,
+			       unsigned char *arena)
+{
+	const struct fitq2_workspace w = fitq2_workspace_of(record, arena);
+	if (blockIdx.x != 0) {
+		fitq2_pro_row_values(record, w, arena);
+		return;
+	}
+	__shared__ uint32_t first_warp;
+	const struct expert_job_record *const jobs =
+		(const struct expert_job_record *)(arena + record.jobs_offset);
+	const uint32_t index = threadIdx.x, lane = index % FITQ2_WARP,
+		       count = index < record.tile_count ?
+				       jobs[index].row_count :
+				       0u;
+	uint32_t end = count;
+#pragma unroll
+	for (uint32_t gap = 1u; gap < FITQ2_WARP; gap += gap) {
+		const uint32_t before =
+			__shfl_up_sync(FITQ2_WARP_LANES, end, gap);
+		end += lane >= gap ? before : 0u;
+	}
+	if (index == FITQ2_WARP - 1u)
+		first_warp = end;
+	if (index < record.tile_count)
+		w.routes[index].place = FITQ2_MOE_NO_PLACE;
+	__syncthreads();
+	if (index >= record.tile_count)
+		return;
+	w.tiles[index] = {};
+	if (count == 0)
+		return;
+	const struct expert_job_record &job = jobs[index];
+	const uint32_t first =
+		end - count + (index >= FITQ2_WARP ? first_warp : 0u);
+	w.tiles[index] = { job.gate_offset, job.up_offset, job.down_offset,
+			   first, count };
+	for (uint32_t at = 0; at < count; at++)
+		w.pairs[first + at] = { job.pair_index[at],
+					job.route_weight[at] };
+}
+
+/* The rows of a step by jobs, 128 values a block. A warp a slot turns its products back; the first one adds them in the
+ * slots' order, as fitq2_pro_down does. */
+extern "C" __global__ void __launch_bounds__(FITQ2_MOE_ROUTES *FITQ2_WARP)
+	fitq2_pro_job_sum(struct fitq2_moe_record record, unsigned char *arena)
+{
+	__shared__ float products[FITQ2_MOE_ROUTES][FITQ2_BLOCK];
+	__shared__ float weights[FITQ2_MOE_ROUTES];
+	const struct fitq2_workspace w = fitq2_workspace_of(record, arena);
+	const uint32_t slot = threadIdx.x / FITQ2_WARP,
+		       lane = threadIdx.x % FITQ2_WARP,
+		       own = lane * FITQ2_LANE_VALUES,
+		       first = blockIdx.x * FITQ2_BLOCK + own;
+	const struct fitq2_route route =
+		w.routes[blockIdx.y * FITQ2_MOE_ROUTES + slot];
+	const bool is_routed = route.place != FITQ2_MOE_NO_PLACE;
+	const float4 stored =
+		is_routed ? ((const float4 *)
+				     w.down_outputs)[((uint64_t)route.place *
+							      FITQ2_MOE_HIDDEN +
+						      first) /
+						     FITQ2_LANE_VALUES] :
+			    float4{};
+	float values[FITQ2_LANE_VALUES] = { stored.x, stored.y, stored.z,
+					    stored.w };
+	if (is_routed) {
+		uint32_t signs[FITQ2_LANE_VALUES];
+		fitq2_lane_signs(arena + route.signs_offset, first, signs);
+		fitq2_warp_transform(values);
+#pragma unroll
+		for (uint32_t at = 0; at < FITQ2_LANE_VALUES; at++)
+			values[at] = fitq2_signed(values[at], signs[at]);
+	}
+	if (lane == 0)
+		weights[slot] = is_routed ? route.route_weight : 0.0f;
+#pragma unroll
+	for (uint32_t at = 0; at < FITQ2_LANE_VALUES; at++)
+		products[slot][own + at] = values[at];
+	__syncthreads();
+	if (slot != 0)
+		return;
+	float sums[FITQ2_LANE_VALUES] = {};
+#pragma unroll
+	for (uint32_t which = 0; which < FITQ2_MOE_ROUTES; which++)
+#pragma unroll
+		for (uint32_t at = 0; at < FITQ2_LANE_VALUES; at++)
+			sums[at] = fitq2_row_sum(sums[at],
+						 products[which][own + at],
+						 weights[which]);
+	fitq2_row_put(record, arena,
+		      (uint64_t)blockIdx.y * FITQ2_MOE_HIDDEN + first, sums);
+}
+
 extern "C" __global__ void __launch_bounds__(FITQ2_PRO_THREADS)
 	fitq2_pro_operands(struct fitq2_moe_record record, unsigned char *arena)
 {
 	const struct fitq2_workspace w = fitq2_workspace_of(record, arena);
 	if (blockIdx.x != 0) {
-		const uint32_t task = (blockIdx.x - 1u) * FITQ2_PRO_WARPS +
-				      threadIdx.x / FITQ2_WARP;
-		if (task < record.row_count * FITQ2_PRO_INPUT_BLOCKS)
-			fitq2_row_block(record, w, arena,
-					task / FITQ2_PRO_INPUT_BLOCKS,
-					task % FITQ2_PRO_INPUT_BLOCKS);
+		fitq2_pro_row_values(record, w, arena);
 		return;
 	}
 	static_assert(FITQ2_PRO_ROWS * FITQ2_MOE_ROUTES <= FITQ2_PRO_THREADS,

@@ -680,20 +680,32 @@ static void test_exl3_tc_widths(void)
 
 /* The cold EXL3 passes' scratch: every rank, view and canonical card holds it under the exact recipe and without the
  * tensor-core MoE, none on the BF16 recipe with it (no layer takes the cold passes there). There the pair arrays hold
- * a draft's site's rows too, a chunk's where a layer is in the original format or takes the cold passes. */
-static void check_exl3_scratch(const struct pack_record *pack, bool exact,
-			       bool tensor_cores, bool scratch_held,
-			       bool pairs_wide)
+ * a draft's site's rows too, a chunk's where a layer is in the original format or takes the cold passes; and so do the
+ * heads where every chunk takes its queries from wq_b's compact rows (queries_piece, its copies trimmed). */
+struct scratch_case {
+	enum ds41f_test_model_v41_change_kind kind;
+	bool exact, tensor_cores, queries_piece, launches_untrimmed;
+	bool scratch_held, pairs_wide, heads_wide;
+};
+static void check_exl3_scratch(const struct pack_record *pack,
+			       const struct scratch_case *own)
 {
 	struct ds41f_tp2_model_description description =
 		exl3_cold_description();
 	description.limits.row_capacity = MATRIX_WIDE_ROWS;
-	description.exact_output_shards = exact;
-	description.wire_format = exact ? 0u : ORDERED_PUSH_BF16;
-	description.exl3_tc_moe = tensor_cores;
-	const uint64_t pair_bytes =
-		(uint64_t)(pairs_wide ? MATRIX_WIDE_ROWS : DS41F_SITE_ROWS) *
-		(uint64_t)DS41F_PAIR_WIDTH * DS41F_BF16;
+	description.exact_output_shards = own->exact;
+	description.wire_format = own->exact ? 0u : ORDERED_PUSH_BF16;
+	description.exl3_tc_moe = own->tensor_cores;
+	description.queries_piece = own->queries_piece;
+	description.launches_untrimmed = own->launches_untrimmed;
+	const uint64_t pair_bytes = (uint64_t)(own->pairs_wide ?
+						       MATRIX_WIDE_ROWS :
+						       DS41F_SITE_ROWS) *
+				    (uint64_t)DS41F_PAIR_WIDTH * DS41F_BF16,
+		       heads_bytes = (uint64_t)(own->heads_wide ?
+							MATRIX_WIDE_ROWS :
+							DS41F_SITE_ROWS) *
+				     DS41F_HEADS_ROW_BYTES;
 	struct ds41f_tp2_model *model = NULL;
 	expect(ds41f_tp2_model_create(pack, &description, &model) == STATUS_OK,
 	       "each recipe plans for the cold scratch");
@@ -708,30 +720,48 @@ static void check_exl3_scratch(const struct pack_record *pack, bool exact,
 			const uint64_t *const offsets =
 				cards[view]->array_offset;
 			expect((cards[view]->exl3_scratch_offset !=
-				PROGRAM_NOWHERE) == scratch_held,
+				PROGRAM_NOWHERE) == own->scratch_held,
 			       "the cold scratch is held exactly where a layer can take it");
 			expect(offsets[DS41F_ARRAY_PAIR_CODES] -
 					       offsets[DS41F_ARRAY_PAIR_HIDDEN] ==
 				       pair_bytes,
 			       "the pair arrays hold a chunk's rows exactly where a layer can take them");
+			expect(offsets[DS41F_ARRAY_QUERIES] -
+					       offsets[DS41F_ARRAY_HEADS] ==
+				       heads_bytes,
+			       "the heads hold a chunk's rows exactly where its queries can read them there");
 		}
-		expect(model->views[card]->pairs_narrow == !pairs_wide,
-		       "a view places the pair arrays' rows as its stage sized them");
+		expect(model->views[card]->pairs_narrow == !own->pairs_wide &&
+			       model->views[card]->heads_narrow ==
+				       !own->heads_wide,
+		       "a view places the pair arrays' rows and the heads' as its stage sized them");
 	}
 	ds41f_tp2_model_destroy(model);
 }
 
 static void test_exl3_cold_scratch(void)
 {
-	static const struct {
-		enum ds41f_test_model_v41_change_kind kind;
-		bool exact, tensor_cores, scratch_held, pairs_wide;
-	} cases[] = {
-		{ DS41F_TEST_MODEL_V41_CHANGE_EXL3, true, false, true, true },
-		{ DS41F_TEST_MODEL_V41_CHANGE_EXL3, true, true, true, true },
-		{ DS41F_TEST_MODEL_V41_CHANGE_EXL3, false, false, true, true },
-		{ DS41F_TEST_MODEL_V41_CHANGE_EXL3, false, true, false, false },
-		{ DS41F_TEST_MODEL_V41_CHANGE_HYBRID, false, true, false, true }
+	static const struct scratch_case cases[] = {
+		{ DS41F_TEST_MODEL_V41_CHANGE_EXL3, .exact = true,
+		  .queries_piece = true, .scratch_held = true,
+		  .pairs_wide = true, .heads_wide = true },
+		{ DS41F_TEST_MODEL_V41_CHANGE_EXL3, .exact = true,
+		  .tensor_cores = true, .queries_piece = true,
+		  .scratch_held = true, .pairs_wide = true,
+		  .heads_wide = true },
+		{ DS41F_TEST_MODEL_V41_CHANGE_EXL3, .queries_piece = true,
+		  .scratch_held = true, .pairs_wide = true,
+		  .heads_wide = true },
+		{ DS41F_TEST_MODEL_V41_CHANGE_EXL3, .tensor_cores = true,
+		  .queries_piece = true },
+		{ DS41F_TEST_MODEL_V41_CHANGE_EXL3, .tensor_cores = true,
+		  .heads_wide = true },
+		{ DS41F_TEST_MODEL_V41_CHANGE_EXL3, .tensor_cores = true,
+		  .queries_piece = true, .launches_untrimmed = true,
+		  .heads_wide = true },
+		{ DS41F_TEST_MODEL_V41_CHANGE_HYBRID, .tensor_cores = true,
+		  .queries_piece = true, .pairs_wide = true,
+		  .heads_wide = true }
 	};
 	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
 	     index++) {
@@ -743,12 +773,91 @@ static void test_exl3_cold_scratch(void)
 			       STATUS_OK,
 		       "the fixture opens for the cold scratch");
 		if (pack != NULL)
-			check_exl3_scratch(pack, cases[index].exact,
-					   cases[index].tensor_cores,
-					   cases[index].scratch_held,
-					   cases[index].pairs_wide);
+			check_exl3_scratch(pack, &cases[index]);
 		pack_close(pack);
 	}
+}
+
+/* A BATCH start's rings: a bank for every row count up to the most its programs run (at least a slab's), each as long
+ * as a gather and a sum of its rows take, the last one before the next area. */
+static void check_batch_rings(const struct pack_record *pack, uint32_t most)
+{
+	struct ds41f_tp2_model_description description =
+		exl3_cold_description();
+	description.limits.row_capacity = MATRIX_WIDE_ROWS;
+	description.exact_output_shards = false;
+	description.wire_format = ORDERED_PUSH_BF16;
+	description.exl3_tc_moe = true;
+	description.batch = true;
+	description.batch_most_rows = most;
+	struct ds41f_tp2_model *model = NULL;
+	expect(ds41f_tp2_model_create(pack, &description, &model) == STATUS_OK,
+	       "a BATCH start of any row count plans");
+	const uint32_t given = most != 0 ? most : PROGRAM_BATCH_MOST_ROWS,
+		       banks = given > LINEAR_MAXIMUM_ROWS ?
+				       given :
+				       LINEAR_MAXIMUM_ROWS;
+	for (uint32_t card = 0; model != NULL && card < MATRIX_PRO; card++) {
+		const struct ds41f_tp2_stage_plan *const stage =
+			model->stages[card];
+		expect(stage->ring_rows == banks,
+		       "a ring bank stands for every row count of the start and no more");
+		expect(stage->exact_hidden.byte_count ==
+			       (uint64_t)banks * DS41F_HIDDEN_ROW_BYTES,
+		       "the rings' packed rows are the banks' most");
+		for (uint32_t site = 0; site < DS41F_TP2_SITES; site++) {
+			const struct ds41f_tp2_stage_channel *const own =
+				&stage->channels[site];
+			for (uint32_t rows = 1; rows <= banks; rows++) {
+				const uint64_t start = ds41f_ring_bank_start(
+						       own->ring_bank_bytes,
+						       own->ring_row_bytes,
+						       rows),
+					       end = ds41f_ring_bank_start(
+						       own->ring_bank_bytes,
+						       own->ring_row_bytes,
+						       rows + 1u),
+					       packs = (uint64_t)rows *
+						       DS41F_HIDDEN_ROW_BYTES /
+						       DS41F_TP4_RANKS /
+						       EXACT_RING_PACK_BYTES;
+				expect(end - start >= exact_ring_bank_bytes(
+							      packs,
+							      EXACT_RING_GATHER) &&
+					       end - start >=
+						       exact_ring_bank_bytes(
+							       packs,
+							       EXACT_RING_BF16_SUM),
+				       "a bank holds its rows' gather and their sum");
+			}
+			const uint64_t behind =
+				own->ring_offset +
+				ds41f_ring_bank_start(own->ring_bank_bytes,
+						      own->ring_row_bytes,
+						      banks + 1u);
+			expect(site + 1u < DS41F_TP2_SITES ?
+				       behind <= own[1].collective.arguments
+							 .peer_table_offset :
+				       behind <= model->canonical->cards[card]
+							 .arena_byte_count,
+			       "the last bank ends before the next area");
+		}
+	}
+	ds41f_tp2_model_destroy(model);
+}
+
+static void test_batch_rings(void)
+{
+	struct pack_record *pack = NULL;
+	const struct ds41f_test_model_v41_change change = {
+		.kind = DS41F_TEST_MODEL_V41_CHANGE_EXL3
+	};
+	expect(ds41f_test_model_v41_draft_pack_open(change, &pack) == STATUS_OK,
+	       "the fixture opens for the BATCH rings");
+	for (uint32_t most = 0; pack != NULL && most <= PROGRAM_BATCH_MOST_ROWS;
+	     most++)
+		check_batch_rings(pack, most);
+	pack_close(pack);
 }
 
 int main(void)
@@ -809,5 +918,6 @@ int main(void)
 	test_exl3_cold();
 	test_exl3_tc_widths();
 	test_exl3_cold_scratch();
+	test_batch_rings();
 	return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

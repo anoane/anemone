@@ -46,7 +46,7 @@ static bool slots_are_apart(const struct execution_program *program,
 			0 :
 			(uint64_t)__builtin_popcount(area->engram_tables) *
 				rows * tables->rows_per_token *
-				ENGRAM_ROW_BYTES;
+				tables->row_bytes;
 	bool is_apart =
 		apart(at, bytes, pause->jobs_offset,
 		      (uint64_t)pause->jobs_per_row * program->row_count *
@@ -323,6 +323,10 @@ const char *step_program_problem(const struct execution_program *program,
 			  limits->session_capacity > STEP_BATCH_MOST_SLOTS)) ||
 	    (has_draft && (is_chunked || limits->draft_positions == 0)) ||
 	    (!is_chunked && !has_draft && limits->draft_positions != 0) ||
+	    (program->draft_sessions > 1u &&
+	     (program->kind != PROGRAM_THIN || !has_draft ||
+	      program->draft_sessions > limits->session_capacity ||
+	      limits->session_capacity > STEP_BATCH_MOST_SLOTS)) ||
 	    (!is_chunked && !is_batch &&
 	     program->row_count > LINEAR_MAXIMUM_ROWS) ||
 	    (is_chunked && first->kind != PROGRAM_THIN &&
@@ -425,7 +429,7 @@ const char *step_program_problem(const struct execution_program *program,
 					 (uint64_t)__builtin_popcount(
 						 card->engram_tables) *
 						 tables->rows_per_token *
-						 ENGRAM_ROW_BYTES;
+						 tables->row_bytes;
 		if (next_launch[index] != card->launch_count ||
 		    ((!has_draft || index != program->result_card) &&
 		     card->round_offset != NOWHERE) ||
@@ -449,6 +453,7 @@ const char *step_program_problem(const struct execution_program *program,
 		    (card->engram_tables != 0 &&
 		     (tables == NULL ||
 		      (card->engram_tables >> tables->table_count) != 0 ||
+		      card->engram_row_code != tables->row_code ||
 		      !step_range_fits(card->engram_rows_offset,
 				       limits->row_capacity, table_bytes,
 				       card->arena_byte_count)))) {
@@ -468,7 +473,7 @@ const char *step_program_problem(const struct execution_program *program,
 	if (has_draft) {
 		const uint64_t round = result->round_offset;
 		const uint64_t round_bytes = step_round_bytes(program);
-		const uint64_t span_most = is_batch ?
+		const uint64_t span_most = step_rounds_by_slot(program) ?
 						   STEP_BATCH_RESULT_SPAN_MOST :
 						   STEP_RESULT_SPAN_MOST;
 		const uint64_t thin_results =

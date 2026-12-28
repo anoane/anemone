@@ -231,6 +231,13 @@ const struct ds41f_tensor_rule ds41f_layer_rules[DS41F_TENSOR_LAYER_COUNT] = {
 				      PLAIN,
 				      0,
 				      DS41F_ENGRAM_LAYERS },
+	/* of no layer here: a TP stage with engram_split alone takes it */
+	[DS41F_TENSOR_ENGRAM_VALUE] = { "engram.wkv.weight",
+					U8,
+					{ 25600, 6144 },
+					E4M3,
+					8,
+					0 },
 };
 bool ds41f_tensor_fits(const struct ds41f_tensor_rule *rule,
 		       const struct pack_tensor *tensor)

@@ -461,18 +461,7 @@ class AxisNumericalContractTest(unittest.TestCase):
         # PP5_A4NX's single rows are 6; PP5's are 8 since its base drafts block 7 (v0.0.15)
         sources.update({('pp5_a4nx', ('code', tier, 'single', focus)): 'concurrency=single'
                         for tier in ('balanced', 'fast') for focus in ('balanced', 'ttft', 'decode', 'prefill')})
-        decode_caps = {('tp4_fitq', (category, tier, 'multiple', 'decode'))
-                       for category in ('code', 'prose', 'structured', 'balanced') for tier in ('balanced', 'fast')}
-        self.assertEqual(clamped, set(sources) | decode_caps)
-        for key in decode_caps:
-            row = rows[key]
-            note = '--prefill_decode_rows 2048 -> 1024 (bounded by --wide_rows=1024 from concurrency=multiple)'
-            self.assertEqual(row['bounds'], [note])
-            self.assertIn(note, row['evidence'])
-            self.assertIn('--prefill_decode_rows=1024', row['serve_settings'].splitlines())
-            self.assertEqual(row['clamps'], '--prefill_decode_rows=1024 --prefill_decode_rows=2048 --wide_rows=1024 '
-                             'concurrency=multiple bounded')
-            self.assertFalse(row['generate_clamps'])
+        self.assertEqual(clamped, set(sources))
         for key in sources:
             row = rows[key]
             code = key[1][0] == 'code'  # category=code gives both knobs first; else the base gives them
@@ -495,8 +484,13 @@ class AxisNumericalContractTest(unittest.TestCase):
         self.assertFalse(rows['tp4_pro', ('prose', 'balanced', 'single', 'decode')]['clamps'])
         thin = rows['tp4_fitq', ('prose', 'balanced', 'single', 'decode')]
         self.assertFalse(thin['clamps'])
-        self.assertTrue({'--prefill_decode_rows=2048', '--prefill_decode_rounds=1'} <=
-                        set(thin['serve_settings'].splitlines()))
+        # a prompt's rows beside users and the rounds between its chunks: no focus gives them. The parser does on thin
+        # steps, the recipe on BATCH (v0.0.21: focus=decode's 2,048 rows stood beside an explicit --wide_rows=2048)
+        for key, row in rows.items():
+            if key[0] == 'tp4_fitq' and key[1][3] == 'decode' and not row['hold']:
+                words = [word for word in row['serve_settings'].splitlines() if word.startswith('--prefill_decode_')]
+                self.assertEqual(words, ['--prefill_decode_rows=1024', '--prefill_decode_rounds=1',
+                                         '--prefill_decode_waiters=0'] if key[1][2] == 'multiple' else [])
 
     def test_a_clamp_is_per_command_and_never_inside_one_source(self):
         data = registry()
@@ -1029,6 +1023,24 @@ class AxisNumericalContractTest(unittest.TestCase):
         arm = baseline['route_arms']['scale_bits4_multiple']
         self.assertTrue(arm['outputs_identical'])
         self.assertEqual(arm['knobs'], ['--expert_scale_bits=4'])
+
+    def test_every_focus_rows_row_names_its_basis(self):
+        """v0.0.22 took --prefill_decode_rows=2048 and --prefill_decode_rounds=1 out of TP4_FITQ's focus=decode and
+        re-recorded the envelope: each row it changed is a non-held TP4_FITQ decode row, keeps its former values under
+        v022_focus_previous and names same_parsed_configuration (a thin serve of several sessions takes both by
+        itself, BATCH its recipe's); its serve settings are now those of the same row with focus=balanced."""
+        baseline = json.loads(ROUTE_BASELINE.read_text())
+        rows = {(row['split'], row['values']): row for row in
+                GENERATOR.make_choices(GENERATOR.validate_registry(registry()))}
+        changed = [row for row in baseline['rows'] if 'v022_focus_previous' in row]
+        self.assertEqual(sum('v022_focus_basis' in row for row in baseline['rows']), len(changed))
+        self.assertEqual(len(changed), 24)
+        for row in changed:
+            self.assertEqual((row['split'], row['values'][3], row['held'], row['v022_focus_basis']),
+                             ('tp4_fitq', 'decode', False, 'same_parsed_configuration'))
+            self.assertNotEqual(row['v022_focus_previous']['route_sha256'], row['route_sha256'])
+            self.assertEqual(rows['tp4_fitq', tuple(row['values'])]['serve_settings'],
+                             rows['tp4_fitq', (*row['values'][:3], 'balanced')]['serve_settings'])
 
     def test_every_decode_hold_row_names_its_basis(self):
         """v0.0.18's focus=decode on PP5 (--decode_lane_hold=100 on serve) re-recorded the envelope: each row it changed

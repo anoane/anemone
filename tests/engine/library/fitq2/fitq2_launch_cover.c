@@ -9,6 +9,7 @@
 
 #include "engine/library/fitq2/fitq2_dense_records.h"
 #include "engine/library/fitq2/fitq2_moe_records.h"
+#include "engine/library/fitq2/fitq2_table_records.h"
 #include "engine/library/moe/moe_dispatch_records.h"
 
 #define BLOCK 128u /* values of an activation block, outputs of a part */
@@ -33,7 +34,7 @@ static uint64_t parts_of(uint64_t work, uint64_t part)
 
 /* What the grid's columns run over, and its rows */
 enum over { OVER_INNER, OVER_HIDDEN, OVER_PASS, OVER_ROWS, OVER_ROW_VALUES };
-enum lines { ONE_LINE, A_TILE, A_TILE_AND_REST, A_RUN_OF_A_TILE };
+enum lines { ONE_LINE, A_ROW, A_TILE, A_TILE_AND_REST, A_RUN_OF_A_TILE };
 
 /* A kernel of the routed experts by the beginning of its name, the longer names first. A block takes `share` of what
  * its columns run over, by `split` inputs (0: all of them), for `matrices` side by side; `more` columns on top */
@@ -57,6 +58,10 @@ static const struct moe_kernel moe_kernels[] = {
 	{ "fitq2_chunk_down_", OVER_HIDDEN, BLOCK, 1, 0, 0, A_TILE, 4 },
 	{ "fitq2_chunk_combine", OVER_ROW_VALUES, 4 * BLOCK, 1, 0, 0, ONE_LINE,
 	  4 },
+	/* a wide step's: a gate and up block has half the inputs */
+	{ "fitq2_wide_step_gate_up_", OVER_INNER, BLOCK, 1, 20 * BLOCK, 0,
+	  A_TILE, 4 },
+	{ "fitq2_wide_step_down_", OVER_HIDDEN, 2 * BLOCK, 1, 0, 0, A_TILE, 4 },
 	/* the PRO's: a chunk's by the name of their set of codes, then a step's */
 	{ "fitq2_pro_gate_up_fq", OVER_INNER, BLOCK, 1, 0, 0, A_TILE, 8 },
 	{ "fitq2_pro_gate_up_plain8", OVER_INNER, BLOCK, 1, 0, 0, A_TILE, 8 },
@@ -64,6 +69,9 @@ static const struct moe_kernel moe_kernels[] = {
 	{ "fitq2_pro_down_plain8", OVER_HIDDEN, BLOCK, 1, 0, 0, A_TILE, 4 },
 	{ "fitq2_pro_operands", OVER_ROW_VALUES, 8 * BLOCK, 1, 0, 1, ONE_LINE,
 	  8 },
+	{ "fitq2_pro_job_operands", OVER_ROW_VALUES, 8 * BLOCK, 1, 0, 1,
+	  ONE_LINE, 8 },
+	{ "fitq2_pro_job_sum", OVER_HIDDEN, BLOCK, 1, 0, 0, A_ROW, 6 },
 	{ "fitq2_pro_gate_up", OVER_INNER, BLOCK, 2, 8 * BLOCK, 0, A_TILE, 8 },
 	{ "fitq2_pro_down", OVER_HIDDEN, BLOCK, 1, 8 * BLOCK, 0, A_TILE, 8 },
 	/* a CMP's step by rows */
@@ -91,7 +99,23 @@ static const struct moe_kernel moe_kernels[] = {
 	{ "fitq2_rows_digit_down", OVER_HIDDEN, BLOCK, 1, 0, 0, A_TILE_AND_REST,
 	  6 },
 	{ "fitq2_rows_digit_quarter_down", OVER_HIDDEN, BLOCK, 1, 0, 0,
-	  A_TILE_AND_REST, 6 }
+	  A_TILE_AND_REST, 6 },
+	/* two rows of a job a read */
+	{ "fitq2_rows_twos_gate_", OVER_INNER, BLOCK, 1, 8 * BLOCK, 0, A_TILE,
+	  4 },
+	{ "fitq2_rows_twos_short_down_", OVER_HIDDEN, BLOCK, 1, 0, 0,
+	  A_TILE_AND_REST, 0 },
+	/* a whole matrix's down of these sets in three warps */
+	{ "fitq2_rows_twos_down_fq0p75_fq1p25", OVER_HIDDEN, BLOCK, 1, 0, 0,
+	  A_TILE_AND_REST, 3 },
+	{ "fitq2_rows_twos_down_fq1_fq1p5", OVER_HIDDEN, BLOCK, 1, 0, 0,
+	  A_TILE_AND_REST, 3 },
+	{ "fitq2_rows_twos_down_fq1p25_fq1p75", OVER_HIDDEN, BLOCK, 1, 0, 0,
+	  A_TILE_AND_REST, 3 },
+	{ "fitq2_rows_twos_down_fq1p5_fq2", OVER_HIDDEN, BLOCK, 1, 0, 0,
+	  A_TILE_AND_REST, 3 },
+	{ "fitq2_rows_twos_down_", OVER_HIDDEN, BLOCK, 1, 0, 0, A_TILE_AND_REST,
+	  6 }
 };
 
 static bool moe_cover_of(const char *name, const struct kernel_launch *launch,
@@ -131,7 +155,9 @@ static bool moe_cover_of(const char *name, const struct kernel_launch *launch,
 	cover->columns =
 		splits * parts_of(work, kernel->share) * kernel->matrices +
 		kernel->more;
-	cover->rows = kernel->lines == ONE_LINE ? 1u : record.tile_count;
+	cover->rows = kernel->lines == ONE_LINE ? 1u :
+		      kernel->lines == A_ROW	? record.row_count :
+						  record.tile_count;
 	if (kernel->lines == A_RUN_OF_A_TILE)
 		cover->rows *= parts_of(tile_rows, PLAIN_ROWS);
 	if (kernel->lines == A_TILE_AND_REST &&
@@ -180,17 +206,29 @@ static bool dense_cover_of(const char *name, const struct kernel_launch *launch,
 	return run != NULL || strcmp(name, "fitq2_dense_products") == 0;
 }
 
+/* A table's record names no counts: a block of the grid is a row, whatever their number. */
+static bool table_cover_of(const char *name, const struct kernel_launch *launch,
+			   struct cover *cover)
+{
+	*cover = (struct cover){ launch->grid[COLUMNS], launch->grid[LINES], 1u,
+				 FITQ2_TABLE_THREADS };
+	return strcmp(name, "fitq2_table_values") == 0;
+}
+
 bool test_fitq2_launch_covers(const char *function_name,
 			      const struct kernel_launch *launch,
 			      uint32_t hidden)
 {
-	static const char family[] = "fitq2_", dense[] = "fitq2_dense_";
+	static const char family[] = "fitq2_", dense[] = "fitq2_dense_",
+			  table[] = "fitq2_table_";
 	if (strncmp(function_name, family, sizeof(family) - 1u) != 0)
 		return true;
 	struct cover cover = { 1u, 1u, 1u, 0 };
 	const bool is_known =
 		strncmp(function_name, dense, sizeof(dense) - 1u) == 0 ?
 			dense_cover_of(function_name, launch, &cover) :
+		strncmp(function_name, table, sizeof(table) - 1u) == 0 ?
+			table_cover_of(function_name, launch, &cover) :
 			moe_cover_of(function_name, launch, hidden, &cover);
 	if (is_known && launch->grid[COLUMNS] == cover.columns &&
 	    launch->grid[LINES] == cover.rows &&

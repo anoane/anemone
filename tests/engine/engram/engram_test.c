@@ -535,23 +535,28 @@ static void test_description_and_row_ids(void)
 		expect(false, "an engram has a description");
 		return;
 	}
-    expect(description->table_count == TEST_MODEL_TABLES && description->lookback == TEST_MODEL_LOOKBACK &&
-               description->head_count == TEST_MODEL_HEADS && description->rows_per_token == TEST_MODEL_ROWS &&
-               description->vocabulary_size == TEST_MODEL_VOCABULARY && description->reserved_zero == 0 &&
-               description->row_count[0] == TEST_MODEL_FIRST_TABLE_ROWS,
-           "the description holds the counts of the pack, and the first table the rows its primes add up to");
-    for (uint32_t table_index = 0; table_index < ENGRAM_MAXIMUM_TABLES;
-	 table_index++) {
-	    const bool is_table = table_index < TEST_MODEL_TABLES;
-	    expect(description->row_count[table_index] ==
-				   (is_table ?
-					    (uint64_t)model_pack
-						    .row_counts[table_index] :
-					    0) &&
-			   description->table_unit_index[table_index] ==
-				   (is_table ? table_index + 1 : 0),
-		   "the description holds the row count and the unit of each table, and zero where there is none");
-    }
+	expect(description->table_count == TEST_MODEL_TABLES &&
+		       description->lookback == TEST_MODEL_LOOKBACK &&
+		       description->head_count == TEST_MODEL_HEADS &&
+		       description->rows_per_token == TEST_MODEL_ROWS &&
+		       description->vocabulary_size == TEST_MODEL_VOCABULARY &&
+		       description->row_code == 0 &&
+		       description->row_bytes == ENGRAM_ROW_BYTES &&
+		       description->rows_per_block == ENGRAM_ROWS_PER_BLOCK &&
+		       description->row_count[0] == TEST_MODEL_FIRST_TABLE_ROWS,
+	       "the description holds the counts of the pack, and the first table the rows its primes add up to");
+	for (uint32_t table_index = 0; table_index < ENGRAM_MAXIMUM_TABLES;
+	     table_index++) {
+		const bool is_table = table_index < TEST_MODEL_TABLES;
+		expect(description->row_count[table_index] ==
+				       (is_table ?
+						(uint64_t)model_pack
+							.row_counts[table_index] :
+						0) &&
+			       description->table_unit_index[table_index] ==
+				       (is_table ? table_index + 1 : 0),
+		       "the description holds the row count and the unit of each table, and zero where there is none");
+	}
     expect(rows_are_the_reference(engram, &model_pack, sequence, sequence_is_dead, SEQUENCE_TOKENS),
            "row_ids gives the rows of the reference from position 0 on, with a dead token at every distance back");
     expect(rows_are_the_reference(engram, &model_pack, sequence, NULL, SEQUENCE_TOKENS),

@@ -10,7 +10,8 @@
  * of the rows that the prefill cone leaves alone, of ALL the call's rows, by the flags of the same step rows that the
  * counts' router reads, for the layer the experts are of, behind the selects and in front of the counts; the layer's
  * attention, which alone reads other rows than its own, leaves the same rows alone (ds41f_model_numbers_test: what a
- * live row reads is live). No chunk makes a job table, which nothing would read.
+ * live row reads is live). No chunk makes a job table, which nothing would read. Four users' step on TP4, whose experts
+ * run with a chunk's launches (DS41F_FITQ2_FAST_WIDE_STEP), is held to the same, but the cone.
  */
 #include <stdbool.h>
 #include <stdint.h>
@@ -43,6 +44,8 @@
 #define MOST_SELECTS 8u /* in front of one call: a half's each */
 #define HALVES 2u
 #define TITLE_BYTES 96
+#define STEP_ROWS 24u /* four users' step on TP4 */
+#define STEP_CHUNK_ROWS 1024u /* the chunk beside which it is looked at */
 #define PICK_ROW_BYTES ((uint64_t)MOE_DISPATCH_MOST_PICKS * ROUTER_PICK_BYTES)
 #define COUNT_OF(table) ((uint32_t)(sizeof(table) / sizeof((table)[0])))
 
@@ -52,7 +55,7 @@ static const uint32_t pp_rows[] = { 72u, 136u, 144u, 1024u, 2048u, 4096u };
 static const enum program_kind kinds[] = { PROGRAM_WIDE, PROGRAM_FULL };
 static const uint32_t splits[] = { 0u, DS41F_SPLIT_PIPELINE, DS41F_SPLIT_JOINT,
 				   DS41F_SPLIT_JOINT_DOWN };
-static const uint32_t paths[] = { 0u, DS41F_FITQ2_FAST_ALL };
+static const uint32_t paths[] = DS41F_FITQ2_FAST_TESTED_SETS;
 
 static int failures;
 static struct device_card *cards[PP_CARDS];
@@ -277,6 +280,9 @@ static void check_tp(struct pack_record *pack, uint32_t rows, uint32_t split,
 	/* a chunk of more rows than a wide launch takes runs in halves alone */
 	if (rows > LINEAR_WIDE_MOST_ROWS && split == 0)
 		return;
+	/* four users' step, whose experts find a chunk's tables with this bit alone */
+	const bool has_step = rows == STEP_CHUNK_ROWS &&
+			      (fast & DS41F_FITQ2_FAST_WIDE_STEP) != 0;
 	struct ds41f_tp2_model_description description = {
 		.limits = { DS41F_CONTEXT_WITHOUT_CANDIDATES,
 			    rows,
@@ -294,6 +300,9 @@ static void check_tp(struct pack_record *pack, uint32_t rows, uint32_t split,
 		.draft_layers = true,
 		.exl3_wide_entry = true,
 		.replicated_embedding = true,
+		.batch = has_step,
+		.batch_wide_head = has_step,
+		.batch_draft_rows = has_step,
 		.exl3_tc_moe = true,
 		.trunk_mma = true,
 		.head_mma = true,
@@ -326,12 +335,16 @@ static void check_tp(struct pack_record *pack, uint32_t rows, uint32_t split,
 		split != 0 &&
 		rows / (HALVES * LINEAR_MAXIMUM_ROWS) * LINEAR_MAXIMUM_ROWS >
 			EXL3_TC_MOST_ROWS;
-	for (uint32_t kind = 0; kind < COUNT_OF(kinds); kind++) {
+	for (uint32_t kind = 0; kind < COUNT_OF(kinds) + (has_step ? 1u : 0u);
+	     kind++) {
+		const bool is_step = kind == COUNT_OF(kinds);
 		char title[TITLE_BYTES];
 		(void)snprintf(title, sizeof(title),
-			       "TP4, a %s chunk of %u rows, split %u, fast %u",
-			       kinds[kind] == PROGRAM_WIDE ? "wide" : "full",
-			       rows, split, fast);
+			       "TP4, a %s of %u rows, split %u, fast %u",
+			       is_step			   ? "step" :
+			       kinds[kind] == PROGRAM_WIDE ? "wide chunk" :
+							     "full chunk",
+			       is_step ? STEP_ROWS : rows, split, fast);
 		struct execution_program *program = NULL;
 		struct step_companion_program companions = { 0 };
 		const result_status prepared =
@@ -339,14 +352,18 @@ static void check_tp(struct pack_record *pack, uint32_t rows, uint32_t split,
 				status :
 				ds41f_tp_program_prepare(
 					&build, &test_host_memory_backend,
-					cards, reported, kinds[kind], rows,
-					&program, &companions);
+					cards, reported,
+					is_step ? PROGRAM_BATCH : kinds[kind],
+					is_step ? STEP_ROWS : rows, &program,
+					&companions);
 		expect(prepared == STATUS_OK, title, status_text(prepared));
 		if (prepared == STATUS_OK)
-			check_program(title, TP_CARDS, program,
-				      is_halved && split < DS41F_SPLIT_JOINT ?
-					      HALVES :
-					      1u);
+			check_program(
+				title, TP_CARDS, program,
+				is_halved && !is_step &&
+						split < DS41F_SPLIT_JOINT ?
+					HALVES :
+					1u);
 		free(program);
 	}
 	ds41f_tp2_model_destroy(model);

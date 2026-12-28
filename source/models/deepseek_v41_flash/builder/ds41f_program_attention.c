@@ -36,6 +36,8 @@
 #include "models/deepseek_v41_flash/hyper_connection/ds41f_hyper_connection.h"
 #include "engine/library/tensor_parallel/peer_row_copy.h"
 #include "models/deepseek_v41_flash/indexer/ds41f_index_scan.h"
+#include "models/deepseek_v41_flash/indexer/ds41f_index_share.h"
+#include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_stage.h"
 #include "models/deepseek_v41_flash/vision/ds41f_image_routing.h"
 #include "models/deepseek_v41_flash/moe/ds41f_router.h"
 #include "engine/library/block_scaled_linear/relaxed_linear.h"
@@ -57,6 +59,7 @@
  * every block past the session's entries starts for nothing. A lone row's blocks take four times the keys */
 #define STEP_INDEX_LONE_SEGMENTS 256u
 #define STEP_INDEX_SEGMENTS 1024u
+#define STEP_SHELL_INDEX_SEGMENTS 256u
 
 /* index_share: the scan of a rank's two rows of a thin step or of a BATCH step's slab, its scores and split annex from
  * the arrays' start; a rank past the step's or the slab's rows has none (row_count 0) */
@@ -96,6 +99,68 @@ index_share_rows(struct ds41f_index_scan_description scan, uint32_t rank,
 	return scan;
 }
 
+/* Key shares (ds41f_index_share_records.h): behind the card's own scan of its rows, scan's, the selection from every
+ * card's keys. SCAN_PICKS puts the card's picks alone, at the rows' places in the chunk, which index_gather takes to
+ * every card, and SCAN_MERGE the merge of the picks there; else both and between them the lossless ring in its own
+ * bank, eight rows at a time, whatever the launch's, so that the bank keeps one geometry. */
+MUST_CHECK static result_status
+key_shares_selection(struct ds41f_builder *b,
+		     const struct ds41f_index_scan_description *scan,
+		     uint32_t steps)
+{
+	const struct ds41f_tp2_layer_plan *const tensor = b->tensor_layer;
+	const bool apart = (steps & (DS41F_SCAN_PICKS | DS41F_SCAN_MERGE)) != 0;
+	const uint32_t rows = scan->row_count,
+		       most = apart ? rows : LINEAR_MAXIMUM_ROWS;
+	const uint64_t score_bytes =
+		(uint64_t)ds41f_key_entries_held(scan->context_token_limit /
+							 scan->ratio,
+						 scan->key_share) *
+		DS41F_INDEX_SCORE_BYTES;
+	if (tensor == NULL || tensor->key_picks == 0)
+		return STATUS_INVALID_ARGUMENT;
+	struct ds41f_index_share_description own = {
+		.step = scan->step,
+		.picks = { tensor->key_picks +
+				   (apart ? (uint64_t)b->first_row *
+						    DS41F_INDEX_PICKS_ROW_BYTES :
+					    0u),
+			   0 },
+		.share_stride = ds41f_key_picks_stride(
+			apart ? b->plan->limits.row_capacity : most),
+		.context_token_limit = scan->context_token_limit,
+		.ratio = scan->ratio,
+		.key_share = scan->key_share
+	};
+	result_status status = DS41F_OK;
+	for (uint32_t first = 0; first < rows && status == DS41F_OK;
+	     first += most) {
+		own.row_count = rows - first < most ? rows - first : most;
+		own.step_row_first = scan->step_row_first + first;
+		own.scores =
+			(struct linear_range){ scan->scores.byte_offset +
+						       first * score_bytes,
+					       own.row_count * score_bytes };
+		own.selection = (struct linear_range){
+			scan->selection.byte_offset +
+				(uint64_t)first * DS41F_SELECTION_ROW_BYTES,
+			(uint64_t)own.row_count * DS41F_SELECTION_ROW_BYTES
+		};
+		own.picks.byte_count =
+			(DS41F_KEY_SHARES - 1u) * own.share_stride +
+			(uint64_t)own.row_count * DS41F_INDEX_PICKS_ROW_BYTES;
+		if ((steps & DS41F_SCAN_MERGE) == 0)
+			status = ds41f_index_picks_prepare(
+				&own, b->arena, &b->scan, ds41f_slots(b, 1));
+		if (!apart)
+			status = DS41F_THEN(ds41f_key_picks_gather(b));
+		if ((steps & DS41F_SCAN_PICKS) == 0)
+			status = DS41F_THEN(ds41f_index_merge_prepare(
+				&own, b->arena, &b->scan, ds41f_slots(b, 1)));
+	}
+	return status;
+}
+
 /* wk over the selected rows, a piece of at most LINEAR_WIDE_MOST_ROWS of them a launch, and those rows selected
  * again: the pool entries and keys around it take a chunk of any size at once. */
 MUST_CHECK static result_status key_products(struct ds41f_builder *b,
@@ -118,6 +183,93 @@ MUST_CHECK static result_status key_products(struct ds41f_builder *b,
 	}
 	if (!is_whole)
 		ds41f_rows_select(b, view, first_row, rows);
+	return status;
+}
+
+/* The products of wq_a and wkv. A matrix of a FITQ 2.0 folder and, in a layer of the BF16 recipe, any other read the
+ * rows of HIDDEN; the original's their quantized form, which the folder's operands overwrite: they come first. */
+MUST_CHECK static result_status
+input_products(struct ds41f_builder *b, const struct ds41f_tensor *query,
+	       const struct ds41f_tensor *window, bool bf16_rows)
+{
+	const struct {
+		const struct ds41f_tensor *matrix;
+		struct linear_range output;
+	} products[] = { { query, DS41F_ARRAY(QUERY_RANK) },
+			 { window, DS41F_ARRAY(WINDOW_INPUT) } };
+	const bool reads_codes = !bf16_rows && !ds41f_fitq2_matrix(query),
+		   window_reads_codes = !bf16_rows &&
+					!ds41f_fitq2_matrix(window);
+	result_status status = DS41F_OK;
+	if (reads_codes && window_reads_codes)
+		return ds41f_trunk(b, query, products[0].output, window,
+				   products[1].output);
+	if (reads_codes || window_reads_codes) {
+		const uint32_t own = reads_codes ? 0u : 1u;
+		status = ds41f_trunk(b, products[own].matrix,
+				     products[own].output, NULL,
+				     ds41f_no_range);
+	}
+	for (uint32_t at = 0; at < sizeof(products) / sizeof(products[0]); at++)
+		if (bf16_rows || ds41f_fitq2_matrix(products[at].matrix))
+			status = DS41F_THEN(ds41f_exl3_trunk_bfloat16(
+				b, products[at].matrix, DS41F_ARRAY(HIDDEN),
+				products[at].output));
+	if (status == DS41F_OK && !reads_codes && !window_reads_codes)
+		/* one launch where both took the pair form's kernel */
+		ds41f_trunk_mma_pair_merge(b);
+	return status;
+}
+
+/* The products of wq_b and, in an index layer, of the index's own over the normed query rows, each from the rows its
+ * matrix reads (input_products); a TP rank's heads that no launch reads compact are copied into the full rows. */
+MUST_CHECK static result_status
+query_products(struct ds41f_builder *b, const struct ds41f_tensor *up,
+	       const struct ds41f_tensor *index_up, bool bf16_rows,
+	       bool copies_heads, uint32_t first_head, uint32_t head_count)
+{
+	const struct {
+		const struct ds41f_tensor *matrix;
+		struct linear_range output;
+	} products[] = { { up, b->tensor_layer == NULL ?
+				       DS41F_ARRAY(HEADS) :
+				       b->tensor_layer->compact },
+			 { index_up, DS41F_ARRAY(INDEX_HEADS) } };
+	bool has_codes = false;
+	result_status status = DS41F_OK;
+	for (uint32_t at = 0; at < sizeof(products) / sizeof(products[0]);
+	     at++) {
+		if (products[at].matrix == NULL)
+			continue;
+		if (bf16_rows || ds41f_fitq2_matrix(products[at].matrix)) {
+			status = DS41F_THEN(ds41f_exl3_trunk_bfloat16(
+				b, products[at].matrix,
+				DS41F_ARRAY(QUERY_NORMED),
+				products[at].output));
+		} else {
+			status = has_codes ?
+					 status :
+					 DS41F_THEN(ds41f_quantize(
+						 b, DS41F_ARRAY(QUERY_NORMED),
+						 DS41F_QUERY_RANK));
+			has_codes = true;
+			status = DS41F_THEN(ds41f_trunk(b, products[at].matrix,
+							products[at].output,
+							NULL, ds41f_no_range));
+		}
+		if (at == 0 && copies_heads) {
+			struct linear_range heads = DS41F_ARRAY(HEADS);
+			const uint64_t into = (uint64_t)first_head *
+					      DS41F_HEAD_DIMS * DS41F_BF16;
+			heads.byte_offset += into;
+			heads.byte_count -= into;
+			status = DS41F_THEN(ds41f_tensor_row_copy(
+				b, products[at].output, heads,
+				head_count * DS41F_HEAD_DIMS,
+				head_count * DS41F_HEAD_DIMS,
+				DS41F_HEADS_VALUE * DS41F_HEAD_DIMS));
+		}
+	}
 	return status;
 }
 
@@ -166,19 +318,18 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 	const bool is_draft = layer >= DS41F_DRAFT_FIRST_LAYER;
 	const bool is_thin = b->slab_count == 1u;
 	/* an EXL3 tensor layer's BF16 recipe (a hybrid map's original layer on TP4_EXL3 too: ds41f_bf16_rows_layer);
-	 * PP5_A4NX's layers keep the original attention (only their routed experts are EXL3: DS41F_PP_EXL3_TC); a
-	 * FITQ 2.0 folder's attention on every split (--fitq2_dense) */
-	const bool is_fitq2 = ds41f_fitq2_matrix(DS41F_WEIGHTS(QUERY_DOWN));
-	const bool is_exl3 = is_fitq2 ||
-			     (ds41f_bf16_rows_layer(b->plan, layer) &&
-			      DS41F_PP_EXL3_TC(b->plan->limits) == 0);
+	 * PP5_A4NX's layers keep the original attention (only their routed experts are EXL3: DS41F_PP_EXL3_TC) */
+	const bool is_exl3 = ds41f_bf16_rows_layer(b->plan, layer) &&
+			     DS41F_PP_EXL3_TC(b->plan->limits) == 0;
 	/* draft_bf16_rows: a draft layer's wq_a, wkv, wq_b and wo_b of its BF16 rows, as an EXL3 layer's
 	 * (drafts
 	 * only) */
 	const bool bf16_rows = is_exl3 || (is_draft && b->draft_bf16_rows);
+	/* a FITQ 2.0 folder's matrices read BF16 rows on every split (--fitq2_dense), each beside the original's */
+	const bool is_output_fitq2 = ds41f_fitq2_matrix(DS41F_WEIGHTS(OUTPUT));
 	const bool fused_projection =
 		DS41F_OFFICIAL_REFERENCE(b->plan->limits) == 0 && is_thin &&
-		!bf16_rows && b->tensor_layer == NULL &&
+		!bf16_rows && !is_output_fitq2 && b->tensor_layer == NULL &&
 		!ds41f_trunk_is_relaxed(b, DS41F_WEIGHTS(OUTPUT));
 
 	const uint32_t ratio =
@@ -189,8 +340,13 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 		   writes_pool = source == layer && ratio != 0;
 	const float index_weights_scale = DS41F_INDEX_WEIGHTS_SCALE;
 	const uint64_t sessions = plan->limits.session_capacity, rows = b->rows;
+	const uint32_t key_share = has_index ? ds41f_key_share_of(card, layer) :
+					       0u;
 	const uint32_t context = plan->limits.context_token_limit,
-		       entries = ratio == 0 ? 0 : context / ratio;
+		       entries = ratio == 0 ?
+					 0 :
+					 ds41f_key_entries_held(context / ratio,
+								key_share);
 	const struct linear_range pool = {
 		card->pool_offset[source],
 		sessions * plan->pool_session_bytes[source]
@@ -229,10 +385,10 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 		DS41F_ARRAY(WINDOW_INPUT),
 		DS41F_WEIGHTS(WINDOW_NORM)->stored,
 		ring,
-		DS41F_ARRAY(HEADS),
-		DS41F_ARRAY(QUERIES),
-		DS41F_ARRAY(INDEX_HEADS),
-		DS41F_ARRAY(INDEX_QUERIES),
+		{ 0 },
+		{ 0 },
+		{ 0 },
+		{ 0 },
 		pool_input,
 		DS41F_ARRAY(COMPRESSOR_SCORE),
 		{ card->compressor_offset[layer],
@@ -247,12 +403,13 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 		(uint32_t)sessions,
 		context,
 		ratio != 0 ? 1u : 0u,
-		first_head,
-		head_count,
+		0,
+		0, /* the queries are a launch of their own, below: a chunk's may be no range here (heads_narrow) */
 		has_index ? 1u : 0u,
 		writes_pool ? ratio : 0,
 		writes_pool ? plan->pool_records : 0u,
-		has_index ? plan->key_records : 0u
+		has_index ? plan->key_records : 0u,
+		writes_pool ? key_share : 0u
 	};
 	const struct ds41f_attention_query_norm_description query_norm = {
 		DS41F_ARRAY(QUERY_RANK), DS41F_WEIGHTS(QUERY_NORM)->stored,
@@ -309,20 +466,30 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 		b->arithmetic_class == ARITHMETIC_CLASS_SM_80 &&
 				b->rows >= DS41F_INDEX_CUT_LEAST_ROWS ?
 			plan->index_scan_segments :
+		ds41f_step_shell_scan(b) && !is_draft &&
+				plan->key_records == 0 ?
+			STEP_SHELL_INDEX_SEGMENTS :
 		is_thin && !is_draft && plan->key_records == 0 &&
 				b->arithmetic_class == ARITHMETIC_CLASS_SM_80 &&
 				b->rows <= LINEAR_MAXIMUM_ROWS ?
 			(b->rows == 1u ? STEP_INDEX_LONE_SEGMENTS :
 					 STEP_INDEX_SEGMENTS) :
 			0u,
-		has_index ? plan->key_records : 0u
+		has_index ? plan->key_records : 0u,
+		key_share,
+		/* a prompt chunk's span of a pooled layer, whole or half (--index_span_kernels) */
+		b->scan.span_scan != BACKEND_NO_KERNEL &&
+				b->rows >= DS41F_INDEX_SPAN_LEAST_ROWS &&
+				ratio == DS41F_POOLED_RATIO ?
+			1u :
+			0u
 	};
 	/* index_share: a layer that scores every entry in a program that shares (the bank), two rows a rank */
-	const bool index_shared = has_index && b->tensor_layer != NULL &&
-				  b->tensor_layer->index_share_bank != 0 &&
-				  candidate_role !=
-					  DS41F_INDEX_CANDIDATES_READER &&
-				  entries >= DS41F_INDEX_SHARE_LEAST_ENTRIES;
+	const bool index_shared =
+		has_index && b->tensor_layer != NULL &&
+		b->tensor_layer->index_share_bank != 0 && key_share == 0 &&
+		candidate_role != DS41F_INDEX_CANDIDATES_READER &&
+		entries >= DS41F_INDEX_SHARE_LEAST_ENTRIES;
 	const struct ds41f_index_scan_description scanned =
 		index_shared ? index_share_rows(scan, b->tensor_layer->rank,
 						row_scores) :
@@ -355,7 +522,9 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 		b->core_row_first,
 		/* a chunk's core; a slab's and a thin step's keep the fewer launches */
 		plan->core_softmax_once && b->rows >= DS41F_SPAN_ROWS ? 1u : 0u,
-		ds41f_row_blocks_apply(b, b->rows) ? 1u : 0u
+		!ds41f_row_blocks_apply(b, b->rows) ? 0u :
+		plan->core_row_joined ? DS41F_ATTENTION_CORE_ROWS_JOINED :
+					1u
 	};
 	struct linear_trunk_bfloat16_description groups = {
 		.values = DS41F_ARRAY(ATTENTION_OUTPUT),
@@ -415,34 +584,23 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 				 &state_description, b->arena, &b->state,
 				 state));
 	if ((steps & DS41F_INPUT_PRODUCTS) != 0) {
-		/* an EXL3 layer's wq_a and wkv (exl3_trunk_bfloat16) read the hidden BF16 rows: no
-		 * quantization of them
-         * in a chunked or BATCH step (an n-gram layer quantizes its own values; launches_untrimmed: as before) */
-		const bool unread = is_fitq2 ||
-				    (is_exl3 && b->tensor_layer != NULL &&
-				     !b->tensor_layer->launches_untrimmed);
+		/* wq_a and wkv that read the hidden BF16 rows (an EXL3 layer's by exl3_trunk_bfloat16, a FITQ 2.0
+		 * folder's): no quantization of them in a chunked or BATCH step (an n-gram layer quantizes its own
+		 * values; launches_untrimmed: as before) */
+		const bool unread =
+			(ds41f_fitq2_matrix(DS41F_WEIGHTS(QUERY_DOWN)) &&
+			 ds41f_fitq2_matrix(DS41F_WEIGHTS(WINDOW))) ||
+			(is_exl3 && b->tensor_layer != NULL &&
+			 !b->tensor_layer->launches_untrimmed);
 		status = (is_thin &&
 			  DS41F_OFFICIAL_HC_ROWS(b->plan->limits) == 0) ||
 					 unread ?
 				 status :
 				 DS41F_THEN(ds41f_quantize(
 					 b, DS41F_ARRAY(HIDDEN), DS41F_HIDDEN));
-		if (bf16_rows) {
-			status = DS41F_THEN(ds41f_exl3_trunk_bfloat16(
-				b, DS41F_WEIGHTS(QUERY_DOWN),
-				DS41F_ARRAY(HIDDEN), DS41F_ARRAY(QUERY_RANK)));
-			status = DS41F_THEN(ds41f_exl3_trunk_bfloat16(
-				b, DS41F_WEIGHTS(WINDOW), DS41F_ARRAY(HIDDEN),
-				DS41F_ARRAY(WINDOW_INPUT)));
-			if (status == DS41F_OK)
-				ds41f_trunk_mma_pair_merge(
-					b); /* wq_a and wkv in one launch where both took the pair form's kernel */
-		} else {
-			status = DS41F_THEN(ds41f_trunk(
-				b, DS41F_WEIGHTS(QUERY_DOWN),
-				DS41F_ARRAY(QUERY_RANK), DS41F_WEIGHTS(WINDOW),
-				DS41F_ARRAY(WINDOW_INPUT)));
-		}
+		status = DS41F_THEN(input_products(b, DS41F_WEIGHTS(QUERY_DOWN),
+						   DS41F_WEIGHTS(WINDOW),
+						   bf16_rows));
 	}
 	if (status == DS41F_OK &&
 	    DS41F_OFFICIAL_REFERENCE(b->plan->limits) != 0) {
@@ -590,64 +748,11 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 		b->compact_layer = layer;
 		b->compact_first_row = b->first_row;
 		b->compact_rows = compact_heads ? b->rows : 0u;
-		if (bf16_rows) {
-			status = DS41F_THEN(ds41f_exl3_trunk_bfloat16(
-				b, DS41F_WEIGHTS(QUERY_UP),
-				DS41F_ARRAY(QUERY_NORMED),
-				b->tensor_layer == NULL ?
-					DS41F_ARRAY(HEADS) :
-					b->tensor_layer->compact));
-			if (b->tensor_layer != NULL && !compact_heads) {
-				struct linear_range heads = DS41F_ARRAY(HEADS);
-				const uint64_t into = (uint64_t)first_head *
-						      DS41F_HEAD_DIMS *
-						      DS41F_BF16;
-				heads.byte_offset += into;
-				heads.byte_count -= into;
-				status = DS41F_THEN(ds41f_tensor_row_copy(
-					b, b->tensor_layer->compact, heads,
-					head_count * DS41F_HEAD_DIMS,
-					head_count * DS41F_HEAD_DIMS,
-					DS41F_HEADS_VALUE * DS41F_HEAD_DIMS));
-			}
-			status = !has_index ?
-					 status :
-					 DS41F_THEN(ds41f_exl3_trunk_bfloat16(
-						 b,
-						 DS41F_WEIGHTS(INDEX_QUERY_UP),
-						 DS41F_ARRAY(QUERY_NORMED),
-						 DS41F_ARRAY(INDEX_HEADS)));
-		} else {
-			status = DS41F_THEN(
-				ds41f_quantize(b, DS41F_ARRAY(QUERY_NORMED),
-					       DS41F_QUERY_RANK));
-			status = DS41F_THEN(
-				ds41f_trunk(b, DS41F_WEIGHTS(QUERY_UP),
-					    b->tensor_layer == NULL ?
-						    DS41F_ARRAY(HEADS) :
-						    b->tensor_layer->compact,
-					    NULL, ds41f_no_range));
-			if (b->tensor_layer != NULL && !compact_heads) {
-				struct linear_range heads = DS41F_ARRAY(HEADS);
-				const uint64_t into = (uint64_t)first_head *
-						      DS41F_HEAD_DIMS *
-						      DS41F_BF16;
-				heads.byte_offset += into;
-				heads.byte_count -= into;
-				status = DS41F_THEN(ds41f_tensor_row_copy(
-					b, b->tensor_layer->compact, heads,
-					head_count * DS41F_HEAD_DIMS,
-					head_count * DS41F_HEAD_DIMS,
-					DS41F_HEADS_VALUE * DS41F_HEAD_DIMS));
-			}
-			status = has_index ?
-					 DS41F_THEN(ds41f_trunk(
-						 b,
-						 DS41F_WEIGHTS(INDEX_QUERY_UP),
-						 DS41F_ARRAY(INDEX_HEADS), NULL,
-						 ds41f_no_range)) :
-					 status;
-		}
+		status = DS41F_THEN(query_products(
+			b, DS41F_WEIGHTS(QUERY_UP),
+			has_index ? DS41F_WEIGHTS(INDEX_QUERY_UP) : NULL,
+			bf16_rows, b->tensor_layer != NULL && !compact_heads,
+			first_head, head_count));
 	}
 	if ((steps & DS41F_INDEX_WEIGHTS_PRODUCT) != 0 &&
 	    has_index) { /* the indexer's weights (2.1 launch 8) */
@@ -707,6 +812,8 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 		}
 		queries_note(b, layer);
 	}
+	if (key_share != 0 && (steps & DS41F_SCAN_MERGE) != 0)
+		status = DS41F_THEN(key_shares_selection(b, &scan, steps));
 	if ((steps & (DS41F_CORE | DS41F_SCAN | DS41F_CORE_ALONE)) !=
 	    0) { /* the scan, the core (chunk_core: either alone) */
 		if (has_index && (steps & DS41F_CORE_ALONE) == 0 &&
@@ -729,6 +836,9 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 		     launch++) {
 			status = ds41f_put(b, &index_launches[launch]);
 		}
+		if (key_share != 0 && (steps & DS41F_CORE_ALONE) == 0)
+			status = DS41F_THEN(
+				key_shares_selection(b, &scan, steps));
 		if (index_shared && (steps & DS41F_CORE_ALONE) == 0) {
 			const uint64_t bank = b->tensor_layer->index_share_bank;
 			status = DS41F_THEN(ds41f_index_share_gather(
@@ -816,6 +926,9 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 						core_launches,
 						&core_launch_count));
 		}
+		if (status == DS41F_OK)
+			ds41f_step_shell_core(b, &written, core_launches,
+					      core_launch_count);
 		for (uint32_t launch = 0;
 		     status == DS41F_OK && launch < core_launch_count;
 		     launch++) {
@@ -900,7 +1013,8 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 					       b, 1, owned,
 					       DS41F_ARRAY(SUBLAYER_OUTPUT)));
 		} else if (DS41F_OFFICIAL_REFERENCE(b->plan->limits) == 0 &&
-			   is_thin && !is_fitq2 &&
+			   is_thin &&
+			   !ds41f_fitq2_matrix(DS41F_WEIGHTS(OUTPUT_GROUPS)) &&
 			   b->arithmetic_class ==
 				   ARITHMETIC_CLASS_SM_120_NATIVE) {
 			const struct ds41f_attention_groups_description
@@ -919,11 +1033,10 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 			status = DS41F_THEN(ds41f_groups_product(
 				b, &groups, groups_workspace(b, layer),
 				DS41F_WEIGHTS(OUTPUT_GROUPS)->fold_reference));
-			/* an EXL3 layer's wo_b (exl3_trunk_bfloat16 below) reads the groups' BF16
-			 * rows: no quantization of
-             * them (launches_untrimmed: as before) */
+			/* an EXL3 layer's wo_b (exl3_trunk_bfloat16 below) and a FITQ 2.0 folder's read the
+			 * groups' BF16 rows: no quantization of them (launches_untrimmed: as before) */
 			const bool unread =
-				is_fitq2 ||
+				is_output_fitq2 ||
 				(bf16_rows && !fused_projection &&
 				 b->tensor_layer != NULL &&
 				 !b->tensor_layer->launches_untrimmed);
@@ -953,7 +1066,7 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 			status = DS41F_THEN(ds41f_attention_projection_prepare(
 				&projection, b->arena, &b->linear, &b->output,
 				ds41f_slots(b, 1)));
-		} else if (bf16_rows) {
+		} else if (bf16_rows || is_output_fitq2) {
 			status = DS41F_THEN(ds41f_exl3_trunk_bfloat16(
 				b, DS41F_WEIGHTS(OUTPUT), DS41F_ARRAY(GROUPS),
 				DS41F_ARRAY(SUBLAYER_OUTPUT)));

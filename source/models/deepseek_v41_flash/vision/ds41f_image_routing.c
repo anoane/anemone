@@ -17,32 +17,47 @@ result_status ds41f_image_routing_kernels_prepare(
 	    card == NULL || kernels_out == NULL) {
 		return STATUS_INVALID_ARGUMENT;
 	}
-	static const struct {
+	struct ds41f_image_routing_kernels kernels = { BACKEND_NO_KERNEL,
+						       BACKEND_NO_KERNEL,
+						       BACKEND_NO_KERNEL,
+						       BACKEND_NO_KERNEL };
+	const struct {
 		const char *file, *function;
 		uint32_t bytes;
+		uint32_t *handle;
 	} names[] = {
 		{ DS41F_MODULE_IMAGE_ROUTING, DS41F_KERNEL_IMAGE_ROUTER_SELECT,
-		  DS41F_IMAGE_ROUTER_ARGUMENT_BYTES },
+		  DS41F_IMAGE_ROUTER_ARGUMENT_BYTES, &kernels.select },
 		{ DS41F_MODULE_IMAGE_ROUTING,
 		  DS41F_KERNEL_IMAGE_ROUTER_WIDE_SELECT,
-		  DS41F_IMAGE_ROUTER_WIDE_ARGUMENT_BYTES },
+		  DS41F_IMAGE_ROUTER_WIDE_ARGUMENT_BYTES,
+		  &kernels.wide_select },
 		{ DS41F_MODULE_IMAGE_ENGRAM, DS41F_KERNEL_IMAGE_ENGRAM_GATE,
-		  DS41F_IMAGE_ENGRAM_ARGUMENT_BYTES }
+		  DS41F_IMAGE_ENGRAM_ARGUMENT_BYTES, &kernels.engram_gate }
 	};
-	uint32_t handles[COUNT_OF(names)] = { 0 };
 	for (uint32_t index = 0; index < COUNT_OF(names); index++) {
-		handles[index] = BACKEND_NO_KERNEL;
 		const result_status status = backend->kernel_prepare(
 			card, names[index].file, names[index].function,
-			names[index].bytes, &handles[index]);
-		if (status != STATUS_OK) {
+			names[index].bytes, names[index].handle);
+		if (status != STATUS_OK)
 			return status;
-		}
 	}
-	_Static_assert(sizeof(handles) == sizeof(*kernels_out),
-		       "one prepared handle per variant");
-	memcpy(kernels_out, handles, sizeof(handles));
+	*kernels_out = kernels;
 	return STATUS_OK;
+}
+
+result_status ds41f_image_engram_split_kernel_prepare(
+	const struct backend_operations *backend, struct device_card *card,
+	struct ds41f_image_routing_kernels *kernels)
+{
+	return backend == NULL || backend->kernel_prepare == NULL ||
+			       card == NULL || kernels == NULL ?
+		       STATUS_INVALID_ARGUMENT :
+		       backend->kernel_prepare(
+			       card, DS41F_MODULE_IMAGE_ENGRAM,
+			       DS41F_KERNEL_IMAGE_ENGRAM_OWN_GATE,
+			       DS41F_IMAGE_ENGRAM_OWN_ARGUMENT_BYTES,
+			       &kernels->engram_own_gate);
 }
 
 /* The base prepare checked its ranges; this also proves the new range shares no byte with any of them. */
@@ -203,6 +218,51 @@ result_status ds41f_image_engram_rows_prepare(
 			    gate->grid[1], gate->block[0],
 			    gate->dynamic_shared_byte_count, &arguments,
 			    DS41F_IMAGE_ENGRAM_ARGUMENT_BYTES);
+	memcpy(launches_out, launches, sizeof(launches));
+	return STATUS_OK;
+}
+
+result_status ds41f_image_engram_split_prepare(
+	const struct ds41f_engram_split_description *description,
+	struct linear_range step, uint64_t arena_byte_count,
+	const struct ds41f_engram_rows_kernels *base_kernels,
+	const struct ds41f_image_routing_kernels *kernels,
+	struct kernel_launch *launches_out)
+{
+	struct kernel_launch launches[DS41F_ENGRAM_SPLIT_LAUNCH_COUNT];
+	if (description == NULL || kernels == NULL || launches_out == NULL ||
+	    !prepare_kernel_is_prepared("image Engram, a rank's",
+					kernels->engram_own_gate,
+					DS41F_KERNEL_IMAGE_ENGRAM_OWN_GATE))
+		return STATUS_INVALID_ARGUMENT;
+	const result_status status = ds41f_engram_split_prepare(
+		description, arena_byte_count, base_kernels, launches);
+	if (status != STATUS_OK)
+		return status;
+	const struct ds41f_engram_rows_description *const rows =
+		&description->rows;
+	const struct linear_range *const ranges[] = {
+		&rows->rows,	      &rows->values,	  &rows->projection,
+		&rows->query_weight,  &rows->key_weight,  &rows->streams,
+		&description->addend, &description->gates
+	};
+	if (!step_rows_fit(step, rows->row_count) ||
+	    !extra_range_is_valid(step,
+				  STEP_BLOCK_BYTES_VALUE +
+					  (uint64_t)rows->row_count *
+						  STEP_ROW_BYTES_VALUE,
+				  ranges, COUNT_OF(ranges), arena_byte_count))
+		return STATUS_INVALID_ARGUMENT;
+	struct ds41f_image_engram_own_arguments arguments = {
+		.step_offset = step.byte_offset
+	};
+	struct kernel_launch *const gate =
+		&launches[DS41F_ENGRAM_SPLIT_OWN_LAUNCH];
+	memcpy(&arguments.base, gate->argument, sizeof(arguments.base));
+	prepare_launch_fill(gate, kernels->engram_own_gate, gate->grid[0],
+			    gate->grid[1], gate->block[0],
+			    gate->dynamic_shared_byte_count, &arguments,
+			    DS41F_IMAGE_ENGRAM_OWN_ARGUMENT_BYTES);
 	memcpy(launches_out, launches, sizeof(launches));
 	return STATUS_OK;
 }

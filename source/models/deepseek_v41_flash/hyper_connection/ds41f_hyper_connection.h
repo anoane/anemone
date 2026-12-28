@@ -82,7 +82,8 @@ struct ds41f_hyper_embed_description {
 	struct linear_range carried_pre; /* written: pre */
 	uint32_t row_count;
 	uint32_t vocabulary_size;
-	bool embedding_codes; /* the rows by codes (ds41f_hyper_embed_arguments) */
+	enum ds41f_embedding_form
+		embedding_form; /* BY_ADDRESS: embedding is the address word */
 };
 MUST_CHECK result_status ds41f_hyper_embed_prepare(
 	const struct ds41f_hyper_embed_description *description,

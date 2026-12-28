@@ -75,8 +75,37 @@ static int by_bytes(const void *left, const void *right)
 	return a->bytes < b->bytes ? 1 : a->bytes > b->bytes ? -1 : 0;
 }
 
-/* The arrays' sizes from their offsets (laid out one after another in enum order, ds41f_plan.c), the state areas by
- * kind, and the stage's named areas. */
+/* Whether array lies in the attention core's scratch: the draft context's. */
+static bool in_core_scratch(uint32_t array)
+{
+	return array >= DS41F_ARRAY_DRAFT_TAP_CODES &&
+	       array <= DS41F_ARRAY_DRAFT_MAIN_X;
+}
+
+/* The draft context's arrays one after another in the core's scratch, each with its rows of a chunk. */
+static bool draft_context_fits(const struct ds41f_card *planned, uint64_t rows)
+{
+	const uint64_t row_bytes[] = { DS41F_DRAFT_FEATURES,
+				       DS41F_DRAFT_FEATURES /
+					       LINEAR_VALUES_PER_BLOCK,
+				       DS41F_DRAFT_FEATURES * sizeof(uint16_t),
+				       DS41F_HIDDEN * sizeof(uint16_t),
+				       DS41F_HIDDEN * sizeof(uint16_t) };
+	uint64_t next = planned->array_offset[DS41F_ARRAY_ATTENTION_SCORES];
+	bool fits = true;
+	for (uint32_t index = 0;
+	     index < sizeof(row_bytes) / sizeof(row_bytes[0]); index++) {
+		const uint64_t offset =
+			planned->array_offset[DS41F_ARRAY_DRAFT_TAP_CODES +
+					      index];
+		fits = fits && offset != PROGRAM_NOWHERE && offset >= next;
+		next = offset + rows * row_bytes[index];
+	}
+	return fits && next <= planned->array_offset[DS41F_ARRAY_GROUPS];
+}
+
+/* The arrays' sizes from their offsets (laid out one after another in enum order, ds41f_plan.c, but the draft
+ * context's), the state areas by kind, and the stage's named areas. */
 static void card_report(uint32_t configuration,
 			const struct ds41f_tp2_model *model, uint32_t card)
 {
@@ -140,8 +169,18 @@ static void card_report(uint32_t configuration,
 	uint64_t held[DS41F_ARRAY_COUNT + 1u];
 	uint32_t order[DS41F_ARRAY_COUNT], count = 0;
 	for (uint32_t array = 0; array < DS41F_ARRAY_COUNT; array++)
-		if (planned->array_offset[array] != PROGRAM_NOWHERE)
+		if (planned->array_offset[array] != PROGRAM_NOWHERE &&
+		    !in_core_scratch(array))
 			order[count++] = array;
+	if (planned->array_offset[DS41F_ARRAY_DRAFT_TAPS] != PROGRAM_NOWHERE &&
+	    !draft_context_fits(planned,
+				model->description.limits.row_capacity)) {
+		(void)fprintf(
+			stderr,
+			"configuration %u card %u: the draft context's arrays leave the core's scratch\n",
+			configuration, card);
+		failures++;
+	}
 	uint64_t state_first = UINT64_MAX;
 	for (uint32_t layer = 0; layer < DS41F_WALK_LAYERS; layer++) {
 		const uint64_t offsets[] = { planned->selection_offset[layer],

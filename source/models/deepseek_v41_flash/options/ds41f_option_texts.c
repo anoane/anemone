@@ -4,10 +4,23 @@
  */
 #include "ds41f_option_texts.h"
 
+#include "models/deepseek_v41_flash/options/ds41f_fitq2_fast.h"
+
+/* A bit of --fitq2_fast: its value, where it acts, what it does */
+#define USAGE_NUMBER(value) #value
+#define USAGE_OF_BIT(bit, where, is_default, words) \
+	" " USAGE_NUMBER(bit) " (" where ") " words ";"
+#define FITQ2_FAST_USAGE                                                         \
+	" [--fitq2_fast=0..111 (default 111; a FITQ 2.0 folder's experts, a sum" \
+	" of bits:" DS41F_FITQ2_FAST_BITS(                                       \
+		USAGE_OF_BIT) " 0 the plain launches; the same bits)]"
+
 const char ds41f_knob_help_preface[] =
 	"T: TP requires generate/serve, DSpark/hybrid, pro_emulation=0, reference CMP order, context>=16384\n"
 	"and ordinary rows<=8. Context must be a multiple of 16; allocated draft_block is 5..7.\n"
-	"TP load refuses; TP2 needs relaxed/fast numerics. TP4_EXL3 needs four class-80 CMPs and the map.\n"
+	"TP load refuses; TP2 needs relaxed/fast numerics. TP4_EXL3, TP4_A4NX, TP4_FITQ and TP4_FITQ2 need\n"
+	"four class-80 CMPs and their map. A row or a rule here that names TP4_EXL3 alone holds for the other\n"
+	"three as well, unless the row or a refusal at the start says otherwise.\n"
 	"Overall TP row capacity is <=8 or >=64, at most 2048 with split overlap or 1024 without.\n"
 	"B: BATCH needs TP4_EXL3, pipeline_steps=1, overall capacity>=64 and valid program/verifier lists.\n"
 	"Used verifier counts must fit sessions; row/verifier pairs must be unique. "
@@ -50,11 +63,10 @@ const char *const ds41f_usage_lines[MODEL_USAGE_PLACES] = {
 		" reduce)] [--tp_gather_balance=0..3 (default 0; tp4_exl3: a chunk's index scans and router"
 		" rows by the 512-column expert ranks alone, the same bits; 2: wide steps' alone; 3: the"
 		" 640-column ranks 3/16 each, the 512-column ones the rest)] [--tp_full_split_overlap=0..7"
-		" (default 0: --tp_split_overlap's; the full steps' mode, the same bits where its are)]",
+		" (default 0: --tp_split_overlap's; the full steps' mode, the same bits where its are)]"
+		" [--tp_pool_chunk=0|1 (default 1; tp4_exl3: a chunk's pool entries and keys in a launch a piece"
+		" ahead of its slabs' scans, the same bits)]",
 	[MODEL_USAGE_AFTER_PLACEMENT_SECOND] =
-		" [--tp_pool_chunk=0|1 (default 1;"
-		" tp4_exl3: a chunk's pool entries and keys in a launch a piece ahead of its slabs' scans,"
-		" the same bits)]"
 		" [--tp_pool_gather=0|1 (default 1; tp4_exl3 split pipeline: a pooled source layer's compressor"
 		" products a quarter of a half's rows a rank, gathered by copy engines, not on every rank;"
 		" the same bits)]"
@@ -84,20 +96,25 @@ const char *const ds41f_usage_lines[MODEL_USAGE_PLACES] = {
 		" [--fitq_prefill_form=0|1 (default 1 on tp4_fitq where decode takes the lane stream and shared"
 		" operand rows, an explicit 1 refused elsewhere; 0 with DIAG_MOE_STATS: the prefill TC MoE's"
 		" operands and products in I8X2, two INT8 planes a value as the decode's; 0 FP16; changes bits)]"
-		" [--fitq2_original_from=1..40 (default 40, none; 32 on pp5_fitq2: the first layer whose routed"
-		" experts keep the original weights)] [--fitq2_dense=0|1 (default 0; 1: attention, shared experts,"
-		" n-gram projections, index keys, embedding and head from the FITQ 2.0 folder too)]"
-		" [--fitq2_fast=0..7 (default 3; a FITQ 2.0 layer's experts by"
-		" their fast launches: 1 a step's, 2 a chunk's; 4: a pp5_fitq2 step's shared expert beside them;"
-		" 0 the plain launches; the same bits)]"
-		" [--routed_first=0|1 (default 1 on tp4_fitq2's BATCH, else 0; where a step's shared expert runs"
-		" beside the routed ones, these take the card first; the same bits)]"
+		" [--fitq2_original_from=1..40 (default 40, none; on pp5_fitq2 32, or 40 with a folder of 3 bits"
+		" a weight or more: the first layer whose routed experts keep the original weights)]"
+		" [--fitq2_dense=0..3 (pp5_fitq2, tp4_fitq2; default 0; 1: attention, shared experts, n-gram"
+		" projections, index keys, embedding and head from the FITQ 2.0 folder too; 2: every shared expert,"
+		" and of the others those it has in fewer bits than the original; 3: only the latter)]"
+		" [--fitq2_tables=0|1 (pp5_fitq2, tp4_fitq2; default 0, the original weights' n-gram tables; 1: the"
+		" folder's own, in its code, from host memory alone)]" FITQ2_FAST_USAGE
+		" [--routed_first=0|1 (default 1 on pp5_fitq2 and on tp4_fitq2's BATCH, else 0; where a step's"
+		" shared expert runs beside the routed ones, these take the card first; the same bits)]"
+		" [--step_shell_kernels=0..127 (default 1 on tp4_fitq2's BATCH, else 0; a sum of the launches by"
+		" kernels of fixed shapes: 1 a step of 8 rows', of 12, 16 or 24 rows 2 the trunk products and 8 the"
+		" router and index projections, of more than 8 rows 4 the core's values and 16 the index scans; 32 a"
+		" pipeline step's of 8 rows; 64 the draft's of more than 8; the same bits)]",
+	[MODEL_USAGE_AFTER_UNRATED_MAP] =
 		" [--exl3_prefill_form=0|1 (default 0, FP16; 1 with --exl3_tc_moe=1 on tp4_exl3's mul1 layers:"
 		" the prefill TC MoE's operands in I8X2, two INT8 planes a value, over weights rounded to a byte;"
 		" refused with --exl3_expert_rotation 1 or 2; changes bits)]"
 		" [--fitq_layer_input_scales=0|1 (default 1; TP4_FITQ: a layer whose routed gate and up suh all"
-		" match keeps one on each card, 7.5 MiB a layer less; 0 one a matrix; the same bits)]",
-	[MODEL_USAGE_AFTER_UNRATED_MAP] =
+		" match keeps one on each card, 7.5 MiB a layer less; 0 one a matrix; the same bits)]"
 		" [--fitq_decode_two_blocks=0|1 (default 1; with the lane stream, --fitq_decode_k_order=3: its"
 		" products at two blocks a multiprocessor, the passes rolled within 128 registers; 0 one block; the"
 		" same bits)]"
@@ -225,7 +242,9 @@ const char *const ds41f_usage_lines[MODEL_USAGE_PLACES] = {
 		" class 80: the draft's quantized products of its rows' BF16 values; drafts only)]"
 		" [--tp_ring_column_owners=0|1 (default 1; the BF16 ring sums' owners the quarters of each row,"
 		" so a row's sum does not depend on its place in the step or the step's rows: other bits"
-		" than 0)]",
+		" than 0)]"
+		" [--tp_ring_live_rows=0|1 (the TP splits; default 1 on tp4_fitq2's BATCH, else 0; the BF16 ring"
+		" sums of one user's step carry its live rows alone; same bits)]",
 	[MODEL_USAGE_AFTER_PLAN_TIES] =
 		" [--exl3_tc_product_blocks=0..592 (default 0: decode TC products use 148 blocks; same bits)]"
 		" [--tp_decode_round_once=0|1 (default 0; BF16 decode partials summed in FP32 and rounded once;"
@@ -246,13 +265,17 @@ const char *const ds41f_usage_lines[MODEL_USAGE_PLACES] = {
 		" [--index_keys_fp4=0|1 (default 0; PP5 and the TP4 splits of a map: each index key in 68 bytes,"
 		" not 256, rounded as the reference rounds it, up to 470 MiB less a session a card at 1M; changes"
 		" results slightly)]"
-		" [--decode_lane=0..8 (PP5, PP5_A4NX, PP5_FITQ2 and TP4_FITQ; default 2 on PP5's serve, 1 on"
-		" PP5_FITQ2's, else 0; while a prompt is read the decoders' thin steps on a second queue of each card,"
+		" [--decode_lane=0..8 (PP5, PP5_A4NX, PP5_FITQ2 and TP4_FITQ; default 2 on PP5's serve, 5 on"
+		" PP5_FITQ2's, 2 there with --focus=prefill or ttft, else 0; while a prompt is read the decoders'"
+		" thin steps on a second queue of each card,"
 		" at most this many in flight while a prompt's step is; the same bits)]"
-		" [--decode_lane_hold=0..100 (PP5 and PP5_A4NX; default 0, 100 with --focus=decode on PP5; with a"
+		" [--decode_lane_hold=0..100 (PP5, PP5_A4NX and PP5_FITQ2; default 0,"
+		" 100 with --focus=decode on PP5; with a"
 		" decode lane a prompt's chunk waits before its long launches while a decode step is on the card, at"
 		" most this many percent of its own time; PP5_A4NX: before the trunk's and the PRO's experts' alone,"
 		" not measured; the same bits)]"
+		" [--spread_prompt_layers=0|1 (default 0; pp5_fitq2: 1 shares the layers a prompt's chunks run out"
+		" over three cards: faster prompts, slower answers beside them)]"
 		" [--draft_quantized_head=0|1 (default 1 on PP5's and PP5_FITQ2's serve and generate, else 0; those"
 		" two: the draft's proposals from 4-bit copies of the heads, 332 MiB on the PRO; the same tokens)]"
 		" [--draft_race_percent=50..200 (default 120; with it, at a temperature: the weight of a proposed"
@@ -269,10 +292,11 @@ const char *const ds41f_usage_lines[MODEL_USAGE_PLACES] = {
 		" routed experts in 4 bits on the cards, 202.5 MiB less a layer; the same bits)]"
 		" [--core_softmax_once=0|1 (default 1; a CMP card's attention core of a chunk: a row's softmax once,"
 		" not once a block of dims; the same bits)]"
-		" [--core_row_blocks=0|1|2 (default 2; PP5: a CMP card's attention core of a chunk with a block a row,"
-		" up to 512 rows a launch, its scratch in the routed experts' arrays: 1 for every chunk, 2 by load:"
-		" for a chunk that begins while fewer sessions decode than read a prompt, or none decodes; at a tie"
-		" and with more decoders 64 rows a launch, which slows them less; the same bits)]"
+		" [--core_row_blocks=0|1|2|3 (default 2, pp5_fitq2 3; PP5: a CMP card's attention core of a chunk with"
+		" a block a row, up to 512 rows a launch, its scratch in the routed experts' arrays: 1 for every chunk,"
+		" 2 by load: for a chunk that begins while fewer sessions decode than read a prompt, or none decodes;"
+		" at a tie and with more decoders 64 rows a launch, which slows them less; 3 as 2 with fewer launches:"
+		" the softmax in the values' block, the chunk's dense products in whole words; the same bits)]"
 		" [--expert_tile_rows=64..1024 (default 256, a TP split's 512; the original format on a CMP card: from"
 		" so many rows a chunk's routed experts take tiles of up to 64 rows, not 8 at a time; the same bits)]"
 		" [--index_scan_segments=N (default 256; a CMP card's index scans of 16 rows and more cut their rows'"
@@ -283,15 +307,41 @@ const char *const ds41f_usage_lines[MODEL_USAGE_PLACES] = {
 		" [--tp_draft_top_p=0|1 (default 0; a TP split's draft samplers take top_p as 1, without the"
 		" exchange that finds its nucleus where it is below 1; 1: they find it too; the same bits)]",
 	[MODEL_USAGE_AFTER_FRONT_TAIL] =
+		" [--pair_users_from=0..32 (PP5, PP5_A4NX and PP5_FITQ2, 2 to 32 sessions, --pipeline_steps above 1"
+		" and the draft on the cards; default 7 on PP5_FITQ2's serve of 7 or more such sessions, else 0;"
+		" from so many users who write answers at once on, a step takes several of them; the same bits)]"
+		" [--pair_max_users=2..4 (default 4 on PP5_FITQ2's serve, else 2; the most users of such a step;"
+		" the same bits)]"
+		" [--pair_draft_top1=0|1 (default 0; 1: the drafts of such a step take one routed expert a row in"
+		" place of three; the answers stay)]"
+		" [--lane_pair_users_from=0..32 (as --pair_users_from, with a decode lane; default 5 on PP5_FITQ2's"
+		" serve of 5 or more such sessions, else 0; the same for the decode lane's steps while a prompt is"
+		" read: more for the users, a later first token for the prompt)]"
+		" [--lane_pair_steps=0..8 (default 3 where --lane_pair_users_from is 5 by default,"
+		" else 0: as many as --decode_lane; the lane's steps in flight while they take"
+		" several users: fewer leave a prompt more of the cards)]"
+		" [--index_span_kernels=0|1 (default 0, 1 on pp5_fitq2; a CMP card's index scans of a chunk's 32"
+		" to 64 rows on layers 2, 8 and 14 by kernels made for them; the same bits)]"
 		" [--prefill_tail_overlay=0|1 (default 1: the tail programs'"
 		" TC MoE workspace over the prefill MoE's, the same bits; 0 its own)]"
 		" [--tp_compact_scratch=0|1 (default 0, 1 on TP4_FITQ, TP4_FITQ2: a TP card's chunk scratch that no two"
 		" launches need at once shares its bytes, the same bits; 0 each its own)]"
 		" [--tp_exchange_priority=0|1 (default 0, 1 on TP4_EXL3, TP4_FITQ, TP4_FITQ2: a chunk's exchanges"
 		" ahead of the launches ready beside them in a step graph, the same bits)]"
-		" [--tp_index_share=0|1|2 (default 0, 1 on TP4_FITQ, TP4_FITQ2: a thin step's full index scans two"
-		" rows a TP rank, the selections gathered, the same bits; 2 a BATCH step's too, 8 rows at a time; 0"
-		" every rank scans every row)] [--prefill_tail_sets=0|1"
+		" [--tp_index_share=0..4 (default 0, 1 on TP4_FITQ, TP4_FITQ2: a thin step's full index scans two"
+		" rows a TP rank, the selections gathered, the same bits; 2 a BATCH step's too, 8 rows at a time; 3"
+		" of them the steps of 8 rows for four sessions or more; 4 all BATCH steps with at least four"
+		" verifiers; 0 every rank scans every row)]"
+		" [--tp_engram_split=0|1 (default 0; a TP4 split of a map: the n-gram layers' key projection a stream"
+		" a card, the four gates exchanged, the same bits; 210 MiB less a card at 1,024 rows)]"
+		" [--tp_embedding_in_host=0|1|2 (default 2; a TP4 split of a map: one copy of the token embedding in"
+		" page-locked host memory in place of 1,262.5 MiB on every card, the same bits; 2 only where a given"
+		" --session_slots fits in no form without it, not at max; 0 never)]"
+		" [--tp_index_key_shares=0|1|2 (default 2; a TP4 split of a map: every card holds a quarter of the"
+		" index keys of layers 2, 8 and 14, and the cards exchange their picks, the same bits; 288 MiB less"
+		" a session of 1M tokens and card; 2 only where a given --session_slots fits in no form"
+		" without it, not at max; 0 never)]"
+		" [--prefill_tail_sets=0|1"
 		" (default 1: a tail program's trunk products one launch over its 64-row groups, each group's"
 		" bits; 0 a launch a group)]",
 	[MODEL_USAGE_AFTER_THIN_TAIL] =

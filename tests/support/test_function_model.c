@@ -298,7 +298,7 @@ static bool tables_write(struct built_tensor *tensors, bool names_another_model)
 			{ tensor->dimensions[0], tensor->dimensions[1], 0, 0 },
 			tensor->weight_format,
 			tensor->bits_per_weight,
-			{ 0 }
+			0
 		};
 		memcpy(cursor, &record, sizeof(record));
 		cursor += sizeof(record);

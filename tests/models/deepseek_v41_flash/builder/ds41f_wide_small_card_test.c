@@ -586,7 +586,7 @@ launch_prepare(const struct test_linear_card *card,
 		    r[EMBED_PRE],
 		    row_count,
 		    EMBED_VOCABULARY,
-		    false
+		    DS41F_EMBEDDING_BF16
 	    };
 	    return ds41f_hyper_embed_prepare(&embed, arena, &kernels->hyper,
 				       launch_out);
@@ -594,10 +594,16 @@ launch_prepare(const struct test_linear_card *card,
     case ENGRAM_VALUES:
     case ENGRAM_GATE: {
 	    const struct ds41f_engram_rows_description engram = {
-		    r[ENGRAM_TABLE_ROWS],  r[ENGRAM_VALUES_OUT],
-		    r[ENGRAM_PROJECTION],  r[ENGRAM_QUERY_WEIGHT],
-		    r[ENGRAM_KEY_WEIGHT],  r[ENGRAM_STREAMS],
-		    ENGRAM_ROWS_PER_TOKEN, row_count
+		    r[ENGRAM_TABLE_ROWS],
+		    r[ENGRAM_VALUES_OUT],
+		    r[ENGRAM_PROJECTION],
+		    r[ENGRAM_QUERY_WEIGHT],
+		    r[ENGRAM_KEY_WEIGHT],
+		    r[ENGRAM_STREAMS],
+		    ENGRAM_ROWS_PER_TOKEN,
+		    row_count,
+		    0,
+		    0
 	    };
 	    status =
 		    ds41f_engram_rows_prepare(&engram, arena, &kernels->engram, pair);
@@ -992,25 +998,26 @@ static bool kernels_prepare(struct test_linear_card *card, uint32_t arithmetic_c
 			STATUS_OK,
 			"the kernels of class 120 native are prepared")) &&
 	       test_linear_expect_status(
-		       dense_linear_kernels_prepare(backend, card->card, DS41F_MODULE_DENSE_LINEAR,
+		       dense_linear_kernels_prepare(backend, card->card,
+						    DS41F_MODULE_DENSE_LINEAR,
 						    &kernels->dense),
 		       STATUS_OK, "the dense products' kernels are prepared") &&
 	       test_linear_expect_status(
-		       dense_linear_wide_kernels_prepare(backend, card->card, DS41F_MODULE_DENSE_LINEAR,
-							 arithmetic_class,
-							 &kernels->dense),
+		       dense_linear_wide_kernels_prepare(
+			       backend, card->card, DS41F_MODULE_DENSE_LINEAR,
+			       arithmetic_class, &kernels->dense),
 		       STATUS_OK, "the wide forms of the class are prepared") &&
 	       test_linear_expect_status(
 		       ds41f_hyper_kernels_prepare(backend, card->card,
-					     &kernels->hyper),
+						   &kernels->hyper),
 		       STATUS_OK, "the hyper sites' kernels are prepared") &&
 	       test_linear_expect_status(
-		       ds41f_engram_rows_kernels_prepare(backend, card->card,
-						   &kernels->engram),
+		       ds41f_engram_rows_kernels_prepare(backend, card->card, 0,
+							 &kernels->engram),
 		       STATUS_OK, "the n-gram rows' kernels are prepared") &&
 	       test_linear_expect_status(
-		       ds41f_attention_state_kernels_prepare(backend, card->card,
-						       &kernels->state),
+		       ds41f_attention_state_kernels_prepare(
+			       backend, card->card, &kernels->state),
 		       STATUS_OK,
 		       "the attention state's kernels are prepared") &&
 	       test_linear_expect_status(

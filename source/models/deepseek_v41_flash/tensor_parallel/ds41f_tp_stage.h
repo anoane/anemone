@@ -43,6 +43,8 @@
 #define DS41F_TP_STAGE_H
 
 #include "ds41f_tp_layer.h"
+#include "models/deepseek_v41_flash/draft/ds41f_dspark_records.h"
+#include "models/deepseek_v41_flash/indexer/ds41f_index_share_records.h"
 #include "common/checked_size.h"
 #include "engine/library/rings/exact_ring.h"
 #include "engine/formats/exl3/exl3_format.h"
@@ -298,6 +300,8 @@ struct ds41f_tp2_stage_description {
 				      which costs a small chunk more than the overlap saves; the same bits either way */
 	uint32_t wire_format; /* ordered_push_records.h: FP32 or BF16; local input/output and sums stay FP32 */
 	bool include_embedding;
+	bool embedding_in_host; /* include_embedding's rows are read in host memory, behind an address word of the
+				   arena (ds41f_tp_model.h): no weight of it on the card */
 	bool include_head_and_draft;
 	bool exact_output_shards, original_code_wire;
 	bool original_wide_experts; /* default off, original exact quad prefix: one expert call over the chunk;
@@ -333,6 +337,9 @@ struct ds41f_tp2_stage_description {
 	/* a decode lane's stage (ds41f_tp2_stage_lane_create): its sites share one channel as a wide stage's do */
 	bool lane;
 	bool batch; /* default off, exl3_all_targets or original_batch: BATCH programs and slab result areas */
+	/* with batch: the most rows a BATCH program of this start runs, its verifiers' drafts together too: the ring
+	 * banks' and the wide head's logits rows (0: PROGRAM_BATCH_MOST_ROWS) */
+	uint32_t batch_most_rows;
 	bool batch_draft_rows; /* default off, with batch (draft shards: and batch_wide_head): the verifiers'
 				  drafts as one draft of their rows in slabs (one weight pass a slab), not a walk a
 				  verifier; with draft_shards and no draft_layers the result card shares the rows
@@ -349,6 +356,10 @@ struct ds41f_tp2_stage_description {
 				    (EXACT_RING_BF16_SUM_COLUMNS: owner o the o-th quarter of each row, so a
 				    row's order of additions is the same at any row index and row count); other bits
 				    than the default's row-quarter owners */
+	bool ring_live_rows; /* default off, with ring_column_owners: a BATCH program's BF16 sums over all its rows
+				carry the step's live rows alone (exact_ring.h's live_step), where one user drafts
+				(one verifier); same bits: the rows behind, which nothing reads, then differ between
+				the ranks */
 	bool batch_draft_slots_head; /* default off, with batch_wide_head: a BATCH program of one verifier runs its
 					draft head over the 8 slots of each position (positions x 8 rows), as before;
 					off: over its own rows (8-row form), each position's logits to its slot 0 */
@@ -513,8 +524,21 @@ struct ds41f_tp2_stage_description {
 	/* --tp_index_share, four ranks (default on TP4_FITQ): a thin step's scans of the layers that score every
 	 * entry (2, 8, 14, 20) and their selections two rows a rank, the selections (and layer 20's candidates)
 	 * gathered by the lossless ring: the same bits. DS41F_INDEX_SHARE_BATCH: each 8-row slab of a BATCH step
-	 * the same way, one slab after the other through the same banks. 0: every rank scans every row */
+	 * the same way, one slab after the other through the same banks. DS41F_INDEX_SHARE_MANY: of the BATCH programs
+	 * only those of 8 rows for four drafting sessions or more, whose rows are of several sessions and so read
+	 * their key tiles apart. DS41F_INDEX_SHARE_VERIFIERS applies that verifier threshold to every BATCH
+	 * width. 0: every rank scans every row */
 	uint32_t index_share;
+	/* --tp_engram_split, four ranks of the BF16 recipe: engram.wkv's 25,600 outputs are a key for each stream and
+	 * the value; a rank holds and computes its own stream's key and the value (two fifths), forms that stream's
+	 * gate, and takes the others' from a lossless ring (a float a row) before it adds: the same bits, two rings a
+	 * step more, 90 MiB of weights a layer less */
+	bool engram_split;
+	/* --tp_index_key_shares, four ranks of the BF16 recipe: a rank holds every fourth key tile of the layers of
+	 * DS41F_KEY_SHARE_LAYERS (ds41f_index_share_records.h), scans every row over them and takes the other ranks'
+	 * picks, in a chunk's halves by the copy engines and elsewhere by a lossless ring eight rows at a time, to
+	 * merge them into the selection: the same bits, 288 MiB less a session of 1M tokens and card */
+	bool index_key_shares;
 	/* with tail_rows (--prefill_tail_sets): a tail program's trunk products take one _64-form launch over all its
 	 * 64-row groups (row sets: kernel_trunk_mma.cu; each group a one-group launch's bits) and one reduce over all
 	 * its rows, their partials in trunk_mma_set_partials; off: a launch (and a reduce) a group */
@@ -623,6 +647,39 @@ static inline uint64_t ds41f_index_share_bank_bytes(uint64_t row_bytes)
 		DS41F_ARRAY_ALIGNMENT_BYTES);
 }
 
+/* index_key_shares: a share's picks of rows, and the lossless ring's bank of the shares' of eight */
+static inline uint64_t ds41f_key_picks_stride(uint32_t rows)
+{
+	return size_round_up((uint64_t)rows * DS41F_INDEX_PICKS_ROW_BYTES,
+			     DS41F_ARRAY_ALIGNMENT_BYTES);
+}
+static inline uint64_t ds41f_key_picks_bank_bytes(void)
+{
+	return size_round_up(
+		exact_ring_bank_bytes(
+			ds41f_key_picks_stride(LINEAR_MAXIMUM_ROWS) /
+				EXACT_RING_PACK_BYTES,
+			EXACT_RING_GATHER),
+		DS41F_ARRAY_ALIGNMENT_BYTES);
+}
+
+/* engram_split: the lossless ring's bank of a form's gates (ds41f_engram_gate_rows), the forms' banks back to back;
+ * form DS41F_ENGRAM_GATE_FORMS: the banks' bytes */
+static inline uint64_t ds41f_engram_bank_start(uint32_t row_capacity,
+					       uint32_t form)
+{
+	uint64_t start = 0;
+	for (uint32_t before = 0; before < form; before++)
+		start += size_round_up(
+			exact_ring_bank_bytes(
+				ds41f_engram_gate_bytes(ds41f_engram_gate_rows(
+					row_capacity, before)) /
+					DS41F_TP4_RANKS / EXACT_RING_PACK_BYTES,
+				EXACT_RING_GATHER),
+			DS41F_ARRAY_ALIGNMENT_BYTES);
+	return start;
+}
+
 struct ds41f_tp2_stage_plan {
 	struct ds41f_tp2_stage_description description;
 	struct ds41f_plan *model;
@@ -638,6 +695,11 @@ struct ds41f_tp2_stage_plan {
 	uint32_t index_rows;
 	struct linear_range
 		index_share_banks; /* index_share: the selections' ring bank, the candidates' (or none) */
+	struct linear_range
+		engram_banks; /* engram_split: the gates' ring banks (ds41f_engram_bank_start) */
+	/* index_key_shares: the cards' picks of the step's rows, share after share ds41f_key_picks_stride apart, and
+	 * their ring's bank (or none) */
+	struct linear_range key_picks, key_picks_bank;
 	/* head_shards: the sampler's exchange area, its peer table (the four ranks' areas), its settings copy
 	   (sampler_shard_records.h); the result card the table of the four ranks' copies, for its settings push */
 	struct linear_range sampler_exchange, sampler_peers, sampler_settings,
@@ -742,16 +804,50 @@ static inline uint64_t ds41f_batch_draft_offset(uint32_t part, uint32_t position
 	return offset;
 }
 
+/* The drafts of a pipeline's shared step behind the first, side by side: the second has an area of its own and its rows
+ * in the target sampler's weights, every one behind it both of its own. Where verifier's area starts (1: the second);
+ * at the number of the step's users, the end of them all. */
+#define DS41F_PAIR_WORK_BYTES \
+	((uint64_t)(LINEAR_MAXIMUM_ROWS - 1u) * DS41F_LOGITS_ROW_BYTES)
+static inline uint64_t ds41f_pair_offset(uint32_t verifier, uint32_t positions)
+{
+	const uint32_t before = verifier - 1u,
+		       with_rows = before != 0 ? before - 1u : 0u;
+	return before * ds41f_batch_draft_offset(DS41F_BATCH_DRAFT_PARTS,
+						 positions) +
+	       with_rows * DS41F_PAIR_WORK_BYTES;
+}
+
+/* The most rows of a stage's BATCH programs and of their drafts */
+static inline uint32_t
+ds41f_tp2_batch_rows(const struct ds41f_tp2_stage_description *description)
+{
+	return description->batch_most_rows != 0 ?
+		       description->batch_most_rows :
+		       PROGRAM_BATCH_MOST_ROWS;
+}
+
 /* batch_draft_rows: the parts of the area of one draft of every verifier's rows (at most 8 verifiers x 7 positions),
  * then (DS41F_BATCH_ROWS_HIDDEN) the normed rows position-major, 8 slots a position (ds41f_dspark_records.h's
- * BATCHED; its views, result areas, Markov rows and logits fit the parts sized for 56 rows). */
+ * BATCHED; its views, result areas and Markov rows fit the parts sized for 56 rows). Logits: 56 rows of the whole
+ * vocabulary, or on a rank that cuts it, of its cut, the slots' rows and behind them the verifiers' own. */
 #define DS41F_BATCH_DRAFT_ROWS 56u
 #define DS41F_BATCH_DRAFT_SLABS \
 	(DS41F_BATCH_DRAFT_ROWS / LINEAR_MAXIMUM_ROWS)
 #define DS41F_BATCH_ROWS_HIDDEN DS41F_BATCH_DRAFT_PARTS
 #define DS41F_BATCH_ROWS_PARTS (DS41F_BATCH_DRAFT_PARTS + 1u)
-static inline uint64_t ds41f_batch_rows_bytes(uint32_t part)
+static inline uint64_t
+ds41f_batch_rows_bytes(const struct ds41f_tp2_stage_description *description,
+		       uint32_t part)
 {
+	/* the slots' rows at the most positions: a rank without the draft's layers has none in its limits */
+	const uint32_t own = ds41f_tp2_batch_rows(description);
+	const uint64_t cut_rows =
+		(uint64_t)DS41F_BATCH_DRAFT_ROWS +
+		(own < DS41F_BATCH_DRAFT_ROWS ? own : DS41F_BATCH_DRAFT_ROWS);
+	if (part == DS41F_BATCH_DRAFT_LOGITS && description->draft_shards)
+		return cut_rows *
+		       (DS41F_LOGITS_ROW_BYTES / description->rank_count);
 	/* the slab blocks, then one block of all the rows (ds41f_dspark_records.h's WIDE_STEP) */
 	const uint64_t slab_block = STEP_BLOCK_BYTES_VALUE +
 				    LINEAR_MAXIMUM_ROWS * STEP_ROW_BYTES_VALUE;
@@ -766,11 +862,14 @@ static inline uint64_t ds41f_batch_rows_bytes(uint32_t part)
 			       DS41F_HIDDEN_ROW_BYTES :
 		       ds41f_batch_draft_bytes(part, DS41F_BATCH_DRAFT_ROWS);
 }
-static inline uint64_t ds41f_batch_rows_offset(uint32_t part)
+static inline uint64_t
+ds41f_batch_rows_offset(const struct ds41f_tp2_stage_description *description,
+			uint32_t part)
 {
 	uint64_t offset = 0;
 	for (uint32_t before = 0; before < part; before++)
-		offset += ds41f_batch_aligned(ds41f_batch_rows_bytes(before));
+		offset += ds41f_batch_aligned(
+			ds41f_batch_rows_bytes(description, before));
 	return offset;
 }
 

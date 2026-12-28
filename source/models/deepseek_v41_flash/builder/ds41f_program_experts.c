@@ -230,6 +230,19 @@ static uint64_t suh_bytes_elsewhere(const struct ds41f_builder *b,
 		       0u;
 }
 
+/* The experts a row of layer takes: with --pair_draft_top1 one in the drafts of a pipeline's step of several users, on
+ * either queue; the target's rows and a single user's draft as ever. */
+static uint32_t experts_per_row(const struct ds41f_builder *b, uint32_t layer)
+{
+	if (layer < DS41F_DRAFT_FIRST_LAYER)
+		return DS41F_EXPERTS_PER_ROW;
+	return b->plan->pair_draft_top1 != 0 && b->draft_sessions > 1u &&
+			       b->tensor_layer == NULL &&
+			       b->made->program.kind == PROGRAM_THIN ?
+		       1u :
+		       DS41F_DRAFT_EXPERTS_PER_ROW;
+}
+
 /* The routed experts of layer for the rows the next launches take, over job_count jobs at the job table. */
 MUST_CHECK static result_status
 routed_of(const struct ds41f_builder *b, uint32_t layer, uint32_t job_count,
@@ -253,8 +266,7 @@ routed_of(const struct ds41f_builder *b, uint32_t layer, uint32_t job_count,
 		WEIGHT_FORMAT_E2M1_SCALED,
 		job_count,
 		b->rows,
-		layer >= DS41F_DRAFT_FIRST_LAYER ? DS41F_DRAFT_EXPERTS_PER_ROW :
-						   DS41F_EXPERTS_PER_ROW,
+		experts_per_row(b, layer),
 		0,
 		0,
 		SWIGLU_LIMIT,
@@ -431,15 +443,10 @@ shared_thin_end(struct ds41f_builder *b, uint32_t layer,
 		bool fused_down)
 {
 	const struct ds41f_expert_join_description join = {
-		DS41F_ARRAY(PAIR_OUTPUT),
-		DS41F_ARRAY(SHARED_OUTPUT),
-		DS41F_ARRAY(STREAMS),
-		DS41F_ARRAY(POST),
-		DS41F_ARRAY(COMB),
-		DS41F_ARRAY(ROW_SUMS),
-		layer >= DS41F_DRAFT_FIRST_LAYER ? DS41F_DRAFT_EXPERTS_PER_ROW :
-						   DS41F_EXPERTS_PER_ROW,
-		b->rows
+		DS41F_ARRAY(PAIR_OUTPUT),  DS41F_ARRAY(SHARED_OUTPUT),
+		DS41F_ARRAY(STREAMS),	   DS41F_ARRAY(POST),
+		DS41F_ARRAY(COMB),	   DS41F_ARRAY(ROW_SUMS),
+		experts_per_row(b, layer), b->rows
 	};
 	const struct ds41f_expert_shared_join_description joined = {
 		shared->down, shared->hidden_codes, shared->hidden_exponents,
@@ -962,6 +969,28 @@ static uint32_t fitq2_layer_codes(const struct ds41f_plan *plan, uint32_t layer,
 	return codes;
 }
 
+/* --decode_lane_hold: a chunk's products are what its holds stand before (kernel_is_long), between the operands, which
+ * fitq2_moe.h has first, and the rows' sums, its last */
+MUST_CHECK static result_status
+fitq2_products_note(struct ds41f_builder *b,
+		    const struct kernel_launch *launches, uint32_t count)
+{
+	for (uint32_t launch = 1; launch + 1u < count; launch++) {
+		const uint32_t count_known = b->fitq2_product_count;
+		uint32_t known = 0;
+		while (known < count_known &&
+		       b->fitq2_products[known] != launches[launch].kernel)
+			known++;
+		if (known < count_known)
+			continue;
+		if (count_known >= DS41F_FITQ2_PRODUCT_KERNELS)
+			return STATUS_INVALID_ARGUMENT;
+		b->fitq2_products[count_known] = launches[launch].kernel;
+		b->fitq2_product_count = count_known + 1u;
+	}
+	return DS41F_OK;
+}
+
 /* A FITQ 2.0 layer's routed experts (fitq2_moe.h), a step's from its job table and a chunk's from the wide select's
  * tiles: each row's route-weighted sum FP32 into the row sums, or into the shared expert's rows where the caller asks
  * for that (shared_sum_requested). On every class of card, with any codes in the layer. A pipeline card's workspace
@@ -1034,7 +1063,13 @@ fitq2_routed_launches(struct ds41f_builder *b, uint32_t layer,
 		.step_floor = b->plan->fitq2_step_floor[layer],
 		.is_plain = (b->plan->fitq2_fast &
 			     (is_wide ? DS41F_FITQ2_FAST_CHUNK :
-					DS41F_FITQ2_FAST_STEP)) == 0
+					DS41F_FITQ2_FAST_STEP)) == 0,
+		.has_wide_step =
+			(b->plan->fitq2_fast & DS41F_FITQ2_FAST_WIDE_STEP) != 0,
+		.has_own_steps =
+			(b->plan->fitq2_fast & DS41F_FITQ2_FAST_OWN_STEPS) != 0,
+		.has_job_tiles =
+			(b->plan->fitq2_fast & DS41F_FITQ2_FAST_JOB_TILES) != 0
 	};
 	struct kernel_launch launches[FITQ2_MOE_LAUNCHES];
 	uint32_t count = 0;
@@ -1058,6 +1093,8 @@ fitq2_routed_launches(struct ds41f_builder *b, uint32_t layer,
 					   launches, &count);
 	}
 	b->shared_sum_fused = is_joined && !is_alone;
+	if (is_wide && b->plan->lane_hold != 0)
+		status = DS41F_THEN(fitq2_products_note(b, launches, count));
 	return status == DS41F_OK ? launches_put(b, launches, count) : status;
 }
 
@@ -1868,8 +1905,7 @@ MUST_CHECK result_status ds41f_ffn_launches(struct ds41f_builder *b,
 		b->plan->layer_tensors[layer];
 	const void *const table = expert_table_of(b, layer);
 	const bool is_draft = layer >= DS41F_DRAFT_FIRST_LAYER;
-	const uint32_t picks = is_draft ? DS41F_DRAFT_EXPERTS_PER_ROW :
-					  DS41F_EXPERTS_PER_ROW;
+	const uint32_t picks = experts_per_row(b, layer);
 	struct linear_routed_experts_description experts;
 	if (table == NULL) {
 		return STATUS_INVALID_ARGUMENT;
@@ -1969,16 +2005,24 @@ MUST_CHECK result_status ds41f_ffn_launches(struct ds41f_builder *b,
 				DS41F_ARRAY(ROUTER_SCORES), DS41F_ELEMENT_F32,
 				0, 1.0f));
 		}
-		status =
-			b->vision_active && !is_draft ?
-				DS41F_THEN(ds41f_image_router_select_prepare(
-					&router,
-					b->plan->vision.router_bias[layer],
-					b->arena, &b->router, &b->image_routing,
-					ds41f_slots(b, 1))) :
-				DS41F_THEN(ds41f_router_select_prepare(
-					&router, b->arena, &b->router,
-					ds41f_slots(b, 1)));
+		if (is_draft && picks == 1u) {
+			uint32_t kernel = BACKEND_NO_KERNEL;
+			status = DS41F_THEN(b->backend->kernel_prepare(
+				b->cards[b->card], DS41F_MODULE_ROUTER,
+				DS41F_KERNEL_ROUTER_SELECT_DRAFT_ONE,
+				DS41F_ROUTER_SELECT_ARGUMENT_BYTES, &kernel));
+			status = DS41F_THEN(ds41f_router_draft_one_prepare(
+				&router, b->arena, kernel, ds41f_slots(b, 1)));
+		} else if (b->vision_active && !is_draft) {
+			status = DS41F_THEN(ds41f_image_router_select_prepare(
+				&router, b->plan->vision.router_bias[layer],
+				b->arena, &b->router, &b->image_routing,
+				ds41f_slots(b, 1)));
+		} else {
+			status = DS41F_THEN(ds41f_router_select_prepare(
+				&router, b->arena, &b->router,
+				ds41f_slots(b, 1)));
+		}
 		if (DS41F_OFFICIAL_REFERENCE(b->plan->limits) != 0)
 			status = DS41F_THEN(ds41f_official_router_order_prepare(
 				&router, b->arena, b->official.router_order,
@@ -2901,15 +2945,22 @@ MUST_CHECK result_status ds41f_step_launches(struct ds41f_builder *b,
 		b->plan->cards[b->card]
 				.array_offset[DS41F_ARRAY_DRAFT_EMBEDDING] !=
 			PROGRAM_NOWHERE;
+	/* embedding_in_host: the arena holds the address of the rows alone */
+	const struct linear_range own =
+		b->plan->globals[DS41F_TENSOR_EMBEDDING].stored;
 	const struct ds41f_hyper_embed_description embed = {
 		DS41F_ARRAY(STEP),
-		draft_copy ? DS41F_ARRAY(DRAFT_EMBEDDING) :
-			     b->plan->globals[DS41F_TENSOR_EMBEDDING].stored,
+		draft_copy ? DS41F_ARRAY(DRAFT_EMBEDDING) : own,
 		DS41F_ARRAY(STREAMS),
 		DS41F_ARRAY(CARRIED_PRE),
 		b->rows,
 		DS41F_VOCABULARY_VALUE,
-		draft_copy && b->plan->embedding_codes != 0
+		draft_copy ?
+			(b->plan->embedding_codes != 0 ? DS41F_EMBEDDING_CODES :
+							 DS41F_EMBEDDING_BF16) :
+		own.byte_count == BACKEND_ADDRESS_WORD_BYTES ?
+			DS41F_EMBEDDING_BY_ADDRESS :
+			DS41F_EMBEDDING_BF16
 	};
 	result_status status = DS41F_OK;
 	if (!embeds && !b->reads_draft_step && b->slab_count == 1u &&

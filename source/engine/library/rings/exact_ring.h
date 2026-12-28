@@ -14,6 +14,10 @@
  *     its region: the peers' table entries name their regions, and the ring adds this card's distance to them.
  *   - The output may be the input itself where every rank's packs stay in their places: a BF16 sum, and a gather of
  *     one vector. Otherwise the two, and the bank beside them, share no byte.
+ *   - live_step (byte_count 0: none) is the step's block, for a BF16 sum with column owners whose vectors are the rows
+ *     of that step in order: the ring then sums the rows below the block's row_count and leaves the output's rows
+ *     behind them as they were, other values on every rank. So only for an array whose readers keep step_records.h's
+ *     rule of the rows behind.
  *   - What the kernels trap on in a record, or would divide by zero for, is refused here. It writes nothing on
  *     failure.
  *   - A bank belongs to one site, row count and flight, all zero before its first launch (the records header).
@@ -53,6 +57,7 @@ struct exact_ring_description {
 	uint32_t rank;
 	uint32_t mode;
 	uint32_t owner_packs[TP_GROUP_MOST_RANKS];
+	struct linear_range live_step;
 };
 
 MUST_CHECK result_status

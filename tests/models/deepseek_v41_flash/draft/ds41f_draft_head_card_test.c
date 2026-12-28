@@ -15,6 +15,10 @@
  *     scratch: each token the reference's (the largest keys of the blocks from the 4-bit heads, the best of
  *     DS41F_DRAFT_CANDIDATES by the bfloat16 rows), its logit within the tolerance, the Markov rows W1's, the empty
  *     answers the sampler's.
+ *   - SHARED: blocks of 8, 3, 5 and no rows, by two, three and four in one launch of draft_codes_pair over arrays of
+ *     their own whose arrivals held rubbish, then their positions in turn: every byte of the logits, the answers and
+ *     the Markov rows is the one of the block alone. Shown failing in every run: with the first draft's hidden rows in
+ *     the last one's record the last one's logits part, and no other's.
  * Shown failing (--break): one weight of the head changed on the cards alone, so that PACK must fail.
  */
 #include <inttypes.h>
@@ -67,7 +71,7 @@
 #define HEAD_BYTES ((uint64_t)VOCABULARY * DS41F_HIDDEN_ROW_BYTES)
 #define MARKOV_BYTES ((uint64_t)VOCABULARY * DS41F_DRAFT_MARKOV_ROW_BYTES)
 #define WEIGHTS_CAPACITY (HEAD_BYTES + 2u * MARKOV_BYTES + (1u << 20u))
-#define WORK_CAPACITY (400ull << 20u)
+#define WORK_CAPACITY (512ull << 20u)
 #define SAMPLED_TILES 97u
 #define SAMPLED_TOKENS 61u
 #define ZERO_ROW 1u /* of both heads: in the first sampled tile */
@@ -78,6 +82,8 @@
 #define SESSIONS 2u /* slot 0 greedy, slot 1 at temperature 1 */
 #define SESSION_SEED 77u
 #define SHORT_ROWS 3u
+#define MIDDLE_ROWS 5u
+#define RUBBISH_BYTE 0x5A /* what the arrivals held */
 #define STREAM_HEAD 0x44480001u
 #define STREAM_EMBEDDING 0x44480002u
 #define STREAM_MARKOV_HEAD 0x44480003u
@@ -88,6 +94,18 @@
 #define BREAK_ARGUMENTS 2 /* the program's name and --break */
 
 enum test_status { TEST_PASSED = 0, TEST_FAILED = 1, TEST_WRONG_USAGE = 2 };
+enum draft_block { WHOLE, SHORT, EMPTY, MIDDLE, BLOCK_COUNT };
+/* The drafts of one launch: unequal rows, one draft without a row, and the last one with rows. */
+static const struct draft_group {
+	uint32_t count;
+	enum draft_block blocks[DS41F_DRAFT_GROUP];
+} groups[] = {
+	{ DS41F_DRAFT_PAIR, { WHOLE, SHORT } },
+	{ DS41F_DRAFT_GROUP - 1u, { WHOLE, EMPTY, MIDDLE } },
+	{ DS41F_DRAFT_GROUP, { SHORT, WHOLE, EMPTY, MIDDLE } },
+};
+#define GROUPS (sizeof(groups) / sizeof(groups[0]))
+#define FORMS 2u /* right, and with the fault */
 
 static float value_of(uint16_t bits)
 {
@@ -294,6 +312,7 @@ struct head_parts {
 struct draft_case {
 	bool is_greedy;
 	uint32_t rows; /* of the step, which draw */
+	uint32_t stream; /* of its hidden rows */
 	uint16_t hidden[POSITIONS][DS41F_HIDDEN];
 	struct linear_range hidden_at, draft_step, views, logits, results,
 		markov;
@@ -305,9 +324,10 @@ static bool case_lay_out(struct test_linear_card *card,
 			 const struct ds41f_draft_head_kernels *kernels,
 			 struct draft_case *block)
 {
+	unsigned char rubbish[POSITIONS * sizeof(uint32_t)];
+	memset(rubbish, RUBBISH_BYTE, sizeof(rubbish));
 	values_make(&block->hidden[0][0], (uint64_t)POSITIONS * DS41F_HIDDEN,
-		    STREAM_HIDDEN + (block->is_greedy ? 0u : 1u),
-		    PLAIN_EXPONENT);
+		    STREAM_HIDDEN + block->stream, PLAIN_EXPONENT);
 	block->hidden_at = test_linear_card_work(card, sizeof(block->hidden));
 	block->draft_step = test_linear_card_work(
 		card, STEP_BLOCK_BYTES_VALUE + STEP_ROW_BYTES_VALUE);
@@ -325,6 +345,8 @@ static bool case_lay_out(struct test_linear_card *card,
 				       STEP_ROW_LOGITS };
 	bool is_put =
 		test_linear_card_has_room(card) &&
+		test_linear_card_put(card, parts->scratch, 0, rubbish,
+				     sizeof(rubbish)) &&
 		test_linear_card_put(card, block->hidden_at, 0, block->hidden,
 				     sizeof(block->hidden)) &&
 		test_linear_card_put(card, block->draft_step, 0, &step,
@@ -519,12 +541,84 @@ static void positions_expect(const struct test_linear_card *card,
 	}
 }
 
+/* A group's blocks by the launches of a step of several users: one product for all, then their positions in turn. In a
+ * faulty group the last draft's record names the first one's hidden rows; its positions do not run. */
+static bool group_run(struct test_linear_card *card,
+		      const struct ds41f_draft_head_kernels *kernels,
+		      const struct draft_case *drafts, uint32_t count,
+		      bool is_faulty)
+{
+	const struct kernel_launch *products[DS41F_DRAFT_GROUP];
+	struct ds41f_draft_codes_pair_arguments record;
+	static struct kernel_launch product;
+	for (uint32_t draft = 0; draft < count; draft++)
+		products[draft] = &drafts[draft].launches[0];
+	if (!test_linear_expect_status(
+		    ds41f_draft_products_prepare(products, count, kernels,
+						 &product),
+		    STATUS_OK, "the drafts' product is prepared"))
+		return false;
+	if (is_faulty) {
+		memcpy(&record, product.argument, sizeof(record));
+		record.drafts[count - 1u].hidden_offset =
+			record.drafts[0].hidden_offset;
+		memcpy(product.argument, &record, sizeof(record));
+	}
+	bool is_run = test_linear_card_run(card, &product, 1u);
+	for (uint32_t position = 1;
+	     is_run && !is_faulty && position <= POSITIONS; position++)
+		for (uint32_t draft = 0; is_run && draft < count; draft++)
+			is_run = test_linear_card_run(
+				card, &drafts[draft].launches[position], 1u);
+	return is_run;
+}
+
+static bool is_same_range(const struct test_linear_card *card,
+			  struct linear_range left, struct linear_range right)
+{
+	return memcmp(card->received + left.byte_offset,
+		      card->received + right.byte_offset, left.byte_count) == 0;
+}
+
+/* Every byte that a draft leaves is the same beside others: rows its step does not hold stay untouched. */
+static void group_expect(const struct test_linear_card *card,
+			 const struct draft_case *alone,
+			 const struct draft_case *right,
+			 const struct draft_case *faulty,
+			 const struct draft_group *group)
+{
+	for (uint32_t draft = 0; draft < group->count; draft++) {
+		const struct draft_case *const own =
+			&alone[group->blocks[draft]];
+		if (!is_same_range(card, own->logits, right[draft].logits) ||
+		    !is_same_range(card, own->results, right[draft].results) ||
+		    !is_same_range(card, own->markov, right[draft].markov))
+			test_linear_fail(
+				"SHARED: of %" PRIu32 " drafts number %" PRIu32
+				" has other logits, answers or Markov rows than by its own launches",
+				group->count, draft);
+		if (is_same_range(card, own->logits, faulty[draft].logits) !=
+		    (draft + 1u < group->count))
+			test_linear_fail(
+				"SHARED: a fault in the last record of %" PRIu32
+				" drafts is not seen in its logits alone (draft %" PRIu32
+				")",
+				group->count, draft);
+	}
+}
+
 static void card_run(uint32_t card_index, bool is_broken)
 {
 	static struct test_linear_card card;
-	static struct draft_case blocks[SESSIONS] = {
-		{ .is_greedy = true, .rows = POSITIONS },
-		{ .is_greedy = false, .rows = SHORT_ROWS },
+	/* of each group: its right launches, and those with the fault */
+	static struct draft_case beside[GROUPS][FORMS][DS41F_DRAFT_GROUP];
+	static struct draft_case blocks[BLOCK_COUNT] = {
+		[WHOLE] = { .is_greedy = true, .rows = POSITIONS },
+		[SHORT] = { .rows = SHORT_ROWS, .stream = SHORT },
+		[EMPTY] = { .stream = EMPTY },
+		[MIDDLE] = { .is_greedy = true,
+			     .rows = MIDDLE_ROWS,
+			     .stream = MIDDLE },
 	};
 	struct ds41f_draft_head_kernels kernels;
 	struct kernel_launch packs[DS41F_DRAFT_PACK_LAUNCHES];
@@ -583,8 +677,25 @@ static void card_run(uint32_t card_index, bool is_broken)
 				card.arena_byte_count, &kernels, packs),
 			STATUS_OK, "the packing is prepared");
 	}
-	for (uint32_t index = 0; is_run && index < SESSIONS; index++)
+	for (uint32_t index = 0; is_run && index < BLOCK_COUNT; index++)
 		is_run = case_lay_out(&card, &parts, &kernels, &blocks[index]);
+	for (uint32_t index = 0; is_run && index < GROUPS * FORMS; index++) {
+		const struct draft_group *const group = &groups[index / FORMS];
+		struct draft_case *const drafts =
+			beside[index / FORMS][index % FORMS];
+		for (uint32_t draft = 0; is_run && draft < group->count;
+		     draft++) {
+			const struct draft_case *const alone =
+				&blocks[group->blocks[draft]];
+			drafts[draft].is_greedy = alone->is_greedy;
+			drafts[draft].rows = alone->rows;
+			drafts[draft].stream = alone->stream;
+			parts.scratch = test_linear_card_work(
+				&card, DS41F_DRAFT_SCRATCH_BYTES);
+			is_run = case_lay_out(&card, &parts, &kernels,
+					      &drafts[draft]);
+		}
+	}
 	if (is_run && is_broken)
 		head[0] ^= BFLOAT16_SIGN;
 	is_run = is_run && test_linear_card_load(&card);
@@ -592,9 +703,14 @@ static void card_run(uint32_t card_index, bool is_broken)
 		head[0] ^= BFLOAT16_SIGN; /* the reference's own */
 	is_run = is_run &&
 		 test_linear_card_run(&card, packs, DS41F_DRAFT_PACK_LAUNCHES);
-	for (uint32_t index = 0; is_run && index < SESSIONS; index++)
+	for (uint32_t index = 0; is_run && index < BLOCK_COUNT; index++)
 		is_run = test_linear_card_run(&card, blocks[index].launches,
 					      1u + POSITIONS);
+	for (uint32_t index = 0; is_run && index < GROUPS * FORMS; index++)
+		is_run = group_run(&card, &kernels,
+				   beside[index / FORMS][index % FORMS],
+				   groups[index / FORMS].count,
+				   index % FORMS != 0);
 	is_run =
 		is_run && test_linear_card_fetch(&card) &&
 		(is_broken || test_linear_card_expect_weights_untouched(&card));
@@ -611,7 +727,10 @@ static void card_run(uint32_t card_index, bool is_broken)
 		pack_expect("PACK, the head", head, DS41F_HIDDEN, codes, steps);
 		pack_expect("PACK, the Markov head", markov_head,
 			    DS41F_MARKOV_RANK, markov_codes, markov_steps);
-		for (uint32_t index = 0; !is_broken && index < SESSIONS;
+		for (uint32_t index = 0; !is_broken && index < GROUPS; index++)
+			group_expect(&card, blocks, beside[index][0],
+				     beside[index][1], &groups[index]);
+		for (uint32_t index = 0; !is_broken && index < BLOCK_COUNT;
 		     index++) {
 			product_expect(&card, &blocks[index], codes, steps);
 			positions_expect(&card, &parts, &blocks[index],

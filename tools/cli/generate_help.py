@@ -44,6 +44,7 @@ def generate():
             if len(fields) != 11 or fields[1] not in OWNERS:
                 raise ValueError(f"catalog row has {len(fields)} columns or owner {fields[1:2]}: {fields[0]}")
             rows.append([fields[1], fields[0], *fields[2:]])
+    check_bit_options(rows)
     names = {row[1] for row in rows if "unavailable in S" not in row[5]}
     source = (ROOT / "source/engine/cli/cli_options.c").read_text()
     table = source.split("\tconst struct number_option options[] = {", 1)[1].split("\n\t};", 1)[0]
@@ -115,6 +116,23 @@ def generate():
                              ", ".join(f"{name} {size} B" for name, size in too_long))
         outputs.append(emitted)
     return outputs, len(rows), len(actual)
+
+
+def check_bit_options(rows):
+    """The rows of the options that are sums of bits against the model's tables of those bits (a header's lines
+    BIT(name, where, is_default, words) and its names' values): the range, the default, each bit's value and words."""
+    catalog = {row[1]: row for row in rows}
+    for option, header in MODEL_FACTS["bit_options"].items():
+        text = (ROOT / "source/models" / MODEL / header).read_text().replace("\\\n", " ")
+        value_of = {name: int(value) for name, value in re.findall(r"#define (\w+) (\d+)\n", text)}
+        bits = [(value_of[name], int(is_default), words) for name, is_default, words in re.findall(
+            r'BIT\((\w+), "[^"]*", ([01]),\s*"([^"]*)"\)', text)]
+        values, default, meaning = catalog[option][2:5]
+        wanted = (f"0..{sum(value for value, _, _ in bits)}", str(sum(value * used for value, used, _ in bits)))
+        lacking = [f"{value} {words}" for value, _, words in bits if f"{value} {words}" not in meaning]
+        if not bits or (values, default) != wanted or lacking:
+            raise ValueError(f"{option}: the catalog's row has {values}, default {default}; {header} has {wanted}; "
+                             f"not in its meaning: {lacking}")
 
 
 def overlength_entries(emitted):

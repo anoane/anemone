@@ -31,6 +31,8 @@
  *     modules trap on reading one: an offset below the experts' range); the affinities, the rows behind and the job
  *     table held as above to ds41f_test_router_draft_jobs of ds41f_test_router_select_draft; shown failing once with a
  *     lowered bias. The model's select keeps its bits: its cases above are unchanged.
+ *   - its router of one pick (router_select_draft_one, a draft row's best expert in a step of several users): the same
+ *     cases, held to the same reference at one pick, so that the pick is the first of the three.
  * Replay, for every capture point of the router, in launches of up to 8 positions of one layer, in both orders: the
  * affinities bit-equal to the capture's scores, and they plus the pack's bias to its biased scores; the six experts
  * the capture's; with the reference's order every weight bit-equal. Weights of the fixed order are held to the host
@@ -149,6 +151,7 @@ _Static_assert(RUBBISH_BYTES >= MOST_JOBS * EXPERT_JOB_BYTES,
 	       "rubbish fills the largest job table too");
 static uint64_t expert_offsets[TABLE_ENTRIES];
 static struct ds41f_router_kernels_record router_kernels;
+static uint32_t draft_one_kernel;
 
 /* Whether two stretches hold the same bytes: the bits of floats, not their values. */
 static bool same_bits(const void *first, const void *second, size_t byte_count)
@@ -442,21 +445,22 @@ static bool synthetic_run(struct test_linear_card *card)
 
 /* ---- the draft's router ---- */
 
-/* One launch of the draft's router: 128 experts of 3 picks. */
+/* One launch of the draft's router: 128 experts of 3 picks, or of 1. */
 struct draft_case {
 	struct linear_range step, scores, bias, offsets, affinities, jobs,
 		weights;
 	struct linear_routed_experts_description experts;
 	struct ds41f_router_description description;
 	struct kernel_launch launch;
+	uint32_t pick_count;
 	uint32_t row_count;
 	uint32_t live_rows;
 	float scores_given[MOST_ROWS][DRAFT_EXPERTS];
 	float bias_given[DRAFT_EXPERTS];
 	float affinities_back[MOST_ROWS][DRAFT_EXPERTS];
 	struct expert_job_record jobs_back[MOST_DRAFT_JOBS];
-	uint32_t experts_expected[MOST_ROWS][DRAFT_PICKS];
-	float weights_expected[MOST_ROWS][DRAFT_PICKS];
+	uint32_t experts_expected[MOST_DRAFT_JOBS]; /* pick_count a row */
+	float weights_expected[MOST_DRAFT_JOBS];
 	struct expert_job_record jobs_expected[MOST_DRAFT_JOBS];
 };
 
@@ -465,8 +469,8 @@ struct draft_case {
 static bool draft_case_run(struct test_linear_card *card, struct draft_case *draft)
 {
     const uint64_t rows_byte_count = (uint64_t)draft->row_count * DRAFT_ROW_BYTES;
-    const uint64_t jobs_byte_count =
-	    (uint64_t)draft->row_count * DRAFT_PICKS * EXPERT_JOB_BYTES;
+    const uint32_t job_count = draft->row_count * draft->pick_count;
+    const uint64_t jobs_byte_count = (uint64_t)job_count * EXPERT_JOB_BYTES;
     const struct step_block step = { STEP_SEQUENCE, draft->live_rows, 0 };
     static unsigned char rubbish[RUBBISH_BYTES];
     memset(rubbish, RUBBISH_BYTE, sizeof(rubbish));
@@ -493,21 +497,22 @@ static bool draft_case_run(struct test_linear_card *card, struct draft_case *dra
 			       0 },
 	    .down_shape = { SMALL_SIZE, SMALL_SIZE, E2M1_BITS_PER_WEIGHT, 0 },
 	    .weight_format = WEIGHT_FORMAT_E2M1_SCALED,
-	    .job_count = draft->row_count * DRAFT_PICKS,
+	    .job_count = job_count,
 	    .row_count = draft->row_count,
-	    .pairs_per_row = DRAFT_PICKS,
+	    .pairs_per_row = draft->pick_count,
     };
     draft->description =
 	    (struct ds41f_router_description){ .experts = &draft->experts,
-					 .expert_offsets = expert_offsets,
-					 .step = draft->step,
-					 .scores = draft->scores,
-					 .bias = draft->bias,
-					 .offsets = draft->offsets,
-					 .affinities = draft->affinities,
-					 .order = LINEAR_ORDER_FIXED,
-					 .expert_count = DRAFT_EXPERTS,
-					 .pick_count = DRAFT_PICKS };
+					       .expert_offsets = expert_offsets,
+					       .step = draft->step,
+					       .scores = draft->scores,
+					       .bias = draft->bias,
+					       .offsets = draft->offsets,
+					       .affinities = draft->affinities,
+					       .order = LINEAR_ORDER_FIXED,
+					       .expert_count = DRAFT_EXPERTS,
+					       .pick_count =
+						       draft->pick_count };
     return test_linear_card_has_room(card) &&
 	   test_linear_card_put(card, draft->step, 0, &step, sizeof(step)) &&
 	   test_linear_card_put(card, draft->scores, 0, draft->scores_given,
@@ -521,9 +526,13 @@ static bool draft_case_run(struct test_linear_card *card, struct draft_case *dra
 	   test_linear_card_put(card, draft->jobs, 0, rubbish,
 				jobs_byte_count) &&
 	   test_linear_expect_status(
-		   ds41f_router_select_prepare(&draft->description,
-					 card->arena_byte_count,
-					 &router_kernels, &draft->launch),
+		   draft->pick_count == 1u ?
+			   ds41f_router_draft_one_prepare(
+				   &draft->description, card->arena_byte_count,
+				   draft_one_kernel, &draft->launch) :
+			   ds41f_router_select_prepare(
+				   &draft->description, card->arena_byte_count,
+				   &router_kernels, &draft->launch),
 		   STATUS_OK, "the draft's launch is prepared") &&
 	   test_linear_card_load(card) &&
 	   test_linear_card_run(card, &draft->launch, 1) &&
@@ -551,15 +560,22 @@ static bool draft_case_check(struct test_linear_card *card, struct draft_case *d
         touched_rows +=
             row >= live_rows && !same_bits(draft->affinities_back[row], rubbish_row, sizeof(rubbish_row)) ? 1u : 0u;
         if (row < live_rows) {
-            ds41f_test_router_select_draft(draft->affinities_back[row], draft->bias_given, draft->experts_expected[row],
-                                     draft->weights_expected[row]);
-        }
+		ds41f_test_router_select_draft(
+			draft->affinities_back[row], draft->bias_given,
+			draft->pick_count,
+			&draft->experts_expected[(size_t)row *
+						 draft->pick_count],
+			&draft->weights_expected[(size_t)row *
+						 draft->pick_count]);
+	}
     }
-    ds41f_test_router_draft_jobs((const uint32_t(*)[DRAFT_PICKS])draft->experts_expected,
-                           (const float(*)[DRAFT_PICKS])draft->weights_expected, live_rows, draft->row_count,
-                           expert_offsets, draft->jobs_expected);
-    const uint32_t differing =
-        ds41f_test_router_jobs_differ(draft->jobs_back, draft->jobs_expected, draft->row_count * DRAFT_PICKS);
+    ds41f_test_router_draft_jobs(draft->experts_expected,
+				 draft->weights_expected, draft->pick_count,
+				 live_rows, draft->row_count, expert_offsets,
+				 draft->jobs_expected);
+    const uint32_t differing = ds41f_test_router_jobs_differ(
+	    draft->jobs_back, draft->jobs_expected,
+	    draft->row_count * draft->pick_count);
     if (failing_values != 0 || touched_rows != 0 || differing != 0) {
         test_linear_fail("the draft's: %" PRIu32 " affinities off, %" PRIu32 " rows behind the live ones written, %"
                          PRIu32 " entries of the table not the reference's", failing_values, touched_rows, differing);
@@ -571,14 +587,15 @@ static bool draft_case_check(struct test_linear_card *card, struct draft_case *d
            test_linear_card_expect_untouched(card, draft->offsets, "the table of offsets is only read");
 }
 
-/* Every draft case on one card: the model's score kinds, cut to 128 experts. */
-static bool draft_run(struct test_linear_card *card)
+/* Every draft case of pick_count picks on one card: the model's score kinds, cut to 128 experts. */
+static bool draft_run(struct test_linear_card *card, uint32_t pick_count)
 {
     static struct router_case scores_of;
     static struct draft_case draft;
     static struct expert_job_record expected_before[MOST_DRAFT_JOBS];
     uint32_t case_count = 0, failed_count = 0;
     uint64_t stream = DRAFT_STREAM_BASE;
+    draft.pick_count = pick_count;
     for (uint32_t kind = 0; kind < KIND_COUNT; kind++) {
         for (size_t launch = 0; launch < COUNT_OF(launch_rows); launch++) {
 		for (uint32_t live_rows = 0;
@@ -596,12 +613,13 @@ static bool draft_run(struct test_linear_card *card)
 			}
 			memcpy(draft.bias_given, scores_of.bias_given,
 			       DRAFT_ROW_BYTES);
-			test_linear_context(
-				"card %" PRIu32
-				", the draft's router, %s scores, %" PRIu32
-				" of %" PRIu32 " rows live",
-				card->card_index, kind_names[kind], live_rows,
-				launch_rows[launch]);
+			test_linear_context("card %" PRIu32
+					    ", the draft's router of %" PRIu32
+					    " picks, %s scores, %" PRIu32
+					    " of %" PRIu32 " rows live",
+					    card->card_index, pick_count,
+					    kind_names[kind], live_rows,
+					    launch_rows[launch]);
 			bool is_passed = draft_case_run(card, &draft) &&
 					 draft_case_check(card, &draft);
 			if (is_passed && kind == PLAIN &&
@@ -609,7 +627,7 @@ static bool draft_run(struct test_linear_card *card)
 			    launch_rows[launch] == MOST_ROWS) {
 				memcpy(expected_before, draft.jobs_expected,
 				       sizeof(expected_before));
-				draft.bias_given[draft.experts_expected[0][0]] -=
+				draft.bias_given[draft.experts_expected[0]] -=
 					BIAS_LOWERED;
 				is_passed =
 					draft_case_run(card, &draft) &&
@@ -617,7 +635,9 @@ static bool draft_run(struct test_linear_card *card)
 						ds41f_test_router_jobs_differ(
 							draft.jobs_back,
 							expected_before,
-							MOST_DRAFT_JOBS) != 0,
+							MOST_ROWS *
+								pick_count) !=
+							0,
 						"a lowered bias: the draft's table differs from the one before") &&
 					draft_case_check(card, &draft);
 			}
@@ -626,8 +646,11 @@ static bool draft_run(struct test_linear_card *card)
 		}
 	}
     }
-    (void)printf("card %" PRIu32 " (class %" PRIu32 "): %" PRIu32 " cases of the draft's router, %" PRIu32
-                 " failed\n", card->card_index, card->arithmetic_class, case_count, failed_count);
+    (void)printf("card %" PRIu32 " (class %" PRIu32 "): %" PRIu32
+		 " cases of the draft's router of %" PRIu32 " picks, %" PRIu32
+		 " failed\n",
+		 card->card_index, card->arithmetic_class, case_count,
+		 pick_count, failed_count);
     return failed_count == 0;
 }
 
@@ -1027,9 +1050,18 @@ int main(int argument_count, char **arguments)
 					    &state_kernels, &core_kernels,
 					    &draft_kernels),
 				    STATUS_OK,
-				    "the draft's kernels are prepared");
+				    "the draft's kernels are prepared") &&
+			    test_linear_expect_status(
+				    backend_cuda_value.kernel_prepare(
+					    card.card, DS41F_MODULE_ROUTER,
+					    DS41F_KERNEL_ROUTER_SELECT_DRAFT_ONE,
+					    DS41F_ROUTER_SELECT_ARGUMENT_BYTES,
+					    &draft_one_kernel),
+				    STATUS_OK,
+				    "the draft's kernel of one pick is prepared");
 		    is_passed = is_passed && synthetic_run(&card) &&
-				draft_run(&card);
+				draft_run(&card, DRAFT_PICKS) &&
+				draft_run(&card, 1u);
 		    is_passed = is_passed &&
 				(point_count == 0 ||
 				 replay_run(&card, &sources, point_count));

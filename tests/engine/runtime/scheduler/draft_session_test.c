@@ -43,6 +43,15 @@
 #define PLANNING_COST_OBSERVATIONS 64u
 #define PLANNING_SHORT_LIMIT 2u
 #define PLANNING_CONTEXT_ROOM 3u
+#define LEARNED_PROGRAMS 3u
+#define LEARNED_STEPS 64u
+#define LEARNED_FEW_STEPS 7u
+#define LEARNED_NS_A_US 1000ull
+/* a price ends up to 4 us beside its steps (the rounding of an eighth), another in proportion up to 10 */
+#define LEARNED_NEAR_US 16u
+#define LEARNED_OWN_US 18000u /* the second program's own steps */
+#define LEARNED_LATER_US 12000u /* the first one's, later on */
+#define LEARNED_LAST_US 30000u /* the untried third one's price by then */
 
 /* Change only observed execution costs: the real planner must retain the request's probability state and use
  * immutable configured seeds for unsupported shapes, then obey legal limits independently of the cheap plan. */
@@ -128,6 +137,55 @@ static bool batch_shape_costs(struct inference_engine *engine,
 	caps[0] = 0;
 	engine_draft_depths(engine, flight, taken, PLANNING_ANCHOR_ROWS, caps);
 	return caps[0] == UINT32_MAX;
+}
+
+static bool cost_near(uint32_t cost, uint32_t expected)
+{
+	return cost + LEARNED_NEAR_US >= expected &&
+	       cost <= expected + LEARNED_NEAR_US;
+}
+
+/* A program no step took keeps its given price's proportion to the one that ran; once enough steps took it, its price
+ * is its own and the others' steps move it no more. */
+static bool batch_untried_costs(void)
+{
+	static struct inference_engine engine;
+	static const uint32_t given[LEARNED_PROGRAMS] = { 20000u, 30000u,
+							  50000u };
+	static const uint32_t halved[LEARNED_PROGRAMS] = { 10000u, 15000u,
+							   25000u };
+	const uint32_t own = LEARNED_OWN_US, later = LEARNED_LATER_US,
+		       last = LEARNED_LAST_US;
+	memset(&engine, 0, sizeof(engine));
+	engine.batch_cost_count = LEARNED_PROGRAMS;
+	memcpy(engine.batch_cost_us, given, sizeof(given));
+	memcpy(engine.batch_cost_prior_us, given, sizeof(given));
+	for (uint32_t step = 0; step < LEARNED_STEPS; step++)
+		engine_batch_cost_learned(&engine, 0,
+					  halved[0] * LEARNED_NS_A_US);
+	bool passed = true;
+	for (uint32_t program = 0; program < LEARNED_PROGRAMS; program++)
+		passed = cost_near(engine.batch_cost_us[program],
+				   halved[program]) &&
+			 passed;
+	/* a few steps are no price yet: the next step of another program puts it back into proportion */
+	for (uint32_t step = 0; step < LEARNED_FEW_STEPS; step++)
+		engine_batch_cost_learned(&engine, 1, own * LEARNED_NS_A_US);
+	passed = engine.batch_cost_us[1] > halved[1] + LEARNED_NEAR_US &&
+		 passed;
+	engine_batch_cost_learned(&engine, 0, halved[0] * LEARNED_NS_A_US);
+	passed = cost_near(engine.batch_cost_us[1], halved[1]) && passed;
+	for (uint32_t step = 0; step < LEARNED_STEPS; step++)
+		engine_batch_cost_learned(&engine, 1, own * LEARNED_NS_A_US);
+	for (uint32_t step = 0; step < LEARNED_STEPS; step++)
+		engine_batch_cost_learned(&engine, 0, later * LEARNED_NS_A_US);
+	return cost_near(engine.batch_cost_us[0], later) &&
+	       cost_near(engine.batch_cost_us[1], own) &&
+	       cost_near(engine.batch_cost_us[LEARNED_PROGRAMS - 1u], last) &&
+	       engine.worker_live.batch_programs[LEARNED_PROGRAMS - 1u]
+			       .cost_us ==
+		       engine.batch_cost_us[LEARNED_PROGRAMS - 1u] &&
+	       passed;
 }
 
 /* Exercise the real worker planner: certainty changes the profitable program, while a full-depth state alone
@@ -244,7 +302,7 @@ int main(void)
 			  lowered - lower_bin == HIGH_ESTIMATE - LOW_ESTIMATE &&
 			  floor == DRAFT_SESSION_LEAST_PROBABILITY &&
 			  ceiling == DRAFT_SESSION_MOST_PROBABILITY &&
-			  batch_probabilities();
+			  batch_probabilities() && batch_untried_costs();
 	(void)printf("draft session residual calibration: %s\n",
 		     okay ? "PASS" : "FAIL");
 	return okay ? EXIT_SUCCESS : EXIT_FAILURE;

@@ -82,6 +82,14 @@ router_select_draft(struct ds41f_router_select_arguments arguments,
 		arguments, arena);
 }
 
+/* Paired proposals alone. The fixed-order router still normalizes the selected affinities. */
+extern "C" __global__ void
+router_select_draft_one(struct ds41f_router_select_arguments arguments,
+			unsigned char *arena)
+{
+	router_select<DS41F_DRAFT_EXPERTS, 1u>(arguments, arena);
+}
+
 /* The wide dispatch (kernel_moe_dispatch.cuh) at the model's experts and picks, its affinity the select's
  * sqrt(softplus(score)) and its six picks in order. */
 #define MOE_DISPATCH_EXPERTS DS41F_ROUTER_EXPERTS

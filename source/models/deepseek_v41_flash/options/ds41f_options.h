@@ -39,6 +39,11 @@ extern uint32_t ds41f_attention_pool_fp4;
 extern uint32_t ds41f_index_keys_fp4;
 extern uint32_t ds41f_decode_lane;
 extern uint32_t ds41f_decode_lane_hold;
+extern uint32_t ds41f_pair_max_users;
+extern uint32_t ds41f_pair_users_from;
+extern uint32_t ds41f_pair_draft_top1;
+extern uint32_t ds41f_lane_pair_users_from;
+extern uint32_t ds41f_lane_pair_steps;
 extern uint32_t ds41f_draft_quantized_head;
 extern uint32_t ds41f_draft_race_percent;
 extern uint32_t ds41f_draft_quantized_embedding;
@@ -50,9 +55,12 @@ extern uint32_t ds41f_expert_scale_bits;
 extern uint32_t ds41f_core_softmax_once;
 #define DS41F_CORE_ROW_BLOCKS_BY_LOAD \
 	2u /* the row form while fewer sessions decode than read a prompt */
+#define DS41F_CORE_ROW_BLOCKS_JOINED \
+	3u /* the same, with fewer launches and whole words written */
 extern uint32_t ds41f_core_row_blocks;
 extern uint32_t ds41f_expert_tile_rows;
 extern uint32_t ds41f_index_scan_segments;
+extern uint32_t ds41f_index_span_kernels;
 #define DS41F_INDEX_SCAN_SEGMENTS_CHUNK \
 	256u /* the default: within 7 % of the fastest count at 16 to 64 rows and 54K to 1M tokens (bench) */
 #define DS41F_INDEX_SCAN_SEGMENTS_MOST \
@@ -71,8 +79,11 @@ extern uint32_t ds41f_exl3_tc_product_blocks;
 extern uint32_t ds41f_exl3_expert_rotation;
 extern uint32_t ds41f_fitq2_original_from;
 extern uint32_t ds41f_fitq2_dense;
+extern uint32_t ds41f_fitq2_tables;
 extern uint32_t ds41f_fitq2_fast;
 extern uint32_t ds41f_routed_first;
+extern uint32_t ds41f_step_shell_kernels;
+extern uint32_t ds41f_spread_prompt_layers;
 extern uint32_t ds41f_tp_head_mma;
 extern uint32_t ds41f_tp_trunk_mma;
 extern uint32_t ds41f_tp_trunk_mma_fused;
@@ -137,12 +148,23 @@ extern uint32_t ds41f_draft_bf16_rows;
 extern uint32_t ds41f_batch_draft_wide;
 extern uint32_t ds41f_draft_bf16_operands;
 extern uint32_t ds41f_tp_ring_column_owners;
+extern uint32_t ds41f_tp_ring_live_rows;
 extern uint32_t ds41f_exl3_expert_parts;
 extern uint32_t ds41f_prefill_dead_halves;
 extern uint32_t ds41f_prefill_tail_overlay;
 extern uint32_t ds41f_tp_exchange_priority;
 extern uint32_t ds41f_tp_compact_scratch;
 extern uint32_t ds41f_tp_index_share;
+extern uint32_t ds41f_tp_engram_split;
+/* What a knob saves of the cards' memory: never, always, or only where a serve's given --session_slots fits in no form
+ * without it (savings_left) */
+enum ds41f_session_saving {
+	DS41F_SAVING_NEVER,
+	DS41F_SAVING_ALWAYS,
+	DS41F_SAVING_FITTED
+};
+extern uint32_t ds41f_tp_embedding_in_host;
+extern uint32_t ds41f_tp_index_key_shares;
 extern uint32_t ds41f_prefill_tail_sets;
 
 #define DS41F_MOST_BATCH_GROUPED_ROWS 48u
@@ -164,7 +186,7 @@ extern uint32_t ds41f_prefill_tail_sets;
 #define DS41F_PREFILL_SCHEDULING_WIDE_ROWS_MOST 2048u
 #define DS41F_TAIL_LEAST_WIDE_ROWS \
 	1024u /* the tail programs' least wide rows */
-#define DS41F_NUMBER_OPTIONS 111u /* its rows of the cli's number options */
+#define DS41F_NUMBER_OPTIONS 124u /* its rows of the cli's number options */
 extern const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS];
 #define DS41F_CORE_HEADS_STEP \
 	8u /* the attention core's tile of heads (ds41f_attention_core_records.h) */

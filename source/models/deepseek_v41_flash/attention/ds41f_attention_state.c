@@ -17,9 +17,13 @@
 
 #include "common/hooks.h"
 #include "engine/library/prepare_checks.h"
+#include "models/deepseek_v41_flash/indexer/ds41f_index_share_records.h"
 
 #define COUNT_OF(table) ((uint32_t)(sizeof(table) / sizeof((table)[0])))
 enum { WINDOW_RANGES = 10, INDEX_RANGES = 12, RATIO_ONE_RANGES = 19, RANGES = 21 };  /* each kind's prefix */
+enum {
+	HEADLESS_RANGES = 8
+}; /* the ranges before the four of the queries, INDEX_RANGES' last */
 enum {
 	POOL_ONE_RANGES = 9
 }; /* ds41f_attention_pool_prepare's ranges of ratio 1 (no score, no slots) */
@@ -266,6 +270,35 @@ static uint64_t key_byte_count(uint64_t entries, uint32_t key_records)
 		       linear_values_byte_count(entries, INDEX_DIMS);
 }
 
+/* A session's keys on the card: of its pool's entries those of the layer's key_share. */
+static uint64_t
+session_key_bytes(const struct ds41f_attention_state_description *layer)
+{
+	return layer->pool_ratio == 0 ?
+		       0 :
+		       key_byte_count(ds41f_key_entries_held(
+					      layer->context_token_limit /
+						      layer->pool_ratio,
+					      layer->key_share),
+				      layer->key_records);
+}
+
+/* key_share: 0, or 1 to DS41F_KEY_SHARES on a layer with a pool; else one line. */
+static bool
+key_share_is_valid(const char *what,
+		   const struct ds41f_attention_state_description *layer)
+{
+	const bool is_valid = layer->key_share == 0 ||
+			      (layer->key_share <= DS41F_KEY_SHARES &&
+			       layer->pool_ratio != 0);
+	if (!is_valid)
+		LOG_ERROR("%s: key share %" PRIu32 " of pool ratio %" PRIu32
+			  ": 0, or 1 to %u on a layer with a pool",
+			  what, layer->key_share, layer->pool_ratio,
+			  DS41F_KEY_SHARES);
+	return is_valid;
+}
+
 /* key_records: 0, or 1 on a layer with an indexer, the rounded queries' kernel prepared and, on one with a pool, the
  * records'; else one line. */
 static bool
@@ -299,6 +332,7 @@ static bool layer_is_valid(const char *what,
 	!pool_records_are_valid(what, layer, kernels) ||
 	!key_records_are_valid(what, layer->key_records, layer->has_index,
 			       ratio, kernels) ||
+	!key_share_is_valid(what, layer) ||
 	!prepare_kernel_is_prepared(what, kernels->prepare,
 				    DS41F_KERNEL_ATTENTION_PREPARE) ||
 	!prepare_kernel_is_prepared(what, kernels->queries,
@@ -313,7 +347,7 @@ static bool layer_is_valid(const char *what,
     }
     if (layer->session_capacity == 0 || layer->context_token_limit == 0 ||
 	layer->context_token_limit % DS41F_CONTEXT_GRANULE != 0 ||
-	layer->head_count == 0 || layer->head_count > DS41F_HEADS_VALUE ||
+	layer->head_count > DS41F_HEADS_VALUE ||
 	layer->first_head > DS41F_HEADS_VALUE - layer->head_count ||
 	layer->theta > 1 || layer->has_index > 1 || ratio > TWO_TO_ONE ||
 	(ratio != 0 && layer->has_index == 0) ||
@@ -323,7 +357,7 @@ static bool layer_is_valid(const char *what,
 		    " heads from head %" PRIu32 ", theta %" PRIu32
 		    ", indexer %" PRIu32 ", pool ratio %" PRIu32
 		    ": a session or more, tokens "
-		    "a multiple of %u, heads 1 or more, all below %u; theta and indexer 0 or 1, a ratio up to "
+		    "a multiple of %u, heads all below %u; theta and indexer 0 or 1, a ratio up to "
 		    "%u, a pool only with an indexer, neither of theta 0",
 		    what, layer->session_capacity, layer->context_token_limit,
 		    layer->head_count, layer->first_head, layer->theta,
@@ -363,10 +397,11 @@ static void pool_launches_fill(const struct ds41f_attention_state_description *l
 	    .key_input_offset = layer->key_input.byte_offset,
 	    .norm_offset = layer->key_norm.byte_offset,
 	    .keys_offset = layer->keys.byte_offset,
-	    .keys_session_stride = key_byte_count(entries, layer->key_records),
+	    .keys_session_stride = session_key_bytes(layer),
 	    .ratio = layer->pool_ratio,
 	    .session_capacity = layer->session_capacity,
-	    .context_token_limit = layer->context_token_limit
+	    .context_token_limit = layer->context_token_limit,
+	    .key_share = layer->key_share
     };
     prepare_launch_fill(&launches_out[DS41F_ATTENTION_STATE_COMPRESSOR],
 			layer->pool_records != 0 ? kernels->compressor_records :
@@ -398,7 +433,7 @@ ds41f_attention_state_prepare(const struct ds41f_attention_state_description *de
     const uint64_t heads = (uint64_t)DS41F_HEADS_VALUE *
 			   HEAD_DIMS; /* a row of the queries: every head */
     const uint64_t index_bytes = rows * DS41F_INDEX_QUERIES_ROW_BYTES;
-    const struct checked_range ranges[] = {
+    struct checked_range ranges[] = {
 	    { "the step area", &layer->step, step_byte_count(layer->row_count),
 	      false },
 	    { "the rotation", &layer->rotation,
@@ -431,8 +466,8 @@ ds41f_attention_state_prepare(const struct ds41f_attention_state_description *de
 	    { "wk's output", &layer->key_input,
 	      linear_values_byte_count(rows, INDEX_DIMS), false },
 	    { "k_norm", &layer->key_norm, RECORD_HALVES(INDEX_DIMS), true },
-	    { "the keys", &layer->keys,
-	      key_byte_count(sessions * entries, layer->key_records), false },
+	    { "the keys", &layer->keys, sessions * session_key_bytes(layer),
+	      false },
 	    { "the pooled product", &layer->pool_input,
 	      ratio == TWO_TO_ONE ? linear_sums_byte_count(rows, HEAD_DIMS) :
 				    linear_values_byte_count(rows, HEAD_DIMS),
@@ -445,8 +480,16 @@ ds41f_attention_state_prepare(const struct ds41f_attention_state_description *de
 	      false },
     };
     _Static_assert(COUNT_OF(ranges) == RANGES, "the ranges of every kind of layer are a prefix of the list");
-    const uint32_t range_count = (uint32_t)(ratio == TWO_TO_ONE ? RANGES : ratio != 0 ? RATIO_ONE_RANGES
-                                            : layer->has_index != 0 ? INDEX_RANGES : WINDOW_RANGES);
+    uint32_t range_count = (uint32_t)(ratio == TWO_TO_ONE   ? RANGES :
+				      ratio != 0	    ? RATIO_ONE_RANGES :
+				      layer->has_index != 0 ? INDEX_RANGES :
+							      WINDOW_RANGES);
+    if (layer->head_count == 0) {
+	    memmove(&ranges[HEADLESS_RANGES], &ranges[INDEX_RANGES],
+		    (RANGES - INDEX_RANGES) * sizeof(ranges[0]));
+	    range_count = HEADLESS_RANGES +
+			  (ratio == 0 ? 0u : range_count - INDEX_RANGES);
+    }
     if (!prepare_ranges_are_valid(what, ranges, range_count,
 				  arena_byte_count)) {
 	    return STATUS_INVALID_ARGUMENT;
@@ -488,10 +531,12 @@ ds41f_attention_state_prepare(const struct ds41f_attention_state_description *de
 			kernels->prepare, layer->row_count,
 			DS41F_ATTENTION_PREPARE_PARTS, DS41F_ATTENTION_STATE_THREADS, 0,
 			&prepare, sizeof(prepare));
-    queries_launch_fill(&launches_out[DS41F_ATTENTION_STATE_QUERIES],
-			layer->key_records != 0 ? kernels->queries_rounded :
-						  kernels->queries,
-			&queries);
+    if (layer->head_count != 0)
+	    queries_launch_fill(&launches_out[DS41F_ATTENTION_STATE_QUERIES],
+				layer->key_records != 0 ?
+					kernels->queries_rounded :
+					kernels->queries,
+				&queries);
     if (ratio != 0)
         pool_launches_fill(layer, kernels, launches_out);
     return STATUS_OK;
@@ -511,6 +556,7 @@ ds41f_attention_pool_prepare(const struct ds41f_attention_state_description *des
 	!key_records_are_valid(what, description->key_records,
 			       description->has_index, description->pool_ratio,
 			       kernels) ||
+	!key_share_is_valid(what, description) ||
 	!prepare_kernel_is_prepared(what, kernels->compressor,
 				    DS41F_KERNEL_ATTENTION_COMPRESSOR) ||
 	!prepare_kernel_is_prepared(what, kernels->key,
@@ -547,8 +593,8 @@ ds41f_attention_pool_prepare(const struct ds41f_attention_state_description *des
 	    { "wk's output", &layer->key_input,
 	      linear_values_byte_count(rows, INDEX_DIMS), false },
 	    { "k_norm", &layer->key_norm, RECORD_HALVES(INDEX_DIMS), true },
-	    { "the keys", &layer->keys,
-	      key_byte_count(sessions * entries, layer->key_records), false },
+	    { "the keys", &layer->keys, sessions * session_key_bytes(layer),
+	      false },
 	    { "the pooled product", &layer->pool_input,
 	      ratio == TWO_TO_ONE ? linear_sums_byte_count(rows, HEAD_DIMS) :
 				    linear_values_byte_count(rows, HEAD_DIMS),

@@ -95,7 +95,10 @@ static uint32_t
 tp2_stage_jobs(uint64_t walked,
 	       const struct ds41f_tp2_stage_description *description)
 {
-	uint32_t count = description->include_embedding ? 1u : 0u;
+	uint32_t count = description->include_embedding &&
+					 !description->embedding_in_host ?
+				 1u :
+				 0u;
 	count += tp2_stage_head_rows(description) ? DS41F_TENSOR_GLOBALS - 1u :
 						    0u;
 	count += tp2_stage_head_rows(description) && description->draft_shards ?
@@ -118,6 +121,10 @@ tp2_stage_jobs(uint64_t walked,
 				  DS41F_BIT(layer)) != 0 ?
 					 1u :
 					 0u;
+		count += description->engram_split && (DS41F_ENGRAM_LAYERS &
+						       DS41F_BIT(layer)) != 0 ?
+				 1u :
+				 0u;
 		count += (layer >= DS41F_DRAFT_FIRST_LAYER ?
 				  DS41F_DRAFT_EXPERTS :
 				  DS41F_EXPERTS) *
@@ -161,7 +168,9 @@ static void tp2_stage_holders(struct ds41f_plan *model, uint32_t card_index,
 				entries *
 				DS41F_POOL_ENTRY_BYTES(model->pool_records);
 			model->key_session_bytes[layer] =
-				entries *
+				(uint64_t)ds41f_key_entries_held(
+					(uint32_t)entries,
+					ds41f_key_share_of(card, layer)) *
 				DS41F_KEY_ENTRY_BYTES(model->key_records);
 		}
 		if ((targets & DS41F_BIT(layer)) != 0) {
@@ -204,14 +213,14 @@ static void tp2_stage_holders(struct ds41f_plan *model, uint32_t card_index,
 	}
 }
 
-/* chunk_rank: the rank whose inner chunk a routed expert's matrices take (exl3_expert_rotation's
- * ds41f_exl3_tc_expert_chunk; the stage's rank otherwise). */
+/* chunk_rank of chunk_count: the inner chunk a routed expert's matrices take (exl3_expert_rotation's
+ * ds41f_exl3_tc_expert_chunk; the stage's rank of its ranks otherwise), or a part of engram.wkv's outputs. */
 MUST_CHECK static result_status tp2_stage_tensor_add(
 	const struct pack_record *pack, struct ds41f_tp2_stage_plan *stage,
 	struct tp2_stage_pending *pending, uint32_t capacity, const char *name,
 	const struct ds41f_tensor_rule *rule, bool split_outputs,
 	bool split_inputs, struct ds41f_tensor *tensor_out, uint32_t layer,
-	uint64_t *expert_offset, uint32_t chunk_rank)
+	uint64_t *expert_offset, uint32_t chunk_rank, uint32_t chunk_count)
 {
 	if (stage->job_count >= capacity)
 		return STATUS_INVALID_ARGUMENT;
@@ -222,9 +231,8 @@ MUST_CHECK static result_status tp2_stage_tensor_add(
 			   !description->draft_layers;
 	const result_status status = ds41f_tp2_tensor_find(
 		pack, name, rule, description->card, whole ? 0u : chunk_rank,
-		whole ? 1u : description->rank_count, split_outputs,
-		split_inputs, description->exact_output_shards, tensor_out,
-		&item->tensor);
+		whole ? 1u : chunk_count, split_outputs, split_inputs,
+		description->exact_output_shards, tensor_out, &item->tensor);
 	if (status == STATUS_OK) {
 		item->layer = layer;
 		item->is_expert = expert_offset != NULL;
@@ -333,9 +341,29 @@ tp2_stage_channels(struct ds41f_tp2_stage_plan *stage)
 			stage->index_rows * ds41f_index_score_row_bytes(entries)
 		};
 	}
-	if (description->exact_output_shards ||
-	    (description->rank_count == DS41F_TP4_RANKS &&
-	     description->wire_format == ORDERED_PUSH_BF16)) {
+	/* BATCH steps, and with piece_rings any step of more than 8 rows: BF16 rings of up to 64 rows (a bank a
+	 * count) */
+	const bool bf16_rings = ranks == DS41F_TP4_RANKS &&
+				description->wire_format == ORDERED_PUSH_BF16;
+	const bool batch_rings =
+		(description->batch ||
+		 (description->piece_rings &&
+		  description->limits.row_capacity > LINEAR_MAXIMUM_ROWS)) &&
+		bf16_rings && !description->exact_output_shards;
+	stage->ring_rows = !batch_rings ? LINEAR_MAXIMUM_ROWS :
+			   description->batch ?
+					  ds41f_tp2_batch_rows(description) :
+					  PROGRAM_BATCH_MOST_ROWS;
+	if (stage->ring_rows < LINEAR_MAXIMUM_ROWS)
+		stage->ring_rows = LINEAR_MAXIMUM_ROWS;
+	if (!description->exact_output_shards && bf16_rings) {
+		/* a ring's packed rows alone: no gather of pairs or of float32 sums */
+		const uint64_t packed_bytes = (uint64_t)stage->ring_rows *
+					      DS41F_HIDDEN * sizeof(uint16_t);
+		stage->exact_hidden =
+			(struct linear_range){ ds41f_take(&next, packed_bytes),
+					       packed_bytes };
+	} else if (description->exact_output_shards) {
 		/* exl3_wide_entry: a chunk's gathered pairs and sums (its gathers a slab at a time), else a slab's */
 		const uint64_t gathered_rows =
 			description->exl3_wide_entry ||
@@ -382,17 +410,6 @@ tp2_stage_channels(struct ds41f_tp2_stage_plan *stage)
 		signals + DS41F_TP_LOCAL_VECTORS * bytes + ranks * inbox_bytes;
 	const uint64_t stride =
 		size_round_up(stride_bytes, DS41F_ARRAY_ALIGNMENT_BYTES);
-	/* BATCH steps, and with piece_rings any step of more than 8 rows: BF16 rings of up to 64 rows (a bank a
-	 * count) */
-	const bool batch_rings =
-		(description->batch ||
-		 (description->piece_rings &&
-		  description->limits.row_capacity > LINEAR_MAXIMUM_ROWS)) &&
-		description->rank_count == DS41F_TP4_RANKS &&
-		description->wire_format == ORDERED_PUSH_BF16 &&
-		!description->exact_output_shards;
-	stage->ring_rows = batch_rings ? PROGRAM_BATCH_MOST_ROWS :
-					 LINEAR_MAXIMUM_ROWS;
 	for (uint32_t index = 0; index < stage->channel_count; index++) {
 		struct ds41f_tp2_stage_channel *const channel =
 			&stage->channels[index];
@@ -423,9 +440,7 @@ tp2_stage_channels(struct ds41f_tp2_stage_plan *stage)
 			&next,
 			size_multiply(stride,
 				      compact ? 1u : ORDERED_COLLECTIVE_SLOTS));
-		if (description->exact_output_shards ||
-		    (description->rank_count == DS41F_TP4_RANKS &&
-		     description->wire_format == ORDERED_PUSH_BF16)) {
+		if (description->exact_output_shards || bf16_rings) {
 			const uint64_t payload_bytes =
 				batch_rings ?
 					(uint64_t)stage->ring_rows *
@@ -487,6 +502,27 @@ tp2_stage_channels(struct ds41f_tp2_stage_plan *stage)
 					DS41F_CANDIDATES_ROW_BYTES);
 			stage->index_share_banks = (struct linear_range){
 				ds41f_take(&next, share_bytes), share_bytes
+			};
+		}
+		if (index == 0 && description->engram_split) {
+			const uint64_t gate_bytes = ds41f_engram_bank_start(
+				description->limits.row_capacity,
+				DS41F_ENGRAM_GATE_FORMS);
+			stage->engram_banks = (struct linear_range){
+				ds41f_take(&next, gate_bytes), gate_bytes
+			};
+		}
+		if (index == 0 && description->index_key_shares) {
+			const uint64_t picks_bytes =
+				DS41F_KEY_SHARES *
+				ds41f_key_picks_stride(
+					description->limits.row_capacity);
+			stage->key_picks = (struct linear_range){
+				ds41f_take(&next, picks_bytes), picks_bytes
+			};
+			stage->key_picks_bank = (struct linear_range){
+				ds41f_take(&next, ds41f_key_picks_bank_bytes()),
+				ds41f_key_picks_bank_bytes()
 			};
 		}
 		if (description->exact_dense) {
@@ -1098,8 +1134,9 @@ tp2_stage_batch_results(struct ds41f_tp2_stage_plan *stage)
 			stage->description.head_shards ?
 				DS41F_VOCABULARY_VALUE / TP_GROUP_MOST_RANKS :
 				DS41F_VOCABULARY_VALUE;
-		const uint64_t logits = (uint64_t)PROGRAM_BATCH_MOST_ROWS *
-					outputs * sizeof(float);
+		const uint64_t logits =
+			(uint64_t)ds41f_tp2_batch_rows(&stage->description) *
+			outputs * sizeof(float);
 		stage->batch_logits =
 			(struct linear_range){ ds41f_take(&next, logits),
 					       logits };
@@ -1116,8 +1153,8 @@ tp2_stage_batch_results(struct ds41f_tp2_stage_plan *stage)
 			(struct linear_range){ ds41f_take(&next, drafts),
 					       drafts };
 		if (stage->description.batch_draft_rows) {
-			const uint64_t rows =
-				ds41f_batch_rows_offset(DS41F_BATCH_ROWS_PARTS);
+			const uint64_t rows = ds41f_batch_rows_offset(
+				&stage->description, DS41F_BATCH_ROWS_PARTS);
 			stage->batch_rows =
 				(struct linear_range){ ds41f_take(&next, rows),
 						       rows };
@@ -1133,7 +1170,22 @@ tp2_stage_areas(struct ds41f_tp2_stage_plan *stage)
 	const struct ds41f_tp2_stage_description *const description =
 		&stage->description;
 	struct ds41f_card *const card = &stage->model->cards[description->card];
-	result_status status = tp2_stage_channels(stage);
+	result_status status = STATUS_OK;
+	if (description->embedding_in_host &&
+	    !description->lane) { /* a lane reads the same word */
+		uint64_t next = card->arena_byte_count;
+		stage->model->globals[DS41F_TENSOR_EMBEDDING] =
+			(struct ds41f_tensor){
+				.card = description->card,
+				.stored = { ds41f_take(
+						    &next,
+						    BACKEND_ADDRESS_WORD_BYTES),
+					    BACKEND_ADDRESS_WORD_BYTES }
+			};
+		status = stage_areas_end(stage, next, false);
+	}
+	if (status == STATUS_OK)
+		status = tp2_stage_channels(stage);
 	if (status == STATUS_OK && description->head_shards)
 		status = tp2_stage_sampler_areas(stage);
 	if (status == STATUS_OK && description->batch &&
@@ -1258,6 +1310,17 @@ result_status ds41f_tp2_stage_plan_create(
 	      !description->include_embedding || description->batch ||
 	      description->exact_output_shards)) ||
 	    (description->image_encoder && !description->images) ||
+	    (description->embedding_in_host &&
+	     (!description->include_embedding ||
+	      !description->exl3_all_targets)) ||
+	    (description->engram_split && (!description->exl3_all_targets ||
+					   description->exact_output_shards)) ||
+	    (description->index_key_shares &&
+	     (!description->exl3_all_targets ||
+	      description->exact_output_shards || description->lane ||
+	      description->rank_count != DS41F_KEY_SHARES ||
+	      description->limits.row_capacity < LINEAR_MAXIMUM_ROWS ||
+	      DS41F_OFFICIAL_REFERENCE(description->limits) != 0)) ||
 	    (description->batch_draft_rows &&
 	     (!description->batch ||
 	      (description->draft_shards && !description->batch_wide_head))) ||
@@ -1347,9 +1410,12 @@ result_status ds41f_tp2_stage_plan_create(
 				      description->limits.row_capacity <=
 					      EXL3_TCP_CHUNK_ROWS;
 		model->index_scan_segments = ds41f_index_scan_segments;
+		model->index_span_kernels = ds41f_index_span_kernels;
 		model->expert_tile_rows = ds41f_expert_tile_rows;
 		model->fitq2_fast = ds41f_fitq2_fast;
 		model->routed_first = ds41f_routed_first;
+		model->step_shell_kernels = ds41f_step_shell_kernels;
+		ds41f_engram_rows_take(pack, model);
 		model->sampler_top_k_single = sampler_lists();
 		model->draft_top_p = ds41f_tp_draft_top_p != 0 ? 1u : 0u;
 		/* a TP stage's: chunk_core and queries_piece read a chunk */
@@ -1371,6 +1437,9 @@ result_status ds41f_tp2_stage_plan_create(
 		/* the draft's copy of embed.weight only where the result card holds none (the TP2 layouts' PRO): a TP4
 		 * result card is rank 0, which embeds, so its draft reads its own embed.weight, the same bytes, 1,262.5
 		 * MiB less (13 Dec 2026) */
+		model->cards[description->card].key_share =
+			description->index_key_shares ? description->rank + 1u :
+							0u;
 		tp2_stage_holders(model, description->card, targets,
 				  description->include_head_and_draft ||
 					  description->draft_layers,
@@ -1385,7 +1454,8 @@ result_status ds41f_tp2_stage_plan_create(
 		const bool head_rows = tensor != DS41F_TENSOR_EMBEDDING &&
 				       tp2_stage_head_rows(description);
 		if (tensor == DS41F_TENSOR_EMBEDDING ?
-			    !description->include_embedding :
+			    !description->include_embedding ||
+				    description->embedding_in_host :
 			    !description->include_head_and_draft && !head_rows)
 			continue;
 		/* head_shards: ranks 1-3 their rows of the head; rank 0 too where the draft is cut (draft_shards) */
@@ -1397,7 +1467,8 @@ result_status ds41f_tp2_stage_plan_create(
 					      &ds41f_global_rules[tensor],
 					      head_cut, false,
 					      &model->globals[tensor], 0, NULL,
-					      description->rank);
+					      description->rank,
+					      description->rank_count);
 	}
 	for (uint32_t tensor = 0;
 	     status == STATUS_OK && description->include_head_and_draft &&
@@ -1408,7 +1479,8 @@ result_status ds41f_tp2_stage_plan_create(
 					      &ds41f_draft_rules[tensor], false,
 					      false,
 					      &model->draft_globals[tensor], 0,
-					      NULL, description->rank);
+					      NULL, description->rank,
+					      description->rank_count);
 	for (uint32_t tensor = DS41F_TENSOR_DRAFT_MARKOV_EMBEDDING;
 	     status == STATUS_OK && tp2_stage_head_rows(description) &&
 	     description->draft_shards &&
@@ -1420,7 +1492,8 @@ result_status ds41f_tp2_stage_plan_create(
 					      &ds41f_draft_rules[tensor], false,
 					      false,
 					      &model->draft_globals[tensor], 0,
-					      NULL, description->rank);
+					      NULL, description->rank,
+					      description->rank_count);
 	/* draft_layers' ranks 1-3: their draft context's main_proj and main_norm, the draft's final norm */
 	static const uint32_t rank_draft_globals[TP2_STAGE_RANK_DRAFT_GLOBALS] = {
 		DS41F_TENSOR_DRAFT_MAIN_PROJECTION,
@@ -1436,7 +1509,7 @@ result_status ds41f_tp2_stage_plan_create(
 			ds41f_draft_rules[rank_draft_globals[index]].name,
 			&ds41f_draft_rules[rank_draft_globals[index]], false,
 			false, &model->draft_globals[rank_draft_globals[index]],
-			0, NULL, description->rank);
+			0, NULL, description->rank, description->rank_count);
 	uint32_t exl3_layers = 0; /* exl3_all_targets: at least one */
 	for (uint32_t layer = 0;
 	     status == STATUS_OK && layer < DS41F_WALK_LAYERS; layer++) {
@@ -1536,7 +1609,17 @@ result_status ds41f_tp2_stage_plan_create(
 		     tensor++) {
 			const struct ds41f_tensor_rule *const rule =
 				tp2_stage_rule(layer, tensor);
-			if ((rule->layers & DS41F_BIT(layer)) == 0)
+			/* engram_split: the key rows of the rank's stream, and the value's */
+			const bool engram_value = tensor ==
+						  DS41F_TENSOR_ENGRAM_VALUE,
+				   engram_part =
+					   description->engram_split &&
+					   (DS41F_ENGRAM_LAYERS &
+					    DS41F_BIT(layer)) != 0 &&
+					   (engram_value ||
+					    tensor == DS41F_TENSOR_ENGRAM);
+			if ((rule->layers & DS41F_BIT(layer)) == 0 &&
+			    !engram_part)
 				continue;
 			char name[DS41F_NAME_CAPACITY];
 			const int length = snprintf(name, sizeof(name), "%s%s",
@@ -1552,6 +1635,8 @@ result_status ds41f_tp2_stage_plan_create(
 				tensor == DS41F_TENSOR_OUTPUT_GROUPS ||
 				tensor == DS41F_TENSOR_OUTPUT;
 			const bool split_outputs =
+				engram_part ?
+					true :
 				description->exact_output_shards ?
 					description->exact_dense &&
 						dense_tensor :
@@ -1567,7 +1652,11 @@ result_status ds41f_tp2_stage_plan_create(
 				pack, stage, pending, capacity, name, rule,
 				split_outputs, split_inputs,
 				&model->layer_tensors[layer][tensor], layer,
-				NULL, description->rank);
+				NULL,
+				engram_value ? DS41F_STREAMS :
+					       description->rank,
+				engram_part ? DS41F_ENGRAM_PARTS :
+					      description->rank_count);
 		}
 		const uint32_t experts = layer >= DS41F_DRAFT_FIRST_LAYER ?
 						 DS41F_DRAFT_EXPERTS :
@@ -1637,7 +1726,7 @@ result_status ds41f_tp2_stage_plan_create(
 					NULL, layer,
 					&model->expert_tables[layer][expert]
 							     [matrix],
-					chunk_rank);
+					chunk_rank, description->rank_count);
 				const bool of_layer =
 					one_suh && matrix != DS41F_TENSOR_DOWN;
 				if (status == STATUS_OK &&
@@ -1744,6 +1833,10 @@ result_status ds41f_tp2_stage_plan_create(
 		for (uint32_t layer = 0; layer < DS41F_LAYERS; layer++)
 			model->pairs_narrow = model->pairs_narrow &&
 					      ds41f_exl3_layer(model, layer);
+		model->engram_split = description->engram_split;
+		model->heads_narrow = model->pairs_narrow &&
+				      description->queries_piece &&
+				      !description->launches_untrimmed;
 		status = ds41f_card_lay_out_attention(model, card,
 						      attention_layers) ?
 				 STATUS_OK :

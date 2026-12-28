@@ -121,6 +121,7 @@
 #define LAUNCHES \
 	DS41F_HYPER_SITE_LAUNCH_COUNT /* of every run: a site's two, or the final and the embedding */
 #define ONE_LAUNCH 1u
+#define ADDRESS_LEAD 256u /* the embedding's first row in the exchange memory */
 #define DRAFT_ROWS 64u                              /* the draft's inputs over more rows than a thin step's */
 #define DRAFT_SEED 0x44524146u
 #define DRAFT_FEATURES DS41F_DRAFT_FEATURES
@@ -155,9 +156,10 @@ static int break_category = -1;
 struct layout {
 	struct linear_range streams, carried, mixes, post, comb, hidden, output,
 		sums, step;
-	struct linear_range scale, base, weight, embedding, codes;
+	struct linear_range scale, base, weight, embedding, codes, address;
 	struct kernel_launch launches[RUN_KINDS][ROW_KINDS][LAUNCHES];
-	struct kernel_launch codes_launch; /* the embedding by codes, of all rows */
+	struct kernel_launch codes_launch,
+		address_launch; /* the embedding by codes, and by an address, of all rows */
 };
 
 /* An array of rows in the work region: its range, where its first row lies in it, the bytes of a row. */
@@ -296,6 +298,7 @@ static bool layout_prepare(struct test_linear_card *card,
     layout->embedding = test_linear_card_weights(
 	    card, (uint64_t)VOCABULARY * DS41F_HIDDEN_ROW_BYTES);
     layout->codes = test_linear_card_weights(card, CODES_BYTES);
+    layout->address = test_linear_card_work(card, BACKEND_ADDRESS_WORD_BYTES);
     const struct ds41f_hyper_embed_description codes = {
 	    .step = layout->step,
 	    .embedding = layout->codes,
@@ -303,14 +306,22 @@ static bool layout_prepare(struct test_linear_card *card,
 	    .carried_pre = layout->carried,
 	    .row_count = ROWS,
 	    .vocabulary_size = VOCABULARY,
-	    .embedding_codes = true
+	    .embedding_form = DS41F_EMBEDDING_CODES
     };
+    struct ds41f_hyper_embed_description by_address = codes;
+    by_address.embedding = layout->address;
+    by_address.embedding_form = DS41F_EMBEDDING_BY_ADDRESS;
     bool is_prepared =
 	    test_linear_card_has_room(card) &&
 	    test_linear_expect_status(
 		    ds41f_hyper_embed_prepare(&codes, card->arena_byte_count,
 					      kernels, &layout->codes_launch),
-		    STATUS_OK, "the embedding by codes is prepared");
+		    STATUS_OK, "the embedding by codes is prepared") &&
+	    test_linear_expect_status(
+		    ds41f_hyper_embed_prepare(&by_address,
+					      card->arena_byte_count, kernels,
+					      &layout->address_launch),
+		    STATUS_OK, "the embedding by an address is prepared");
     for (uint32_t row_kind = 0; is_prepared && row_kind < ROW_KINDS; row_kind++) {
         const uint32_t row_count = row_kind == ONE_ROW ? 1u : ROWS;
 	struct ds41f_hyper_site_description site = { .streams = layout->streams,
@@ -724,6 +735,50 @@ static bool codes_check(struct test_linear_card *card,
 		}
 	}
 	return test_linear_card_expect_weights_untouched(card);
+}
+
+/* The embedding in exchange memory (backend_seam.h), its rows from ADDRESS_LEAD bytes into it, by the card's address
+ * word: every stream the token's row, bit for bit. */
+static bool address_check(struct test_linear_card *card,
+			  const struct layout *layout)
+{
+	void *exchange = NULL;
+	test_linear_context("card %" PRIu32 ", the embedding in host memory",
+			    card->card_index);
+	bool is_run =
+		synthetic_put(card, layout) && test_linear_card_load(card) &&
+		test_linear_expect_status(
+			backend_cuda_value.exchange_allocate(
+				ADDRESS_LEAD + sizeof(embedding_in), &exchange),
+			STATUS_OK, "the exchange memory is allocated");
+	if (is_run) {
+		unsigned char *const rows =
+			(unsigned char *)exchange + ADDRESS_LEAD;
+		memcpy(rows, embedding_in, sizeof(embedding_in));
+		is_run = test_linear_expect_status(
+				 backend_cuda_value.exchange_attach(
+					 card->card, rows,
+					 layout->address.byte_offset),
+				 STATUS_OK, "the card's word names the rows") &&
+			 test_linear_card_run(card, &layout->address_launch,
+					      ONE_LAUNCH) &&
+			 test_linear_card_fetch(card) &&
+			 outputs_get(card, layout, ROWS);
+	}
+	for (uint32_t row = 0; is_run && row < ROWS; row++) {
+		const uint32_t token =
+			(TOKEN_STEP * row + TOKEN_FIRST) % VOCABULARY;
+		for (uint32_t index = 0; index < STREAM_VALUES; index++)
+			if (streams_out[row][index] !=
+			    embedding_in[token][index % HIDDEN])
+				category_fail(
+					EMBED,
+					"a stream is not the token's row in host memory",
+					row, index);
+	}
+	/* the launch has ended (the fetch waited for it): nothing reads the memory any more */
+	backend_cuda_value.exchange_free(exchange);
+	return is_run && test_linear_card_expect_weights_untouched(card);
 }
 
 /* The three synthetic runs on one card, each with its rows alone; what they measured, printed. */
@@ -1362,16 +1417,18 @@ static void card_run(uint32_t card_index, const struct replay_sources *sources)
     if (test_linear_card_open(&card, card_index, WORK_CAPACITY,
 			      WEIGHTS_CAPACITY) &&
 	test_linear_expect_status(
-		ds41f_hyper_kernels_prepare(&backend_cuda_value, card.card, &kernels),
+		ds41f_hyper_kernels_prepare(&backend_cuda_value, card.card,
+					    &kernels),
 		STATUS_OK,
 		"the kernels of the hyper-connection sites are prepared") &&
 	layout_prepare(&card, &kernels, &layout) &&
 	synthetic_runs(&card, &layout) && codes_check(&card, &layout) &&
+	address_check(&card, &layout) &&
 	test_linear_expect_status(
 		ds41f_draft_kernels_prepare(&backend_cuda_value, card.card,
-				      card.arithmetic_class, &kernels,
-				      &router_kernels, &state_kernels,
-				      &core_kernels, &draft_kernels),
+					    card.arithmetic_class, &kernels,
+					    &router_kernels, &state_kernels,
+					    &core_kernels, &draft_kernels),
 		STATUS_OK, "the draft's kernels are prepared") &&
 	draft_runs(&card, &kernels) && sources->pack != NULL) {
 	    (void)replay_runs(&card, &layout, sources);

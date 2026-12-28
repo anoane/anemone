@@ -52,7 +52,8 @@ REQUIRED_TRAPS_ds41f_exl3_tcp = $(EXL3_TCP_REQUIRED_TRAPS)
 NATIVE_KERNEL_SOURCES += source/models/deepseek_v41_flash/indexer/ds41f_index_scan.cu
 # the FITQ 2.0 launches: a code that is not among a kernel's own stops it (the program build gives it none)
 REQUIRED_TRAPS_ds41f_fitq2_moe := fitq2_rows_digit_down fitq2_rows_digit_gate fitq2_rows_digit_quarter_down \
-    fitq2_rows_digit_quarter_gate fitq2_rows_digit_short_down fitq2_rows_down fitq2_rows_gate fitq2_rows_quarter_down \
-    fitq2_rows_quarter_gate fitq2_rows_short_down fitq2_rows_wide_down fitq2_rows_wide_gate fitq2_rows_wide_short_down
+    fitq2_rows_digit_quarter_gate fitq2_rows_digit_short_down fitq2_rows_down fitq2_rows_gate \
+    fitq2_rows_quarter_down fitq2_rows_quarter_gate fitq2_rows_short_down fitq2_rows_wide_down fitq2_rows_wide_gate \
+    fitq2_rows_wide_short_down
 REQUIRED_TRAPS_ds41f_fitq2_chunk_down := fitq2_pro_down fitq2_pro_down_low fitq2_pro_down_narrow fitq2_pro_down_wide \
     fitq2_pro_gate_up fitq2_pro_gate_up_low fitq2_pro_gate_up_narrow fitq2_pro_gate_up_wide

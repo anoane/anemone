@@ -190,20 +190,17 @@ struct axis_test_case {
 };
 
 /* This is the production late-startup verifier gate with host-only program
- * descriptions, on the menu a serve's fit leaves at its session count (batch_menu_trim; max: at
- * most STEP_BATCH_MOST_SLOTS); the parsed menu is kept. In particular, eight-verifier
- * recipes cannot bind a generate's one slot; a serve's fit clamps their walks to its count. */
-static bool batch_axes_admitted(void)
+ * descriptions, on the menu a serve's fit leaves at sessions of them (batch_menu_trim);
+ * the parsed menu is kept. In particular, eight-verifier recipes cannot bind a
+ * generate's one slot; a serve's fit clamps their walks to its count. Every session, up
+ * to a step's most, drafts in one step of such a menu: none takes turns for its draft walks. */
+static bool batch_menu_admitted(uint32_t sessions)
 {
-	if (batch_rows[0] == 0)
-		return true;
 	uint32_t rows[PROGRAM_BATCH_COSTS], walks[PROGRAM_BATCH_COSTS],
 		prices[SERVING_BATCH_COSTS];
 	(void)memcpy(rows, batch_rows, sizeof(rows));
 	(void)memcpy(walks, batch_verifiers, sizeof(walks));
 	(void)memcpy(prices, batch_step_us, sizeof(prices));
-	const uint32_t sessions = session_slots_max ? STEP_BATCH_MOST_SLOTS :
-						      session_slots;
 	batch_menu_trim(sessions);
 	struct execution_program axis_programs[PROGRAM_BATCH_COSTS] = { 0 };
 	const struct execution_program *bindings[PROGRAM_BATCH_COSTS] = { 0 };
@@ -218,11 +215,28 @@ static bool batch_axes_admitted(void)
 					   .program_count = count };
 	const result_status status = step_batch_verifiers_attach(
 		&axis_driver, batch_verifiers, count);
+	const uint32_t together = step_batch_sessions(&axis_driver);
 	free(axis_driver.batch_verifiers);
 	(void)memcpy(batch_rows, rows, sizeof(rows));
 	(void)memcpy(batch_verifiers, walks, sizeof(walks));
 	(void)memcpy(batch_step_us, prices, sizeof(prices));
-	return status == STATUS_OK;
+	return status == STATUS_OK &&
+	       together == (sessions < STEP_BATCH_MAXIMUM_SESSIONS ?
+				    sessions :
+				    STEP_BATCH_MAXIMUM_SESSIONS);
+}
+
+/* batch_menu_admitted at the parsed session count; where the fit chooses it (max), at every
+ * count up to BATCH's most. */
+static bool batch_axes_admitted(void)
+{
+	const uint32_t most = session_slots_max ? STEP_BATCH_MOST_SLOTS :
+						  session_slots;
+	bool admitted = true;
+	for (uint32_t sessions = session_slots_max ? 1u : most;
+	     admitted && batch_rows[0] != 0 && sessions <= most; sessions++)
+		admitted = batch_menu_admitted(sessions);
+	return admitted;
 }
 
 static size_t option_name(const char *option, const char **name)
@@ -1006,19 +1020,12 @@ static bool ordinary_tuple_geometry(const struct axis_choice *choice,
 			 prefill_order ==
 				 (serving ? PREFILL_ORDER_SHORT_ROWS : 0u);
 	} else {
-		/* TP4_FITQ's focus=decode serve: a decode round between a prompt's chunks (axes.json serve_settings,
-		 * the t5a m2 ABBA of 14 Dec 2026), its rows the THIN wide rows the cap allows */
-		const bool decode_round =
-			serving && execution_placement == GPU_SPLIT_TP4_FITQ &&
-			row_value(choice, TEST_FOCUS, "decode");
 		passed = passed && wide_rows == TEST_THIN_WIDE_ROWS &&
 			 pipeline_steps == TEST_THIN_PIPELINE_STEPS &&
 			 batch_rows[0] == 0u && batch_step_us[0] == 0u &&
 			 session_slots == 1u &&
 			 context_tokens == TEST_OWNER_CONTEXT_TOKENS &&
-			 prefill_decode_rows ==
-				 (decode_round ? TEST_THIN_WIDE_ROWS : 0u) &&
-			 (!decode_round || prefill_decode_rounds == 1u);
+			 prefill_decode_rows == 0u;
 	}
 	return passed;
 }
@@ -2338,7 +2345,12 @@ static bool scoped_help_case(const struct axis_choice *choices, size_t count)
 		 strstr(text, concurrency_meaning) != NULL &&
 		 strstr(text, "--exactness=") != NULL &&
 		 strstr(text, "--focus=") != NULL &&
-		 strstr(text, "--profile=") == NULL;
+		 strstr(text, "--profile=") == NULL &&
+		 strstr(text, "\npp5_fitq2, on the rows of pp5_a4nx:\n"
+			      "  --decode_lane=2, focus=prefill\n") != NULL &&
+		 strstr(text, "\ntp4_fitq2, on the rows of tp4_fitq:\n"
+			      "  --exl3_expert_rotation=4 in place of "
+			      "--exl3_expert_rotation=3\n") != NULL;
 	size_t distinct = 0;
 	for (size_t index = 0; index < count; index++) {
 		bool repeated = false;
@@ -2646,7 +2658,8 @@ static bool parse_prompt_chunks_case(const struct prompt_chunks_case *test,
 					draft_policy.depth_policy ==
 						DRAFT_DEPTH_RATE &&
 					memcmp(batch_step_us,
-					       ds41f_default_batch_step_us,
+					       ds41f_batch_menus[DS41F_MENU_MAPS]
+						       .step_us,
 					       sizeof(batch_step_us)) == 0;
 		}
 	}
@@ -4014,6 +4027,7 @@ static bool exl3_exact_cases(void)
  * arenas and no more resolve to that count, cards of TEST_TP_FIT_ROOMY_BYTES to SERVING_SLOTS_MOST, cards a
  * byte short of one session refuse at one with STATUS_OUT_OF_MEMORY, and an explicit count is never retried. */
 #define TEST_TP_FIT_SESSIONS 3u
+#define TEST_TP_FIT_SAVINGS 2u
 #define TEST_TP_FIT_ROOMY_BYTES (1ull << 42u)
 /* production's free memory per card (ds41f_placement_test.c): a CMP 170HX, the RTX PRO 6000 */
 #define TEST_PRODUCTION_CMP_FREE_MIB 64512u
@@ -4024,6 +4038,9 @@ struct tensor_fit_split {
 	enum ds41f_test_model_v41_change_kind pack_kind;
 	uint32_t cards;
 	bool pro_last; /* the last card is the native RTX PRO (TP4_PRO); else every card is a CMP */
+	/* 0 for what else the fit takes from the cards where they have no room: the embedding, which it moves to host
+	 * memory, and the pooled layers' keys, which it shares (NULL: the split has no such options) */
+	const char *savings_off[TEST_TP_FIT_SAVINGS];
 };
 
 /* Every card's room: free bytes, with the backend's reserve and the kept-free bytes beside them. */
@@ -4083,15 +4100,25 @@ static bool tensor_fit_case(const struct tensor_fit_split *split)
 	     placement[TEST_PLACEMENT_BYTES], tables[] = "tables",
 	     weights[] = "weights";
 	(void)snprintf(placement, sizeof(placement), "%s", split->placement);
-	char *arguments[] = { program, serve, placement, tables, weights };
+	char *arguments[TEST_ARGUMENT_CAPACITY] = { program, serve };
+	int count = TEST_OPTION_START;
+	arguments[count++] = placement;
+	char savings_off[TEST_TP_FIT_SAVINGS][TEST_OPTION_BYTES] = { "" };
+	for (uint32_t saving = 0;
+	     saving < TEST_TP_FIT_SAVINGS && split->savings_off[saving] != NULL;
+	     saving++) {
+		(void)snprintf(savings_off[saving], TEST_OPTION_BYTES, "%s",
+			       split->savings_off[saving]);
+		arguments[count++] = savings_off[saving];
+	}
+	arguments[count++] = tables;
+	arguments[count++] = weights;
 	struct axis_arguments_record expanded = { 0 };
-	bool passed =
-		axis_expand((int)(sizeof(arguments) / sizeof(arguments[0])),
-			    arguments, &expanded) &&
-		parse_arguments(expanded.count, expanded.values) &&
-		session_slots_max &&
-		session_slots == SESSION_SLOTS_MAX_PARSED &&
-		context_tokens == TEST_OWNER_CONTEXT_TOKENS;
+	bool passed = axis_expand(count, arguments, &expanded) &&
+		      parse_arguments(expanded.count, expanded.values) &&
+		      session_slots_max &&
+		      session_slots == SESSION_SLOTS_MAX_PARSED &&
+		      context_tokens == TEST_OWNER_CONTEXT_TOKENS;
 	card_count = split->cards;
 	const struct ds41f_test_model_v41_change change = {
 		.kind = split->pack_kind
@@ -4156,6 +4183,21 @@ static bool tensor_fit_case(const struct tensor_fit_split *split)
 		 tensor_fit(split, room, SERVING_SLOTS_MOST, card_of_unit,
 			    &ended, arenas) == STATUS_OUT_OF_MEMORY &&
 		 ended == 1u;
+	/* The second run of a serve whose count is given then takes that session: the embedding goes to the host's
+	 * memory. max takes none. */
+	if (passed && split->savings_off[0] != NULL) {
+		ds41f_tp_embedding_in_host = DS41F_SAVING_FITTED;
+		passed = tensor_fit(split, room, 1u, card_of_unit, &ended,
+				    arenas) == STATUS_OUT_OF_MEMORY;
+		session_slots_max = false;
+		session_savings = true;
+		passed = passed &&
+			 tensor_fit(split, room, 1u, card_of_unit, &ended,
+				    arenas) == STATUS_OK &&
+			 arenas[0] < one[0];
+		session_slots_max = true;
+		session_savings = false;
+	}
 	/* What max resolves to at production's free memory: recorded, not asserted (only a GPU boot measures it). */
 	for (uint32_t card = 0; passed && card < split->cards; card++)
 		room[card] =
@@ -4186,10 +4228,16 @@ static bool tensor_fit_case(const struct tensor_fit_split *split)
 static bool tensor_fit_cases(void)
 {
 	static const struct tensor_fit_split splits[] = {
-		{ "--placement=tp4_pro", DS41F_TEST_MODEL_V41_CHANGE_NONE,
-		  DS41F_TP2_PROGRAM_CARDS, true },
-		{ "--placement=tp4_exl3", DS41F_TEST_MODEL_V41_CHANGE_EXL3,
-		  DS41F_TP4_RANKS, false }
+		{ "--placement=tp4_pro",
+		  DS41F_TEST_MODEL_V41_CHANGE_NONE,
+		  DS41F_TP2_PROGRAM_CARDS,
+		  true,
+		  { NULL } },
+		{ "--placement=tp4_exl3",
+		  DS41F_TEST_MODEL_V41_CHANGE_EXL3,
+		  DS41F_TP4_RANKS,
+		  false,
+		  { "--tp_embedding_in_host=0", "--tp_index_key_shares=0" } }
 	};
 	bool passed = true;
 	for (size_t index = 0; index < sizeof(splits) / sizeof(splits[0]);
@@ -4257,7 +4305,7 @@ static bool raw_tp_depth_case(const struct raw_tp_depth_test *test)
  * by the rate policy at checkpoint 1214's costs, without session acceptance, and so does focus=decode; the former
  * draft (block 5, acceptance 6: D56) stays explicit knobs; TP4_EXL3 --concurrency=multiple at 8 slots parses BATCH
  * with prefill order 3, shortest first with concurrent short tails (prefill_first and the decode-row cap
- * unchanged). BATCH's measured step prices (ds41f_default_batch_step_us) go with its set at no rotation and at
+ * unchanged). BATCH's measured step prices (ds41f_batch_menu) go with its set at no rotation and at
  * TP4_FITQ's rotation by layer, not with another rotation. Each parse in a child. */
 struct fix_1dec_test {
 	const char *name;
@@ -4290,7 +4338,8 @@ static bool fix_1dec_case(const struct fix_1dec_test *test)
 	       draft_session_acceptance == test->acceptance &&
 	       prefill_order == test->order &&
 	       (batch_rows[0] != 0u) == test->batch &&
-	       (memcmp(batch_step_us, ds41f_default_batch_step_us,
+	       (memcmp(batch_step_us,
+		       ds41f_batch_menus[DS41F_MENU_MAPS].step_us,
 		       sizeof(batch_step_us)) == 0) == test->priced &&
 	       (!test->batch ||
 		(prefill_first == 1u &&
@@ -4932,6 +4981,151 @@ static bool focus_knob_case(const char *split, const char *focus,
 	return passed;
 }
 
+/* A serve's draft as its start resolves it. */
+enum test_draft_knob {
+	TEST_ROWS,
+	TEST_BLOCK,
+	TEST_POSITIONS,
+	TEST_SAMPLED_BLOCK,
+	TEST_POLICY,
+	TEST_BASE_US,
+	TEST_TAIL_US,
+	TEST_ROW_US,
+	TEST_ROUND_STEPS,
+	TEST_ACCEPTANCE,
+	TEST_DRAFT_KNOBS
+};
+#define TEST_DRAFT_WORDS 4u
+
+/* Whether a serve with words resolves its draft to wanted. */
+static bool serve_draft_case(const char *const words[TEST_DRAFT_WORDS],
+			     const uint32_t wanted[TEST_DRAFT_KNOBS])
+{
+	axis_cases_run++;
+	const pid_t child = fork();
+	if (child == 0) {
+		static char given[TEST_DRAFT_WORDS][TEST_PLACEMENT_BYTES];
+		char program[] = "anemone", serve[] = "serve",
+		     tables[] = "tables", weights[] = "weights",
+		     *arguments[TEST_ARGUMENT_CAPACITY] = { program, serve };
+		int count = TEST_OPTION_START;
+		for (size_t at = 0; at < TEST_DRAFT_WORDS && words[at] != NULL;
+		     at++) {
+			(void)snprintf(given[at], sizeof(given[at]), "%s",
+				       words[at]);
+			arguments[count++] = given[at];
+		}
+		arguments[count++] = tables;
+		arguments[count++] = weights;
+		struct axis_arguments_record expanded = { 0 };
+		if (!axis_expand(count, arguments, &expanded) ||
+		    !parse_arguments(expanded.count, expanded.values))
+			_exit(1);
+		const uint32_t found[TEST_DRAFT_KNOBS] = {
+			[TEST_ROWS] = step_rows[0],
+			[TEST_BLOCK] = draft_block,
+			[TEST_POSITIONS] = draft_positions,
+			[TEST_SAMPLED_BLOCK] = draft_sampled_block,
+			[TEST_POLICY] = draft_policy.depth_policy,
+			[TEST_BASE_US] = draft_policy.base_us,
+			[TEST_TAIL_US] = draft_policy.tail_us,
+			[TEST_ROW_US] = draft_policy.row_us,
+			[TEST_ROUND_STEPS] = draft_round_steps,
+			[TEST_ACCEPTANCE] = draft_session_acceptance
+		};
+		int wrong = 0;
+		for (size_t knob = 0; knob < TEST_DRAFT_KNOBS; knob++)
+			if (found[knob] != wanted[knob]) {
+				(void)fprintf(stderr,
+					      "draft knob %zu: %u, not %u\n",
+					      knob, found[knob], wanted[knob]);
+				wrong = 1;
+			}
+		_exit(wrong);
+	}
+	int status = 0;
+	const bool passed = child > 0 && waitpid(child, &status, 0) == child &&
+			    WIFEXITED(status) && WEXITSTATUS(status) == 0;
+	for (size_t at = 0;
+	     !passed && at < TEST_DRAFT_WORDS && words[at] != NULL; at++)
+		(void)fprintf(stderr, "failed serve draft: %s\n", words[at]);
+	return passed;
+}
+
+/* PP5_FITQ2 --concurrency=single drafts as plain PP5 does, whatever the focus; its other starts keep the draft of
+ * PP5_A4NX's rows, and so does PP5_A4NX with it. A given word stands. */
+#define TEST_FITQ2_START "--placement=pp5_fitq2", FITQ2_FOLDER
+#define TEST_ONE_USER "--concurrency=single"
+static bool lone_draft_cases(void)
+{
+	static const uint32_t own[TEST_DRAFT_KNOBS] = { 8,
+							5,
+							5,
+							0,
+							DRAFT_DEPTH_COST,
+							DRAFT_DEFAULT_BASE_US,
+							DRAFT_DEFAULT_TAIL_US,
+							DRAFT_DEFAULT_ROW_US,
+							1,
+							6 };
+	static const uint32_t own_lone[TEST_DRAFT_KNOBS] = {
+		6,
+		5,
+		5,
+		0,
+		DRAFT_DEPTH_COST,
+		DRAFT_DEFAULT_BASE_US,
+		DRAFT_DEFAULT_TAIL_US,
+		DRAFT_DEFAULT_ROW_US,
+		1,
+		6
+	};
+	static const uint32_t pp5[TEST_DRAFT_KNOBS] = { 8,
+							7,
+							7,
+							5,
+							DRAFT_DEPTH_RATE,
+							TEST_PP5_DRAFT_BASE_US,
+							TEST_PP5_DRAFT_TAIL_US,
+							TEST_PP5_DRAFT_ROW_US,
+							2,
+							0 };
+	static const uint32_t given_policy[TEST_DRAFT_KNOBS] = {
+		8,
+		7,
+		7,
+		5,
+		DRAFT_DEPTH_COST,
+		TEST_PP5_DRAFT_BASE_US,
+		TEST_PP5_DRAFT_TAIL_US,
+		TEST_PP5_DRAFT_ROW_US,
+		2,
+		0
+	};
+	static const struct {
+		const char *words[TEST_DRAFT_WORDS];
+		const uint32_t *wanted;
+	} cases[] = {
+		{ { "--placement=pp5" }, pp5 },
+		{ { TEST_FITQ2_START }, own },
+		{ { TEST_FITQ2_START, "--concurrency=balanced" }, own },
+		{ { TEST_FITQ2_START, TEST_ONE_USER }, pp5 },
+		{ { TEST_FITQ2_START, TEST_ONE_USER, "--focus=decode" }, pp5 },
+		{ { TEST_FITQ2_START, TEST_ONE_USER, "--focus=ttft" }, pp5 },
+		{ { TEST_FITQ2_START, TEST_ONE_USER, "--category=code" }, pp5 },
+		{ { TEST_FITQ2_START, TEST_ONE_USER, "--session_slots=1" },
+		  pp5 },
+		{ { TEST_FITQ2_START, TEST_ONE_USER, "--draft_policy=1" },
+		  given_policy },
+		{ { "--placement=pp5_a4nx", TEST_ONE_USER }, own_lone },
+	};
+	bool passed = true;
+	for (size_t at = 0; at < sizeof(cases) / sizeof(cases[0]); at++)
+		passed = serve_draft_case(cases[at].words, cases[at].wanted) &&
+			 passed;
+	return passed;
+}
+
 /* A start without a decode lane names a given hold, which is then without effect, and is silent without one. */
 #define TEST_IDLE_LINE "decode lane hold: 100 without effect: no lane starts\n"
 static bool lane_idle_case(void)
@@ -4954,6 +5148,41 @@ static bool lane_idle_case(void)
 	return passed;
 }
 
+/* --index_span_kernels, a prompt chunk's index scans by their own kernels: 1 by default on PP5_FITQ2 alone, whose
+ * whole prompts are measured with it, and free on every split */
+static bool span_scan_cases(void)
+{
+	static const struct {
+		const char *split, *folder;
+		uint32_t by_default;
+	} splits[] = {
+		{ "pp5", NULL, 0 },
+		{ "pp5_a4nx", NULL, 0 },
+		{ "pp5_fitq2", FITQ2_FOLDER, 1 },
+		{ "tp4_pro", NULL, 0 },
+		{ "tp4_exl3", NULL, 0 },
+		{ "tp4_a4nx", NULL, 0 },
+		{ "tp4_fitq", NULL, 0 },
+		{ "tp4_fitq2", FITQ2_FOLDER, 0 },
+	};
+	bool passed = true;
+	for (size_t at = 0; at < sizeof(splits) / sizeof(splits[0]); at++) {
+		static const char *const words[] = { NULL,
+						     "--index_span_kernels=0",
+						     "--index_span_kernels=1" };
+		const uint32_t wanted[] = { splits[at].by_default, 0, 1 };
+		for (size_t word = 0; word < sizeof(words) / sizeof(words[0]);
+		     word++)
+			passed = focus_knob_case(splits[at].split,
+						 splits[at].folder, words[word],
+						 &ds41f_index_span_kernels,
+						 wanted[word], false) &&
+				 passed;
+	}
+	return passed;
+}
+
+#define TEST_SPREAD_WORD "--spread_prompt_layers=1"
 static bool focus_knob_cases(void)
 {
 	bool passed = lane_idle_case();
@@ -4982,24 +5211,109 @@ static bool focus_knob_cases(void)
 	passed = focus_knob_case("pp5", "--focus=decode", "--decode_lane=0",
 				 &ds41f_decode_lane, 0, false) &&
 		 passed;
-	/* PP5_FITQ2 shares PP5_A4NX's axis rows, which have no lane: its default is one step beside a prompt's */
-	enum { PP5_LANE = 2 };
+	/* PP5_FITQ2 shares PP5_A4NX's axis rows, which have no lane: its serve has one of its own unless given, whose
+	 * steps take up to four users where it holds enough of them, and a focus on prompts changes it */
+	enum {
+		PP5_LANE = 2,
+		LANE = DS41F_PP5_FITQ2_DECODE_LANE,
+		USERS = DS41F_PP5_FITQ2_LANE_USERS,
+		STEPS = DS41F_PP5_FITQ2_LANE_STEPS,
+		MOST = DS41F_PP5_FITQ2_STEP_USERS,
+		PAIRS = DS41F_PP5_FITQ2_PAIR_USERS
+	};
 	static const struct {
 		const char *split, *folder, *word;
-		uint32_t lane;
+		uint32_t lane, users, steps, most;
 	} lanes[] = {
-		{ "pp5", NULL, NULL, PP5_LANE },
-		{ "pp5_fitq2", FITQ2_FOLDER, NULL,
-		  DS41F_PP5_FITQ2_DECODE_LANE },
-		{ "pp5_fitq2", FITQ2_FOLDER, "--decode_lane=0", 0 },
-		{ "pp5_a4nx", NULL, NULL, 0 },
+		{ "pp5", NULL, NULL, PP5_LANE, 0, 0, DS41F_DRAFT_PAIR },
+		{ "pp5", NULL, "--session_slots=7", PP5_LANE, 0, 0,
+		  DS41F_DRAFT_PAIR },
+		{ "pp5_fitq2", FITQ2_FOLDER, NULL, LANE, USERS, STEPS, MOST },
+		{ "pp5_fitq2", FITQ2_FOLDER, "--decode_lane=0", 0, 0, 0, MOST },
+		{ "pp5_fitq2", FITQ2_FOLDER, "--decode_lane=1", 1, USERS, STEPS,
+		  MOST },
+		{ "pp5_fitq2", FITQ2_FOLDER, "--speculative=0", LANE, 0, 0,
+		  MOST },
+		{ "pp5_fitq2", FITQ2_FOLDER, "--session_slots=5", LANE, USERS,
+		  STEPS, MOST },
+		{ "pp5_fitq2", FITQ2_FOLDER, "--session_slots=4", LANE, 0, 0,
+		  MOST },
+		{ "pp5_fitq2", FITQ2_FOLDER, "--pair_max_users=2", LANE, USERS,
+		  STEPS, DS41F_DRAFT_PAIR },
+		{ "pp5_fitq2", FITQ2_FOLDER, "--focus=decode", LANE, USERS,
+		  STEPS, MOST },
+		{ "pp5_fitq2", FITQ2_FOLDER, "--focus=prefill", PP5_LANE, USERS,
+		  STEPS, MOST },
+		{ "pp5_fitq2", FITQ2_FOLDER, "--focus=ttft", PP5_LANE, USERS,
+		  STEPS, MOST },
+		{ "pp5_a4nx", NULL, "--session_slots=7", 0, 0, 0,
+		  DS41F_DRAFT_PAIR },
 	};
-	for (size_t at = 0; at < sizeof(lanes) / sizeof(lanes[0]); at++)
-		passed = focus_knob_case(lanes[at].split, lanes[at].folder,
-					 lanes[at].word, &ds41f_decode_lane,
-					 lanes[at].lane, false) &&
+	const uint32_t *const lane_knobs[] = { &ds41f_decode_lane,
+					       &ds41f_lane_pair_users_from,
+					       &ds41f_lane_pair_steps,
+					       &ds41f_pair_max_users };
+	for (size_t at = 0; at < sizeof(lanes) / sizeof(lanes[0]); at++) {
+		const uint32_t wanted[] = { lanes[at].lane, lanes[at].users,
+					    lanes[at].steps, lanes[at].most };
+		for (size_t knob = 0;
+		     knob < sizeof(lane_knobs) / sizeof(lane_knobs[0]); knob++)
+			passed = focus_knob_case(lanes[at].split,
+						 lanes[at].folder,
+						 lanes[at].word,
+						 lane_knobs[knob], wanted[knob],
+						 false) &&
+				 passed;
+	}
+	/* and steps of several users without a prompt where its sessions are as many as they need */
+	static const struct {
+		const char *split, *folder, *word;
+		uint32_t users;
+	} pairs[] = {
+		{ "pp5_fitq2", FITQ2_FOLDER, "--session_slots=max", PAIRS },
+		{ "pp5_fitq2", FITQ2_FOLDER, "--session_slots=7", PAIRS },
+		{ "pp5_fitq2", FITQ2_FOLDER, "--session_slots=6", 0 },
+		{ "pp5_fitq2", FITQ2_FOLDER, "--decode_lane=0", PAIRS },
+		{ "pp5_fitq2", FITQ2_FOLDER, "--speculative=0", 0 },
+		{ "pp5_fitq2", FITQ2_FOLDER, "--pair_users_from=0", 0 },
+		{ "pp5_fitq2", FITQ2_FOLDER, "--pair_users_from=1", 1 },
+		{ "pp5", NULL, "--session_slots=7", 0 },
+		{ "pp5_a4nx", NULL, "--session_slots=7", 0 },
+	};
+	for (size_t at = 0; at < sizeof(pairs) / sizeof(pairs[0]); at++)
+		passed = focus_knob_case(pairs[at].split, pairs[at].folder,
+					 pairs[at].word, &ds41f_pair_users_from,
+					 pairs[at].users, false) &&
 			 passed;
-	return passed;
+	passed = lone_draft_cases() && passed;
+	/* the cuts of --spread_prompt_layers are PP5_FITQ2's: no focus gives them, every other split refuses them */
+	for (size_t at = 0; at < TEST_SPLITS; at++)
+		passed =
+			focus_knob_case(split_names[at], NULL, TEST_SPREAD_WORD,
+					&ds41f_spread_prompt_layers, 1, true) &&
+			passed;
+	passed = focus_knob_case("pp5_fitq2", FITQ2_FOLDER, TEST_SPREAD_WORD,
+				 &ds41f_spread_prompt_layers, 1, false) &&
+		 focus_knob_case("pp5_fitq2", FITQ2_FOLDER, "--focus=prefill",
+				 &ds41f_spread_prompt_layers, 0, false) &&
+		 passed;
+	/* a chunk's attention core in its joined form by default there alone */
+	static const struct {
+		const char *split, *folder, *word;
+		uint32_t blocks;
+	} cores[] = {
+		{ "pp5", NULL, NULL, DS41F_CORE_ROW_BLOCKS_BY_LOAD },
+		{ "pp5_fitq2", FITQ2_FOLDER, NULL,
+		  DS41F_CORE_ROW_BLOCKS_JOINED },
+		{ "pp5_fitq2", FITQ2_FOLDER, "--core_row_blocks=0", 0 },
+		{ "pp5_a4nx", NULL, NULL, DS41F_CORE_ROW_BLOCKS_BY_LOAD },
+	};
+	for (size_t at = 0; at < sizeof(cores) / sizeof(cores[0]); at++)
+		passed = focus_knob_case(cores[at].split, cores[at].folder,
+					 cores[at].word, &ds41f_core_row_blocks,
+					 cores[at].blocks, false) &&
+			 passed;
+	return span_scan_cases() && passed;
 }
 
 /* Whether the command's line with the split and up to TEST_KNOB_WORDS words behind it is taken. */
@@ -5007,7 +5321,8 @@ static bool focus_knob_cases(void)
 static bool words_parse(const char *command, const char *split,
 			const char *const words[TEST_KNOB_WORDS])
 {
-	char program[] = "anemone", tables[] = "tables", weights[] = "weights",
+	char program[] = "anemone", messages[] = "messages",
+	     tables[] = "tables", weights[] = "weights",
 	     name[TEST_PLACEMENT_BYTES], placement[TEST_PLACEMENT_BYTES],
 	     given[TEST_KNOB_WORDS][TEST_PLACEMENT_BYTES];
 	(void)snprintf(name, sizeof(name), "%s", command);
@@ -5020,6 +5335,8 @@ static bool words_parse(const char *command, const char *split,
 			       words[word]);
 		arguments[count++] = given[word];
 	}
+	if (strcmp(command, "generate") == 0)
+		arguments[count++] = messages;
 	arguments[count++] = tables;
 	arguments[count++] = weights;
 	struct axis_arguments_record expanded = { 0 };
@@ -5027,59 +5344,168 @@ static bool words_parse(const char *command, const char *split,
 	       parse_arguments(expanded.count, expanded.values);
 }
 
+/* Whether a serve of split over a FITQ 2.0 folder with row's four values is taken */
+static bool borrowed_row_taken(const char *split, const struct axis_choice *row)
+{
+	char program[] = "anemone", serve[] = "serve", folder[] = FITQ2_FOLDER,
+	     tables[] = "tables", weights[] = "weights",
+	     placement[TEST_PLACEMENT_BYTES],
+	     words[TEST_AXES][TEST_PLACEMENT_BYTES];
+	(void)snprintf(placement, sizeof(placement), "--placement=%s", split);
+	char *arguments[TEST_ARGUMENT_CAPACITY] = { program, serve, placement,
+						    folder };
+	int count = TEST_OPTION_START + 1 + 1; /* the split, the folder */
+	for (size_t axis = 0; axis < TEST_AXES; axis++) {
+		(void)snprintf(words[axis], sizeof(words[axis]), "--%s=%s",
+			       axis_names[axis], row->value[axis]);
+		arguments[count++] = words[axis];
+	}
+	arguments[count++] = tables;
+	arguments[count++] = weights;
+	struct axis_arguments_record expanded = { 0 };
+	return axis_expand(count, arguments, &expanded) &&
+	       parse_arguments(expanded.count, expanded.values);
+}
+
+/* anemone serve --help-scheduling keeps its three words, so that the run finds it; the same words with an axis or a
+ * path are a serve, whose base is inserted. */
+static bool scheduling_help_cases(void)
+{
+	char program[] = "anemone", serve[] = "serve",
+	     help[] = "--help-scheduling", tables[] = "tables";
+	char *arguments[] = { program, serve, help, tables };
+	const int with_a_path = (int)(sizeof(arguments) / sizeof(arguments[0]));
+	struct axis_arguments_record alone = { 0 }, started = { 0 };
+	const bool passed =
+		axis_expand(with_a_path - 1, arguments, &alone) &&
+		scheduling_help_asked(alone.count, alone.values) &&
+		axis_expand(with_a_path, arguments, &started) &&
+		started.count > with_a_path &&
+		!scheduling_help_asked(started.count, started.values);
+	axis_arguments_free(&alone);
+	axis_arguments_free(&started);
+	return passed;
+}
+
+/* Every tuple of the rows a split takes from another (gpu_splits.h axes_of) starts on it, but for those the rows hold
+ * and exactness=exact, which neither FITQ 2.0 split has. A knob the borrowed rows give and the split refuses fails
+ * here. */
+static bool borrowed_row_cases(void)
+{
+	size_t rows = 0;
+	const struct axis_choice *const all = axis_choices_entry(&rows);
+	bool passed = true;
+	for (size_t at = 0; at < GPU_SPLITS * rows; at++) {
+		const struct gpu_split *const split = &gpu_splits[at / rows];
+		const struct axis_choice *const row = &all[at % rows];
+		if (split->axes_of == NULL ||
+		    strcmp(split->axes_of, row->gpu_split) != 0)
+			continue;
+		const bool expected =
+			row->hold[0] == '\0' &&
+			strcmp(row->value[TEST_EXACTNESS], "exact") != 0;
+		axis_cases_run++;
+		const pid_t child = fork();
+		if (child == 0)
+			_exit(borrowed_row_taken(split->name, row) == expected ?
+				      0 :
+				      1);
+		int status = 0;
+		const bool good = child > 0 &&
+				  waitpid(child, &status, 0) == child &&
+				  WIFEXITED(status) && WEXITSTATUS(status) == 0;
+		if (!good)
+			(void)fprintf(stderr,
+				      "failed borrowed row: %s %s/%s/%s/%s\n",
+				      split->name, row->value[TEST_CATEGORY],
+				      row->value[TEST_EXACTNESS],
+				      row->value[TEST_CONCURRENCY],
+				      row->value[TEST_FOCUS]);
+		passed = good && passed;
+	}
+	return passed;
+}
+
 /* --exl3_expert_rotation: by layer on TP4_EXL3 outside the exact profile, 0 beside a wire, a MoE or expert parts that
  * its refusal names (a command without it starts there as before) and on every other split's thin steps; a given value
- * wins. --routed_first: 1 on TP4_FITQ2's BATCH alone. Each parse in a child. */
+ * wins. --routed_first: 1 on PP5_FITQ2 and on TP4_FITQ2's BATCH alone; --tp_ring_live_rows: 1 on the latter alone. Each
+ * parse in a child. */
 static bool rotation_default_cases(void)
 {
 	static const struct {
 		const char *split, *words[TEST_KNOB_WORDS];
-		uint32_t rotation, routed_first;
+		uint32_t rotation, routed_first, live_rows;
 	} cases[] = {
-		{ "tp4_exl3", { NULL }, DS41F_EXL3_TC_ROTATION_LAYERS, 0u },
+		{ "tp4_exl3", { NULL }, DS41F_EXL3_TC_ROTATION_LAYERS, 0u, 0u },
 		{ "tp4_exl3",
 		  { "--concurrency=multiple" },
 		  DS41F_EXL3_TC_ROTATION_LAYERS,
+		  0u,
 		  0u },
 		{ "tp4_exl3",
 		  { "--focus=decode" },
 		  DS41F_EXL3_TC_ROTATION_LAYERS,
+		  0u,
 		  0u },
-		{ "tp4_exl3", { "--exl3_expert_rotation=0" }, 0u, 0u },
+		{ "tp4_exl3", { "--exl3_expert_rotation=0" }, 0u, 0u, 0u },
 		{ "tp4_exl3",
 		  { "--exl3_expert_rotation=1" },
 		  DS41F_EXL3_TC_ROTATION_FOUR_WAY,
+		  0u,
 		  0u },
-		{ "tp4_exl3", { "--exactness=exact" }, 0u, 0u },
-		{ "tp4_exl3", { "--exl3_tc_moe=0" }, 0u, 0u },
-		{ "tp4_exl3", { "--tp_wire_bf16=0" }, 0u, 0u },
+		{ "tp4_exl3", { "--exactness=exact" }, 0u, 0u, 0u },
+		{ "tp4_exl3", { "--exl3_tc_moe=0" }, 0u, 0u, 0u },
+		{ "tp4_exl3", { "--tp_wire_bf16=0" }, 0u, 0u, 0u },
 		{ "tp4_exl3",
 		  { "--tp_wire_bf16=0", "--exl3_expert_parts=8" },
 		  0u,
+		  0u,
 		  0u },
-		{ "tp4_a4nx", { NULL }, 0u, 0u },
-		{ "tp4_fitq", { NULL }, 0u, 0u },
+		{ "tp4_a4nx", { NULL }, 0u, 0u, 0u },
+		{ "tp4_fitq", { NULL }, 0u, 0u, 0u },
 		{ "tp4_fitq",
 		  { "--concurrency=multiple" },
 		  DS41F_EXL3_TC_ROTATION_LAYERS,
+		  0u,
 		  0u },
 		/* its own word in TP4_FITQ's set */
 		{ "tp4_fitq2",
 		  { FITQ2_FOLDER, "--concurrency=multiple" },
 		  DS41F_EXL3_TC_ROTATION_LAYERS_FOUR_WAY,
+		  1u,
 		  1u },
 		{ "tp4_fitq2",
 		  { FITQ2_FOLDER, "--concurrency=multiple",
 		    "--routed_first=0" },
 		  DS41F_EXL3_TC_ROTATION_LAYERS_FOUR_WAY,
-		  0u },
+		  0u,
+		  1u },
 		{ "tp4_fitq2",
 		  { FITQ2_FOLDER, "--concurrency=multiple",
 		    "--exl3_expert_rotation=3" },
 		  DS41F_EXL3_TC_ROTATION_LAYERS,
+		  1u,
 		  1u },
-		{ "tp4_fitq2", { FITQ2_FOLDER }, 0u, 0u },
-		{ "tp4_pro", { NULL }, 0u, 0u },
+		{ "tp4_fitq2",
+		  { FITQ2_FOLDER, "--concurrency=multiple",
+		    "--tp_ring_live_rows=0" },
+		  DS41F_EXL3_TC_ROTATION_LAYERS_FOUR_WAY,
+		  1u,
+		  0u },
+		{ "tp4_fitq2", { FITQ2_FOLDER }, 0u, 0u, 0u },
+		{ "pp5_fitq2", { FITQ2_FOLDER }, 0u, 1u, 0u },
+		{ "pp5_fitq2",
+		  { FITQ2_FOLDER, "--concurrency=multiple" },
+		  0u,
+		  1u,
+		  0u },
+		{ "pp5_fitq2",
+		  { FITQ2_FOLDER, "--routed_first=0" },
+		  0u,
+		  0u,
+		  0u },
+		{ "pp5", { NULL }, 0u, 0u, 0u },
+		{ "tp4_pro", { NULL }, 0u, 0u, 0u },
 	};
 	bool passed = true;
 	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
@@ -5092,7 +5518,9 @@ static bool rotation_default_cases(void)
 					      ds41f_exl3_expert_rotation ==
 						      cases[index].rotation &&
 					      ds41f_routed_first ==
-						      cases[index].routed_first ?
+						      cases[index].routed_first &&
+					      ds41f_tp_ring_live_rows ==
+						      cases[index].live_rows ?
 				      0 :
 				      1);
 		int status = 0;
@@ -5102,7 +5530,7 @@ static bool rotation_default_cases(void)
 		if (!case_passed)
 			(void)fprintf(
 				stderr,
-				"failed rotation or routed-first default: %s %s\n",
+				"failed rotation, routed-first or live-rows default: %s %s\n",
 				cases[index].split,
 				cases[index].words[0] != NULL ?
 					cases[index].words[0] :
@@ -5112,78 +5540,243 @@ static bool rotation_default_cases(void)
 	return passed;
 }
 
+/* The programs of a menu that a BATCH case expects, by their places in it, each with its cost: all eight, the six a
+ * serve of four sessions keeps, the three of two sessions, two from its middle, or none (a list nobody measured). */
+enum { TEST_MENU_PLACES = 9 };
+static const uint32_t test_menu_whole[TEST_MENU_PLACES] = { 0, 1, 2, 3, 4,
+							    5, 6, 7, 8 };
+static const uint32_t test_menu_of_four[TEST_MENU_PLACES] = { 0, 1, 2, 3, 4,
+							      5, 8, 8, 8 };
+static const uint32_t test_menu_of_two[TEST_MENU_PLACES] = { 0, 1, 3, 8, 8,
+							     8, 8, 8, 8 };
+static const uint32_t test_menu_inside[TEST_MENU_PLACES] = { 1, 3, 8, 8, 8,
+							     8, 8, 8, 8 };
+
+/* The BATCH programs of the concurrency=multiple set and their step costs: TP4_FITQ2 has its own menu, with a program
+ * of 8 rows for four drafting sessions. A list given by hand has the costs of the menu it is, or is the beginning of,
+ * or is what a serve's fit leaves of it; a list with another program has none. Each parse in a child. */
+static bool batch_menu_cases(void)
+{
+	static const struct {
+		const char *split, *words[TEST_KNOB_WORDS];
+		enum ds41f_batch_menu_index menu;
+		const uint32_t *places; /* NULL: no costs */
+	} cases[] = {
+		{ "tp4_exl3",
+		  { "--concurrency=multiple" },
+		  DS41F_MENU_MAPS,
+		  test_menu_whole },
+		{ "tp4_fitq",
+		  { "--concurrency=multiple" },
+		  DS41F_MENU_MAPS,
+		  test_menu_whole },
+		{ "tp4_fitq2",
+		  { FITQ2_FOLDER, "--concurrency=multiple" },
+		  DS41F_MENU_FITQ2,
+		  test_menu_whole },
+		{ "tp4_fitq2",
+		  { FITQ2_FOLDER, "--concurrency=multiple",
+		    "--batch_rows=8,8,12,12,16,24,32,48",
+		    "--batch_verifiers=1,2,2,4,4,4,8,8" },
+		  DS41F_MENU_MAPS,
+		  test_menu_whole },
+		{ "tp4_fitq2",
+		  { FITQ2_FOLDER, "--concurrency=multiple",
+		    "--batch_rows=8,8,8,12,16,24",
+		    "--batch_verifiers=1,2,4,4,4,4" },
+		  DS41F_MENU_FITQ2,
+		  test_menu_of_four },
+		{ "tp4_exl3",
+		  { "--concurrency=multiple", "--batch_rows=8,8,12,12,16,24",
+		    "--batch_verifiers=1,2,2,4,4,4" },
+		  DS41F_MENU_MAPS,
+		  test_menu_of_four },
+		{ "tp4_fitq2",
+		  { FITQ2_FOLDER, "--concurrency=multiple",
+		    "--batch_rows=8,8,12", "--batch_verifiers=1,2,2" },
+		  DS41F_MENU_FITQ2,
+		  test_menu_of_two },
+		{ "tp4_fitq2",
+		  { FITQ2_FOLDER, "--concurrency=multiple",
+		    "--batch_rows=8,8,8,14", "--batch_verifiers=1,2,4,4" },
+		  DS41F_MENU_FITQ2,
+		  NULL },
+		{ "tp4_exl3",
+		  { "--concurrency=multiple", "--batch_rows=8,12",
+		    "--batch_verifiers=2,4" },
+		  DS41F_MENU_MAPS,
+		  test_menu_inside },
+		{ "tp4_exl3",
+		  { "--concurrency=multiple", "--batch_rows=8",
+		    "--batch_verifiers=1" },
+		  DS41F_MENU_MAPS,
+		  NULL },
+	};
+	bool passed = true;
+	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
+	     index++) {
+		const struct ds41f_batch_menu *const menu =
+			&ds41f_batch_menus[cases[index].menu];
+		axis_cases_run++;
+		const pid_t child = fork();
+		if (child == 0) {
+			bool right = words_parse("serve", cases[index].split,
+						 cases[index].words);
+			for (uint32_t place = 0; place < TEST_MENU_PLACES &&
+						 place < PROGRAM_BATCH_COSTS;
+			     place++)
+				right = right &&
+					batch_step_us[place] ==
+						(cases[index].places == NULL ?
+							 0u :
+							 menu->step_us
+								 [cases[index].places
+									  [place]]) &&
+					(cases[index].places == NULL ||
+					 batch_rows[place] ==
+						 menu->rows[cases[index].places
+								    [place]]);
+			_exit(right ? 0 : 1);
+		}
+		int status = 0;
+		const bool case_passed =
+			child > 0 && waitpid(child, &status, 0) == child &&
+			WIFEXITED(status) && WEXITSTATUS(status) == 0;
+		if (!case_passed)
+			(void)fprintf(stderr, "failed BATCH menu: %s, %zu\n",
+				      cases[index].split, index);
+		passed = case_passed && passed;
+	}
+	return passed;
+}
+
 /* --prefill_tail_rows where a serve does not give it: the widest tail on TP4_FITQ2's BATCH at both chunk widths and
  * with thin steps of long wide rows, two 64-row chunks on the other BATCH serves; the front's tail programs follow the
  * value taken. --prefill_decode_share: TP4_FITQ2's own on its BATCH, focus=decode's too, the engine's on its thin
- * steps and on the other splits' serves of several sessions. A given value wins. Each parse in a child. */
+ * steps and on the other splits' serves of several sessions. --prefill_decode_rows: BATCH's 1,024 whatever the focus
+ * and the wide rows, the wide rows themselves on thin steps. A given value wins. Each parse in a child. */
 static bool prompt_default_cases(void)
 {
 	static const struct {
 		const char *split, *words[TEST_KNOB_WORDS];
-		uint32_t tail_rows, front_tail, share;
+		uint32_t tail_rows, front_tail, share, decode_rows;
+		bool is_rerun; /* the balanced start's second pass: BATCH at the fit's wide rows */
 	} cases[] = {
 		{ "tp4_fitq2",
 		  { FITQ2_FOLDER, "--concurrency=multiple" },
 		  DS41F_TAIL_WIDEST_ROWS,
 		  FRONT_TAIL_ALL,
-		  DS41F_FITQ2_DECODE_SHARE },
+		  DS41F_FITQ2_DECODE_SHARE,
+		  PREFILL_DECODE_DEFAULT_ROWS,
+		  false },
 		{ "tp4_fitq2",
 		  { FITQ2_FOLDER, "--concurrency=multiple",
 		    "--wide_rows=2048" },
 		  DS41F_TAIL_WIDEST_ROWS,
 		  FRONT_TAIL_ALL,
-		  DS41F_FITQ2_DECODE_SHARE },
+		  DS41F_FITQ2_DECODE_SHARE,
+		  PREFILL_DECODE_DEFAULT_ROWS,
+		  false },
 		{ "tp4_fitq2",
 		  { FITQ2_FOLDER, "--concurrency=multiple",
 		    "--prefill_tail_rows=128" },
 		  DS41F_TAIL_PROGRAM_ROWS,
 		  1u,
-		  DS41F_FITQ2_DECODE_SHARE },
+		  DS41F_FITQ2_DECODE_SHARE,
+		  PREFILL_DECODE_DEFAULT_ROWS,
+		  false },
 		{ "tp4_fitq2",
 		  { FITQ2_FOLDER, "--concurrency=multiple",
 		    "--prefill_tail_rows=0" },
 		  0u,
 		  0u,
-		  DS41F_FITQ2_DECODE_SHARE },
+		  DS41F_FITQ2_DECODE_SHARE,
+		  PREFILL_DECODE_DEFAULT_ROWS,
+		  false },
 		{ "tp4_fitq2",
 		  { FITQ2_FOLDER, "--concurrency=multiple", "--focus=decode" },
 		  DS41F_TAIL_WIDEST_ROWS,
 		  FRONT_TAIL_ALL,
-		  DS41F_FITQ2_DECODE_SHARE },
+		  DS41F_FITQ2_DECODE_SHARE,
+		  PREFILL_DECODE_DEFAULT_ROWS,
+		  false },
 		{ "tp4_fitq2",
 		  { FITQ2_FOLDER, "--concurrency=multiple",
 		    "--prefill_decode_share=20" },
 		  DS41F_TAIL_WIDEST_ROWS,
 		  FRONT_TAIL_ALL,
-		  PREFILL_DECODE_DEFAULT_SHARE },
+		  PREFILL_DECODE_DEFAULT_SHARE,
+		  PREFILL_DECODE_DEFAULT_ROWS,
+		  false },
 		{ "tp4_fitq2",
 		  { FITQ2_FOLDER, "--session_slots=8" },
 		  DS41F_TAIL_WIDEST_ROWS,
 		  FRONT_TAIL_ALL,
-		  PREFILL_DECODE_DEFAULT_SHARE },
+		  PREFILL_DECODE_DEFAULT_SHARE,
+		  TEST_THIN_WIDE_ROWS,
+		  false },
 		{ "tp4_fitq",
 		  { "--concurrency=multiple" },
 		  DS41F_TAIL_PROGRAM_ROWS,
 		  1u,
-		  PREFILL_DECODE_DEFAULT_SHARE },
+		  PREFILL_DECODE_DEFAULT_SHARE,
+		  PREFILL_DECODE_DEFAULT_ROWS,
+		  false },
 		{ "tp4_exl3",
 		  { "--concurrency=multiple" },
 		  DS41F_TAIL_PROGRAM_ROWS,
 		  1u,
-		  PREFILL_DECODE_DEFAULT_SHARE },
+		  PREFILL_DECODE_DEFAULT_SHARE,
+		  PREFILL_DECODE_DEFAULT_ROWS,
+		  false },
 		{ "tp4_exl3",
 		  { "--concurrency=single", "--wide_rows=2048" },
 		  DS41F_TAIL_WIDEST_ROWS,
 		  FRONT_TAIL_ALL,
-		  PREFILL_DECODE_DEFAULT_SHARE },
-		{ "pp5_fitq2", { FITQ2_FOLDER }, 0u, 0u, 0u },
+		  PREFILL_DECODE_DEFAULT_SHARE,
+		  TEST_THIN_WIDE_ROWS,
+		  false },
+		/* no focus moves the rows beside users: not beside the user's wide rows, nor beside the fit's */
+		{ "tp4_fitq2",
+		  { FITQ2_FOLDER, "--concurrency=multiple", "--focus=decode",
+		    "--wide_rows=2048" },
+		  DS41F_TAIL_WIDEST_ROWS,
+		  FRONT_TAIL_ALL,
+		  DS41F_FITQ2_DECODE_SHARE,
+		  PREFILL_DECODE_DEFAULT_ROWS,
+		  false },
+		{ "tp4_fitq2",
+		  { FITQ2_FOLDER, "--concurrency=balanced", "--focus=decode" },
+		  DS41F_TAIL_WIDEST_ROWS,
+		  FRONT_TAIL_ALL,
+		  DS41F_FITQ2_DECODE_SHARE,
+		  PREFILL_DECODE_DEFAULT_ROWS,
+		  true },
+		{ "tp4_fitq2",
+		  { FITQ2_FOLDER, "--concurrency=single", "--focus=decode" },
+		  DS41F_TAIL_WIDEST_ROWS,
+		  FRONT_TAIL_ALL,
+		  PREFILL_DECODE_DEFAULT_SHARE,
+		  TEST_THIN_WIDE_ROWS,
+		  false },
+		{ "tp4_fitq",
+		  { "--concurrency=multiple", "--focus=decode",
+		    "--wide_rows=2048" },
+		  DS41F_TAIL_PROGRAM_ROWS,
+		  1u,
+		  PREFILL_DECODE_DEFAULT_SHARE,
+		  PREFILL_DECODE_DEFAULT_ROWS,
+		  false },
+		{ "pp5_fitq2", { FITQ2_FOLDER }, 0u, 0u, 0u, 0u, false },
 	};
 	bool passed = true;
 	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
 	     index++) {
 		axis_cases_run++;
 		const pid_t child = fork();
-		if (child == 0)
+		if (child == 0) {
+			if (cases[index].is_rerun)
+				axis_batch_oracle(true, false);
 			_exit(words_parse("serve", cases[index].split,
 					  cases[index].words) &&
 					      prefill_tail_rows ==
@@ -5191,9 +5784,12 @@ static bool prompt_default_cases(void)
 					      prefill_front_tail ==
 						      cases[index].front_tail &&
 					      prefill_decode_share ==
-						      cases[index].share ?
+						      cases[index].share &&
+					      prefill_decode_rows ==
+						      cases[index].decode_rows ?
 				      0 :
 				      1);
+		}
 		int status = 0;
 		const bool case_passed =
 			child > 0 && waitpid(child, &status, 0) == child &&
@@ -5201,34 +5797,39 @@ static bool prompt_default_cases(void)
 		if (!case_passed)
 			(void)fprintf(
 				stderr,
-				"failed tail or share default: %s case %zu\n",
+				"failed tail, share or decode rows default: %s case %zu\n",
 				cases[index].split, index);
 		passed = case_passed && passed;
 	}
 	return passed;
 }
 
-/* A serve's words on a split, taken with that --exl3_prefill_form or refused, a knob named with what it needs. */
+/* A command's words on a split, taken with that --exl3_prefill_form or refused, a knob named with what it needs. */
 struct knob_case {
 	const char *split, *words[TEST_KNOB_WORDS];
 	uint32_t form;
 	const char *needs; /* in the refusal; NULL: the command is taken */
-	const char *knob; /* that the refusal names; NULL: --exl3_prefill_form */
+	const char *
+		knob; /* that the refusal names; a command that is taken: NULL, or its form is not looked at */
 };
 
+static const char *knob_command = "serve"; /* the cases' */
 static int knob_case_child(const struct knob_case *test)
 {
 	FILE *const diagnostic = tmpfile();
 	if (diagnostic == NULL ||
 	    dup2(fileno(diagnostic), STDERR_FILENO) != STDERR_FILENO)
 		return 1;
-	const bool taken = words_parse("serve", test->split, test->words);
+	const bool taken = words_parse(knob_command, test->split, test->words);
 	(void)fflush(stderr);
 	char text[TEST_LOG_CAPACITY] = "";
 	const bool read = fseek(diagnostic, 0L, SEEK_SET) == 0 &&
 			  fread(text, 1u, sizeof(text) - 1u, diagnostic) != 0;
 	if (test->needs == NULL)
-		return taken && ds41f_exl3_prefill_form == test->form ? 0 : 1;
+		return taken && (test->knob != NULL ||
+				 ds41f_exl3_prefill_form == test->form) ?
+			       0 :
+			       1;
 	return !taken && read && strstr(text, test->knob) != NULL &&
 			       strstr(text, test->needs) != NULL ?
 		       0 :
@@ -5262,6 +5863,7 @@ static bool fitq2_launch_cases(void)
 	static const char folder[] = FITQ2_FOLDER,
 			  rotation[] = "--exl3_expert_rotation",
 			  one_set[] = "has no other experts",
+			  bits[] = "a sum of 1, 2, 4, 8, 32 and 64",
 			  lane[] = "--decode_lane=1",
 			  turns[] = "--prefill_decode_share";
 	static const struct knob_case cases[] = {
@@ -5291,6 +5893,22 @@ static bool fitq2_launch_cases(void)
 		  EXL3_TC_FORM_F16,
 		  "0, 3 or 4",
 		  rotation },
+		/* 16 is no bit of the sum, alone or beside the default ones */
+		{ "tp4_fitq2",
+		  { folder, "--fitq2_fast=16" },
+		  EXL3_TC_FORM_F16,
+		  bits,
+		  "--fitq2_fast" },
+		{ "pp5_fitq2",
+		  { folder, "--fitq2_fast=59" },
+		  EXL3_TC_FORM_F16,
+		  bits,
+		  "--fitq2_fast" },
+		{ "pp5_fitq2",
+		  { folder, "--fitq2_fast=111" },
+		  EXL3_TC_FORM_F16,
+		  NULL,
+		  NULL },
 		{ "tp4_fitq2",
 		  { folder, "--exl3_tc_moe=0" },
 		  EXL3_TC_FORM_F16,
@@ -5322,6 +5940,129 @@ static bool fitq2_launch_cases(void)
 	};
 	return knobs_taken_or_refused(cases, sizeof(cases) / sizeof(cases[0]),
 				      "FITQ 2.0 launches");
+}
+
+/* PP5_FITQ2 --concurrency=multiple has the steps in flight of its start without an axis, whatever the focus, and
+ * with them the users from whom a step takes several. A given depth stands, and PP5_A4NX, whose rows it takes, keeps
+ * theirs. */
+static bool several_users_depth_cases(void)
+{
+	static const char multiple[] = "--concurrency=multiple";
+	enum { GIVEN_STEPS = 6, ROW_STEPS = 8 };
+	static const struct {
+		const char *word;
+		uint32_t steps;
+	} depths[] = {
+		{ NULL, DS41F_ORIGINAL_PP5_MULTI_PIPELINE_STEPS },
+		{ "--pipeline_steps=6", GIVEN_STEPS },
+	};
+	bool passed = true;
+	for (size_t at = 0; at < sizeof(depths) / sizeof(depths[0]); at++)
+		for (size_t focus = 0; focus < TEST_FOCUSES; focus++) {
+			const char *const words[TEST_KNOB_WORDS] = {
+				FITQ2_FOLDER, multiple,
+				focus != 0 ? test_focuses[focus] :
+					     "--session_slots=max",
+				depths[at].word
+			};
+			axis_cases_run++;
+			const pid_t child = fork();
+			if (child == 0)
+				_exit(words_parse("serve", "pp5_fitq2",
+						  words) &&
+						      pipeline_steps ==
+							      depths[at].steps &&
+						      ds41f_pair_users_from ==
+							      DS41F_PP5_FITQ2_PAIR_USERS &&
+						      ds41f_lane_pair_users_from ==
+							      DS41F_PP5_FITQ2_LANE_USERS ?
+					      0 :
+					      1);
+			int status = 0;
+			if (child > 0 && waitpid(child, &status, 0) == child &&
+			    WIFEXITED(status) && WEXITSTATUS(status) == 0)
+				continue;
+			(void)fprintf(
+				stderr,
+				"failed several users' depth: focus %zu, depth %" PRIu32
+				"\n",
+				focus, depths[at].steps);
+			passed = false;
+		}
+	return focus_knob_case("pp5_fitq2", FITQ2_FOLDER, NULL, &pipeline_steps,
+			       depths[0].steps, false) &&
+	       focus_knob_case("pp5_a4nx", multiple, NULL, &pipeline_steps,
+			       ROW_STEPS, false) &&
+	       passed;
+}
+
+/* What asks for other weights than a split serves, or for sums it has not, is refused by serve, generate and load, the
+ * knob named; 0 is taken everywhere. */
+static bool misplaced_knob_cases(void)
+{
+	static const struct {
+		const char *word, *off, *knob, *needs;
+		bool on_tensor_splits;
+	} knobs[] = {
+		{ "--fitq2_dense=3", "--fitq2_dense=0", "--fitq2_dense",
+		  "no other split reads", false },
+		{ "--fitq2_tables=1", "--fitq2_tables=0", "--fitq2_tables",
+		  "no other split reads", false },
+		{ "--tp_ring_live_rows=1", "--tp_ring_live_rows=0",
+		  "--tp_ring_live_rows", "a pipeline has no sums", true },
+	};
+	static const struct {
+		const char *split;
+		bool is_tensor, has_folder;
+		const char *needs[TEST_KNOB_WORDS - 1u]; /* to load */
+	} splits[] = {
+		{ "pp5", false, false, { NULL } },
+		{ "pp5_a4nx", false, false, { NULL } },
+		{ "tp4_pro", true, false, { NULL } },
+		{ "tp4_exl3", true, false, { NULL } },
+		{ "tp4_a4nx", true, false, { NULL } },
+		{ "tp4_fitq", true, false, { NULL } },
+		{ "pp5_fitq2", false, true, { FITQ2_FOLDER } },
+		{ "tp4_fitq2",
+		  true,
+		  true,
+		  { FITQ2_FOLDER, "--tp_wire_bf16=1", "--exl3_tc_moe=1" } },
+	};
+	static const char *const commands[] = { "serve", "generate", "load" };
+	bool passed = true;
+	for (size_t knob = 0; knob < sizeof(knobs) / sizeof(knobs[0]); knob++)
+		for (size_t at = 0; at < sizeof(splits) / sizeof(splits[0]);
+		     at++) {
+			const bool taken = knobs[knob].on_tensor_splits ?
+						   splits[at].is_tensor :
+						   splits[at].has_folder;
+			for (size_t command = 0;
+			     command < sizeof(commands) / sizeof(commands[0]);
+			     command++) {
+				struct knob_case given = {
+					.split = splits[at].split,
+					.words = { knobs[knob].word },
+					.needs = taken ? NULL :
+							 knobs[knob].needs,
+					.knob = knobs[knob].knob
+				};
+				for (size_t word = 1; word < TEST_KNOB_WORDS;
+				     word++)
+					given.words[word] =
+						splits[at].needs[word - 1u];
+				struct knob_case off = given;
+				off.words[0] = knobs[knob].off;
+				off.needs = NULL;
+				knob_command = commands[command];
+				passed = knobs_taken_or_refused(
+						 &given, 1u, given.words[0]) &&
+					 knobs_taken_or_refused(&off, 1u,
+								off.words[0]) &&
+					 passed;
+			}
+		}
+	knob_command = commands[0];
+	return passed;
 }
 
 /* What a FITQ 2.0 split prints of the axis row it takes from another split: its class at a start and its refusal of
@@ -5598,6 +6339,31 @@ static bool shared_chunks_cases(void)
 		{ "serve", "pp5_fitq2", { FITQ2_FOLDER }, true, 1u, 1u },
 		{ "serve",
 		  "pp5_fitq2",
+		  { FITQ2_FOLDER, "--prefill_mixed_chunks=2" },
+		  true,
+		  1u,
+		  2u },
+		{ "serve",
+		  "pp5_fitq2",
+		  { FITQ2_FOLDER, "--prefill_mixed_chunks=3" },
+		  false,
+		  0u,
+		  0u },
+		{ "serve",
+		  "pp5_fitq2",
+		  { FITQ2_FOLDER, "--prefill_mixed_chunks=2",
+		    "--prefill_shared_chunks=0" },
+		  false,
+		  0u,
+		  0u },
+		{ "serve",
+		  "tp4_fitq2",
+		  { FITQ2_FOLDER, "--prefill_mixed_chunks=2" },
+		  false,
+		  0u,
+		  0u },
+		{ "serve",
+		  "pp5_fitq2",
 		  { FITQ2_FOLDER, "--fitq2_original_from=40" },
 		  true,
 		  1u,
@@ -5625,6 +6391,32 @@ static bool shared_chunks_cases(void)
 		  "pp5_fitq2",
 		  { FITQ2_FOLDER, "--prefill_shared_chunks=1",
 		    "--numerics=relaxed" },
+		  false,
+		  0u,
+		  0u },
+		/* the ladder's halves need shared chunks */
+		{ "serve", "pp5", { "--prefill_ladder_halves=1" }, true, 1u, 1u },
+		{ "serve",
+		  "pp5_fitq2",
+		  { FITQ2_FOLDER, "--prefill_ladder_halves=1" },
+		  true,
+		  1u,
+		  1u },
+		{ "serve",
+		  "pp5",
+		  { "--prefill_ladder_halves=1", "--prefill_shared_chunks=0" },
+		  false,
+		  0u,
+		  0u },
+		{ "serve",
+		  "pp5",
+		  { "--prefill_ladder_halves=1", "--numerics=relaxed" },
+		  false,
+		  0u,
+		  0u },
+		{ "serve",
+		  "tp4_exl3",
+		  { "--prefill_ladder_halves=1" },
 		  false,
 		  0u,
 		  0u },
@@ -5664,6 +6456,69 @@ static bool shared_chunks_cases(void)
 				      cases[index].words[0] != NULL ?
 					      cases[index].words[0] :
 					      "");
+		passed = case_passed && passed;
+	}
+	return passed;
+}
+
+/* --fitq2_original_from without a value follows the folder on PP5_FITQ2 alone: 32, or every layer from the folder where
+ * its matrices hold 3 bits a weight or more; a given value wins. Each parse in a child. */
+static bool fitq2_original_from_cases(void)
+{
+	static const struct {
+		const char *split, *words[TEST_KNOB_WORDS];
+		uint32_t millibits, original_from;
+		bool is_by_folder;
+	} cases[] = { { "pp5_fitq2",
+			{ FITQ2_FOLDER },
+			DS41F_FITQ2_WIDE_MILLIBITS - 1u,
+			DS41F_PP5_FITQ2_ORIGINAL_FROM,
+			true },
+		      { "pp5_fitq2",
+			{ FITQ2_FOLDER },
+			DS41F_FITQ2_WIDE_MILLIBITS,
+			DS41F_LAYERS,
+			true },
+		      { "pp5_fitq2",
+			{ FITQ2_FOLDER, "--fitq2_original_from=32" },
+			DS41F_FITQ2_WIDE_MILLIBITS,
+			DS41F_PP5_FITQ2_ORIGINAL_FROM,
+			false },
+		      { "tp4_fitq2",
+			{ FITQ2_FOLDER },
+			DS41F_FITQ2_WIDE_MILLIBITS - 1u,
+			DS41F_LAYERS,
+			false } };
+	bool passed = true;
+	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
+	     index++) {
+		axis_cases_run++;
+		const pid_t child = fork();
+		if (child == 0) {
+			bool is_by_folder = !cases[index].is_by_folder;
+			_exit(words_parse("serve", cases[index].split,
+					  cases[index].words) &&
+					      model_options()->fitq2_original_from(
+						      cases[index].millibits,
+						      &is_by_folder) ==
+						      cases[index]
+							      .original_from &&
+					      ds41f_fitq2_original_from ==
+						      cases[index]
+							      .original_from &&
+					      is_by_folder ==
+						      cases[index].is_by_folder ?
+				      0 :
+				      1);
+		}
+		int status = 0;
+		const bool case_passed =
+			child > 0 && waitpid(child, &status, 0) == child &&
+			WIFEXITED(status) && WEXITSTATUS(status) == 0;
+		if (!case_passed)
+			(void)fprintf(stderr,
+				      "failed fitq2_original_from: case %zu\n",
+				      index);
 		passed = case_passed && passed;
 	}
 	return passed;
@@ -6077,10 +6932,11 @@ static bool batch_fit_case(const struct batch_fit_split *fitted)
 	     weights[] = "weights";
 	char *arguments[] = { program, serve,	placement, multiple,
 			      slots,   context, tables,	   weights };
-	const struct tensor_fit_split split = {
-		fitted->placement, DS41F_TEST_MODEL_V41_CHANGE_EXL3,
-		DS41F_TP4_RANKS, false
-	};
+	const struct tensor_fit_split split = { fitted->placement,
+						DS41F_TEST_MODEL_V41_CHANGE_EXL3,
+						DS41F_TP4_RANKS,
+						false,
+						{ NULL } };
 	struct axis_arguments_record expanded = { 0 };
 	(void)snprintf(placement, sizeof(placement), "%s", fitted->placement);
 	bool passed =
@@ -6127,19 +6983,33 @@ static bool batch_fit_case(const struct batch_fit_split *fitted)
 	passed = passed && refusal_captured(&fit, &limits, tiny, false, text,
 					    sizeof(text));
 	/* after a line naming the better of thin steps and BATCH (cli_run.c batch_auto_explicit): thin steps' most as
-	 * theirs alone, with no word that --session_slots=max takes them */
+	 * theirs alone, with no word that a count takes them */
 	passed = passed && refusal_captured(&fit, &limits, tiny, true, named,
 					    sizeof(named));
 	passed = passed &&
 		 strstr(text,
 			"session slots: 8 sessions of 65536 tokens do not "
-			"fit the cards; at this context 0 fit") != NULL &&
-		 strstr(text, SESSION_SLOTS_MAX_OPTION) != NULL &&
+			"fit the cards; at this context 0 fit;") != NULL &&
 		 strstr(named,
 			"session slots: 8 sessions of 65536 tokens do not "
 			"fit the cards; at this context 0 fit with thin "
 			"steps;") != NULL &&
-		 strstr(named, SESSION_SLOTS_MAX_OPTION) == NULL;
+		 strstr(named, "--session_slots=") == NULL;
+	/* cards that hold some: the count they hold is named, not max, which may take fewer */
+	for (uint32_t card = 0; card < BACKEND_MAXIMUM_CARDS; card++)
+		tiny[card] =
+			(uint64_t)TEST_PRODUCTION_CMP_FREE_MIB * BYTES_PER_MIB;
+	if (passed)
+		tensor_fit_room(&split, tiny);
+	const uint32_t held = passed ? slots_most(&fit, &limits, &refusal) : 0u;
+	char counted[TEST_OPTION_BYTES];
+	(void)snprintf(counted, sizeof(counted),
+		       "%" PRIu32 " fit (--session_slots=%" PRIu32 " takes",
+		       held, held);
+	passed = passed && held != 0u &&
+		 refusal_captured(&fit, &limits, tiny, false, text,
+				  sizeof(text)) &&
+		 strstr(text, counted) != NULL;
 	if (!passed)
 		(void)fprintf(stderr,
 			      "BATCH fit: %s, most %" PRIu32 " (%s); %s; %s",
@@ -6311,6 +7181,112 @@ static const char *expanded_value(const struct axis_arguments_record *expanded,
 		if (strncmp(expanded->values[index], key, strlen(key)) == 0)
 			value = expanded->values[index] + strlen(key);
 	return value;
+}
+
+/* Whether the BATCH programs parsed are menu's, each with its cost, or without any where the serve has none */
+static bool menu_parsed(const struct ds41f_batch_menu *menu, bool priced)
+{
+	bool right = true;
+	for (uint32_t place = 0; place < PROGRAM_BATCH_COSTS; place++)
+		right = right && batch_rows[place] == menu->rows[place] &&
+			batch_verifiers[place] == menu->verifiers[place] &&
+			batch_step_us[place] ==
+				(priced ? menu->step_us[place] : 0u);
+	return right;
+}
+
+/* A category's BATCH programs and costs are the split's own menu's, for concurrency=multiple and for both reruns of a
+ * concurrency=balanced serve; code has the programs with its fixed draft policy and no cost. generate's one program
+ * has the menu's first cost where the category names one. Each parse in a child. */
+static bool batch_category_cases(void)
+{
+	static const struct {
+		const char *split, *folder;
+		enum ds41f_batch_menu_index menu;
+	} splits[] = {
+		{ "tp4_exl3", NULL, DS41F_MENU_MAPS },
+		{ "tp4_a4nx", NULL, DS41F_MENU_MAPS },
+		{ "tp4_fitq", NULL, DS41F_MENU_MAPS },
+		{ "tp4_fitq2", FITQ2_FOLDER, DS41F_MENU_FITQ2 },
+	};
+	static const struct {
+		const char *command, *rerun; /* NULL: concurrency=multiple */
+	} starts[] = { { "serve", NULL },
+		       { "serve", "batch" },
+		       { "serve", "batchwide" },
+		       { "generate", NULL } };
+	static const struct {
+		const char *word;
+		bool priced, names_costs;
+	} categories[] = { { "--category=balanced", true, false },
+			   { "--category=prose", true, true },
+			   { "--category=structured", true, true },
+			   { "--category=code", false, false } };
+	const size_t split_count = sizeof(splits) / sizeof(splits[0]),
+		     start_count = sizeof(starts) / sizeof(starts[0]),
+		     category_count =
+			     sizeof(categories) / sizeof(categories[0]);
+	bool passed = true;
+	for (size_t index = 0;
+	     index < split_count * start_count * category_count; index++) {
+		const size_t split = index / (start_count * category_count),
+			     start = index / category_count % start_count,
+			     category = index % category_count;
+		const struct ds41f_batch_menu *const menu =
+			&ds41f_batch_menus[splits[split].menu];
+		const char *const rerun = starts[start].rerun;
+		const bool serves = strcmp(starts[start].command, "serve") == 0;
+		axis_cases_run++;
+		const pid_t child = fork();
+		if (child == 0) {
+			const char *words[TEST_KNOB_WORDS] = {
+				categories[category].word
+			};
+			size_t count = 1u;
+			char word[TEST_OPTION_BYTES];
+			(void)snprintf(word, sizeof(word), "%s:%u:%ld",
+				       rerun != NULL ? rerun : "",
+				       TEST_BATCH_SESSIONS, (long)getpid());
+			if (rerun == NULL)
+				words[count++] = "--concurrency=multiple";
+			else if (setenv(AXIS_BATCH_AUTO_ENVIRONMENT, word, 1) !=
+				 0)
+				_exit(1);
+			if (splits[split].folder != NULL)
+				words[count] = splits[split].folder;
+			_exit(words_parse(starts[start].command,
+					  splits[split].split, words) &&
+					      (serves ?
+						       menu_parsed(
+							       menu,
+							       categories[category]
+								       .priced) :
+						       batch_step_us[0] ==
+							       (categories[category]
+										.names_costs ?
+									menu->step_us
+										[0] :
+									0u)) &&
+					      (categories[category].priced ||
+					       draft_policy.depth_policy ==
+						       DRAFT_DEPTH_FIXED) ?
+				      0 :
+				      1);
+		}
+		int status = 0;
+		const bool case_passed =
+			child > 0 && waitpid(child, &status, 0) == child &&
+			WIFEXITED(status) && WEXITSTATUS(status) == 0;
+		if (!case_passed)
+			(void)fprintf(
+				stderr,
+				"failed BATCH menu of a category: %s %s, %s %s\n",
+				starts[start].command, splits[split].split,
+				rerun != NULL ? rerun : "multiple",
+				categories[category].word);
+		passed = case_passed && passed;
+	}
+	return passed;
 }
 
 /* TP4_FITQ's and TP4_A4NX's BATCH sets have a fallback knob (axes.json fallback_settings: --tp_draft_layers=0 since
@@ -6844,8 +7820,11 @@ static bool batch_slots_note_case(void)
 	char *arguments_above[] = { program, serve,  placement, multiple,
 				    above,   tables, weights };
 	static const struct tensor_fit_split split = {
-		"--placement=tp4_exl3", DS41F_TEST_MODEL_V41_CHANGE_EXL3,
-		DS41F_TP4_RANKS, false
+		"--placement=tp4_exl3",
+		DS41F_TEST_MODEL_V41_CHANGE_EXL3,
+		DS41F_TP4_RANKS,
+		false,
+		{ NULL }
 	};
 	size_t rows = 0;
 	const struct axis_choice *const choices = axis_choices_entry(&rows);
@@ -7822,14 +8801,29 @@ int main(void)
 				  "state digests case") &&
 			 passed;
 	passed = reported(head_screen_cases(), "head screen cases") && passed;
+	passed = reported(fitq2_original_from_cases(),
+			  "fitq2_original_from cases") &&
+		 passed;
 	passed = reported(exl3_prefill_form_cases(),
 			  "EXL3 prefill form cases") &&
 		 passed;
+	passed = reported(misplaced_knob_cases(), "misplaced knobs") && passed;
+	passed =
+		reported(several_users_depth_cases(), "several users' depth") &&
+		passed;
 	passed = reported(fitq2_launch_cases(), "FITQ 2.0 launch cases") &&
 		 passed;
 	passed = reported(axis_text_cases(), "FITQ 2.0 axis text cases") &&
 		 passed;
+	passed = reported(scheduling_help_cases(), "scheduling help cases") &&
+		 passed;
+	passed = reported(borrowed_row_cases(), "borrowed axis row cases") &&
+		 passed;
 	passed = reported(rotation_default_cases(), "rotation default cases") &&
+		 passed;
+	passed = reported(batch_menu_cases(), "BATCH menu cases") && passed;
+	passed = reported(batch_category_cases(),
+			  "BATCH menu of a category cases") &&
 		 passed;
 	passed = reported(prompt_default_cases(),
 			  "tail and share default cases") &&

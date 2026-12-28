@@ -49,6 +49,8 @@ struct model_tensor_request {
 	/* --step_graphs=1: the fit keeps the model's measured step graphs too, which take an elastic pool's budget
 	 * (a model may leave a static fit's to run eager where they find no room) */
 	bool step_graphs;
+	/* second_thin is answered without that program where it finds no room: the split moves nothing to hold it */
+	bool second_optional;
 	bool second_thin; /* --rows=R,R: the kept step graphs hold the second THIN program's too */
 	const struct program_limits *limits;
 	uint64_t kept_free_bytes;

@@ -8,6 +8,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "models/deepseek_v41_flash/attention/ds41f_attention_core_records.h"
@@ -30,7 +31,9 @@
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
 #include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
 #include "models/deepseek_v41_flash/plan/ds41f_plan.h"
+#include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_stage.h"
 #include "models/deepseek_v41_flash/support/ds41f_test_pack.h"
+#include "models/deepseek_v41_flash/options/ds41f_options.h"
 #include "models/model_registry.h"
 
 #define CARDS DS41F_TEST_MODEL_V41_CARDS
@@ -39,6 +42,9 @@
 #define CONTEXT 16384u
 #define SESSIONS 4u
 #define CAPACITY 2048u
+/* --rows=4 --wide_rows=0: a plan of the draft's block, too few rows to lend a second draft its working rows */
+#define SMALL_CAPACITY DS41F_DRAFT_BLOCK
+#define SMALL_ROWS 4u
 #define FULL_ROWS 1100u
 #define WIDE_ROWS 64u
 #define PIECE_LAUNCHES 6u
@@ -48,6 +54,10 @@
 #define CONTEXT_TO_DRAFT_SEGMENTS 2u /* context, target head, draft */
 #define DRAFT_SUFFIX_LAUNCHES \
 	(DRAFT_HEAD_LAUNCHES + DS41F_DRAFT_BLOCK * 2u + 1u)
+#define PAIR_SESSIONS 2u
+#define PAIR_USERS_FROM 7u
+#define LANE_PAIR_USERS_FROM 9u
+#define LANE_PAIR_STEPS 3u
 #define COUNT_OF(table) ((uint32_t)(sizeof(table) / sizeof((table)[0])))
 
 static int failures;
@@ -544,9 +554,459 @@ static void check_draft(const struct ds41f_plan *plan,
 	       "confidence completes proposals and scores in the same downloaded round");
 }
 
+/* Whether two launches run the same kernel over the same grid with the same argument bytes */
+static bool launches_match(const struct kernel_launch *own,
+			   const struct kernel_launch *other)
+{
+	struct test_host_memory_backend_kernel kernels[PAIR_SESSIONS];
+	return test_host_memory_backend_kernel_of(RESULT_CARD, own->kernel,
+						  &kernels[0]) &&
+	       test_host_memory_backend_kernel_of(RESULT_CARD, other->kernel,
+						  &kernels[1]) &&
+	       strcmp(kernels[0].function_name, kernels[1].function_name) ==
+		       0 &&
+	       memcmp(own->grid, other->grid, sizeof(own->grid)) == 0 &&
+	       own->argument_byte_count == other->argument_byte_count &&
+	       memcmp(own->argument, other->argument,
+		      own->argument_byte_count) == 0;
+}
+
+/* Whether offset lies in one of those arrays of the result card, or in what a session's draft keeps by its slot or
+ * finds loaded: what two drafts of one step may share. */
+static bool drafts_share(const struct ds41f_plan *plan, uint64_t offset)
+{
+	static const uint32_t shared[] = {
+		DS41F_ARRAY_FREQUENCIES,     DS41F_ARRAY_STEP,
+		DS41F_ARRAY_RESULT,	     DS41F_ARRAY_ROUND,
+		DS41F_ARRAY_SESSIONS,	     DS41F_ARRAY_DRAFT_CODES,
+		DS41F_ARRAY_DRAFT_EMBEDDING,
+	};
+	const struct ds41f_card *const card = &plan->cards[RESULT_CARD];
+	bool is_shared = offset == card->front_scratch_offset ||
+			 offset == card->producer_arrivals_offset;
+	for (uint32_t index = 0; index < COUNT_OF(shared); index++) {
+		const uint64_t first = card->array_offset[shared[index]];
+		uint64_t end = card->arena_byte_count;
+		for (uint32_t array = 0; array < DS41F_ARRAY_COUNT; array++)
+			if (card->array_offset[array] > first &&
+			    card->array_offset[array] < end)
+				end = card->array_offset[array];
+		is_shared = is_shared || (first != PROGRAM_NOWHERE &&
+					  offset >= first && offset < end);
+	}
+	for (uint32_t layer = DS41F_DRAFT_FIRST_LAYER;
+	     layer < DS41F_WALK_LAYERS; layer++)
+		is_shared = is_shared || offset == card->ring_offset[layer] ||
+			    offset == card->expert_table_offset[layer];
+	return is_shared;
+}
+
+/* Whether second is first's launch over the second draft's own arrays: the same kernel, grid and sizes, and every
+ * place of the card's state either one both drafts may share or in the areas the plan keeps for the second. */
+static bool launch_is_apart(const struct ds41f_plan *plan,
+			    const struct kernel_launch *first,
+			    const struct kernel_launch *second)
+{
+	const struct ds41f_card *const card = &plan->cards[RESULT_CARD];
+	const uint64_t weights =
+			       card->array_offset[DS41F_ARRAY_SAMPLER_WEIGHTS],
+		       drafts = card->pair_draft_offset;
+	bool is_apart =
+		first->kernel == second->kernel &&
+		memcmp(first->grid, second->grid, sizeof(first->grid)) == 0 &&
+		first->argument_byte_count == second->argument_byte_count;
+	for (uint32_t at = 0;
+	     is_apart && at + sizeof(uint64_t) <= first->argument_byte_count;
+	     at += (uint32_t)sizeof(uint64_t)) {
+		uint64_t own = 0, other = 0;
+		memcpy(&own, first->argument + at, sizeof(own));
+		memcpy(&other, second->argument + at, sizeof(other));
+		const bool is_place = own >= card->state_offset &&
+				      own < card->arena_byte_count &&
+				      own % sizeof(uint64_t) == 0;
+		const bool is_seconds =
+			(other >= weights + DS41F_ARRAY_ALIGNMENT_BYTES &&
+			 other < weights + (uint64_t)LINEAR_MAXIMUM_ROWS *
+						   DS41F_LOGITS_ROW_BYTES) ||
+			(other >= drafts &&
+			 other < drafts +
+					 ds41f_pair_offset(plan->pair_max_users,
+							   DS41F_DRAFT_BLOCK));
+		is_apart = !is_place || drafts_share(plan, own) ? own == other :
+								  is_seconds;
+	}
+	return is_apart;
+}
+
+/* The tail of a pair whose second draft has arrays of its own: the ordinary draft's launches, each twice, side by side
+ * and apart, and one launch for the two products of the coded head. */
+static void check_beside(const struct ds41f_plan *plan,
+			 const struct execution_program *single,
+			 const struct execution_program *pair)
+{
+	const uint32_t tail = single->draft_segment_first,
+		       count = single->segments[tail].launch_count;
+	uint32_t index = 0, products = 0, moved = 0;
+	bool are_apart = pair->segments[tail].launch_count ==
+			 pair->draft_sessions * (count - 1u) + 1u;
+	for (uint32_t place = 0; place < count && are_apart; place++) {
+		const struct kernel_launch *const first =
+			launch_at(pair, tail, index);
+		struct test_host_memory_backend_kernel kernel;
+		are_apart = test_host_memory_backend_kernel_of(
+			RESULT_CARD, first->kernel, &kernel);
+		if (are_apart && strcmp(kernel.function_name,
+					DS41F_KERNEL_DRAFT_CODES_PAIR) == 0) {
+			struct ds41f_draft_codes_pair_arguments both;
+			/* static, as in check_draft */
+			static struct kernel_launch own[DS41F_DRAFT_GROUP];
+			memcpy(&both, first->argument, sizeof(both));
+			are_apart = both.count == pair->draft_sessions;
+			for (uint32_t draft = 0; draft < pair->draft_sessions;
+			     draft++) {
+				own[draft] = *launch_at(single, tail, place);
+				const struct ds41f_draft_codes_product_arguments
+					p = { both.codes_offset,
+					      both.steps_offset,
+					      both.drafts[draft].hidden_offset,
+					      both.drafts[draft]
+						      .draft_step_offset,
+					      both.drafts[draft].logits_offset,
+					      both.drafts[draft].scratch_offset,
+					      both.vocabulary_size,
+					      both.inputs,
+					      both.drafts[draft].row_count,
+					      0 };
+				memcpy(own[draft].argument, &p, sizeof(p));
+			}
+			are_apart =
+				are_apart &&
+				launches_match(&own[0],
+					       launch_at(single, tail, place));
+			for (uint32_t i = 1; i < pair->draft_sessions; i++)
+				for (uint32_t j = 0; j < i; j++)
+					are_apart =
+						are_apart &&
+						launch_is_apart(plan, &own[0],
+								&own[i]) &&
+						both.drafts[i].hidden_offset !=
+							both.drafts[j]
+								.hidden_offset &&
+						both.drafts[i].draft_step_offset !=
+							both.drafts[j]
+								.draft_step_offset &&
+						both.drafts[i].logits_offset !=
+							both.drafts[j]
+								.logits_offset &&
+						both.drafts[i].scratch_offset !=
+							both.drafts[j]
+								.scratch_offset;
+			products++;
+			index++;
+			continue;
+		}
+		/* static, as in check_draft; the verifiers' numbers apart, the second's launch is the first's */
+		static struct kernel_launch second;
+		for (uint32_t j = 1; j < pair->draft_sessions; j++) {
+			second = first[j];
+			if (place == 0) {
+				static struct ds41f_verify_matches_arguments
+					verify;
+				memcpy(&verify, second.argument,
+				       sizeof(verify));
+				are_apart = are_apart && verify.verifier == j;
+				verify.verifier = 0;
+				memcpy(second.argument, &verify,
+				       sizeof(verify));
+			}
+			/* the planted fault: the first draft's arrays for both */
+			are_apart =
+				are_apart &&
+				launch_is_apart(plan, first, &second) &&
+				launch_is_apart(plan, first, first) ==
+					launches_match(first, &second) &&
+				(place == 0 || place + 1u == count ||
+				 launches_match(first, launch_at(single, tail,
+								 place)));
+			moved += launches_match(first, &second) ? 0u : 1u;
+		}
+		index += pair->draft_sessions;
+		if (!are_apart)
+			(void)printf("launch %" PRIu32 " of the draft, %s\n",
+				     place, kernel.function_name);
+	}
+	expect(are_apart && products == 1u && moved != 0,
+	       "two drafts side by side share nothing they write");
+}
+
+/* The program of two drafting sessions beside the ordinary one of its rows: the same launches up to the draft, the same
+ * segments and hand-offs, and in the tail the ordinary draft twice, but that each writes its round into the table and
+ * the second takes the step's second DRAFTS row. */
+static void check_pair(const struct ds41f_plan *plan,
+		       const struct execution_program *single,
+		       const struct execution_program *pair)
+{
+	const uint32_t tail = single->draft_segment_first;
+	const uint64_t *const arrays = plan->cards[RESULT_CARD].array_offset;
+	expect(pair->kind == PROGRAM_THIN &&
+		       pair->row_count == single->row_count &&
+		       pair->draft_sessions >= PAIR_SESSIONS &&
+		       single->draft_sessions == 1u &&
+		       pair->segment_count == single->segment_count &&
+		       pair->draft_segment_first == tail &&
+		       pair->front_segment_count ==
+			       single->front_segment_count &&
+		       pair->hand_off_count == single->hand_off_count &&
+		       memcmp(pair->hand_offs, single->hand_offs,
+			      single->hand_off_count *
+				      sizeof(*single->hand_offs)) == 0,
+	       "a pair's program has the ordinary one's segments and hand-offs");
+	expect(pair->cards[RESULT_CARD].round_offset ==
+			       single->cards[RESULT_CARD].round_offset &&
+		       plan->round_slots == SESSIONS &&
+		       arrays[DS41F_ARRAY_SESSIONS] -
+				       arrays[DS41F_ARRAY_ROUND] >=
+			       (uint64_t)SESSIONS * STEP_ROUND_BYTES,
+	       "the result card keeps a round a session slot");
+	bool same = pair->segment_count == single->segment_count;
+	for (uint32_t segment = 0; same && segment < tail; segment++) {
+		const struct segment_record
+			*const own = &pair->segments[segment],
+			       *const other = &single->segments[segment];
+		same = own->card == other->card && own->layer == other->layer &&
+		       own->first_launch == other->first_launch &&
+		       own->launch_count == other->launch_count;
+		for (uint32_t index = 0; same && index < own->launch_count;
+		     index++)
+			same = launches_match(launch_at(pair, segment, index),
+					      launch_at(single, segment,
+							index));
+	}
+	expect(same,
+	       "a pair's step runs the ordinary launches up to its draft");
+	const bool beside = plan->draft_codes != 0 &&
+			    plan->limits.row_capacity >= LINEAR_MAXIMUM_ROWS;
+	expect((plan->cards[RESULT_CARD].pair_draft_offset !=
+		PROGRAM_NOWHERE) == beside,
+	       "without the coded head or a whole step's rows one draft runs behind the other");
+	if (beside) {
+		check_beside(plan, single, pair);
+		return;
+	}
+	const uint32_t count = single->segments[tail].launch_count;
+	const bool twice = same && pair->segments[tail].launch_count ==
+					   pair->draft_sessions * count;
+	expect(twice, "a pair's tail is two drafts in one segment");
+	for (uint32_t index = 0; twice && index < pair->draft_sessions * count;
+	     index++) {
+		/* static, as in check_draft: a 64-byte move to a local that ASan aligns to 32 */
+		static struct kernel_launch own;
+		own = *launch_at(pair, tail, index);
+		const uint32_t place = index % count;
+		if (place == 0) {
+			static struct ds41f_verify_matches_arguments verify;
+			memcpy(&verify, own.argument, sizeof(verify));
+			expect(verify.verifier == index / count &&
+				       verify.flags ==
+					       DS41F_DRAFT_ROUND_TABLE &&
+				       verify.round_capacity == SESSIONS,
+			       "each verify takes its own DRAFTS row and the table of rounds");
+			verify.verifier = verify.flags = verify.round_capacity =
+				0;
+			memcpy(own.argument, &verify, sizeof(verify));
+		} else if (place + 1u == count) {
+			static struct ds41f_draft_confidence_arguments
+				confidence;
+			memcpy(&confidence, own.argument, sizeof(confidence));
+			expect(confidence.flags == DS41F_DRAFT_ROUND_TABLE,
+			       "each confidence writes into its session's round");
+			confidence.flags = 0;
+			memcpy(own.argument, &confidence, sizeof(confidence));
+		}
+		expect(launches_match(&own, launch_at(single, tail, place)),
+		       "each draft of a pair runs the ordinary draft's launches");
+	}
+}
+
+/* The launch of the pair's draft with one expert a row (pair_draft_top1) beside the one with three: another selector,
+ * a third of the jobs, a third of the pairs a row joined, else the same shape. joins and selectors count theirs. */
+static bool launch_of_one_expert(const struct kernel_launch *three,
+				 const struct kernel_launch *one,
+				 uint32_t *selectors, uint32_t *joins)
+{
+	struct test_host_memory_backend_kernel kernel;
+	struct ds41f_expert_shared_join_arguments join;
+	if (named(three, DS41F_KERNEL_ROUTER_SELECT_DRAFT)) {
+		(*selectors)++;
+		return named(one, DS41F_KERNEL_ROUTER_SELECT_DRAFT_ONE);
+	}
+	if (three->grid[1] == DS41F_DRAFT_BLOCK * DS41F_DRAFT_EXPERTS_PER_ROW)
+		return one->grid[1] == DS41F_DRAFT_BLOCK;
+	if (!test_host_memory_backend_kernel_of(RESULT_CARD, one->kernel,
+						&kernel))
+		return false;
+	if (strncmp(kernel.function_name, DS41F_KERNEL_EXPERT_SHARED_JOIN_STEM,
+		    sizeof(DS41F_KERNEL_EXPERT_SHARED_JOIN_STEM) - 1u) != 0)
+		return true;
+	(*joins)++;
+	memcpy(&join, one->argument, sizeof(join));
+	return join.pairs_per_row == 1u;
+}
+
+/* pair_draft_top1: the target's launches stay, the draft's take one expert a row, one selector an owner and layer */
+static void check_one_expert(const struct model_program_operations *model,
+			     const struct ds41f_plan *plan,
+			     struct device_card *const *cards,
+			     const struct card_description_record *descriptions,
+			     uint32_t row_count,
+			     const struct execution_program *pair,
+			     uint32_t owners)
+{
+	struct ds41f_plan *const trial = malloc(sizeof(*trial));
+	struct execution_program *one = NULL;
+	/* static, as in check_draft */
+	static struct pair_step_choice choice;
+	uint32_t selectors = 0, joins = 0;
+	if (trial == NULL) {
+		expect(false, "room for the plan of one expert");
+		return;
+	}
+	*trial = *plan;
+	trial->pair_draft_top1 = 1u;
+	choice = (struct pair_step_choice){ .sessions = owners };
+	ds41f_pair_users_from = PAIR_USERS_FROM;
+	const result_status status = model->pair_program_prepare(
+		(const void *)trial, &test_host_memory_backend, cards,
+		descriptions, row_count, &one, &choice);
+	ds41f_pair_users_from = 0;
+	bool same = status == STATUS_OK && one != NULL &&
+		    one->segment_count == pair->segment_count &&
+		    one->draft_segment_first == pair->draft_segment_first;
+	for (uint32_t segment = 0; same && segment < pair->segment_count;
+	     segment++) {
+		const uint32_t count = pair->segments[segment].launch_count;
+		same = count == one->segments[segment].launch_count;
+		for (uint32_t at = 0; same && at < count; at++) {
+			const struct kernel_launch *const
+				three = launch_at(pair, segment, at),
+				*const other = launch_at(one, segment, at);
+			same = segment < pair->draft_segment_first ?
+				       launches_match(three, other) :
+				       launch_of_one_expert(three, other,
+							    &selectors, &joins);
+		}
+	}
+	expect(same && joins == selectors &&
+		       selectors == owners * DS41F_DRAFT_STAGES,
+	       "one expert a row changes the draft's launches alone, one selector an owner and layer");
+	model->program_destroy(one);
+	free(trial);
+}
+
+/* The program of two drafting sessions beside that thin one of the plan, or none without a round a slot */
+static void check_pair_of(const struct model_program_operations *model,
+			  const struct ds41f_plan *plan,
+			  struct device_card *const *cards,
+			  const struct card_description_record *descriptions,
+			  const struct execution_program *single,
+			  bool with_pair)
+{
+	struct execution_program *pair = NULL;
+	for (uint32_t n = PAIR_SESSIONS; n <= DS41F_DRAFT_GROUP; n++) {
+		if (PAIR_SESSIONS * n > single->row_count)
+			continue;
+		/* static, as in check_draft: a 64-byte move to a local that ASan aligns to 32 */
+		static struct pair_step_choice choice;
+		choice = (struct pair_step_choice){ .sessions = n };
+		ds41f_pair_users_from = PAIR_USERS_FROM;
+		ds41f_lane_pair_users_from = LANE_PAIR_USERS_FROM;
+		ds41f_lane_pair_steps = LANE_PAIR_STEPS;
+		const result_status status = model->pair_program_prepare(
+			(const void *)plan, &test_host_memory_backend, cards,
+			descriptions, single->row_count, &pair, &choice);
+		ds41f_pair_users_from = ds41f_lane_pair_users_from =
+			ds41f_lane_pair_steps = 0;
+		expect(status == STATUS_OK && (pair != NULL) == with_pair &&
+			       (!with_pair || pair->draft_sessions == n) &&
+			       choice.users_from == PAIR_USERS_FROM &&
+			       choice.lane_users_from == LANE_PAIR_USERS_FROM &&
+			       choice.lane_steps == LANE_PAIR_STEPS,
+		       "a plan with a round a slot alone has a pair's program");
+		if (pair != NULL) {
+			check_pair(plan, single, pair);
+			check_one_expert(model, plan, cards, descriptions,
+					 single->row_count, pair, n);
+		}
+		model->program_destroy(pair);
+	}
+}
+
+/* The decode lane's: the same over areas of its own, behind the card's. */
+static void check_lane_pair(const struct model_program_operations *model,
+			    const struct ds41f_plan *plan,
+			    struct device_card *const *cards,
+			    const struct card_description_record *descriptions)
+{
+	struct ds41f_plan *lane = NULL;
+	struct execution_program *single = NULL;
+	const struct ds41f_card *const card = &plan->cards[RESULT_CARD];
+	const bool is_made = ds41f_plan_lane_create(plan, &lane) == STATUS_OK &&
+			     model->program_prepare((const void *)lane,
+						    &test_host_memory_backend,
+						    cards, descriptions,
+						    PROGRAM_THIN,
+						    LINEAR_MAXIMUM_ROWS,
+						    &single) == STATUS_OK;
+	expect(is_made, "the lane's plan and thin program");
+	if (is_made) {
+		const struct ds41f_card *const own = &lane->cards[RESULT_CARD];
+		expect(own->array_offset[DS41F_ARRAY_ROUND] >=
+				       card->lane_offset &&
+			       (own->pair_draft_offset == PROGRAM_NOWHERE) ==
+				       (plan->draft_codes == 0) &&
+			       own->pair_draft_offset >= card->lane_offset,
+		       "its rounds and second draft have places of the lane");
+		check_pair_of(model, lane, cards, descriptions, single, true);
+	}
+	model->program_destroy(single);
+	ds41f_plan_destroy(lane);
+}
+
+/* A plan too small to lend a second draft its working rows, said to have a place for it all the same, the lane's, which
+ * nothing else of the plan uses: the working rows would lie in the draft's embedding, so no program is made. */
+static void
+check_pair_refused(const struct model_program_operations *model,
+		   struct ds41f_plan *plan, struct device_card *const *cards,
+		   const struct card_description_record *descriptions)
+{
+	struct ds41f_card *const card = &plan->cards[RESULT_CARD];
+	const uint64_t kept = card->pair_draft_offset;
+	struct ds41f_plan *lane = NULL;
+	struct execution_program *pair = NULL;
+	struct pair_step_choice choice = { 0 };
+	const bool is_made = ds41f_plan_lane_create(plan, &lane) == STATUS_OK;
+	expect(is_made && lane->cards[RESULT_CARD].pair_draft_offset !=
+				  PROGRAM_NOWHERE,
+	       "the small plan's lane has a place for a second draft");
+	if (is_made) {
+		card->pair_draft_offset =
+			lane->cards[RESULT_CARD].pair_draft_offset;
+		expect(model->pair_program_prepare(
+			       (const void *)plan, &test_host_memory_backend,
+			       cards, descriptions, SMALL_ROWS, &pair,
+			       &choice) == STATUS_INVALID_ARGUMENT &&
+			       pair == NULL,
+		       "working rows past the sampler's weights are refused");
+		card->pair_draft_offset = kept;
+	}
+	model->program_destroy(pair);
+	ds41f_plan_destroy(lane);
+}
+
 static void run_case(const struct model_program_operations *model,
 		     const struct pack_record *pack, uint32_t arithmetic_class,
-		     enum linear_order_code order)
+		     enum linear_order_code order, uint32_t capacity,
+		     bool with_pair, bool by_codes)
 {
 	static uint32_t placement[DS41F_TEST_MODEL_V41_DRAFT_UNIT_COUNT];
 	struct load_layout *layout = NULL;
@@ -554,7 +1014,7 @@ static void run_case(const struct model_program_operations *model,
 	struct device_card *cards[CARDS] = { NULL };
 	struct card_description_record descriptions[CARDS];
 	const struct program_limits limits = { CONTEXT,
-					       CAPACITY,
+					       capacity,
 					       SESSIONS,
 					       STATE_WIDTH_16,
 					       LINEAR_PROFILE_PRECISION,
@@ -566,9 +1026,18 @@ static void run_case(const struct model_program_operations *model,
 	ds41f_test_model_v41_draft_place(placement, RESULT_CARD);
 	result_status status = load_layout_create(
 		pack, placement, COUNT_OF(placement), CARDS, &layout);
+	/* a round a slot by either queue's knob */
+	ds41f_pair_max_users = DS41F_DRAFT_GROUP;
+	ds41f_pair_users_from = with_pair && !by_codes ? PAIR_USERS_FROM : 0u;
+	ds41f_lane_pair_users_from =
+		with_pair && by_codes ? LANE_PAIR_USERS_FROM : 0u;
+	ds41f_draft_quantized_head = by_codes ? 1u : 0u;
+	ds41f_decode_lane = with_pair ? 1u : 0u;
 	status = status == STATUS_OK ?
 			 ds41f_plan_create(pack, layout, &limits, &plan) :
 			 status;
+	ds41f_draft_quantized_head = ds41f_pair_users_from =
+		ds41f_lane_pair_users_from = ds41f_decode_lane = 0;
 	expect(status == STATUS_OK, "draft plan admitted");
 	test_host_memory_backend_reset(CARDS, HOST_BYTES);
 	for (uint32_t card = 0; card < CARDS; card++) {
@@ -591,13 +1060,17 @@ static void run_case(const struct model_program_operations *model,
 	const struct {
 		uint32_t kind, rows;
 	} cases[] = { { PROGRAM_THIN, 1u },
-		      { PROGRAM_THIN, LINEAR_MAXIMUM_ROWS },
+		      { PROGRAM_THIN, capacity < LINEAR_MAXIMUM_ROWS ?
+					      SMALL_ROWS :
+					      LINEAR_MAXIMUM_ROWS },
 		      { PROGRAM_FULL, WIDE_ROWS },
 		      { PROGRAM_FULL, FULL_ROWS },
 		      { PROGRAM_WIDE, WIDE_ROWS } };
 	for (uint32_t index = 0; plan != NULL && index < COUNT_OF(cases);
 	     index++) {
 		struct execution_program *program = NULL;
+		if (cases[index].rows > capacity)
+			continue;
 		status = model->program_prepare(
 			(const void *)plan, &test_host_memory_backend, cards,
 			descriptions, (enum program_kind)cases[index].kind,
@@ -617,11 +1090,14 @@ static void run_case(const struct model_program_operations *model,
 			check_context(plan, program, context_segment);
 		}
 		if (program->kind == PROGRAM_THIN) {
-			check_draft(plan, program, arithmetic_class);
+			if (!by_codes)
+				check_draft(plan, program, arithmetic_class);
 			expect(program->cards[RESULT_CARD].round_offset ==
 				       plan->cards[RESULT_CARD]
 					       .array_offset[DS41F_ARRAY_ROUND],
 			       "thin round is on the result card");
+			check_pair_of(model, plan, cards, descriptions, program,
+				      with_pair);
 		} else {
 			expect(program->draft_segment_first ==
 					       program->segment_count &&
@@ -644,6 +1120,10 @@ static void run_case(const struct model_program_operations *model,
 		}
 		model->program_destroy(program);
 	}
+	if (plan != NULL && with_pair)
+		check_lane_pair(model, plan, cards, descriptions);
+	if (plan != NULL && with_pair && by_codes && capacity == SMALL_CAPACITY)
+		check_pair_refused(model, plan, cards, descriptions);
 	for (uint32_t card = 0; card < CARDS; card++) {
 		test_host_memory_backend.card_close(cards[card], 0);
 	}
@@ -669,8 +1149,16 @@ int main(void)
 	for (uint32_t index = 0;
 	     pack != NULL && model != NULL && index < COUNT_OF(classes);
 	     index++) {
-		run_case(model, pack, classes[index], LINEAR_ORDER_FIXED);
-		run_case(model, pack, classes[index], LINEAR_ORDER_REFERENCE);
+		run_case(model, pack, classes[index], LINEAR_ORDER_FIXED,
+			 CAPACITY, false, false);
+		run_case(model, pack, classes[index], LINEAR_ORDER_REFERENCE,
+			 CAPACITY, false, false);
+		run_case(model, pack, classes[index], LINEAR_ORDER_FIXED,
+			 CAPACITY, true, false);
+		run_case(model, pack, classes[index], LINEAR_ORDER_FIXED,
+			 CAPACITY, true, true);
+		run_case(model, pack, classes[index], LINEAR_ORDER_FIXED,
+			 SMALL_CAPACITY, true, true);
 	}
 	pack_close(pack);
 	test_memory_storage_reset();

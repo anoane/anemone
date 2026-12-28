@@ -81,7 +81,8 @@ MUST_CHECK result_status ds41f_attention_rotation_prepare(
 
 /* The attention state of one layer. The model runs PREPARE after wq_a with wkv, QUERIES after wq_b, and on a layer
  * that pools COMPRESSOR after its products and KEY after wk; a layer without a pool gets two launches, and the
- * other two all zero (a launch of no block, which launch_run refuses). */
+ * other two all zero (a launch of no block, which launch_run refuses). With no heads QUERIES is all zero as well and
+ * the four ranges of the queries are not looked at: a caller whose queries are ds41f_attention_queries_prepare's. */
 enum ds41f_attention_state_launch {
 	DS41F_ATTENTION_STATE_PREPARE = 0,
 	DS41F_ATTENTION_STATE_QUERIES = 1,
@@ -132,11 +133,13 @@ struct ds41f_attention_state_description {
 	uint32_t context_token_limit;
 	uint32_t theta; /* 0: layers 0 and 1 (window only); 1 */
 	uint32_t first_head; /* the launch's heads: first_head on, head_count of them; on */
-	uint32_t head_count; /* one card 0 and 64 (a tensor-parallel rank runs some) */
+	uint32_t head_count; /* one card 0 and 64 (a tensor-parallel rank runs some); 0: no QUERIES */
 	uint32_t has_index;
 	uint32_t pool_ratio; /* 0: the layer writes no pool; else its compress ratio */
 	uint32_t pool_records; /* 1: the pool entries are FP4 records (--attention_pool_fp4), by compressor_records */
 	uint32_t key_records; /* 1: the keys are FP4 records and the index queries rounded (--index_keys_fp4) */
+	uint32_t key_share; /* 0, or the card's share of the pool's key tiles + 1 (ds41f_index_share_records.h): keys
+			     * holds, and KEY writes, the tiles of that share alone */
 };
 /* launches_out: DS41F_ATTENTION_STATE_LAUNCH_COUNT launches. */
 MUST_CHECK result_status ds41f_attention_state_prepare(

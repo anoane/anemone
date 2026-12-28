@@ -19,7 +19,8 @@
 #define EVENT_CAPACITY \
 	256u /* events queued for the front end: one step's at most, many times */
 #define DRAWING_ROWS \
-	1u /* a pipeline's step takes one session that draws: each such session flies in steps apart */
+	1u /* a pipeline's step takes one session that draws: each such session flies in steps apart, but for a pair's
+	    * (flight.is_pair) */
 #define ENGINE_LINE_APART_BYTES \
 	64u /* a cache line: members this far apart never share one */
 
@@ -77,6 +78,8 @@ struct flight {
 	uint32_t drafted, round_depth;
 	bool goes_on, is_void;
 	bool saves_checkpoints; /* the prompts that end in it: their checkpoints ride on the step (step.h) */
+	bool is_pair; /* two owners draw in it, each with proposals and a draft of its own, as a BATCH step's
+		       * (description pair_users_from) */
 	struct step_row_record *rows; /* the engine's row_capacity */
 };
 
@@ -192,6 +195,10 @@ struct inference_engine {
 	uint32_t lead_chunks_in_turn; /* prefill_lead_chunks: the lead prompt's chunks in its current turn */
 	uint32_t decode_rounds_left; /* remaining ordinary rounds in a sliced-prefill burst */
 	uint32_t head_bypass_steps; /* prefill_order_wait: the steps of a head other than the oldest prompt in a row */
+	/* The sessions of a full BATCH step, 1 to STEP_BATCH_MAXIMUM_SESSIONS: a row for each, and with the device's
+	 * draft a draft walk (step_batch_sessions). Each one that draws may ask for a draft, so with one more a step
+	 * could come that no program holds, which ends every request. More slots than these take turns. */
+	uint32_t batch_step_sessions;
 	uint64_t head_chunk_turns; /* the head chunks taken under a shortest order (command_cursor.head_chunk_turn) */
 	/* BATCH with more slots than a step takes sessions (batch_seats): its steps so far, and by slot the last one
 	 * it had a row in */
@@ -273,6 +280,9 @@ uint32_t engine_exact_chunk_rows(const struct inference_engine *engine,
 void engine_draft_depths(struct inference_engine *engine,
 			 const struct flight *flight, const uint32_t *taken,
 			 uint32_t row_count, uint32_t *caps);
+/* a landed step of the BATCH program index: its cost, and those of the programs hardly any step took yet */
+void engine_batch_cost_learned(struct inference_engine *engine, uint32_t index,
+			       uint64_t elapsed_ns);
 
 /* scheduler.c's: an event queued, waiting for room (false once the engine ends); the driver's failure noted; the oldest
  * flight landed. */
@@ -295,6 +305,9 @@ static inline void engine_woken(struct inference_engine *engine)
 #if CHECKING_HOOKS_ENABLED
 /* A test's: the stepping thread calls it with the lock open between its looks and its sleep; NULL: nobody's */
 extern void (*engine_sleep_seam)(struct inference_engine *engine);
+/* A test's: every session drafts as a lone one does, so that its rounds are cut on the decode lane too, which none is
+ * alone on */
+extern bool engine_lone_seam;
 #endif
 /* Whether a step is in flight on either queue, and with one: the oldest of the two queues that ends first lands. */
 static inline bool engine_has_flights(const struct inference_engine *engine)

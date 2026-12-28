@@ -38,6 +38,7 @@
 #include "models/deepseek_v41_flash/official/ds41f_official_hc.h"
 #include "models/deepseek_v41_flash/official/ds41f_official_reference.h"
 #include "engine/library/bf16_linear/dense_stream_records.h"
+#include "models/deepseek_v41_flash/draft/ds41f_draft_head_records.h"
 #include "models/deepseek_v41_flash/draft/ds41f_dspark.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_draft_share_records.h"
 #include "models/deepseek_v41_flash/engram/ds41f_engram_rows.h"
@@ -192,6 +193,43 @@ MUST_CHECK static result_status table_beside_program_prepare(
 					    has_images, program_out);
 }
 
+/* PP5_FITQ2's 3.25-bit map with its layers cut 9/16/22/29, 28 Dec 2026: the result card's visit in a step of eight rows
+ * for two users as the server has it, for three and four by the same card's bench of them; beside a prompt a step of
+ * the lane comes round every 40 ms, whatever the users in it */
+static const struct shared_step_prices pair_prices = {
+	.visit_us = { [DS41F_DRAFT_PAIR] = 8100.0, 9125.0, 9946.0 },
+	.row_us = 361.0,
+	.wait_us = 190.0,
+	.lane_wait_us = 31900.0
+};
+_Static_assert(DS41F_DRAFT_GROUP == SHARED_STEP_MOST_USERS,
+	       "the drafts of a step are its users'");
+
+MUST_CHECK static result_status table_pair_program_prepare(
+	const struct model_plan *plan, const struct backend_operations *backend,
+	struct device_card *const *cards,
+	const struct card_description_record *descriptions, uint32_t row_count,
+	struct execution_program **program_out,
+	struct pair_step_choice *choice_out)
+{
+	if (choice_out == NULL)
+		return STATUS_INVALID_ARGUMENT;
+	const uint32_t sessions = choice_out->sessions != 0 ?
+					  choice_out->sessions :
+					  DS41F_DRAFT_PAIR;
+	*choice_out = (struct pair_step_choice){
+		.prices = pair_prices,
+		.sessions = sessions,
+		.max_users = ds41f_pair_max_users,
+		.users_from = ds41f_pair_users_from,
+		.lane_users_from = ds41f_lane_pair_users_from,
+		.lane_steps = ds41f_lane_pair_steps
+	};
+	return ds41f_pair_program_prepare((const void *)plan, backend, cards,
+					  descriptions, row_count, sessions,
+					  program_out);
+}
+
 static const struct model_program_operations ds41f_program_operations = {
 	.describe = ds41f_describe,
 	.state_byte_count = ds41f_state_byte_count,
@@ -215,6 +253,7 @@ static const struct model_program_operations ds41f_program_operations = {
 	.stats_draft_first_layer = DS41F_DRAFT_FIRST_LAYER,
 	.image_program_prepare = table_image_program_prepare,
 	.beside_program_prepare = table_beside_program_prepare,
+	.pair_program_prepare = table_pair_program_prepare,
 };
 
 /* The tensor table's tensor model is DeepSeek's TP model, its canonical plan the model's plan (through void *) */

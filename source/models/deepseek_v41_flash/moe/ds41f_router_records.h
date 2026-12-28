@@ -60,6 +60,7 @@
 #define DS41F_MODULE_ROUTER "ds41f_router"
 #define DS41F_KERNEL_ROUTER_SELECT "router_select_entry"
 #define DS41F_KERNEL_ROUTER_SELECT_DRAFT "router_select_draft"
+#define DS41F_KERNEL_ROUTER_SELECT_DRAFT_ONE "router_select_draft_one"
 #define DS41F_ROUTER_SELECT_ARGUMENT_BYTES 80u
 #define DS41F_ROUTER_SOFTPLUS_THRESHOLD \
 	20.0f /* the default of F.softplus (REF:817) */

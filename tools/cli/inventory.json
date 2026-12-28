@@ -443,7 +443,7 @@
     "name": "prefill_mixed_chunks",
     "variable": "&prefill_mixed_chunks",
     "least": "0",
-    "most": "1",
+    "most": "PREFILL_MIXED_TURNS",
     "count": "1",
     "commands": "TAKEN_BY_SERVE"
   },
@@ -530,6 +530,14 @@
   {
     "name": "prefill_ladder_fine",
     "variable": "&prefill_ladder_fine",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
+  },
+  {
+    "name": "prefill_ladder_halves",
+    "variable": "&prefill_ladder_halves",
     "least": "0",
     "most": "1",
     "count": "1",

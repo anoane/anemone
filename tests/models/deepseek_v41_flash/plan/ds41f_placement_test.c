@@ -84,6 +84,7 @@
 #include "models/deepseek_v41_flash/support/ds41f_subset_placement.h"
 #include "models/model_registry.h"
 #include "models/deepseek_v41_flash/options/ds41f_options.h"
+#include "models/deepseek_v41_flash/options/ds41f_splits.h"
 #include "engine/library/exl3/exl3_tc_records.h"
 
 #define DEFAULT_KEPT_FREE_MIB 1024u                 /* first_token_plan.md 1.3, as the batches keep */
@@ -1388,6 +1389,61 @@ static void test_session_fit_map_tails(void)
 	       "the PRO's fewest layers fit more sessions than R5's");
 }
 
+/* PP5_FITQ2's layout by its folder's original tail and, where it has none, by its bits a weight (the test map's 2.67,
+ * or 3.67 with gate and up in fq4); then with --spread_prompt_layers=1, which leaves a folder without such cuts its
+ * base's. */
+static void test_fitq2_map_layouts(void)
+{
+	enum { LAYOUT_USES = 2 };
+	static const struct {
+		uint32_t value, tail;
+		const char *names[LAYOUT_USES]; /* the base's, the spread */
+		bool is_wide;
+	} cases[] = {
+		{ DS41F_TEST_FITQ2_ORIGINAL_FROM(DS41F_PP5_FITQ2_ORIGINAL_FROM),
+		  DS41F_PP5_FITQ2_ORIGINAL_FROM,
+		  { "F32", "S32" },
+		  false },
+		{ DS41F_TEST_FITQ2_ORIGINAL_FROM(DS41F_PP5_FITQ2_ORIGINAL_FROM) |
+			  EXL3_FITQ2_FQ4,
+		  DS41F_PP5_FITQ2_ORIGINAL_FROM,
+		  { "F32", "F32" },
+		  true },
+		{ 0, DS41F_LAYERS, { "F40", "S40" }, false },
+		{ EXL3_FITQ2_FQ4, DS41F_LAYERS, { "W40", "SW40" }, true }
+	};
+	context_text = "PP5_FITQ2's layout by its folder";
+	for (uint32_t index = 0; index < COUNT_OF(cases); index++) {
+		struct pack_record *pack = NULL;
+		expect(ds41f_test_model_v41_draft_pack_open(
+			       (struct ds41f_test_model_v41_change){
+				       DS41F_TEST_MODEL_V41_CHANGE_FITQ2, NULL,
+				       cases[index].value },
+			       &pack) == STATUS_OK,
+		       "the folder's pack opens");
+		if (pack == NULL)
+			continue;
+		for (uint32_t use = 0; use < LAYOUT_USES; use++) {
+			uint32_t tail = 0;
+			const char *layout = NULL, *name = NULL;
+			ds41f_spread_prompt_layers = use;
+			expect(ds41f_options_operations.map_layout(
+				       pack, false, &tail, &layout, &name) &&
+				       tail == cases[index].tail &&
+				       name != NULL &&
+				       strcmp(name, cases[index].names[use]) ==
+					       0 &&
+				       layout != NULL,
+			       "a layout by the tail, the bits and the knob");
+		}
+		ds41f_spread_prompt_layers = 0;
+		expect((ds41f_map_expert_millibits(pack) >=
+			DS41F_FITQ2_WIDE_MILLIBITS) == cases[index].is_wide,
+		       "the experts' bits a weight");
+		pack_close(pack);
+	}
+}
+
 /* Every refusal of the options, and the command lines it takes. */
 static void test_options(void)
 {
@@ -1489,6 +1545,7 @@ int main(int argument_count, char **arguments)
 	test_session_fit_head_offload(pack);
     }
     test_session_fit_map_tails();
+    test_fitq2_map_layouts();
     test_options();
     pack_close(pack);
     test_memory_storage_reset();

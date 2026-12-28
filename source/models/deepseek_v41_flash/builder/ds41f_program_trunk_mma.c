@@ -138,6 +138,7 @@ void ds41f_trunk_mma_swap(struct ds41f_builder *b, struct kernel_launch *launch,
 	launch->block[0] = form->warps * LINEAR_THREADS_PER_WARP;
 	launch->block[1] = launch->block[LAUNCH_DIMENSIONS - 1u] = 1;
 	launch->dynamic_shared_byte_count = 0;
+	ds41f_step_shell_thin_product(b, launch, form->split);
 }
 
 static struct linear_range trunk_mma_partials_of(const struct ds41f_builder *b);
@@ -363,6 +364,7 @@ void ds41f_trunk_mma_pair_merge(struct ds41f_builder *b)
 			    first->grid[1], first->block[0], 0, &pair,
 			    sizeof(pair));
 	first->branch = branch;
+	ds41f_step_shell_pair(b, first);
 	card->launch_count--;
 }
 
@@ -403,6 +405,7 @@ ds41f_trunk_mma_wide(struct ds41f_builder *b, struct kernel_launch *launch,
 				    sets, form->warps * LINEAR_THREADS_PER_WARP,
 				    0, &thin,
 				    TRUNK_LINEAR_BFLOAT16_ARGUMENT_BYTES);
+		ds41f_step_shell_thin_product(b, launch, form->split);
 		return DS41F_OK;
 	}
 	const struct trunk_relaxed_bfloat16_arguments record = {
@@ -453,6 +456,7 @@ ds41f_trunk_mma_wide(struct ds41f_builder *b, struct kernel_launch *launch,
 				    TRUNK_MMA_REDUCE_THREADS,
 			    1, TRUNK_MMA_REDUCE_THREADS, 0, &reduce,
 			    TRUNK_RELAXED_REDUCE_ARGUMENT_BYTES);
+	ds41f_step_shell_wide_product(b, launch, reduce_launch);
 	return DS41F_OK;
 }
 

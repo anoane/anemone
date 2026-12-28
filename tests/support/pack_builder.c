@@ -273,11 +273,9 @@ void test_pack_reseal(void *pack_bytes)
     header->header_digest = header_digest;
 }
 
-static const uint32_t no_reserved_words[PACK_TENSOR_RESERVED_WORDS] = { 0 };
-
-/* What pack.h says a tensor of an open pack holds: reserved words of zero, and plain elements with no bits per
- * weight, or a matrix of two dimensions of UINT8 in exactly the bytes the reference counts for its format, its
- * shape and its bits per weight. The reference knows the formats a build carries and refuses every other value. */
+/* What pack.h says a tensor of an open pack holds: no unit of rows but for a table's in a code, and plain elements with
+ * no bits per weight, or a matrix of two dimensions of UINT8 in exactly the bytes the reference counts for its format,
+ * its shape and its bits per weight. The reference knows the formats a build carries and refuses every other value. */
 static bool tensor_holds_what_it_says(const struct pack_tensor *tensor)
 {
 	const struct matrix_shape_record shape = {
@@ -286,10 +284,13 @@ static bool tensor_holds_what_it_says(const struct pack_tensor *tensor)
 		.bits_per_weight = tensor->bits_per_weight
 	};
 	struct test_weight_format_sizes sizes = { 0 };
-	if (memcmp(tensor->reserved_zero, no_reserved_words,
-		   sizeof(no_reserved_words)) != 0) {
+	if (tensor->weight_format == WEIGHT_FORMAT_NONE &&
+	    tensor->bits_per_weight != 0)
+		return tensor->element_type == PACK_ELEMENT_UINT8 &&
+		       tensor->dimension_count == MATRIX_DIMENSION_COUNT &&
+		       tensor->dimensions[1] == PACK_BLOCK_BYTES;
+	if (tensor->row_unit_bits != 0)
 		return false;
-	}
 	if (tensor->weight_format == WEIGHT_FORMAT_NONE) {
 		return tensor->bits_per_weight == 0;
 	}

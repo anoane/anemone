@@ -23,7 +23,8 @@
 #include "engine/formats/digest/pack_digest.h"
 #include "engine/library/sampling/sampler_records.h"
 
-#define PROGRAMS 2u
+#define PLAIN_PROGRAMS 2u /* of 1 and the engine's rows */
+#define PROGRAMS SERVING_BATCH_COSTS /* at most: a menu's */
 #define CARDS 2u /* in the interleaved programs: card 0 visited twice */
 #define TARGET_SEGMENTS 3u /* of the interleaved programs */
 #define SEGMENTS (TARGET_SEGMENTS + 1u) /* optional device draft on card 0 */
@@ -143,6 +144,8 @@ static const struct draft_policy_record *configured_policy;
 static uint32_t configured_lookup_min;
 static uint32_t configured_session_acceptance;
 static uint32_t configured_step_costs[SERVING_BATCH_COSTS];
+static uint32_t menu_count, menu_rows[PROGRAMS],
+	menu_verifiers[PROGRAMS]; /* test_batch_set_menu */
 static _Atomic uint64_t device_rounds;
 static _Atomic uint32_t device_rejections;
 static _Atomic bool first_step_armed;
@@ -605,6 +608,9 @@ result_status test_batch_open(uint32_t context_tokens,
 			      segment_launches[SEGMENTS] = { 0, 0, 1,
 							     TARGET_LAUNCHES };
 	uint32_t kernel = 0;
+	const uint32_t program_count = menu_count != 0	? menu_count :
+				       engine_rows == 1 ? 1u :
+							  PLAIN_PROGRAMS;
 	model_scripts = scripts;
 	model_script_count = script_count;
 	script_cursor = 0;
@@ -666,8 +672,11 @@ result_status test_batch_open(uint32_t context_tokens,
 			 test_host_memory_backend_set_stand_in(
 				 KERNEL_FILE_FILL, KERNEL_FILL_WORDS,
 				 model_stand_in, NULL);
-	for (uint32_t program = 0; program < PROGRAMS; program++) {
-		const uint32_t row_count = program == 0 ? 1u : engine_rows;
+	for (uint32_t program = 0; program < program_count; program++) {
+		const uint32_t row_count = menu_count != 0 ?
+						   menu_rows[program] :
+					   program == 0 ? 1u :
+							  engine_rows;
 		const uint32_t view_count =
 			is_batch && row_count > VIEW_ROWS ?
 				(row_count + VIEW_ROWS - 1u) / VIEW_ROWS :
@@ -781,10 +790,13 @@ result_status test_batch_open(uint32_t context_tokens,
 	status = status != STATUS_OK ?
 			 status :
 			 step_driver_create(&test_host_memory_backend, cards,
-					    pointers,
-					    engine_rows == 1 ? 1u : PROGRAMS,
-					    NULL, &test_step_model_numbers,
+					    pointers, program_count, NULL,
+					    &test_step_model_numbers,
 					    WAIT_LIMIT, &driver);
+	status = status != STATUS_OK || menu_count == 0 ?
+			 status :
+			 step_batch_verifiers_attach(driver, menu_verifiers,
+						     menu_count);
 	status = status != STATUS_OK || pipeline_depth == 1 ?
 			 status :
 			 step_pipeline_start(driver, pipeline_depth);
@@ -878,6 +890,16 @@ void test_batch_set_draft_costs(uint32_t session_acceptance,
 		       sizeof(configured_step_costs));
 	else
 		memset(configured_step_costs, 0, sizeof(configured_step_costs));
+}
+
+void test_batch_set_menu(uint32_t count, const uint32_t *rows,
+			 const uint32_t *verifiers)
+{
+	menu_count = count;
+	for (uint32_t index = 0; index < count; index++) {
+		menu_rows[index] = rows[index];
+		menu_verifiers[index] = verifiers[index];
+	}
 }
 
 void test_batch_set_device_confidence(uint32_t low_position)

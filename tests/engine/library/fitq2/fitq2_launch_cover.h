@@ -11,7 +11,8 @@
  *   - test_fitq2_launch_covers: true for a function that is none of FITQ 2.0's, and for one whose grid has as many
  *     blocks each way as the record's outputs, inputs, rows and tiles take, no fewer and no more, of the kernel's
  *     threads. hidden: the width of the routed experts' rows. A step's down by rows may have one grid row more, for the
- *     rows without a job. Else false behind a line; a FITQ 2.0 function that is not known here is refused.
+ *     rows without a job; a table's record counts no rows, so its threads alone are looked at. Else false behind a
+ *     line; a FITQ 2.0 function that is not known here is refused.
  */
 #ifndef TEST_FITQ2_LAUNCH_COVER_H
 #define TEST_FITQ2_LAUNCH_COVER_H

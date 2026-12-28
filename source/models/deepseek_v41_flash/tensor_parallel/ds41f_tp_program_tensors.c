@@ -126,14 +126,29 @@ void ds41f_tp2_program_tensor_fill(
 	tensor->bf16_slab_rings = stage->description.bf16_slab_rings;
 	tensor->wide_exchange = stage->description.wide_exchange;
 	tensor->exchange_priority = stage->description.exchange_priority;
+	/* by the program, never by a step's live rows: the four cards must agree */
+	const bool many_sessions =
+		(stage->description.index_share ==
+			 DS41F_INDEX_SHARE_VERIFIERS ||
+		 (stage->description.index_share == DS41F_INDEX_SHARE_MANY &&
+		  build->program_rows == LINEAR_MAXIMUM_ROWS)) &&
+		ds41f_batch_verifiers(description, &build->plan->limits,
+				      build->program_rows) >=
+			DS41F_INDEX_SHARE_SESSIONS;
 	const bool index_shared =
 		build->made->program.kind == PROGRAM_THIN ||
 		(build->made->program.kind == PROGRAM_BATCH &&
-		 stage->description.index_share == DS41F_INDEX_SHARE_BATCH);
+		 (many_sessions ||
+		  stage->description.index_share == DS41F_INDEX_SHARE_BATCH));
 	tensor->index_share_bank =
 		index_shared && stage->index_share_banks.byte_count != 0 ?
 			stage->index_share_banks.byte_offset :
 			0u;
+	tensor->engram_banks = stage->engram_banks.byte_count != 0 ?
+				       stage->engram_banks.byte_offset :
+				       0u;
+	tensor->key_picks = stage->key_picks.byte_offset;
+	tensor->key_picks_bank = stage->key_picks_bank.byte_offset;
 	tensor->index_share_region_offset =
 		stage->channels[0].collective.arguments.region_offset;
 	tensor->index_share_peer_table_offset =
@@ -260,6 +275,11 @@ MUST_CHECK result_status ds41f_tp2_program_select(
 	build->draft_bf16_rows = own->description.draft_bf16_rows;
 	build->batch_draft_wide = own->description.batch_draft_wide;
 	build->ring_column_owners = own->description.ring_column_owners;
+	/* a step of several drafting users nearly always fills its program: next to nothing to leave out of its sums */
+	build->ring_live_rows =
+		own->description.ring_live_rows &&
+		ds41f_batch_verifiers(description, &build->plan->limits,
+				      build->program_rows) == 1u;
 	for (uint32_t groups = 0; groups < TRUNK_MMA_GROUPED_FORMS; groups++)
 		for (uint32_t form = 0; form < TRUNK_MMA_FORMS; form++)
 			build->trunk_mma_grouped_kernels[groups][form] =
@@ -351,7 +371,7 @@ ds41f_tp2_program_tensor_kernels(struct ds41f_builder *build, uint32_t card,
 	result_status status = tp2_join_kernel_prepare(
 		build->backend, build->cards[card], &build->tensor_join_kernel);
 	if (tensor->exact_output_shards || tensor->bf16_ring ||
-	    tensor->index_share_bank != 0)
+	    tensor->index_share_bank != 0 || tensor->key_picks_bank != 0)
 		status = DS41F_THEN(build->backend->kernel_prepare(
 			build->cards[card], KERNEL_FILE_EXACT_RING,
 			KERNEL_EXACT_RING, EXACT_RING_ARGUMENT_BYTES,

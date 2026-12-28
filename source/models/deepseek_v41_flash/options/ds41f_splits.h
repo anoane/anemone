@@ -37,9 +37,22 @@
 #define DS41F_ORIGINAL_PP5_MULTI_PIPELINE_STEPS 5u
 /* PP5_FITQ2: the first layer whose routed experts keep the original weights, the PRO's (host fit, 27 Dec 2026) */
 #define DS41F_PP5_FITQ2_ORIGINAL_FROM 32u
-/* and its serve's --decode_lane (the axis rows it shares with PP5_A4NX give none), not PP5's 2: beside three decoders
- * a 54K prompt has its first token after 13.6 s with 2, 11.5 s with 1 and 11.6 s with 0 (27 Dec 2026) */
-#define DS41F_PP5_FITQ2_DECODE_LANE 1u
+/* or none of them, where the folder's matrices hold this many thousandths of a bit a weight or more: it is close enough
+ * to the original weights without them, and all its layers hold more sessions */
+#define DS41F_FITQ2_WIDE_MILLIBITS 3000u
+/* and its serve's --decode_lane (the axis rows it shares with PP5_A4NX give none), with --lane_pair_users_from and
+ * --lane_pair_steps where so many sessions fit, and its --pair_max_users: beside a cold 60K 3 | 5 | 8 | 12 | 15 users
+ * run at 179 | 258 | 356 | 387 | 394 tok/s together, the prompt's first token after 16.9 | 18.1 | 19.7 | 19.4 | 18.6 s;
+ * with PP5's two steps in flight, one user each, at 129 | 133 | 138 | 131 | 132, after 14.4 | 14.9 | 15.9 | 15.2 |
+ * 15.2 s (3.25 bpw map, 28 Dec 2026) */
+#define DS41F_PP5_FITQ2_DECODE_LANE 5u
+#define DS41F_PP5_FITQ2_LANE_USERS 5u
+#define DS41F_PP5_FITQ2_LANE_STEPS 3u
+#define DS41F_PP5_FITQ2_STEP_USERS 4u
+/* and its --pair_users_from, two more than the steps in flight: without a prompt 8 | 12 | 16 users who write stories
+ * run at 527 | 667 | 689 tok/s together, with a step for each user at 410 | 417 | 411 (2.60 bpw map, 28 Dec 2026) */
+#define DS41F_PP5_FITQ2_PAIR_USERS \
+	(DS41F_ORIGINAL_PP5_MULTI_PIPELINE_STEPS + 2u)
 #define DS41F_TP_MULTI_PIPELINE_STEPS 2u
 /* TP4_PRO's measured serving (30 Nov 2026, v0.0.9-beta's release check, --session_slots=max), with card 0's free MiB
  * after the arenas and before the step graphs: 1 x 1M (3723), 3 x 512K (1891) and 6 x 256K (1535) served, every slot
@@ -56,9 +69,17 @@ extern const struct model_split_support
 /* the serve's measured prefill programs: the ladder's and --prefill_ladder_fine's (in the ladder's order) */
 extern const struct model_prefill_schedule ds41f_prefill_schedule;
 
-/* Measured TP4 BF16 programs, sorted by rows then verifiers. Other layouts need explicit prices. */
-extern const uint32_t ds41f_default_batch_rows[PROGRAM_BATCH_COSTS];
-extern const uint32_t ds41f_default_batch_verifiers[PROGRAM_BATCH_COSTS];
-extern const uint32_t ds41f_default_batch_step_us[PROGRAM_BATCH_COSTS];
+/* A menu of BATCH programs, sorted by rows then verifiers, and a step's measured microseconds on each. A list
+ * with a program that is not in it needs explicit prices. */
+struct ds41f_batch_menu {
+	uint32_t rows[PROGRAM_BATCH_COSTS], verifiers[PROGRAM_BATCH_COSTS],
+		step_us[PROGRAM_BATCH_COSTS];
+};
+enum ds41f_batch_menu_index {
+	DS41F_MENU_MAPS, /* the TP4 splits of a map, with the BF16 wire */
+	DS41F_MENU_FITQ2, /* TP4_FITQ2's own */
+	DS41F_BATCH_MENUS
+};
+extern const struct ds41f_batch_menu ds41f_batch_menus[DS41F_BATCH_MENUS];
 
 #endif

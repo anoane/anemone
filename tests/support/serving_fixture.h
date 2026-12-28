@@ -145,6 +145,19 @@ void test_serving_set_ignore_eos(uint32_t ignore_eos);
  * rejected_position (0..4; 5: all right). Its separate persistent ring changes the snapshot identity. */
 void test_serving_set_device_block(uint32_t positions);
 void test_serving_set_device_draft(bool enabled, uint32_t rejected_position);
+/* Before an open with a device draft and a pipeline, kept until set again: the description's pair_users_from (0, the
+ * default: none), with a third program of the engine's rows whose draft keeps a round a slot for two sessions, which
+ * swaps them in the table, or without that program. At most 14 slots. */
+enum test_serving_pairs {
+	TEST_SERVING_PAIRS_SOUND,
+	TEST_SERVING_PAIRS_SWAPPED,
+	TEST_SERVING_PAIRS_MISSING
+};
+void test_serving_set_pair_width(uint32_t width);
+void test_serving_set_pairs(uint32_t users_from, enum test_serving_pairs kind);
+/* Likewise the description's lane_pair_users_from and lane_pair_steps (0, 0, the default: none), for the lane's steps,
+ * with the same program. */
+void test_serving_set_lane_pairs(uint32_t users_from, uint32_t most_steps);
 /* Before open: one confidence score is negative (5: none); or report a structurally valid wrong emitted count on a
  * round with proposals, testing the engine's authoritative keyed-match check before publishing any flight token. */
 void test_serving_set_device_confidence(uint32_t low_position);
@@ -170,6 +183,10 @@ void test_serving_set_device_round_fault(bool wrong_emitted);
 uint64_t test_serving_device_rounds(void);
 /* Of those, the ones whose row asked for a block of its own size (STEP_ROW_DRAFT_POSITIONS). */
 uint64_t test_serving_device_short_rounds(void);
+/* And the session slots with such a round (asked), a bit each, or with one of the device's own block (not asked). */
+uint32_t test_serving_drafting_slots(bool asked);
+uint64_t test_serving_lane_pair_steps(
+	void); /* the lane's steps of two sessions (test_serving_set_pairs) */
 uint32_t test_serving_device_rejections(void);
 /* Before an open, kept until set again: the function model (with copy_period 0 its hash, else the copy) or the
  * scripts. */
@@ -198,6 +215,22 @@ bool test_serving_steps_awaited(void);
 void test_serving_steps_released(void);
 /* The same stop with no fault, once: behind the first step with a row at that position, also one of a draft's. */
 void test_serving_hold_behind(uint32_t position);
+/* After an open of the function model with a lane: session 0's first step on that queue that begins a round at position
+ * (above 0) or behind it waits until test_serving_round_released; test_serving_round_awaited: it does. The session's
+ * next step there, the same round's where that is cut, waits until the other queue has run a row of the session at its
+ * first position, at most 0.3 s. test_serving_round_order: what became of it. test_serving_fault_round, behind
+ * test_serving_hold_round: the model faults on that next step then, so its card fails. */
+enum test_serving_order {
+	TEST_SERVING_ORDER_OPEN, /* it has not run yet */
+	TEST_SERVING_ORDER_ALONE, /* it ran, and no row there on the other queue */
+	TEST_SERVING_ORDER_KEPT, /* the other queue's row there came behind it */
+	TEST_SERVING_ORDER_PASSED /* and before it, whose state it wrote over */
+};
+void test_serving_hold_round(bool on_lane, uint32_t position);
+bool test_serving_round_awaited(void);
+void test_serving_fault_round(void);
+void test_serving_round_released(void);
+enum test_serving_order test_serving_round_order(void);
 /* With the fault's, over the pool: the row at the fault's position fails nothing, but no wait for its step's queue, nor
  * a drop of the pool once the step is queued, ends before its limit. The count is of those drops. */
 void test_serving_hang_at_fault(void);

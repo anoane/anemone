@@ -6,6 +6,12 @@
 
 #define MASK_WORD_BITS 64u
 
+_Static_assert(EXL3_FITQ2_PLAIN8 - EXL3_FITQ2_FQ0P5 + 1u ==
+		       EXL3_LAYER_JOB_WIDTHS,
+	       "a layer may hold every pair of the format's widths");
+_Static_assert(EXL3_LAYER_WIDTH_PAIRS - 1u <= UINT8_MAX,
+	       "an expert's place has eight bits");
+
 bool exl3_layer_widths_add(struct exl3_layer_widths *widths, uint32_t expert,
 			   struct exl3_width_pair pair)
 {
@@ -69,7 +75,7 @@ bool exl3_layer_widths_equal(const struct exl3_layer_widths *one,
 		one->pair_count == other->pair_count &&
 		one->is_width_a_job == other->is_width_a_job &&
 		memcmp(one->pair_of, other->pair_of, sizeof(one->pair_of)) == 0;
-	for (uint32_t pair = 0; pair < EXL3_LAYER_WIDTH_PAIRS; pair++)
+	for (uint32_t pair = 0; equal && pair < one->pair_count; pair++)
 		equal = equal &&
 			one->pairs[pair].gate_up ==
 				other->pairs[pair].gate_up &&

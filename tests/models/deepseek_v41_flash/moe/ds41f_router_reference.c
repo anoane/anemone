@@ -192,11 +192,12 @@ void ds41f_test_router_select(const float *affinities, const float *bias, bool r
     select_of(affinities, bias, EXPERTS, PICKS, reference_order, experts_out, weights_out);
 }
 
-void ds41f_test_router_select_draft(const float *affinities, const float *bias, uint32_t *experts_out,
-                                    float *weights_out)
+void ds41f_test_router_select_draft(const float *affinities, const float *bias,
+				    uint32_t pick_count, uint32_t *experts_out,
+				    float *weights_out)
 {
-	select_of(affinities, bias, DS41F_DRAFT_EXPERTS,
-		  DS41F_DRAFT_EXPERTS_PER_ROW, false, experts_out, weights_out);
+	select_of(affinities, bias, DS41F_DRAFT_EXPERTS, pick_count, false,
+		  experts_out, weights_out);
 }
 
 /* The job table of choices of pick_count a row, experts [row][pick_count] and weights alike. */
@@ -246,14 +247,13 @@ void ds41f_test_router_jobs(const uint32_t (*experts)[DS41F_EXPERTS_PER_ROW],
             jobs_out);
 }
 
-void ds41f_test_router_draft_jobs(
-	const uint32_t (*experts)[DS41F_DRAFT_EXPERTS_PER_ROW],
-	const float (*weights)[DS41F_DRAFT_EXPERTS_PER_ROW], uint32_t live_rows,
-	uint32_t row_count, const uint64_t *expert_offsets,
-	struct expert_job_record *jobs_out)
+void ds41f_test_router_draft_jobs(const uint32_t *experts, const float *weights,
+				  uint32_t pick_count, uint32_t live_rows,
+				  uint32_t row_count,
+				  const uint64_t *expert_offsets,
+				  struct expert_job_record *jobs_out)
 {
-	jobs_of((const uint32_t *)experts, (const float *)weights,
-		DS41F_DRAFT_EXPERTS_PER_ROW, live_rows, row_count,
+	jobs_of(experts, weights, pick_count, live_rows, row_count,
 		expert_offsets, jobs_out);
 }
 

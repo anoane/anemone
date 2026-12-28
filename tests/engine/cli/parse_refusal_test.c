@@ -57,6 +57,12 @@ static unsigned cases_run;
 		"--session_slots=8"
 #define EMBEDDING_REFUSED \
 	"refused: --tp_replicated_embedding: 0 needs --tp_draft_layers=0 too: "
+/* a TP4_EXL3 serve in the BF16 recipe whose prompts take steps, no chunks: its widest program is --rows' */
+#define TP4_NARROW_SERVE                                                       \
+	"serve", "--placement=tp4_exl3", "--numerics=relaxed",                 \
+		"--tp_wire_bf16=1", "--cmp_order=reference",                   \
+		"--linear_order=1", "--linear_profile=0", "--pro_emulation=0", \
+		"--wide_rows=0", "--context_tokens=65536", "--session_slots=1"
 /* capture's three required options */
 #define CAPTURE_WORDS                                                     \
 	"capture", "--capture_golden=golden", "--capture_cases=keys.txt", \
@@ -197,6 +203,14 @@ int main(void)
 		  "refused: --seed=2: given twice\n",
 		  false,
 		  false },
+		{ { "serve", "--pair_max_users=1", "tables", "pack.anemone" },
+		  "refused: --pair_max_users=1: takes a number 2 to 4\n",
+		  false,
+		  false },
+		{ { "serve", "--pair_max_users=5", "tables", "pack.anemone" },
+		  "refused: --pair_max_users=5: takes a number 2 to 4\n",
+		  false,
+		  false },
 		{ { "serve", "--port=0", "tables", "pack.anemone" },
 		  "refused: --port=0: takes a number 1 to 65535\n",
 		  false,
@@ -205,9 +219,10 @@ int main(void)
 		  "refused: --card_order=1,1: takes a list of distinct numbers, at most 16 values, each 0 to 15\n",
 		  false,
 		  false },
-		{ { "serve", "--batch_rows=8,8,8,8,8,8,8,8,8", "tables",
+		{ { "serve", "--batch_rows=8,8,8,8,8,8,8,8,8,8,8", "tables",
 		    "pack.anemone" },
-		  "refused: --batch_rows=8,8,8,8,8,8,8,8,8: takes a list of numbers, at most 8 values, each 1 to 64\n",
+		  "refused: --batch_rows=8,8,8,8,8,8,8,8,8,8,8: takes a list of numbers, at most 10 values, "
+		  "each 1 to 64\n",
 		  false,
 		  false },
 		{ { "serve", "--session_slots=max", "--session_slots=max",
@@ -538,7 +553,7 @@ int main(void)
 		  "refused: --batch_rows: BATCH runs on TP4_EXL3 (or with --original_batch=1) at "
 		  "--pipeline_steps=1\n",
 		  false,
-		  true},
+		  true },
 		/* the draft's layers on every card, an axis' or the user's, against the embedding on one */
 		{ { TP4_SERVE, "--focus=decode", "--tp_replicated_embedding=0",
 		    "tables", "pack.exl3map" },
@@ -560,7 +575,23 @@ int main(void)
 		    "tables", "pack.exl3map" },
 		  "axes set --tp_draft_shards=1",
 		  true,
-		  true }
+		  true },
+		/* a quarter of the index keys a card: 1 needs a program of eight rows, 2 goes without */
+		{ { TP4_NARROW_SERVE, "--rows=6", "--tp_index_key_shares=1",
+		    "tables", "pack.exl3map" },
+		  "refused: --tp_index_key_shares: =1 needs ",
+		  false,
+		  false },
+		{ { TP4_NARROW_SERVE, "--rows=8", "--tp_index_key_shares=1",
+		    "tables", "pack.exl3map" },
+		  "",
+		  true,
+		  false },
+		{ { TP4_NARROW_SERVE, "--rows=6", "--tp_index_key_shares=2",
+		    "tables", "pack.exl3map" },
+		  "",
+		  true,
+		  false }
 	};
 	bool passed = true;
 	for (size_t index = 0; index < sizeof(tests) / sizeof(tests[0]);

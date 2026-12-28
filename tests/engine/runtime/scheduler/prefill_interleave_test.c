@@ -59,7 +59,9 @@
 #define ROUND_END_ROW   \
 	(SHORT_PROMPT + \
 	 10u) /* first of its round's four, two a step: behind the prompt, a probe's two, a round's four */
-#define CHUNK_SIZES 3u
+#define CHUNK_SIZES 5u /* with ladder_halves, else three */
+#define LADDER_SIZES 3u
+#define HALVING 2u
 #define PROGRAMS (1u + 2u * CHUNK_SIZES)
 #define SEGMENTS 4u /* a thin step's, with the draft's (draft_rounds) */
 #define STEP_OFFSET 0u
@@ -163,6 +165,8 @@
 	(2u * STEP_BATCH_MAXIMUM_SESSIONS) /* decoders that fill two steps */
 #define CONCURRENT_PROMPTS 2u /* and its long prompts */
 #define SHARE_MODES 3u /* own chunks, shared ones, shared and mixed ones */
+#define SHARE_FORMS \
+	3u /* shared_chunks_run: own chunks, shared ones, shared ones with ladder_halves */
 #define MIXED_DECODERS \
 	3u /* mixed_chunks_run: no decoder, one in turns with the prompts, one in its lane */
 #define MIXED_ALL \
@@ -345,6 +349,8 @@ static const struct chat_images
 	*slot_images; /* for submit: the images of IMAGE_SLOT's prompt */
 static bool shared_chunks; /* for the next open: prefill_shared_chunks */
 static bool
+	ladder_halves; /* for the next open: --prefill_ladder_halves' programs */
+static uint32_t
 	mixed_chunks; /* and with it: prefill_mixed_chunks, with the cone's flags */
 static enum cmp_order_code
 	sums_order; /* for the next open: the programs' CMP order */
@@ -1108,10 +1114,15 @@ static void open_fixture(struct fixture *fixture, bool batch, uint32_t order,
 		.cmp_order = sums_order,
 		.draft_positions = draft_rounds ? ROUND_DRAFTS : 0
 	};
-	const uint32_t sizes[CHUNK_SIZES] = {
-		chunk_rows, chunk_rows < SLICE_ROWS ? chunk_rows : SLICE_ROWS,
-		STEP_WIDE_LEAST_ROWS
-	};
+	const uint32_t slice = chunk_rows < SLICE_ROWS ? chunk_rows :
+							 SLICE_ROWS,
+		       least = STEP_WIDE_LEAST_ROWS,
+		       size_count = ladder_halves ? CHUNK_SIZES : LADDER_SIZES,
+		       program_count = 1u + size_count + size_count;
+	const uint32_t ladder[LADDER_SIZES] = { chunk_rows, slice, least },
+		       halves[CHUNK_SIZES] = { chunk_rows, chunk_rows / HALVING,
+					       slice, least * HALVING, least };
+	const uint32_t *const sizes = ladder_halves ? halves : ladder;
 	static const struct session_range states = { STATE_OFFSET,
 						     CONTEXT * sizeof(uint32_t),
 						     CONTEXT,
@@ -1127,14 +1138,14 @@ static void open_fixture(struct fixture *fixture, bool batch, uint32_t order,
 		.row_bytes = sizeof(uint32_t),
 		.window_rows = WINDOW_ROWS
 	};
-	for (uint32_t index = 0; index < PROGRAMS; index++) {
+	for (uint32_t index = 0; index < program_count; index++) {
 		const enum program_kind kind =
 			index == 0 ? batch ? PROGRAM_BATCH : PROGRAM_THIN :
-			index <= CHUNK_SIZES ? PROGRAM_WIDE :
-					       PROGRAM_FULL;
+			index <= size_count ? PROGRAM_WIDE :
+					      PROGRAM_FULL;
 		const uint32_t rows = index == 0 ?
 					      THIN_ROWS :
-					      sizes[(index - 1u) % CHUNK_SIZES];
+					      sizes[(index - 1u) % size_count];
 		const uint32_t segments = index == 0 && draft_rounds ?
 						  SEGMENTS :
 					  index == 0	       ? DRAFT :
@@ -1205,7 +1216,7 @@ static void open_fixture(struct fixture *fixture, bool batch, uint32_t order,
 			index == 0 ? NULL : &fixture->beside[index];
 	}
 	REQUIRE(step_driver_create(&test_backend, &fixture->card,
-				   fixture->pointers, PROGRAMS, NULL,
+				   fixture->pointers, program_count, NULL,
 				   &step_numbers, WAIT_NS,
 				   &fixture->driver) == STATUS_OK);
 	if (takes_images) {
@@ -1222,7 +1233,7 @@ static void open_fixture(struct fixture *fixture, bool batch, uint32_t order,
 			step_images_queued(fixture->driver) == images_queued &&
 			step_image_programs_attach(fixture->driver,
 						   fixture->pointers,
-						   PROGRAMS) == STATUS_OK);
+						   program_count) == STATUS_OK);
 		if (images_queued)
 			test_host_memory_backend_set_polls_before_a_mark_passes(
 				IMAGE_QUEUE, image_looks);
@@ -1231,7 +1242,7 @@ static void open_fixture(struct fixture *fixture, bool batch, uint32_t order,
 		REQUIRE(step_beside_programs_attach(
 				fixture->driver, fixture->beside_pointers,
 				takes_images ? fixture->beside_pointers : NULL,
-				PROGRAMS) == STATUS_OK);
+				program_count) == STATUS_OK);
 	if (depth > 1u)
 		REQUIRE(step_pipeline_start(fixture->driver, depth) ==
 			STATUS_OK);
@@ -1259,7 +1270,7 @@ static void open_fixture(struct fixture *fixture, bool batch, uint32_t order,
 		.prefix_thin_qualified = 1,
 		.prefill_lead_chunks = lead_chunks,
 		.prefill_shared_chunks = shared_chunks ? 1u : 0u,
-		.prefill_mixed_chunks = mixed_chunks ? 1u : 0u,
+		.prefill_mixed_chunks = mixed_chunks,
 		.prefill_cone_skip = mixed_chunks ? 1u : 0u,
 		.speculative_depth = draft_rounds ? ROUND_DRAFTS : 0u,
 		.draft_policy = draft_rounds ? &round_policy : NULL,
@@ -1547,7 +1558,8 @@ static void form_sides_run(uint32_t depth)
 		{ 3u, 1u }, { 2u, 2u }, { 1u, 2u }
 	}; /* decoders, prompts */
 	static struct trace plain[SESSIONS], traces[SESSIONS];
-	one_form = shared_chunks = mixed_chunks = true;
+	one_form = shared_chunks = true;
+	mixed_chunks = 1u;
 	for (uint32_t run = 0; run < FORMS_SIDES * SWITCH_VALUES; run++) {
 		const uint32_t decoders = sides[run / SWITCH_VALUES][0],
 			       prompts = sides[run / SWITCH_VALUES][1];
@@ -1583,7 +1595,8 @@ static void form_sides_run(uint32_t depth)
 			(fixture.form_chunks[0] != 0) == (prompts > decoders) &&
 			fixture.form_changes == (prompts > decoders ? 1u : 0u));
 	}
-	one_form = shared_chunks = mixed_chunks = false;
+	one_form = shared_chunks = false;
+	mixed_chunks = 0u;
 	second_forms = true;
 }
 
@@ -1732,6 +1745,75 @@ static void concurrent_prompts_run(uint32_t depth, uint32_t order, uint32_t cap,
 		fixture.behind_rows <= BEHIND_ROWS_MOST);
 }
 
+/* --prefill_mixed_chunks=2 (PREFILL_MIXED_TURNS): one long prompt and three of small tokens, submitted together in
+ * chunks of wide rows, with 1 and with 2; every prompt keeps its solo events. With a lead (small holds three chunks or
+ * more and is less than a quarter of the long one) the first of the three draws sooner and nobody later; without one
+ * (too few chunks, or more than a quarter, however few of them are left) every prompt draws at the same step as with
+ * 1. */
+#define TURNS_NARROW_ROWS 320u
+#define TURNS_LEAD_TOKENS 1024u /* three chunks of TURNS_NARROW_ROWS and more */
+#define TURNS_LIKE_TOKENS 1600u /* more than a quarter of LONG_PROMPT */
+#define TURNS_FEW_TOKENS 1184u /* fewer than three of CHUNK_ROWS */
+static void mixed_turns_run(uint32_t wide, uint32_t small, bool lead)
+{
+	const uint32_t slots[] = { LONG_SLOT, 0u, SECOND_LONG_SLOT,
+				   FILL_SLOT + 1u };
+	const uint32_t lengths[] = { LONG_PROMPT, small, small, small };
+	const uint32_t count = sizeof(slots) / sizeof(slots[0]);
+	struct trace solo[SESSIONS] = { 0 };
+	uint32_t first[SESSIONS] = { 0 };
+	chunk_rows = wide;
+	one_form = shared_chunks = true;
+	for (uint32_t run = 0; run < count + SWITCH_VALUES; run++) {
+		struct fixture f;
+		struct trace group[SESSIONS] = { 0 };
+		const bool alone = run < count;
+		mixed_chunks = alone ? 1u : run - count + 1u;
+		open_fixture(&f, false, 0, 0, 0, PIPELINE_DEPTH, 1u, 0, true);
+		if (alone)
+			submit_rows(&f, slots[run], prompt, 0, lengths[run],
+				    KEPT_LIMIT);
+		else {
+			atomic_store(&f.is_held, true);
+			submit_rows(&f, FILL_SLOT, prompt, 0, SHORT_PROMPT, 1u);
+			pipeline_held(&f, 1u);
+			for (uint32_t i = 0; i < count; i++)
+				submit_rows(&f, slots[i], prompt, 0, lengths[i],
+					    KEPT_LIMIT);
+			atomic_store(&f.is_held, false);
+		}
+		for (uint32_t remaining = alone ? 1u : count + 1u; remaining;) {
+			if (take(&f, alone ? solo : group))
+				remaining--;
+		}
+		close_fixture(&f);
+		if (alone)
+			continue;
+		for (uint32_t i = 0; i < count; i++) {
+			const uint32_t slot = slots[i];
+			const uint32_t draw = f.first_draws[slot];
+			REQUIRE(draw != 0 &&
+				same_events(&solo[slot], &group[slot]));
+			if (mixed_chunks == 1u)
+				first[slot] = draw;
+			else if (lead)
+				REQUIRE(draw <= first[slot]);
+			else
+				REQUIRE(draw == first[slot]);
+		}
+		if (lead && mixed_chunks == PREFILL_MIXED_TURNS)
+			REQUIRE(f.first_draws[FILL_SLOT + 1u] <
+				first[FILL_SLOT + 1u]);
+		printf("mixed turns %u width %u first draws %u/%u/%u/%u\n",
+		       mixed_chunks, wide, f.first_draws[0],
+		       f.first_draws[SECOND_LONG_SLOT],
+		       f.first_draws[FILL_SLOT + 1u], f.first_draws[LONG_SLOT]);
+	}
+	one_form = shared_chunks = false;
+	mixed_chunks = 0;
+	chunk_rows = CHUNK_ROWS;
+}
+
 /* --prefill_lead_chunks: two long prompts submitted together at PIPELINE_DEPTH, in turns (1) and with LEAD_CHUNKS:
  * both keep their solo bits; with the lead the first prompt draws at least LEAD_GAIN_STEPS steps sooner and the other
  * at most LEAD_SLACK_STEPS later (the lead's last steps run beside the other's chunks: nobody waits for a whole
@@ -1788,18 +1870,22 @@ static void lead_prompts_run(void)
 
 /* --prefill_shared_chunks: prompts of five lengths, below the least chunk to several of the largest, submitted while
  * the card waits: each with its solo bits, in chunks of several prompts' whole granules, in fewer steps than with
- * chunks of their own; and a prompt alone the same bits too. */
+ * chunks of their own; and a prompt alone the same bits too. With --prefill_ladder_halves' programs of 512 and 128
+ * rows between those of 1,024, 256 and 64 the same, in fewer steps again. */
 static void shared_chunks_run(void)
 {
 	static const uint32_t lengths[SESSIONS] = { 499u, 61u, 1000u, 2101u,
 						    LONG_PROMPT };
 	struct fixture fixture;
-	struct trace solo[SWITCH_VALUES][SESSIONS] = { 0 };
+	static struct trace solo[SHARE_FORMS][SESSIONS];
+	memset(solo, 0, sizeof(solo));
 	one_form = true;
 	prompt_lengths = lengths;
-	for (uint32_t shares = 0; shares < SWITCH_VALUES; shares++)
+	chunk_rows = CROWD_ROWS;
+	for (uint32_t shares = 0; shares < SHARE_FORMS; shares++)
 		for (uint32_t slot = 0; slot < SESSIONS; slot++) {
 			shared_chunks = shares != 0;
+			ladder_halves = shares + 1u == SHARE_FORMS;
 			open_fixture(&fixture, false, 0, 0, 0, PIPELINE_DEPTH,
 				     1u, 0, true);
 			submit(&fixture, slot);
@@ -1814,10 +1900,11 @@ static void shared_chunks_run(void)
 					       sizeof(solo[0][slot].events[0])) ==
 					0);
 		}
-	uint32_t steps[SWITCH_VALUES];
-	for (uint32_t shares = 0; shares < SWITCH_VALUES; shares++) {
+	uint32_t steps[SHARE_FORMS];
+	for (uint32_t shares = 0; shares < SHARE_FORMS; shares++) {
 		struct trace traces[SESSIONS] = { 0 };
 		shared_chunks = shares != 0;
+		ladder_halves = shares + 1u == SHARE_FORMS;
 		open_fixture(&fixture, false, 0, 0, 0, PIPELINE_DEPTH, 1u, 0,
 			     true);
 		atomic_store(&fixture.is_held, true);
@@ -1836,12 +1923,16 @@ static void shared_chunks_run(void)
 					       sizeof(solo[0][slot].events[0])) ==
 					0);
 		steps[shares] = fixture.front_steps;
-		printf("shared chunks=%u: %u steps, %u chunks of several prompts\n",
-		       shares, fixture.front_steps, fixture.shared_steps);
+		printf("shared chunks=%u, halves=%u: %u steps, %u chunks of several prompts\n",
+		       shared_chunks ? 1u : 0u, ladder_halves ? 1u : 0u,
+		       fixture.front_steps, fixture.shared_steps);
 		REQUIRE((fixture.shared_steps != 0) == (shares != 0));
 	}
 	REQUIRE(steps[1] + SHARED_FEWER_STEPS <= steps[0]);
+	REQUIRE(steps[SHARE_FORMS - 1u] < steps[1]);
 	shared_chunks = false;
+	ladder_halves = false;
+	chunk_rows = CHUNK_ROWS;
 	one_form = false;
 	prompt_lengths = NULL;
 }
@@ -3625,6 +3716,9 @@ int main(void)
 						prompts, 1u, waiters);
 	batch_turns_run(solo, TURNS_TWO_STEPS, 1u, BURST_ROUNDS, 0);
 	lead_prompts_run();
+	mixed_turns_run(CHUNK_ROWS, TURNS_FEW_TOKENS, false);
+	mixed_turns_run(TURNS_NARROW_ROWS, TURNS_LEAD_TOKENS, true);
+	mixed_turns_run(TURNS_NARROW_ROWS, TURNS_LIKE_TOKENS, false);
 	shared_chunks_run();
 	mixed_chunks_run();
 	mixed_first_run();

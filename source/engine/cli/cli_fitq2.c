@@ -34,6 +34,7 @@
 #define HEX_DIGITS_PER_BYTE 2u
 #define LAYERS_TEXT_BYTES 256u
 #define BYTES_PER_GIB 1073741824.0
+#define MILLIBITS_A_BIT 1000.0
 
 /* The folder, then further ones that hold copies of some of its shards; NULL: --model_dir's */
 static char *folders[STORAGE_MAXIMUM_COPIES];
@@ -120,18 +121,37 @@ static void layers_write(const struct pack_record *base,
 	}
 }
 
+static enum fitq2_dense_source dense_source(void)
+{
+	return model_options()->fitq2_dense == NULL ?
+		       FITQ2_DENSE_ORIGINAL :
+		       model_options()->fitq2_dense();
+}
+
 /* Which unit keeps the original weights: the routed experts of a layer from the split's on, and what is no routed
- * expert unless the folder is to give that too (model_options.h). */
-MUST_CHECK static result_status units_choose(const struct pack_record *base,
-					     bool **unit_is_original_out)
+ * expert unless the folder is to give that too, the n-gram tables apart from the rest (model_options.h). */
+MUST_CHECK static result_status
+units_choose(const struct pack_record *base,
+	     const struct fitq2_container *container, bool for_fit_only,
+	     bool **unit_is_original_out)
 {
 	const uint32_t unit_count = pack_header_of(base)->unit_count;
+	const uint32_t millibits = fitq2_container_millibits(container);
+	bool is_by_folder = false;
 	const uint32_t original_from =
 		model_options()->fitq2_original_from != NULL ?
-			model_options()->fitq2_original_from() :
+			model_options()->fitq2_original_from(millibits,
+							     &is_by_folder) :
 			PACK_NO_LAYER;
-	const bool is_dense_original = model_options()->fitq2_dense == NULL ||
-				       !model_options()->fitq2_dense();
+	if (is_by_folder && !for_fit_only)
+		(void)fprintf(
+			stderr,
+			"fitq2: --fitq2_original_from=%" PRIu32
+			" by the folder: its matrices hold %.2f bits a weight\n",
+			original_from, (double)millibits / MILLIBITS_A_BIT);
+	const bool is_dense_original = dense_source() == FITQ2_DENSE_ORIGINAL;
+	const bool is_table_original = model_options()->fitq2_tables == NULL ||
+				       !model_options()->fitq2_tables();
 	bool *const choice = calloc(unit_count, sizeof(**unit_is_original_out));
 	if (choice == NULL)
 		return STATUS_OUT_OF_MEMORY;
@@ -140,6 +160,8 @@ MUST_CHECK static result_status units_choose(const struct pack_record *base,
 			&pack_units_of(base)[unit];
 		choice[unit] = record->unit_kind == PLACEMENT_UNIT_ON_DEMAND ?
 				       record->layer_index >= original_from :
+			       record->unit_kind == PLACEMENT_UNIT_HOST_ONLY ?
+				       is_table_original :
 				       is_dense_original;
 	}
 	*unit_is_original_out = choice;
@@ -290,21 +312,42 @@ static void source_print(const struct fitq2_container *container,
 		from_folder, folders[0], summary->on_demand.matrix_count,
 		(double)summary->on_demand.byte_count / BYTES_PER_GIB, digest,
 		seconds);
-	if (summary->rest.matrix_count != 0)
+	/* what comes from the folder beside them, and what does not */
+	static const struct {
+		const char *taken, *left;
+	} dense[] = {
+		[FITQ2_DENSE_ORIGINAL] = { "",
+					   "attention, shared experts, embedding, head" },
+		[FITQ2_DENSE_WHOLE] = { "attention, shared experts, n-gram projections, index keys, embedding and head",
+					"norms, stream mixes, routers, compressors" },
+		[FITQ2_DENSE_NARROWER] = { "shared experts and what else it has in fewer bits than the original",
+					   "every other matrix, norms, stream mixes, routers, compressors" },
+		[FITQ2_DENSE_NARROWER_UNSHARED] = { "matrices it has in fewer bits than the original",
+						    "shared experts, every other matrix, norms, mixes, routers" }
+	};
+	const enum fitq2_dense_source from = summary->rest.matrix_count != 0 ?
+						     dense_source() :
+						     FITQ2_DENSE_ORIGINAL;
+	if (from != FITQ2_DENSE_ORIGINAL)
+		(void)fprintf(stderr,
+			      "fitq2: %s come from it too: %" PRIu32
+			      " matrices, %.2f GiB (--fitq2_dense=%d)\n",
+			      dense[from].taken, summary->rest.matrix_count,
+			      (double)summary->rest.byte_count / BYTES_PER_GIB,
+			      (int)from);
+	if (summary->tables.matrix_count != 0)
 		(void)fprintf(
 			stderr,
-			"fitq2: attention, shared experts, n-gram projections, "
-			"index keys, embedding and head come from it too: "
-			"%" PRIu32 " matrices, %.2f GiB (--fitq2_dense=1)\n",
-			summary->rest.matrix_count,
-			(double)summary->rest.byte_count / BYTES_PER_GIB);
+			"fitq2: the Engram tables come from it too: %" PRIu32
+			" of code %s, %.2f GiB in blocks (--fitq2_tables=1)\n",
+			summary->tables.matrix_count,
+			fitq2_code_shape(summary->table_code)->name,
+			(double)summary->tables.byte_count / BYTES_PER_GIB);
 	(void)fprintf(
 		stderr,
-		"fitq2: everything else comes from the original weights %s: %s, draft and Engram tables%s%s\n",
-		original_paths[0],
-		summary->rest.matrix_count != 0 ?
-			"norms, stream mixes, routers, compressors" :
-			"attention, shared experts, embedding, head",
+		"fitq2: everything else comes from the original weights %s: %s, draft%s%s%s\n",
+		original_paths[0], dense[from].left,
+		summary->tables.matrix_count != 0 ? "" : " and Engram tables",
 		original[0] != '\0' ? ", and the routed experts of layers " :
 				      "",
 		original);
@@ -412,15 +455,25 @@ MUST_CHECK result_status fitq2_source_open(bool for_fit_only)
 	if (status == STATUS_OK && !for_fit_only)
 		status = folders_check(&container, problem);
 	if (status == STATUS_OK)
-		status = units_choose(original.pack, &unit_is_original);
+		status = units_choose(original.pack, &container, for_fit_only,
+				      &unit_is_original);
 	if (status == STATUS_OK) {
+		static const enum fitq2_pack_rest rest_of[] = {
+			[FITQ2_DENSE_ORIGINAL] =
+				FITQ2_PACK_REST_WHOLE, /* its units are the original's */
+			[FITQ2_DENSE_WHOLE] = FITQ2_PACK_REST_WHOLE,
+			[FITQ2_DENSE_NARROWER] = FITQ2_PACK_REST_NARROWER,
+			[FITQ2_DENSE_NARROWER_UNSHARED] =
+				FITQ2_PACK_REST_NARROWER_UNBOUND
+		};
 		const struct fitq2_pack_request request = {
 			.base = original.pack,
 			.base_bytes = original.bytes,
 			.container = &container,
 			.folder = folders[0],
 			.model = &model_chosen->snapshot->fitq2,
-			.unit_is_original = unit_is_original
+			.unit_is_original = unit_is_original,
+			.rest = rest_of[dense_source()]
 		};
 		status = fitq2_pack_build(&request, &fitq2_source, &summary,
 					  problem);

@@ -213,6 +213,7 @@ static bool pipeline_steps_was_given, draft_policy_was_given,
 uint32_t session_slots = 1, step_graphs, pipeline_steps = 1, prefill_cone;
 /* --session_slots=max was given: resolved at the placement step, as cli_state.h says at SESSION_SLOTS_MAX_* */
 bool session_slots_max;
+bool session_savings; /* cli_state.h */
 /* 0: serial companion flights; 1: disjoint CMP-prefix and native-PRO-tail workers. */
 uint32_t tp_pipeline_overlap;
 /* The pipeline's schedule (step.h's step_pipeline_schedule): each the enumerator of its word (take_word); 0, the
@@ -244,6 +245,7 @@ uint32_t batch_rows[PROGRAM_BATCH_COSTS];
 /* BATCH: a step's microseconds on each BATCH program, fewest rows first: each step verifies the drafts that buy the
  * most expected tokens a microsecond (scheduler.c's step plan); none: the draft policy's depths */
 uint32_t batch_step_us[SERVING_BATCH_COSTS];
+bool batch_costs_were_given; /* --batch_step_us, also its 0 */
 /* BATCH: each --batch_rows program's drafting sessions (its draft walks), apart from its rows: a step then takes the
  * fewest-row program holding its rows and its drafting sessions (--batch_step_us can then trim rows); none: rows / 6 */
 uint32_t batch_verifiers[PROGRAM_BATCH_COSTS];
@@ -337,6 +339,8 @@ uint32_t prefill_ladder_fine =
 uint32_t prefill_ladder_1536 =
 	1; /* a ladder above the model's 1,536-row rung takes a program of that many rows too
 					    (ri06: identical, a 1,905-token prompt -84 ms) */
+uint32_t prefill_ladder_halves; /* half of every size whose next one is a quarter of it: shared chunks take a prompt's
+				 * end in fewer of them (scheduler_flights.c) */
 uint32_t prefill_front_tail =
 	FRONT_TAIL_AUTO; /* with the tail program: a wide one for the front region's tail
 							   too (by default where the tail program applies) */
@@ -666,6 +670,7 @@ struct engine_option_values engine_values(void)
 		.is_generating = is_generating,
 		.context_tokens = context_tokens,
 		.step_rows = step_rows[0],
+		.row_capacity = effective_row_capacity(),
 		.full_steps = full_steps,
 		.is_serving = is_serving,
 		.is_capturing = is_capturing,
@@ -676,6 +681,7 @@ struct engine_option_values engine_values(void)
 		.prefill_tail_rows = prefill_tail_rows,
 		.prefill_thin_tail = prefill_thin_tail,
 		.session_slots_max = session_slots_max,
+		.session_savings = session_savings,
 		.session_directory_given = session_directory != NULL,
 		.prefix_reuse = prefix_reuse,
 		.prefix_reuse_exact = prefix_reuse_exact,
@@ -989,7 +995,7 @@ static bool take_cmp_order(const char *argument, bool *was_given)
  * word the knob does not take, or a repeat, is refused as any untaken option (option_refused). */
 static const char *const pipeline_order_words[] = { "oldest", "diagonal" };
 static const char *const pipeline_arrival_words[] = { "queued", "front",
-						      "all" };
+						      "returns", "all" };
 static const char *const pipeline_retire_words[] = { "drain", "mark" };
 static const char *const side_copies_words[] = { "off", "large", "all" };
 static const char *const session_pool_words[] = { "static", "elastic" };
@@ -1399,8 +1405,8 @@ bool parse_arguments(int argument_count, char **arguments)
 		  PREFILL_LEAD_MOST_CHUNKS, 1, TAKEN_BY_SERVE },
 		{ "--prefill_shared_chunks=", &prefill_shared_chunks, 0, 1, 1,
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
-		{ "--prefill_mixed_chunks=", &prefill_mixed_chunks, 0, 1, 1,
-		  TAKEN_BY_SERVE },
+		{ "--prefill_mixed_chunks=", &prefill_mixed_chunks, 0,
+		  PREFILL_MIXED_TURNS, 1, TAKEN_BY_SERVE },
 		{ "--prefill_decode_every=", &prefill_decode_every, 0,
 		  PREFILL_DECODE_MOST_EVERY, 1, TAKEN_BY_SERVE },
 		{ "--prefill_decode_waiters=", &prefill_decode_waiters, 0, 1, 1,
@@ -1424,6 +1430,8 @@ bool parse_arguments(int argument_count, char **arguments)
 		{ "--prefill_ladder_1536=", &prefill_ladder_1536, 0, 1, 1,
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--prefill_ladder_fine=", &prefill_ladder_fine, 0, 1, 1,
+		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
+		{ "--prefill_ladder_halves=", &prefill_ladder_halves, 0, 1, 1,
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--prefill_front_tail=", &prefill_front_tail, 0,
 		  FRONT_TAIL_ALL, 1, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
@@ -1604,7 +1612,7 @@ bool parse_arguments(int argument_count, char **arguments)
 	bool engram_step_io_was_given = false;
 	bool engram_ram_auto_was_given = false;
 	draft_policy_was_given = false;
-	bool batch_costs_were_given = false;
+	batch_costs_were_given = false;
 	bool draft_learning_was_given = false, draft_base_was_given = false;
 	bool draft_tail_was_given = false, draft_row_was_given = false;
 	uint32_t draft_kind = SPECULATIVE_OFF;
@@ -2205,10 +2213,15 @@ bool parse_arguments(int argument_count, char **arguments)
 			"PP5's and PP5_FITQ2's alone, with the reference CMP order (--cmp_order=relaxed sums by a "
 			"step's rows: another prompt would change an answer), in turns (--prefill_order=0, "
 			"--prefill_prompt_chunks=1), with the exact plan and no cap on its chunks");
-	if (prefill_mixed_chunks == 1u && prefill_shared_chunks_applied() == 0)
+	if (prefill_mixed_chunks_applied() != 0 &&
+	    prefill_shared_chunks_applied() == 0)
 		return parse_refused(
 			"--prefill_mixed_chunks",
 			"with chunks that hold several prompts' rows alone (--prefill_shared_chunks=1)");
+	if (prefill_ladder_halves == 1u && prefill_shared_chunks_applied() == 0)
+		return parse_refused(
+			"--prefill_ladder_halves",
+			"with chunks by a part of the prompts' rows alone (--prefill_shared_chunks=1)");
 	/* the head offload's recipe, then the exact reference's */
 	if (!model_written_none(MODEL_WRITTEN_REFERENCE))
 		return false;

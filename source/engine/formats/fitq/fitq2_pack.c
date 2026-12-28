@@ -35,7 +35,10 @@ struct builder {
 	uint32_t tensor_count, segment_count, path_count;
 	unsigned char *memory; /* the overlay's */
 	uint64_t memory_byte_count;
-	struct fitq2_pack_share on_demand, rest;
+	struct snapshot_table tables[SNAPSHOT_TABLES_MOST];
+	uint32_t table_count;
+	struct fitq2_pack_share on_demand, tables_share, rest;
+	enum fitq2_code table_code;
 };
 
 /* The path of the shard a record lies in, taken into the list at its first record. */
@@ -504,7 +507,87 @@ MUST_CHECK static result_status rows_add(struct builder *builder,
 	return STATUS_OK;
 }
 
-/* Every matrix of the base that place gives a record and that no unit of the original's holds. */
+/* Whether enum fitq2_pack_rest leaves the tensor the base's own: its record's form would take no less room, or it is
+ * bound to others. A record that is missing is for the add to refuse. */
+static bool keeps_the_base(const struct builder *builder,
+			   const struct pack_tensor *tensor,
+			   const struct fitq2_source *source)
+{
+	const enum fitq2_pack_rest rest = builder->request->rest;
+	if (rest == FITQ2_PACK_REST_WHOLE)
+		return false;
+	if (source->is_bound)
+		return rest == FITQ2_PACK_REST_NARROWER_UNBOUND;
+	const struct fitq2_record *const record = fitq2_container_find(
+		builder->request->container, source->record);
+	return tensor->weight_format == WEIGHT_FORMAT_NONE ||
+	       (record != NULL && record->kind == FITQ2_PLAIN8);
+}
+
+/* An n-gram table's rows in blocks, as the record's: its shard holds the rings, then a scale a row. */
+MUST_CHECK static result_status table_add(struct builder *builder,
+					  const struct pack_tensor *tensor,
+					  const char *name,
+					  const struct fitq2_source *source)
+{
+	const struct fitq2_record *const record = fitq2_container_find(
+		builder->request->container, source->record);
+	const bool is_table = record != NULL &&
+			      record->kind == FITQ2_PACKEDROW &&
+			      record->inputs == FITQ2_TILE_VALUES &&
+			      record->outputs != 0 && source->first_output == 0;
+	if (!is_table || builder->table_count == SNAPSHOT_TABLES_MOST) {
+		PROBLEM(builder->problem, "%s: %s the n-gram table %.*s",
+			source->record,
+			record == NULL ? "a record is missing, that of" :
+					 "a record that is not",
+			(int)tensor->name_byte_count, name);
+		return STATUS_UNSUPPORTED;
+	}
+	const uint32_t value_bytes =
+			       fitq2_code_shape(record->code)->tile_words *
+			       (uint32_t)sizeof(uint32_t),
+		       scale_bytes = (uint32_t)sizeof(uint16_t),
+		       in_block =
+			       PACK_BLOCK_BYTES / (value_bytes + scale_bytes),
+		       blocks = (record->outputs - 1u) / in_block + 1u;
+	uint32_t path = 0;
+	const result_status status = shard_path(builder, record, &path);
+	if (status != STATUS_OK)
+		return status;
+	struct overlay_tensor *const rows =
+		&builder->tensors[builder->tensor_count++];
+	*rows = (struct overlay_tensor){
+		.name = name,
+		.name_byte_count = tensor->name_byte_count,
+		.weight_format = WEIGHT_FORMAT_NONE,
+		.outputs = blocks,
+		.inputs = PACK_BLOCK_BYTES,
+		.bits_per_weight = stored_width_of(record),
+		.byte_count = (uint64_t)blocks * PACK_BLOCK_BYTES,
+		.first_segment = builder->segment_count,
+		.segment_count = 1u
+	};
+	memcpy(&rows->row_unit_bits, &record->unit, sizeof(record->unit));
+	builder->segments[builder->segment_count++] =
+		(struct snapshot_segment){ .byte_count = rows->byte_count,
+					   .file_index = builder->table_count,
+					   .kind = SNAPSHOT_TABLE_ROWS };
+	builder->tables[builder->table_count++] = (struct snapshot_table){
+		.row_count = record->outputs,
+		.values_offset = record->parts[FITQ2_PART_VALUES].byte_offset,
+		.scales_offset = record->parts[FITQ2_PART_SCALES].byte_offset,
+		.values_file = path,
+		.scales_file = path,
+		.value_bytes = value_bytes,
+		.scale_bytes = scale_bytes
+	};
+	builder->table_code = record->code;
+	return STATUS_OK;
+}
+
+/* Every matrix of the base that place gives a record, that no unit of the original's holds and that keeps_the_base does
+ * not leave. */
 MUST_CHECK static result_status matrices_add(struct builder *builder)
 {
 	const struct fitq2_pack_request *const request = builder->request;
@@ -519,24 +602,32 @@ MUST_CHECK static result_status matrices_add(struct builder *builder)
 		const uint32_t unit =
 			pack_extents_of(request->base)[tensor->extent_index]
 				.unit_index;
+		const bool is_on_demand =
+			pack_units_of(request->base)[unit].unit_kind ==
+			PLACEMENT_UNIT_ON_DEMAND;
+		const bool is_table =
+			tensor->weight_format == WEIGHT_FORMAT_NONE &&
+			tensor->element_type == PACK_ELEMENT_UINT8;
 		struct fitq2_source source = { .sign_group = FITQ2_OWN_SIGNS };
 		if ((request->unit_is_original != NULL &&
 		     request->unit_is_original[unit]) ||
 		    !request->model->place(name, tensor->name_byte_count,
-					   &source))
+					   &source) ||
+		    (!is_on_demand && !is_table &&
+		     keeps_the_base(builder, tensor, &source)))
 			continue;
-		status = tensor->weight_format == WEIGHT_FORMAT_NONE ?
-				 rows_add(builder, tensor, name, &source) :
-				 matrix_add(builder, name,
-					    tensor->name_byte_count,
-					    tensor->dimensions, &source);
+		status = is_table ? table_add(builder, tensor, name, &source) :
+			 tensor->weight_format == WEIGHT_FORMAT_NONE ?
+				    rows_add(builder, tensor, name, &source) :
+				    matrix_add(builder, name,
+					       tensor->name_byte_count,
+					       tensor->dimensions, &source);
 		if (status != STATUS_OK)
 			break;
 		struct fitq2_pack_share *const share =
-			pack_units_of(request->base)[unit].unit_kind ==
-					PLACEMENT_UNIT_ON_DEMAND ?
-				&builder->on_demand :
-				&builder->rest;
+			is_table     ? &builder->tables_share :
+			is_on_demand ? &builder->on_demand :
+				       &builder->rest;
 		share->matrix_count++;
 		share->byte_count +=
 			builder->tensors[builder->tensor_count - 1u].byte_count;
@@ -613,6 +704,8 @@ result_status fitq2_pack_build(const struct fitq2_pack_request *request,
 			.tensor_count = builder.tensor_count,
 			.segments = builder.segments,
 			.segment_count = builder.segment_count,
+			.tables = builder.tables,
+			.table_count = builder.table_count,
 			.memory = builder.memory,
 			.memory_byte_count = builder.memory_byte_count
 		};
@@ -626,6 +719,8 @@ result_status fitq2_pack_build(const struct fitq2_pack_request *request,
 		*pack_out = pack;
 		*summary_out = (struct fitq2_pack_summary){
 			.on_demand = builder.on_demand,
+			.tables = builder.tables_share,
+			.table_code = builder.table_code,
 			.rest = builder.rest,
 			.base_file_count = base_files
 		};

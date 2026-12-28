@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "models/deepseek_v41_flash/engram/ds41f_engram_rows_records.h"
 
 #define MOST_NUMBER_DIGITS 9u
 #define DECIMAL_BASE 10u
@@ -126,7 +127,8 @@ static bool is_dense_matrix(struct rest rest)
 }
 
 /* The routed experts, "layers.L.ffn.experts.E.w1.weight" and its siblings: w1 and w3 are the halves of the record
- * gate_up, in this order, w2 is down. Then the dense matrices, each a record of its name. Every other tensor is the
+ * gate_up, in this order, w2 is down. Then the dense matrices, each a record of its name, a shared expert's bound to
+ * each other, and the n-gram tables, whose rows a pack keeps as "layers.L.engram.embed.rows". Every other tensor is the
  * original's. */
 static bool ds41f_fitq2_place(const char *name, uint32_t name_byte_count,
 			      struct fitq2_source *source_out)
@@ -139,10 +141,21 @@ static bool ds41f_fitq2_place(const char *name, uint32_t name_byte_count,
 			       "%.*s", (int)name_byte_count, name);
 		source_out->first_output = 0;
 		source_out->sign_group = FITQ2_OWN_SIGNS;
+		source_out->is_bound = take_word(&rest, "layers.") &&
+				       take_number(&rest, &layer) &&
+				       take_word(&rest, "ffn.shared_experts.");
 		return true;
 	}
-	if (!take_word(&rest, "layers.") || !take_number(&rest, &layer) ||
-	    !take_word(&rest, "ffn.experts.") || !take_number(&rest, &expert))
+	if (!take_word(&rest, "layers.") || !take_number(&rest, &layer))
+		return false;
+	if (is_word(rest, DS41F_ENGRAM_ROWS_NAME)) {
+		(void)snprintf(source_out->record, sizeof(source_out->record),
+			       "layers.%u.engram.embed.weight", layer);
+		source_out->first_output = 0;
+		source_out->sign_group = FITQ2_OWN_SIGNS;
+		return true;
+	}
+	if (!take_word(&rest, "ffn.experts.") || !take_number(&rest, &expert))
 		return false;
 	const bool is_down = is_word(rest, "w2.weight"),
 		   is_up = is_word(rest, "w3.weight");

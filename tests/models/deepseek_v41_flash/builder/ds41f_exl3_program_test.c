@@ -1371,13 +1371,18 @@ static void check_batch(const struct pack_record *pack, bool shards,
 						model->stages[card]
 							->batch_rows
 							.byte_offset +
-						ds41f_batch_rows_offset(part);
+						ds41f_batch_rows_offset(
+							&model->stages[card]
+								 ->description,
+							part);
 					if (rows_draft &&
 					    arguments.output_offset >=
 						    logits_at &&
 					    arguments.output_offset <
 						    logits_at +
 							    ds41f_batch_rows_bytes(
+								    &model->stages[card]
+									     ->description,
 								    part)) {
 						draft_wides +=
 							arguments.flags == 0 &&

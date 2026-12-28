@@ -73,6 +73,7 @@
 #include "engine/runtime/placement/placement.h"
 #include "engine/library/block_scaled_linear/relaxed_linear.h"
 #include "engine/storage/storage_seam.h"
+#include "engine/formats/weights/exl3_storage.h"
 #include "engine/formats/weights/weight_format_seam.h"
 #include "support/host_memory_backend.h"
 #include "support/memory_storage.h"
@@ -1078,11 +1079,11 @@ static void test_tensor_refusals(void)
 		DS41F_TEST_MIXED_TWO_PAIRS },
 	      STATUS_UNSUPPORTED,
 	      "a layer of such widths is not served by this GPU split" },
-	    /* a FITQ 2.0 layer of one width pair more than a layer holds */
-	    { { DS41F_TEST_MODEL_V41_CHANGE_FITQ2, NULL,
-		DS41F_TEST_FITQ2_MANY_DOWNS },
+	    /* a FITQ 2.0 layer holds every pair of widths, but an expert's gate and up are one */
+	    { { DS41F_TEST_MODEL_V41_CHANGE_FITQ2,
+		"layers.3.ffn.experts.5.w3.weight", EXL3_FITQ2_FQ5 },
 	      STATUS_UNSUPPORTED,
-	      "are the layer's pair 10: a layer holds at most 9 (gate and up, down) width pairs in this build" },
+	      "a layer of such widths is not served by this GPU split" },
     };
     ds41f_test_model_v41_five_cards(card_of_unit, UNIT_COUNT, 0);
     for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {

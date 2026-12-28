@@ -16,7 +16,9 @@
  *     after closing the object), opens it through test_memory_storage (reset first; the storage keeps the bytes as
  *     its pack) and attaches each table where its extent lies. heads of 0 or above ENGRAM_MAXIMUM_ROWS_PER_TOKEN,
  *     or a NULL output, is STATUS_INVALID_ARGUMENT; another failure is the status of the memory, the storage, the
- *     pack, the n-gram object or a digest. A failure leaves both outputs untouched and nothing allocated.
+ *     pack, the n-gram object or a digest. test_engram_pack_open_coded writes the same pack with tables that state
+ *     a row code and a unit each (engram.h), as many rows of that code's bytes in a block as fit; what open says of
+ *     them is the caller's to expect. A failure leaves both outputs untouched and nothing allocated.
  */
 #ifndef TEST_ENGRAM_PACK_H
 #define TEST_ENGRAM_PACK_H
@@ -36,5 +38,13 @@ MUST_CHECK result_status test_engram_pack_open(
 MUST_CHECK result_status
 test_engram_pack_open_heads(uint32_t heads, unsigned char **pack_out,
 			    struct engram_record **engram_out);
+struct test_engram_rows {
+	uint32_t row_code,
+		row_unit_bits; /* pack_tensor's; 0 and 0: the original's */
+};
+MUST_CHECK result_status test_engram_pack_open_coded(
+	uint32_t heads,
+	const struct test_engram_rows rows[TEST_ENGRAM_PACK_TABLES],
+	unsigned char **pack_out, struct engram_record **engram_out);
 
 #endif

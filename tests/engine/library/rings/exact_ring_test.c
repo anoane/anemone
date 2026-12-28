@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "engine/library/rings/exact_ring.h"
+#include "engine/program/step_records.h"
 
 #define TEST_ARENA_BYTES (16ull << 20u)
 #define TEST_REGION 4096u
@@ -243,6 +244,67 @@ static void unequal_refusals(void)
 	refuses(&own, "a bank short of the widest owner's packs");
 }
 
+/* live_step: the record of a sum with column owners names the step's block, at offset 0 too, out of place and in
+ * place; no other mode takes one, and the block lies apart from what the ring writes. */
+static void live_rows(void)
+{
+	static const uint64_t steps[] = { 0, TEST_REGION };
+	for (uint32_t at = 0; at < sizeof(steps) / sizeof(steps[0]); at++)
+		for (uint32_t in_place = 0; in_place <= 1u; in_place++) {
+			struct exact_ring_description own = equal_owners(
+				TEST_PACKS, EXACT_RING_BF16_SUM_COLUMNS);
+			struct kernel_launch launch;
+			struct exact_ring_arguments record = { 0 };
+			own.live_step =
+				(struct linear_range){ steps[at],
+						       STEP_BLOCK_BYTES_VALUE };
+			if (in_place != 0)
+				own.output = own.input;
+			const bool is_prepared =
+				exact_ring_prepare(&own, TEST_ARENA_BYTES,
+						   TEST_KERNEL,
+						   &launch) == STATUS_OK;
+			if (is_prepared)
+				memcpy(&record, launch.argument,
+				       sizeof(record));
+			expect(is_prepared &&
+				       record.live_step == steps[at] + 1u &&
+				       record.reserved_zero == 0,
+			       "a sum of the live rows names the step's block");
+			record.live_step = 0;
+			own.live_step = (struct linear_range){ 0 };
+			expect(is_prepared &&
+				       exact_ring_prepare(
+					       &own, TEST_ARENA_BYTES,
+					       TEST_KERNEL,
+					       &launch) == STATUS_OK &&
+				       launch_is(&launch, TEST_PACKS, &record,
+						 sizeof(record)),
+			       "and is the whole sum's launch but for it");
+			prepared++;
+		}
+	struct exact_ring_description own =
+		equal_owners(TEST_PACKS, EXACT_RING_BF16_SUM_COLUMNS);
+	own.live_step = (struct linear_range){ TEST_REGION,
+					       STEP_BLOCK_BYTES_VALUE - 1u };
+	refuses(&own, "a step's block cut short");
+	own.live_step = (struct linear_range){ TEST_REGION + 1u,
+					       STEP_BLOCK_BYTES_VALUE };
+	refuses(&own, "a step's block at an odd byte");
+	own.live_step.byte_offset = TEST_OUTPUT;
+	refuses(&own, "a step's block in the output");
+	own.live_step.byte_offset = TEST_BANK;
+	refuses(&own, "a step's block in the bank");
+	static const uint32_t others[] = { EXACT_RING_GATHER,
+					   EXACT_RING_BF16_SUM };
+	for (uint32_t at = 0; at < sizeof(others) / sizeof(others[0]); at++) {
+		own = equal_owners(TEST_PACKS, others[at]);
+		own.live_step = (struct linear_range){ TEST_REGION,
+						       STEP_BLOCK_BYTES_VALUE };
+		refuses(&own, "live rows without column owners");
+	}
+}
+
 int main(void)
 {
 	static const uint32_t modes[] = { EXACT_RING_GATHER,
@@ -259,6 +321,7 @@ int main(void)
 				takes_equal(packs, modes[index], true);
 		}
 	takes_unequal();
+	live_rows();
 	equal_refusals();
 	unequal_refusals();
 	(void)printf("exact_ring_test: %u prepared, %u refused, %u failures\n",

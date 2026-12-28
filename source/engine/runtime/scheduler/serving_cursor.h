@@ -77,7 +77,9 @@ struct command_cursor {
 	uint32_t chunk_share; /* prefill_shared_chunks: the bound of the last chunk with rows of its prompt; 0: none */
 	uint32_t round_rows
 		[DRAFT_ROUND_STEPS]; /* its next round's steps (draft_round_cut); all 0: one step */
-	uint32_t void_steps; /* its void steps in flight: they land before it may end */
+	/* its void steps in flight, all on one queue: they land before it may end, or go to the other one
+	 * (voids_elsewhere) */
+	uint32_t void_steps;
 	uint32_t final_kind; /* the final event that waits for them; GENERATION_EVENT_TOKEN: none */
 	uint32_t rounds, proposals,
 		accepted; /* speculative rounds, the proposals they verified and those accepted */
@@ -112,6 +114,7 @@ struct command_cursor {
 	uint32_t images_end;
 	bool is_ready, sampler_was_set,
 		awaits_token; /* the command's row with logits is in flight */
+	bool voids_on_lane; /* void_steps' queue: the decode lane */
 	/* the growing reserve (scheduler_pool.c): not POOL_RUNS is not ready; a paused one's pages are in the file */
 	enum pool_state pool_state;
 	bool session_waits; /* a session command that has not begun; none is ever is_ready, a generation command's */

@@ -80,6 +80,9 @@ struct axis_arguments_record {
 const struct axis_choice *axis_choices_entry(size_t *count_out);
 const struct axis_retained_route *axis_retained_routes_entry(size_t *count_out);
 const struct axis_base *axis_bases_entry(size_t *count_out);
+/* Whether the command is anemone serve --help-scheduling, which starts nothing: no axis inserts a word there, and
+ * cli_run.c prints the text */
+bool scheduling_help_asked(int count, char *const *values);
 bool axis_expand(int count, char **values,
 		 struct axis_arguments_record *result);
 /* Whether the command (count words of values) itself gives option's key: its name, up to any = */

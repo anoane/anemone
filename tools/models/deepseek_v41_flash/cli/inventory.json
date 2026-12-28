@@ -656,6 +656,14 @@
     "commands": "TAKEN_BY_ALL | CHANGES_BITS"
   },
   {
+    "name": "tp_ring_live_rows",
+    "variable": "&ds41f_tp_ring_live_rows",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
     "name": "tp_wire_bf16",
     "variable": "&ds41f_tp_wire_bf16",
     "least": "ANEMONE_ORDERED_PUSH_FP32",
@@ -691,7 +699,31 @@
     "name": "tp_index_share",
     "variable": "&ds41f_tp_index_share",
     "least": "0",
-    "most": "DS41F_INDEX_SHARE_BATCH",
+    "most": "DS41F_INDEX_SHARE_VERIFIERS",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "tp_engram_split",
+    "variable": "&ds41f_tp_engram_split",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "tp_embedding_in_host",
+    "variable": "&ds41f_tp_embedding_in_host",
+    "least": "0",
+    "most": "DS41F_SAVING_FITTED",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "tp_index_key_shares",
+    "variable": "&ds41f_tp_index_key_shares",
+    "least": "0",
+    "most": "DS41F_SAVING_FITTED",
     "count": "1",
     "commands": "TAKEN_BY_ALL"
   },
@@ -760,6 +792,46 @@
     "commands": "TAKEN_BY_SERVE"
   },
   {
+    "name": "pair_max_users",
+    "variable": "&ds41f_pair_max_users",
+    "least": "DS41F_DRAFT_PAIR",
+    "most": "DS41F_DRAFT_GROUP",
+    "count": "1",
+    "commands": "TAKEN_BY_SERVE"
+  },
+  {
+    "name": "pair_draft_top1",
+    "variable": "&ds41f_pair_draft_top1",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_SERVE"
+  },
+  {
+    "name": "pair_users_from",
+    "variable": "&ds41f_pair_users_from",
+    "least": "0",
+    "most": "STEP_BATCH_MOST_SLOTS",
+    "count": "1",
+    "commands": "TAKEN_BY_SERVE"
+  },
+  {
+    "name": "lane_pair_users_from",
+    "variable": "&ds41f_lane_pair_users_from",
+    "least": "0",
+    "most": "STEP_BATCH_MOST_SLOTS",
+    "count": "1",
+    "commands": "TAKEN_BY_SERVE"
+  },
+  {
+    "name": "lane_pair_steps",
+    "variable": "&ds41f_lane_pair_steps",
+    "least": "0",
+    "most": "DECODE_LANE_MOST",
+    "count": "1",
+    "commands": "TAKEN_BY_SERVE"
+  },
+  {
     "name": "draft_quantized_head",
     "variable": "&ds41f_draft_quantized_head",
     "least": "0",
@@ -819,7 +891,7 @@
     "name": "core_row_blocks",
     "variable": "&ds41f_core_row_blocks",
     "least": "0",
-    "most": "DS41F_CORE_ROW_BLOCKS_BY_LOAD",
+    "most": "DS41F_CORE_ROW_BLOCKS_JOINED",
     "count": "1",
     "commands": "TAKEN_BY_ALL"
   },
@@ -836,6 +908,14 @@
     "variable": "&ds41f_index_scan_segments",
     "least": "0",
     "most": "DS41F_INDEX_SCAN_SEGMENTS_MOST",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "index_span_kernels",
+    "variable": "&ds41f_index_span_kernels",
+    "least": "0",
+    "most": "1",
     "count": "1",
     "commands": "TAKEN_BY_ALL"
   },
@@ -866,6 +946,14 @@
   {
     "name": "fitq2_dense",
     "variable": "&ds41f_fitq2_dense",
+    "least": "FITQ2_DENSE_ORIGINAL",
+    "most": "FITQ2_DENSE_NARROWER_UNSHARED",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL | CHANGES_BITS"
+  },
+  {
+    "name": "fitq2_tables",
+    "variable": "&ds41f_fitq2_tables",
     "least": "0",
     "most": "1",
     "count": "1",
@@ -882,6 +970,22 @@
   {
     "name": "routed_first",
     "variable": "&ds41f_routed_first",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "step_shell_kernels",
+    "variable": "&ds41f_step_shell_kernels",
+    "least": "0",
+    "most": "DS41F_STEP_SHELL_ALL",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "spread_prompt_layers",
+    "variable": "&ds41f_spread_prompt_layers",
     "least": "0",
     "most": "1",
     "count": "1",

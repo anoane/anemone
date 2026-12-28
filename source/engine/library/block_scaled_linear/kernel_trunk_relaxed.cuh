@@ -339,9 +339,18 @@ relaxed_block_place_of(void)
 					     in_chunk / chunk_tiles };
 }
 
-/* A block of the wide form: see the top. */
+/* linear_bfloat16_bits by the card's own conversion. */
+__device__ static __forceinline__ uint16_t relaxed_converted_bits(float value)
+{
+	uint16_t bits;
+	asm("cvt.rn.bf16.f32 %0, %1;" : "=h"(bits) : "f"(value));
+	return isnan(value) ? (uint16_t)BFLOAT16_NOT_A_NUMBER : bits;
+}
+
+/* A block of the wide form: see the top. In words (has_words, the reference order's tiles of 64 rows): the results of
+ * both types of rows leave in whole chunks, rounded by the card's conversion. */
 template <uint32_t warps_along_rows, uint32_t warp_row_groups, int order,
-	  int rows>
+	  int rows, bool has_words = false>
 __device__ __forceinline__ void
 relaxed_wide_block(const struct relaxed_wide_plan *plan,
 		   uint32_t row_tile_index)
@@ -499,11 +508,12 @@ relaxed_wide_block(const struct relaxed_wide_plan *plan,
 	}
 
 #if !defined(__CUDA_ARCH_FEAT_SM120_ALL)
-	/* The reference order's quantized rows: a warp owns 64 rows of 32 outputs, a lane two columns of both halves of
-	 * each tile. The results are grouped by row over the stages, which nothing reads any more, and leave as whole
-	 * chunks. Each pair of rows turns its four chunks, so that the lanes of a group write to different banks. The
-	 * addition to +0 stays: it makes a negative zero positive, as the other form does. */
-	if constexpr (order == REFERENCE_ORDER && rows == QUANTIZED_ROWS &&
+	/* The reference order's quantized rows, and in words the others: a warp owns 64 rows of 32 outputs, a lane two
+	 * columns of both halves of each tile. The results are grouped by row over the stages, which nothing reads any
+	 * more, and leave as whole chunks. Each pair of rows turns its four chunks, so that the lanes of a group write
+	 * to different banks. The addition to +0 stays: it makes a negative zero positive, as the other form does. */
+	if constexpr (order == REFERENCE_ORDER &&
+		      (rows == QUANTIZED_ROWS || has_words) &&
 		      warps_along_rows == WARPS_ALONG_ROWS_SMALL) {
 		constexpr uint32_t warp_outputs = WARP_TILES * OUTPUTS_PER_TILE;
 		constexpr uint32_t warp_height = warp_row_groups * GROUP_ROWS;
@@ -542,11 +552,17 @@ relaxed_wide_block(const struct relaxed_wide_plan *plan,
 						column +
 						element / COLUMNS_PER_LANE *
 							OUTPUTS_PER_HALF_TILE;
+					const float sum =
+						0.0f +
+						sums[tile][group][element];
 					held[row * warp_outputs +
 					     (output ^ (place * chunk_values))] =
-						(uint16_t)linear_bfloat16_bits(
-							0.0f + sums[tile][group]
-								   [element]);
+						has_words ?
+							relaxed_converted_bits(
+								sum) :
+							(uint16_t)
+								linear_bfloat16_bits(
+									sum);
 				}
 			}
 		}
@@ -788,6 +804,43 @@ RELAXED_WIDE_INSTANCES(_64, WARPS_ALONG_ROWS_SMALL, WIDE_THREADS_SMALL,
 RELAXED_WIDE_INSTANCES(_128, WARPS_ALONG_ROWS_LARGE, WIDE_THREADS_LARGE,
 		       WIDE_BLOCKS_LARGE, WIDE_BLOCKS_LARGE)
 #undef RELAXED_WIDE_INSTANCES
+
+/* The reference order's tiles of 64 rows, their results in words (relaxed_wide_block). */
+extern "C" __global__ void __launch_bounds__(WIDE_THREADS_SMALL,
+					     WIDE_BLOCKS_ORDERED_SMALL)
+	trunk_ordered_wide_quantized_64_words(
+		struct trunk_relaxed_quantized_arguments arguments,
+		unsigned char *arena)
+{
+	const struct relaxed_block_place place = relaxed_block_place_of();
+	if (relaxed_cone_skips<WARPS_ALONG_ROWS_SMALL>(
+		    arguments.step_offset, arguments.cone_layer, arena,
+		    place.row_tile, arguments.row_count))
+		return;
+	const struct relaxed_wide_plan plan = relaxed_quantized_plan(
+		&arguments, arena, place.output_block * WIDE_TILES);
+	relaxed_wide_block<WARPS_ALONG_ROWS_SMALL, WARP_ROW_GROUPS,
+			   REFERENCE_ORDER, QUANTIZED_ROWS, true>(
+		&plan, place.row_tile);
+}
+
+extern "C" __global__ void __launch_bounds__(WIDE_THREADS_SMALL,
+					     WIDE_BLOCKS_ORDERED_SMALL)
+	trunk_ordered_wide_bfloat16_64_words(
+		struct trunk_relaxed_bfloat16_arguments arguments,
+		unsigned char *arena)
+{
+	const struct relaxed_block_place place = relaxed_block_place_of();
+	if (relaxed_cone_skips<WARPS_ALONG_ROWS_SMALL>(
+		    arguments.step_offset, arguments.cone_layer, arena,
+		    place.row_tile, arguments.row_count))
+		return;
+	const struct relaxed_wide_plan plan = relaxed_bfloat16_plan(
+		&arguments, arena, place.output_block * WIDE_TILES);
+	relaxed_wide_block<WARPS_ALONG_ROWS_SMALL, WARP_ROW_GROUPS,
+			   REFERENCE_ORDER, BFLOAT16_ROWS, true>(
+		&plan, place.row_tile);
+}
 
 /* ---- the decode form ---- */
 

@@ -4,3 +4,82 @@
 #include "ds41f_linear_records.h"
 #define TRUNK_RELAXED_CONE_FIRST_LAYER DS41F_CONE_FIRST_LAYER
 #include "engine/library/block_scaled_linear/kernel_trunk_relaxed.cuh"
+#include "engine/library/block_scaled_linear/kernel_ordered_tile.cuh"
+
+/* The ordered instance's products of a draft step's few rows (--step_shell_kernels), on class 80 alone: grid (tiles
+ * of both matrices, groups of 8 rows), linear_ordered_tile in place of a stage of 64 rows. A column past the rows
+ * takes its group's first one again and stores nothing. */
+#define DRAFT_TILE_ARCHITECTURE 800
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ == DRAFT_TILE_ARCHITECTURE
+enum draft_tile_form {
+	DRAFT_TILE_SLICES = 4,
+	QKV_ROUNDS = 20,
+	WO_B_ROUNDS = 8,
+	DRAFT_TILE_TURNS = 1
+};
+struct draft_tile_results {
+	uint16_t *output; /* of the tile in row 0 */
+	uint32_t output_size, first_row, row_count;
+	__device__ __forceinline__ void
+	operator()(uint32_t row, uint32_t tile_output, float sum) const
+	{
+		if (first_row + row < row_count)
+			output[(size_t)(first_row + row) * output_size +
+			       tile_output] =
+				(uint16_t)linear_bfloat16_bits(sum);
+	}
+};
+
+template <uint32_t rounds>
+__device__ static __forceinline__ void
+draft_tile(const struct trunk_relaxed_quantized_arguments &arguments,
+	   unsigned char *arena)
+{
+	constexpr uint32_t input_size =
+		DRAFT_TILE_SLICES * rounds * VALUES_PER_LOAD;
+	const uint32_t lane_index = threadIdx.x % THREADS_PER_WARP,
+		       first_tiles =
+			       arguments.output_size[0] / OUTPUTS_PER_TILE;
+	const uint32_t matrix = blockIdx.x >= first_tiles ? 1u : 0u;
+	const uint32_t tile = blockIdx.x - matrix * first_tiles,
+		       output_size = matrix != 0 ? arguments.output_size[1] :
+						   arguments.output_size[0],
+		       first_row = blockIdx.y * LINEAR_MAXIMUM_ROWS,
+		       row = first_row + lane_index / LANES_PER_LANE_GROUP;
+	LINEAR_DEVICE_CHECK(
+		blockDim.x == DRAFT_TILE_SLICES * THREADS_PER_WARP &&
+		arguments.input_size == input_size &&
+		arguments.k_split_count == 1u && arguments.cone_layer == 0 &&
+		first_row < arguments.row_count);
+	struct linear_lane lane;
+	lane.column_count = LINEAR_MAXIMUM_ROWS;
+	linear_lane_weights<LINEAR_WEIGHTS_E4M3>(
+		&lane,
+		arena + (matrix != 0 ? arguments.weights_offset[1] :
+				       arguments.weights_offset[0]),
+		output_size, input_size, tile, lane_index);
+	/* the carried form reads the operands alone */
+	linear_lane_quantized<LINEAR_FORM_CARRIED>(
+		&lane, arena, arena, arena + arguments.operands_offset,
+		input_size, lane_index % LANES_PER_LANE_GROUP,
+		row < arguments.row_count ? row : first_row, 0, 0);
+	const struct draft_tile_results results = {
+		(uint16_t *)(arena + (matrix != 0 ?
+					      arguments.output_offset[1] :
+					      arguments.output_offset[0])) +
+			tile * OUTPUTS_PER_TILE,
+		output_size, first_row, arguments.row_count
+	};
+	linear_ordered_tile<DRAFT_TILE_SLICES, rounds, LINEAR_FORM_CARRIED,
+			    DRAFT_TILE_TURNS>(lane, results);
+}
+#define DRAFT_TILE_FORM(name, rounds)                               \
+	extern "C" __global__ void name(                            \
+		struct trunk_relaxed_quantized_arguments arguments, \
+		unsigned char *arena)                               \
+	{                                                           \
+		draft_tile<rounds>(arguments, arena);               \
+	}
+DRAFT_TILE_FORM(trunk_ordered_tile_quantized_4_n20, QKV_ROUNDS)
+DRAFT_TILE_FORM(trunk_ordered_tile_quantized_4_n8, WO_B_ROUNDS)
+#endif

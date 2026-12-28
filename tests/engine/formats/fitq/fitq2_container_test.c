@@ -192,6 +192,9 @@ static const struct record_case records[] = {
 	  0xa6 },
 };
 
+#define PACKED_MILLIBITS \
+	3000u /* layers.0.w alone: 576 bytes of 32 x 48 values */
+
 /* One change: the first place of a text, in the manifest or in the first shard's header, becomes another. weights: the
  * digest of the records after it, where the change is to come past that check. */
 struct change_case {
@@ -663,6 +666,10 @@ static void check_folder(const char *folder)
 		       same_text(container.model_type, "small") &&
 		       container.weights_sha256[0] == WEIGHTS_BYTE,
 	       "the meta values", "the folder");
+	expect(fitq2_container_millibits(&container) == PACKED_MILLIBITS &&
+		       fitq2_container_millibits(&(struct fitq2_container){
+			       .record_count = 0 }) == 0,
+	       "the bits a weight of its matrices in a code", "the folder");
 	for (uint32_t index = 0; index < COUNT_OF(none); index++)
 		expect(fitq2_container_find(&container, none[index]) == NULL,
 		       "no record", none[index]);

@@ -24,8 +24,14 @@
  *   - A step with the scratch and codes up to fq4p5 is the fast launches' (fitq2_step.h): the rows are the
  *     reference's, the workspace's parts are not compared, the scratch is zero again. In one launch where the card
  *     holds it, in two for more rows; the codes of one stage length and of all.
+ *   - A chunk's tables of 9 to 64 rows over a tensor split's slices, with the scratch, are a wide step's
+ *     (fitq2_chunk_records.h): every set of its codes, tiles of one pair and of up to 64, fewer live rows than the
+ *     call has; the reference's bits in every part and the rows, the scratch zero again, and the chunk's own launches
+ *     beside it.
  *   - Behind the tables (case_at): every code alone in steps of one to eight rows over a whole slice, and every set of
  *     codes a chunk has kernels for in one chunk of the first kind and in eight of the second.
+ *   - Last, eight-row steps where two rows of a job share a read (own_step_shapes): layers of one code from fq3p5 on,
+ *     then of the sets of three neighbours that no case above has (own_step_sets).
  *   - Sums as large as they come (aligned_shapes), every code in steps and chunks: a row whose every code is 127 or
  *     -127, gates, ups and downs with outputs that follow the codes and outputs against them. A down's sums reach the
  *     format's bound, so one that is held in 64 bits passes 32 wherever the slice's inputs allow it. A gate's or an
@@ -54,6 +60,7 @@
 #include "engine/library/fitq2/fitq2_math.h"
 #include "engine/library/fitq2/fitq2_moe.h"
 #include "engine/library/fitq2/fitq2_moe_reference.h"
+#include "engine/library/fitq2/fitq2_step_records.h"
 #include "engine/library/moe/moe_dispatch_records.h"
 #include "models/deepseek_v41_flash/moe/ds41f_fitq2_moe_geometry.h"
 
@@ -62,6 +69,7 @@ static const struct fitq2_moe_geometry geometry = DS41F_FITQ2_MOE_GEOMETRY;
 #define HIDDEN DS41F_HIDDEN
 #define ROUTES DS41F_EXPERTS_PER_ROW
 #define EXPERTS 16u /* one a code */
+#define STEP_CODES 3u /* of a layer in the maps */
 #define MATRICES TEST_FITQ2_MATRICES
 #define DOWN_MATRIX TEST_FITQ2_DOWN
 #define CODES (FITQ2_CODES + 1u) /* plain8 behind them */
@@ -112,6 +120,7 @@ static const struct fitq2_moe_geometry geometry = DS41F_FITQ2_MOE_GEOMETRY;
 #define SET_ROWS 70u /* a set's chunk: a short last tile, a silent row */
 #define LONG_ROWS 1024u /* the PRO's own chunk kernels begin */
 #define HALF_ROWS 2048u /* of a tensor split's chunk */
+#define WIDE_STEP_ROWS 24u /* four users' step of a tensor split */
 /* The aligned row, a call's first, has one value a block, 127 x 2^2, so every code is 127 or -127, 2^6 of the floor.
  * A level gate and up leave one value a block, their limit's square: just under 127, so down's codes are 127 too. A
  * normed row can have half of it in every block: the narrow codes' sums stay under their bound all the same, plain8's
@@ -273,6 +282,32 @@ static const struct moe_case cases[] = {
 	{ 8, 6, DS41F_FITQ2_FULL_SLICE, 0, 9, false, false, true, FITQ2_FQ2P5,
 	  3 },
 	{ 8, 6, DS41F_FITQ2_FULL_SLICE, 0, 9, false, true, true, FITQ2_FQ3, 3 },
+	/* the same rows over a tensor split's slices: the kernels for exactly these codes */
+	{ 8, 6, DS41F_FITQ2_WIDE_SLICE, 0, 9, false, true, true, FITQ2_FQ3, 3 },
+	{ 8, 7, DS41F_FITQ2_NARROW_SLICE, 0, 12, false, false, true, FITQ2_FQ3,
+	  3 },
+	{ 8, 1, DS41F_FITQ2_WIDE_SLICE, 0, 9, false, false, true, FITQ2_FQ3,
+	  3 },
+	{ 8, 8, DS41F_FITQ2_WIDE_SLICE, 0, 12, false, true, true, FITQ2_FQ2P5,
+	  3 },
+	{ 8, 6, DS41F_FITQ2_NARROW_SLICE, 0, 9, false, false, true, FITQ2_FQ2P5,
+	  3 },
+	{ 8, 6, DS41F_FITQ2_WIDE_SLICE, 0, 9, false, true, true, FITQ2_FQ2, 3 },
+	/* and over a whole matrix, two rows of a job a read: jobs of eight, of one alone, of both kinds */
+	{ 8, 8, DS41F_FITQ2_FULL_SLICE, 0, 6, false, false, true, FITQ2_FQ3,
+	  3 },
+	{ 8, 7, DS41F_FITQ2_FULL_SLICE, 0, 6, false, true, true, FITQ2_FQ2P5,
+	  3 },
+	{ 8, 1, DS41F_FITQ2_FULL_SLICE, 0, 9, false, false, true, FITQ2_FQ2,
+	  3 },
+	{ 8, 3, DS41F_FITQ2_FULL_SLICE, 0, 12, false, false, false, FITQ2_FQ3,
+	  3 },
+	/* a matrix read once for a job's rows on the PRO: one live row, two over shared ones, 48 jobs (job_pairs_of) */
+	{ 8, 1, DS41F_FITQ2_FULL_SLICE, 0, 9, false, false, true, FITQ2_FQ3,
+	  3 },
+	{ 8, 2, DS41F_FITQ2_FULL_SLICE, 0, 9, false, true, true, FITQ2_FQ3, 3 },
+	{ 8, 8, DS41F_FITQ2_FULL_SLICE, 0, EXPERTS, false, true, false,
+	  FITQ2_FQ3, 3 },
 };
 
 /* Down's runs beyond the reference's rows: long ones a block ahead in a whole slice, narrow codes' held. Then the rows
@@ -344,28 +379,119 @@ static const struct set_chunk {
 #define SET_COUNT ((uint32_t)(sizeof(chunk_sets) / sizeof(chunk_sets[0])))
 /* Behind them: each code in calls with aligned sums, one for every form of the launches */
 struct aligned_shape {
-	uint32_t rows, inner;
+	uint32_t rows, live, inner;
 	bool is_chunk;
 };
 static const struct aligned_shape aligned_shapes[] = {
-	{ 1, DS41F_FITQ2_FULL_SLICE, false },
-	{ STEP_ROWS, DS41F_FITQ2_WIDE_SLICE, false },
-	{ 3, DS41F_FITQ2_NARROW_SLICE, false },
-	{ 40, DS41F_FITQ2_FULL_SLICE, true },
-	{ 140, DS41F_FITQ2_WIDE_SLICE, true },
-	{ HELD_ROWS, DS41F_FITQ2_NARROW_SLICE, true },
-	{ LONG_ROWS, DS41F_FITQ2_FULL_SLICE, true },
-	{ HALF_ROWS, DS41F_FITQ2_FULL_SLICE, true },
-	{ HALF_ROWS, DS41F_FITQ2_WIDE_SLICE, true },
+	{ 1, 1, DS41F_FITQ2_FULL_SLICE, false },
+	{ STEP_ROWS, STEP_ROWS, DS41F_FITQ2_WIDE_SLICE, false },
+	{ 3, 3, DS41F_FITQ2_NARROW_SLICE, false },
+	{ 40, 40, DS41F_FITQ2_FULL_SLICE, true },
+	{ 140, 140, DS41F_FITQ2_WIDE_SLICE, true },
+	{ HELD_ROWS, HELD_ROWS, DS41F_FITQ2_NARROW_SLICE, true },
+	{ LONG_ROWS, LONG_ROWS, DS41F_FITQ2_FULL_SLICE, true },
+	{ HALF_ROWS, HALF_ROWS, DS41F_FITQ2_FULL_SLICE, true },
+	{ HALF_ROWS, HALF_ROWS, DS41F_FITQ2_WIDE_SLICE, true },
+	/* a wide step's tiles of many pairs and of one */
+	{ WIDE_STEP_ROWS, WIDE_STEP_ROWS, DS41F_FITQ2_WIDE_SLICE, true },
+	{ FITQ2_MOE_FEW_ROWS + 1u, 1, DS41F_FITQ2_NARROW_SLICE, true },
+	/* a whole down's where two rows of a job share a read */
+	{ STEP_ROWS, STEP_ROWS, DS41F_FITQ2_FULL_SLICE, false },
 };
 #define ALIGNED_SHAPES \
 	((uint32_t)(sizeof(aligned_shapes) / sizeof(aligned_shapes[0])))
 #define ALIGNED_FIRST \
 	(HOST_CASES + LARGE_CASES + CODE_CASES + SET_CHUNKS * SET_COUNT)
-#define ALL_CASES (ALIGNED_FIRST + ALIGNED_SHAPES * CODES)
+/* Last, the wide steps of every set of their codes */
+#define FIRST_CODE(name, first) first,
+static const uint32_t wide_step_codes[] = { FITQ2_WIDE_STEP_SETS(FIRST_CODE) };
+struct wide_step_shape {
+	uint32_t rows, live, inner, experts;
+	bool is_shared, is_planted;
+};
+static const struct wide_step_shape wide_step_shapes[] = {
+	{ FITQ2_MOE_FEW_ROWS + 1u, 3, DS41F_FITQ2_WIDE_SLICE, EXPERTS, false,
+	  true },
+	{ FITQ2_MOE_FEW_ROWS + 1u, FITQ2_MOE_FEW_ROWS + 1u,
+	  DS41F_FITQ2_NARROW_SLICE, EXPERTS, true, false },
+	{ 16, 12, DS41F_FITQ2_WIDE_SLICE, EXPERTS, false, false },
+	{ WIDE_STEP_ROWS, 18, DS41F_FITQ2_NARROW_SLICE, EXPERTS, true, true },
+	{ WIDE_STEP_ROWS, WIDE_STEP_ROWS, DS41F_FITQ2_WIDE_SLICE, EXPERTS,
+	  false, false },
+	{ 48, 48, DS41F_FITQ2_WIDE_SLICE, EXPERTS, true, false },
+	{ FITQ2_WIDE_STEP_MOST_ROWS, FITQ2_WIDE_STEP_MOST_ROWS,
+	  DS41F_FITQ2_NARROW_SLICE, ROUTES, false, true }
+};
+#define WIDE_STEP_CODES 3u /* of a set, neighbours */
+#define WIDE_STEP_SHAPES \
+	((uint32_t)(sizeof(wide_step_shapes) / sizeof(wide_step_shapes[0])))
+#define WIDE_STEP_SETS \
+	((uint32_t)(sizeof(wide_step_codes) / sizeof(wide_step_codes[0])))
+#define WIDE_STEP_FIRST (ALIGNED_FIRST + ALIGNED_SHAPES * CODES)
+/* Behind them steps of eight rows, two rows of a job a read, over slices and whole matrices, jobs of one row, of an odd
+ * count and of all: in a layer of one code, from fq3p5 on, and in one of three neighbours, by their first */
+struct own_step_shape {
+	uint32_t live, inner, experts;
+	bool is_shared;
+};
+static const struct own_step_shape own_step_shapes[] = {
+	{ 7, DS41F_FITQ2_NARROW_SLICE, 9, true },
+	{ 6, DS41F_FITQ2_WIDE_SLICE, 12, false },
+	{ 3, DS41F_FITQ2_WIDE_SLICE, ROUTES, false },
+	{ 8, DS41F_FITQ2_NARROW_SLICE, ROUTES, false },
+	{ 5, DS41F_FITQ2_FULL_SLICE, ROUTES, true },
+	{ 1, DS41F_FITQ2_WIDE_SLICE, 9, false },
+	{ 8, DS41F_FITQ2_FULL_SLICE, 9, false }
+};
+#define OWN_STEP_SHAPES \
+	((uint32_t)(sizeof(own_step_shapes) / sizeof(own_step_shapes[0])))
+#define ONE_CODES (CODES - FITQ2_FQ3P5)
+#define ONE_CODE_FIRST (WIDE_STEP_FIRST + WIDE_STEP_SHAPES * WIDE_STEP_SETS)
+static const uint32_t own_step_sets[] = { FITQ2_FQ0P75, FITQ2_FQ1,
+					  FITQ2_FQ1P25, FITQ2_FQ1P5,
+					  FITQ2_FQ1P75, FITQ2_FQ3P5 };
+#define OWN_STEP_SETS \
+	((uint32_t)(sizeof(own_step_sets) / sizeof(own_step_sets[0])))
+#define OWN_SET_FIRST (ONE_CODE_FIRST + OWN_STEP_SHAPES * ONE_CODES)
+#define ALL_CASES (OWN_SET_FIRST + OWN_STEP_SHAPES * OWN_STEP_SETS)
 
 static struct moe_case case_at(uint32_t index)
 {
+	if (index >= ONE_CODE_FIRST) {
+		const bool is_set = index >= OWN_SET_FIRST;
+		index -= is_set ? OWN_SET_FIRST : ONE_CODE_FIRST;
+		const struct own_step_shape *const shape =
+			&own_step_shapes[index % OWN_STEP_SHAPES];
+		return (struct moe_case){
+			.rows = STEP_ROWS,
+			.live = shape->live,
+			.inner = shape->inner,
+			.experts = shape->experts,
+			.is_shared = shape->is_shared,
+			.is_planted = true,
+			.first_code =
+				is_set ?
+					own_step_sets[index / OWN_STEP_SHAPES] :
+					FITQ2_FQ3P5 + index / OWN_STEP_SHAPES,
+			.codes = is_set ? STEP_CODES : 1u
+		};
+	}
+	if (index >= WIDE_STEP_FIRST) {
+		index -= WIDE_STEP_FIRST;
+		const struct wide_step_shape *const shape =
+			&wide_step_shapes[index % WIDE_STEP_SHAPES];
+		return (struct moe_case){
+			.rows = shape->rows,
+			.live = shape->live,
+			.inner = shape->inner,
+			.experts = shape->experts,
+			.is_chunk = true,
+			.is_shared = shape->is_shared,
+			.is_planted = shape->is_planted,
+			.first_code = wide_step_codes[index / WIDE_STEP_SHAPES],
+			.codes = WIDE_STEP_CODES
+		};
+	}
 	if (index < HOST_CASES)
 		return cases[index];
 	index -= HOST_CASES;
@@ -389,7 +515,7 @@ static struct moe_case case_at(uint32_t index)
 		const struct aligned_shape *const shape =
 			&aligned_shapes[index % ALIGNED_SHAPES];
 		return (struct moe_case){ .rows = shape->rows,
-					  .live = shape->rows,
+					  .live = shape->live,
 					  .inner = shape->inner,
 					  .first_expert = ALIGNED_LAYER,
 					  .experts = ROUTES,
@@ -645,6 +771,16 @@ static uint32_t pairs_fill(struct test_fitq2_pair *pairs,
 	return count;
 }
 
+/* The most pairs of a step's job. One in a step of eight rows with three codes over every expert: a job a pair, 48
+ * jobs, as many as eight rows of the engine can have; the layer here has fewer experts than that */
+static uint32_t job_pairs_of(const struct moe_case *test)
+{
+	return test->rows == FITQ2_MOE_FEW_ROWS && test->experts == EXPERTS &&
+			       test->codes == STEP_CODES ?
+		       1u :
+		       LINEAR_MAXIMUM_ROWS;
+}
+
 /* The router's tables of the pairs: a step's jobs, at most 8 pairs each; a chunk's sorted pairs and tiles */
 static bool tables_put(struct test_linear_card *card,
 		       const struct moe_case *test, const struct layer *layer,
@@ -664,7 +800,7 @@ static bool tables_put(struct test_linear_card *card,
 		const uint32_t pair_index = pair->row * ROUTES + pair->slot;
 		const bool is_next = place == 0 ||
 				     pair->expert != pairs[place - 1u].expert;
-		if (is_next || jobs[job].row_count == LINEAR_MAXIMUM_ROWS) {
+		if (is_next || jobs[job].row_count == job_pairs_of(test)) {
 			job++;
 			jobs[job].gate_offset = entries[0];
 			jobs[job].up_offset = entries[1];
@@ -935,7 +1071,8 @@ static bool sums_are_large(const struct moe_case *test,
 						  FITQ2_DOWN_INPUTS));
 }
 
-/* A chunk's call by its other launches, everything on the card as before: the fast ones in long runs, the plain ones */
+/* A call by its other launches, everything on the card as before: a chunk's fast ones in long runs, the plain ones, and
+ * where a wide step's took it a chunk's own; an eight-row step's with its groups' kernels alone */
 static bool other_forms_agree(struct test_linear_card *card,
 			      const struct moe_case *test,
 			      const struct fitq2_moe_description *description,
@@ -944,20 +1081,34 @@ static bool other_forms_agree(struct test_linear_card *card,
 			      struct linear_range output, const void *expected)
 {
 	struct fitq2_moe_geometry tall = geometry;
-	struct fitq2_moe_description plain = *description;
+	struct fitq2_moe_description plain = *description, chunk = *description,
+				     groups = *description;
 	tall.tall_rows = 1u;
 	plain.is_plain = true;
+	chunk.has_wide_step = false;
+	groups.has_own_steps = false;
+	groups.has_job_tiles = false;
+	const bool is_chunk = test->is_chunk;
 	const struct {
 		const struct fitq2_moe_description *description;
 		const struct fitq2_moe_geometry *geometry;
 		const char *what;
-	} forms[] = { { description, &tall, "the rows by the long runs" },
-		      { &plain, &geometry, "the rows by the plain launches" } };
+		bool runs;
+	} forms[] = { { &chunk, &tall, "the rows by the long runs", is_chunk },
+		      { &plain, &geometry, "the rows by the plain launches",
+			is_chunk },
+		      { &chunk, &geometry,
+			"the rows by the chunk's own launches",
+			is_chunk && description->has_wide_step &&
+				test->rows <= FITQ2_WIDE_STEP_MOST_ROWS },
+		      { &groups, &geometry, "the rows by the groups' launches",
+			!is_chunk && test->rows == FITQ2_ROWS_MOST } };
 	bool passed = true;
-	for (uint32_t form = 0; form < sizeof(forms) / sizeof(forms[0]);
-	     form++) {
+	for (size_t form = 0; form < sizeof(forms) / sizeof(forms[0]); form++) {
 		struct kernel_launch launches[FITQ2_MOE_LAUNCHES];
 		uint32_t count = 0;
+		if (!forms[form].runs)
+			continue;
 		passed =
 			passed && test_linear_card_load(card) &&
 			test_linear_expect_status(
@@ -969,8 +1120,9 @@ static bool other_forms_agree(struct test_linear_card *card,
 				STATUS_OK, forms[form].what) &&
 			test_linear_card_run(card, launches, count) &&
 			test_linear_card_fetch(card) &&
-			parts_agree(card, test, places, result,
-				    description->workspace) &&
+			((has_scratch(test) && !is_chunk) ||
+			 parts_agree(card, test, places, result,
+				     description->workspace)) &&
 			test_linear_card_expect_bytes(card, output, 0, expected,
 						      output.byte_count,
 						      forms[form].what);
@@ -1045,12 +1197,27 @@ description_of(const struct test_linear_card *card, const struct moe_case *test,
 		.row_count = test->rows,
 		.intermediate = test->inner,
 		.scratch = ranges->scratch,
+		.has_wide_step = test->is_chunk && has_scratch(test),
+		.has_own_steps = !test->is_chunk,
+		.has_job_tiles = !test->is_chunk,
 		.arithmetic_class = card->arithmetic_class,
 		.gate_up_codes = codes_of(test, false),
 		.down_codes = codes_of(test, true),
 		.activation_limit = limit_of(test),
 		.step_floor = inputs.step_floor
 	};
+}
+
+/* The first pair, or the last one, of a row that is not of zeros: a matrix that such rows alone feed shows no plant */
+static const struct test_fitq2_pair *fed_pair(bool is_last)
+{
+	for (uint32_t at = 0; at < inputs.count; at++) {
+		const struct test_fitq2_pair *const pair =
+			&inputs.pairs[is_last ? inputs.count - 1u - at : at];
+		if (pair->row % ROW_KINDS != ROW_OF_ZEROS)
+			return pair;
+	}
+	return &inputs.pairs[0];
 }
 
 static void case_run(struct test_linear_card *card, const struct moe_case *test,
@@ -1114,22 +1281,22 @@ static void case_run(struct test_linear_card *card, const struct moe_case *test,
 					       "the rows") &&
 		 test_linear_card_expect_untouched(card, ranges.hidden,
 						   "the hidden rows") &&
-		 test_linear_card_expect_weights_untouched(card);
-	if (passed && test->is_chunk)
+		 test_linear_card_expect_weights_untouched(card) &&
+		 (!has_scratch(test) || scratch_is_zero(card, ranges.scratch));
+	if (passed)
 		passed = other_forms_agree(card, test, &description,
 					   inputs.count, &result, ranges.output,
 					   expected);
 	if (passed && test->is_planted)
 		passed = planted_change_shows(card, test, &inputs.layer, &call,
-					      &inputs.pairs[0], 0, launches,
+					      fed_pair(false), 0, launches,
 					      launch_count, ranges.output,
 					      shared, expected) &&
 			 planted_change_shows(card, test, &inputs.layer, &call,
-					      &inputs.pairs[inputs.count - 1u],
-					      DOWN_MATRIX, launches,
-					      launch_count, ranges.output,
-					      shared, expected);
-	/* zero after the case's launches, the planted ones too */
+					      fed_pair(true), DOWN_MATRIX,
+					      launches, launch_count,
+					      ranges.output, shared, expected);
+	/* and after the planted ones; the other forms' runs start from a fresh arena, so they say nothing of it */
 	passed = passed &&
 		 (!has_scratch(test) || scratch_is_zero(card, ranges.scratch));
 	if (passed && test->is_planted)

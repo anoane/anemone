@@ -197,6 +197,9 @@ description_fits(const struct ds41f_tp2_model_description *description)
 	    description->wide_exchange > DS41F_TP_EXCHANGE_CE_RINGS ||
 	    (description->replicated_embedding &&
 	     description->tensor_layout != DS41F_TP_LAYOUT_QUAD_ALL) ||
+	    (description->embedding_in_host &&
+	     !description->replicated_embedding) ||
+	    (description->index_key_shares && description->decode_lane) ||
 	    (description->images &&
 	     (!description->replicated_embedding || description->batch ||
 	      description->exact_output_shards || description->decode_lane ||
@@ -279,6 +282,8 @@ MUST_CHECK static result_status stages_create(const struct pack_record *pack,
 				(model->description.replicated_embedding &&
 				 geometry->first == 0 &&
 				 geometry->ranks == DS41F_TP4_RANKS),
+			.embedding_in_host =
+				model->description.embedding_in_host,
 			.include_head_and_draft =
 				card == model_result_card(&model->description),
 			.exl3_all_targets = model->description.tensor_layout ==
@@ -303,6 +308,7 @@ MUST_CHECK static result_status stages_create(const struct pack_record *pack,
 			.image_encoder = model->description.images &&
 					 model->description.image_card == card,
 			.batch = model->description.batch,
+			.batch_most_rows = model->description.batch_most_rows,
 			.batch_wide_head = model->description.batch_wide_head,
 			.batch_draft_rows = model->description.batch_draft_rows,
 			.batch_context_slabs =
@@ -325,6 +331,7 @@ MUST_CHECK static result_status stages_create(const struct pack_record *pack,
 				model->description.draft_bf16_operands,
 			.ring_column_owners =
 				model->description.ring_column_owners,
+			.ring_live_rows = model->description.ring_live_rows,
 			.head_stream = model->description.head_stream,
 			.exl3_fast_products =
 				model->description.exl3_fast_products,
@@ -399,6 +406,8 @@ MUST_CHECK static result_status stages_create(const struct pack_record *pack,
 			.exchange_priority =
 				model->description.exchange_priority,
 			.index_share = model->description.index_share,
+			.engram_split = model->description.engram_split,
+			.index_key_shares = model->description.index_key_shares,
 			.tail_sets = model->description.tail_sets,
 			.thin_tail = model->description.thin_tail,
 			.full_cone_behind = model->description.full_cone_behind,
@@ -717,6 +726,9 @@ ds41f_tp2_model_create(const struct pack_record *pack,
 static void model_ended(struct ds41f_tp2_model *model)
 {
 	tp_host_arena_release(&model->host_memory);
+	if (model->embedding_memory != NULL)
+		model->embedding_backend->exchange_free(
+			model->embedding_memory);
 	free(model->extent_offsets);
 	free(model->jobs);
 	free(model->canonical);
@@ -1041,6 +1053,10 @@ result_status ds41f_tp2_model_sampler_peers_attach(
 struct host_load_thread {
 	struct tp_host_load_request request;
 	struct tp_host_load_result result;
+	struct tp_host_load_request
+		embedding; /* embedding_in_host: first, host_arena its memory; else NULL there */
+	uint32_t embedding_extent;
+	struct tp_host_load_result embedding_result;
 	result_status status;
 	pthread_t thread;
 };
@@ -1049,7 +1065,13 @@ static void *host_load_run(void *context)
 {
 	struct host_load_thread *const host = context;
 	TIMER_BEGIN(tp_model_host_load);
-	host->status = tp_host_load_run(&host->request, &host->result);
+	host->status = host->embedding.host_arena == NULL ?
+			       STATUS_OK :
+			       tp_host_extent_run(&host->embedding,
+						  host->embedding_extent,
+						  &host->embedding_result);
+	if (host->status == STATUS_OK)
+		host->status = tp_host_load_run(&host->request, &host->result);
 	TIMER_END(tp_model_host_load);
 	return NULL;
 }
@@ -1275,6 +1297,58 @@ lane_attach(struct ds41f_tp2_model *model,
 		       status;
 }
 
+/* embedding_in_host: exchange memory for embed.weight's extent, the model's, and the host load of it */
+MUST_CHECK static result_status
+embedding_memory_take(struct ds41f_tp2_model *model,
+		      const struct ds41f_tp2_model_load_request *request,
+		      struct host_load_thread *host)
+{
+	const struct pack_record *const pack = model->host_load.pack;
+	const struct backend_operations *const backend = request->backend;
+	const char *const name =
+		ds41f_global_rules[DS41F_TENSOR_EMBEDDING].name;
+	const uint32_t found =
+		pack_find_tensor(pack, name, (uint32_t)strlen(name));
+	if (backend->exchange_allocate == NULL ||
+	    backend->exchange_attach == NULL || backend->exchange_free == NULL)
+		return STATUS_UNSUPPORTED;
+	if (found == PACK_NOT_FOUND ||
+	    pack_tensors_of(pack)[found].byte_offset_in_extent %
+			    DS41F_ARRAY_ALIGNMENT_BYTES !=
+		    0)
+		return STATUS_CORRUPT_PACK;
+	const uint32_t extent = pack_tensors_of(pack)[found].extent_index;
+	const uint64_t bytes = pack_extents_of(pack)[extent].byte_count;
+	const result_status status =
+		backend->exchange_allocate(bytes, &model->embedding_memory);
+	model->embedding_backend = backend;
+	model->embedding_offset =
+		pack_tensors_of(pack)[found].byte_offset_in_extent;
+	host->embedding = host->request;
+	host->embedding.host_arena = model->embedding_memory;
+	host->embedding.host_arena_byte_count = bytes;
+	host->embedding_extent = extent;
+	return status;
+}
+
+/* embedding_in_host: every card's address word, behind its arena's initialisation */
+MUST_CHECK static result_status
+embedding_attach(const struct ds41f_tp2_model *model,
+		 const struct ds41f_tp2_model_load_request *request)
+{
+	result_status status = STATUS_OK;
+	for (uint32_t card = 0;
+	     card < model->canonical->card_count && status == STATUS_OK; card++)
+		status = request->backend->exchange_attach(
+			request->cards[card],
+			(const unsigned char *)model->embedding_memory +
+				model->embedding_offset,
+			model->views[card]
+				->globals[DS41F_TENSOR_EMBEDDING]
+				.stored.byte_offset);
+	return status;
+}
+
 result_status
 ds41f_tp2_model_load(struct ds41f_tp2_model *model,
 		     const struct ds41f_tp2_model_load_request *request)
@@ -1337,6 +1411,9 @@ ds41f_tp2_model_load(struct ds41f_tp2_model *model,
 			     .chunk_bytes = request->load_piece_bytes },
 		.status = status
 	};
+	if (status == STATUS_OK && model->description.embedding_in_host)
+		status = host.status =
+			embedding_memory_take(model, request, &host);
 	/* the host arena beside the cards' loads (load_threads != 0), else first, inline (also when no thread
 	 * starts) */
 	const bool host_beside =
@@ -1388,6 +1465,8 @@ ds41f_tp2_model_load(struct ds41f_tp2_model *model,
 	TIMER_BEGIN(tp_model_peer_tables);
 	if (status == STATUS_OK)
 		status = peer_tables_attach(model, request, output);
+	if (status == STATUS_OK && model->description.embedding_in_host)
+		status = embedding_attach(model, request);
 	TIMER_END(tp_model_peer_tables);
 	TIMER_BEGIN(tp_model_sampler_peers);
 	if (status == STATUS_OK && model->description.head_shards)
@@ -1415,6 +1494,7 @@ ds41f_tp2_model_load(struct ds41f_tp2_model *model,
 	if (status == STATUS_OK) {
 		model->gpu_result = gpu_result;
 		model->host_result = host.result;
+		model->embedding_result = host.embedding_result;
 		model->host_arena = host_arena;
 		model->host_memory = arena;
 		model->host_offsets = model->extent_offsets;

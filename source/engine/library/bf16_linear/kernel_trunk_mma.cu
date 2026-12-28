@@ -33,6 +33,15 @@
  * row_count s on, the blocks of one (block, split) of every set adjacent in launch order (their weights read once
  * from memory); each set's rows take a one-set launch's instructions, splits and order: its bits. The partials are
  * then [split][every set's rows][output] (one reduce over all of them); the fused form takes one set alone.
+ *
+ * The run forms (--step_shell_kernels), for the shapes the host names: trunk_mma_24_r<G> and trunk_mma_24_reduce_s<S>,
+ * the _64 form at 24 rows and its reduce, for one count G of input groups a split and S splits. The records, grids,
+ * splits, instructions and order of additions are those of the form they stand for, the partials byte for byte too.
+ * With the counts known, a split's rows are staged once in place of a phase at a time, the loops have no index past an
+ * end, and a thread takes fewer registers.
+ * trunk_mma_8_r<G>_s<S>: the same of the 1-8-row forms at 8 rows, of one tile a group of S warps; trunk_mma_12_ and
+ * trunk_mma_16_r<G>_s<S>: of the grouped forms of two row groups at 12 and 16 rows. At 12 the second group's last four
+ * columns take its first four rows again and store nothing.
  */
 #include "engine/library/block_scaled_linear/linear_records.h"
 #include "engine/library/block_scaled_linear/relaxed_linear_records.h"
@@ -811,3 +820,349 @@ __launch_bounds__(TRUNK_MMA_THREADS, TRUNK_MMA_WIDE_BLOCKS_PER_MULTIPROCESSOR)
 		break;
 	}
 }
+
+/* ----------------------------------------------------------------------------- the run forms (--step_shell_kernels) */
+
+/* a split's input groups */
+enum trunk_mma_run {
+	RUN_OF_FOUR = 4,
+	RUN_OF_FIVE = 5,
+	RUN_OF_EIGHT = 8,
+	RUN_OF_TEN = 10,
+	RUN_OF_SIXTEEN = 16
+};
+#define TRUNK_MMA_RUN_GROUPS (TRUNK_MMA_RUN_ROWS / TRUNK_MMA_MOST_ROWS)
+#define TRUNK_MMA_BANKS 32 /* of the shared memory, 32-bit words */
+#define TRUNK_MMA_BANK_STEP 4
+/* 32-bit words of a staged row: whole turns of the banks and a step, so that rows g fall on banks 4 g + t */
+#define TRUNK_MMA_RUN_PITCH(run)                                 \
+	(((run) * TRUNK_MMA_GROUP_WORDS + TRUNK_MMA_BANKS - 1) / \
+		 TRUNK_MMA_BANKS * TRUNK_MMA_BANKS +             \
+	 TRUNK_MMA_BANK_STEP)
+
+/* A stored input group's A operands: the bfloat16 of its weights times the power of its scale code. */
+__device__ __forceinline__ void trunk_mma_operands(uint4 stored, uint32_t code,
+						   uint32_t (&a)[GROUP_A_WORDS])
+{
+	const uint32_t scale =
+		(min(code, TRUNK_MMA_LARGEST_SCALE) + TRUNK_MMA_SCALE_SHIFT) *
+		TRUNK_MMA_HALF_EXPONENT;
+	trunk_mma_decode(stored.x, scale, a[FIRST_HALF_A0], a[FIRST_HALF_A1]);
+	trunk_mma_decode(stored.y, scale, a[FIRST_HALF_A2], a[FIRST_HALF_A3]);
+	trunk_mma_decode(stored.z, scale, a[SECOND_HALF_A0], a[SECOND_HALF_A1]);
+	trunk_mma_decode(stored.w, scale, a[SECOND_HALF_A2], a[SECOND_HALF_A3]);
+}
+
+/* The group's two instructions for the 8 rows whose words of it begin at fed. */
+__device__ __forceinline__ void
+trunk_mma_group(float (&sums)[TRUNK_MMA_RESULTS],
+		const uint32_t (&a)[GROUP_A_WORDS], const uint32_t *fed)
+{
+	trunk_mma_step(sums, a[FIRST_HALF_A0], a[FIRST_HALF_A1],
+		       a[FIRST_HALF_A2], a[FIRST_HALF_A3], fed[FIRST_HALF_B0],
+		       fed[FIRST_HALF_B1]);
+	trunk_mma_step(sums, a[SECOND_HALF_A0], a[SECOND_HALF_A1],
+		       a[SECOND_HALF_A2], a[SECOND_HALF_A3],
+		       fed[SECOND_HALF_B0], fed[SECOND_HALF_B1]);
+}
+
+/* A block of the _64 form at 24 rows, its splits of `run` input groups: the split's values of every row staged at
+ * once, then read behind one barrier. */
+template <int run>
+__device__ __forceinline__ void
+trunk_mma_run_24(const struct trunk_relaxed_bfloat16_arguments &arguments,
+		 unsigned char *arena)
+{
+	constexpr int pitch = TRUNK_MMA_RUN_PITCH(run);
+	constexpr uint32_t row_pieces = run * TRUNK_MMA_GROUP_PIECES,
+			   pieces = TRUNK_MMA_RUN_ROWS * row_pieces;
+	__shared__ __align__(TRUNK_MMA_STAGE_ALIGNMENT)
+		uint32_t stage[TRUNK_MMA_RUN_ROWS * pitch];
+	const uint32_t lane = threadIdx.x & TRUNK_MMA_LANE_MASK,
+		       quad = lane & TRUNK_MMA_QUAD_MASK,
+		       column = lane >> TRUNK_MMA_COLUMN_SHIFT;
+	const uint32_t splits = arguments.k_split_count,
+		       split = blockIdx.x % splits;
+	const uint32_t tile = blockIdx.x / splits * TRUNK_MMA_WARPS +
+			      (threadIdx.x >> TRUNK_MMA_WARP_SHIFT);
+	const uint32_t groups = arguments.input_size / TRUNK_MMA_GROUP_INPUTS,
+		       first_group = split * run;
+	const uint32_t segment =
+		tile / (arguments.output_size / TRUNK_MMA_TILE_OUTPUTS /
+			arguments.segment_count);
+	const uint64_t row_bytes = (uint64_t)arguments.segment_count *
+				   arguments.input_size * TRUNK_MMA_VALUE_BYTES;
+	const unsigned char *const values =
+		arena + arguments.values_offset +
+		((uint64_t)segment * arguments.input_size +
+		 first_group * TRUNK_MMA_GROUP_INPUTS) *
+			TRUNK_MMA_VALUE_BYTES;
+#pragma unroll
+	for (uint32_t turn = 0; turn * TRUNK_MMA_THREADS < pieces; turn++) {
+		const uint32_t piece = turn * TRUNK_MMA_THREADS + threadIdx.x,
+			       row = piece / row_pieces,
+			       at = piece % row_pieces;
+		if (piece < pieces)
+			trunk_mma_copy(stage + row * pitch +
+					       at * TRUNK_MMA_PIECE_WORDS,
+				       values + row * row_bytes +
+					       at * TRUNK_MMA_PIECE_BYTES);
+	}
+	asm volatile("cp.async.commit_group;" ::: "memory");
+	const unsigned char *const matrix = arena + arguments.weights_offset;
+	const uint4 *const weights = (const uint4 *)matrix +
+				     ((uint64_t)tile * groups + first_group) *
+					     TRUNK_MMA_GROUP_LOADS +
+				     lane;
+	const unsigned char *const scales =
+		matrix +
+		(uint64_t)arguments.output_size * arguments.input_size +
+		(uint64_t)(tile / TRUNK_MMA_SCALE_TILES) * groups + first_group;
+	uint4 ring[TRUNK_MMA_PHASE];
+#pragma unroll
+	for (int ahead = 0; ahead < TRUNK_MMA_PHASE; ahead++)
+		ring[ahead] = trunk_mma_weights(weights +
+						ahead * TRUNK_MMA_GROUP_LOADS);
+	float sums[TRUNK_MMA_RUN_GROUPS][TRUNK_MMA_RESULTS] = {};
+	asm volatile("cp.async.wait_group 0;" ::: "memory");
+	__syncthreads(); /* every thread's pieces */
+#pragma unroll
+	for (int at = 0; at < run; at++) {
+		uint32_t a[GROUP_A_WORDS];
+		const uint4 stored = ring[at % TRUNK_MMA_PHASE];
+		if (at + TRUNK_MMA_PHASE < run)
+			ring[at % TRUNK_MMA_PHASE] = trunk_mma_weights(
+				weights +
+				(at + TRUNK_MMA_PHASE) * TRUNK_MMA_GROUP_LOADS);
+		trunk_mma_operands(stored, scales[at], a);
+#pragma unroll
+		for (uint32_t group = 0; group < TRUNK_MMA_RUN_GROUPS; group++)
+			trunk_mma_group(sums[group], a,
+					stage +
+						(TRUNK_MMA_GROUP_ROWS * group +
+						 column) *
+							pitch +
+						at * TRUNK_MMA_GROUP_WORDS +
+						quad);
+	}
+	float *const partials = (float *)(arena + arguments.partials_offset);
+#pragma unroll
+	for (uint32_t group = 0; group < TRUNK_MMA_RUN_GROUPS; group++)
+#pragma unroll
+		for (uint32_t index = 0; index < TRUNK_MMA_RESULTS; index++) {
+			const uint32_t row = split * TRUNK_MMA_RUN_ROWS +
+					     TRUNK_MMA_GROUP_ROWS * group +
+					     TRUNK_MMA_LANE_ROWS * quad +
+					     index % TRUNK_MMA_LANE_ROWS;
+			partials[(uint64_t)row * arguments.output_size +
+				 tile * TRUNK_MMA_TILE_OUTPUTS + column +
+				 index / TRUNK_MMA_LANE_ROWS *
+					 TRUNK_MMA_HALF_OUTPUTS] =
+				sums[group][index];
+		}
+}
+#define TRUNK_MMA_RUN_FORM(name, run)                                         \
+	extern "C" __global__ void __launch_bounds__(                         \
+		TRUNK_MMA_THREADS, TRUNK_MMA_WIDE_BLOCKS_PER_MULTIPROCESSOR)  \
+		name(const struct trunk_relaxed_bfloat16_arguments arguments, \
+		     unsigned char *arena)                                    \
+	{                                                                     \
+		trunk_mma_run_24<run>(arguments, arena);                      \
+	}
+TRUNK_MMA_RUN_FORM(trunk_mma_24_r4, RUN_OF_FOUR)
+TRUNK_MMA_RUN_FORM(trunk_mma_24_r5, RUN_OF_FIVE)
+TRUNK_MMA_RUN_FORM(trunk_mma_24_r8, RUN_OF_EIGHT)
+TRUNK_MMA_RUN_FORM(trunk_mma_24_r10, RUN_OF_TEN)
+TRUNK_MMA_RUN_FORM(trunk_mma_24_r16, RUN_OF_SIXTEEN)
+
+/* trunk_relaxed_reduce of one output at 24 rows, a whole number of blocks of 128 outputs: a thread one output of one
+ * row, its splits' partials added from +0 in ascending order. */
+template <int splits>
+__device__ __forceinline__ void
+trunk_mma_reduce_24(const struct trunk_relaxed_reduce_arguments &arguments,
+		    unsigned char *arena)
+{
+	const uint32_t result = blockIdx.x * TRUNK_MMA_REDUCE_THREADS +
+				threadIdx.x,
+		       results = TRUNK_MMA_RUN_ROWS * arguments.output_size[0];
+	const float *const partials =
+		(const float *)(arena + arguments.partials_offset) + result;
+	float sum = 0.0f;
+#pragma unroll
+	for (uint32_t split = 0; split < splits; split++)
+		sum += partials[split * results];
+	((uint16_t *)(arena + arguments.output_offset[0]))[result] =
+		trunk_mma_bfloat16_bits(sum * arguments.output_scale);
+}
+#define TRUNK_MMA_RUN_REDUCE(name, splits)                                     \
+	extern "C" __global__ void __launch_bounds__(TRUNK_MMA_REDUCE_THREADS) \
+		name(const struct trunk_relaxed_reduce_arguments arguments,    \
+		     unsigned char *arena)                                     \
+	{                                                                      \
+		trunk_mma_reduce_24<splits>(arguments, arena);                 \
+	}
+TRUNK_MMA_RUN_REDUCE(trunk_mma_24_reduce_s4, FOUR_WAY_SPLIT)
+TRUNK_MMA_RUN_REDUCE(trunk_mma_24_reduce_s16, SIXTEEN_WAY_SPLIT)
+
+/* A block of a 1-8-row or a grouped form at `rows` rows, one tile of 16 outputs a group of `splits` warps, a warp's
+ * split `run` input groups: the first warp of a group adds the others' sums in warp order. */
+template <int run, int splits, int warps, uint32_t rows>
+__device__ __forceinline__ void
+trunk_mma_run_thin(const struct trunk_linear_bfloat16_arguments &arguments,
+		   unsigned char *arena, uint32_t block)
+{
+	constexpr uint32_t groups = run * splits;
+	constexpr int row_groups =
+		(rows + TRUNK_MMA_GROUP_ROWS - 1u) / TRUNK_MMA_GROUP_ROWS;
+	/* the last group's columns with a row of their own */
+	constexpr uint32_t last_rows =
+		rows - (row_groups - 1) * TRUNK_MMA_GROUP_ROWS;
+	__shared__ float partials[warps][row_groups][TRUNK_MMA_RESULTS]
+				 [TRUNK_MMA_LANES];
+	const uint32_t lane = threadIdx.x & TRUNK_MMA_LANE_MASK,
+		       quad = lane & TRUNK_MMA_QUAD_MASK,
+		       column = lane >> TRUNK_MMA_COLUMN_SHIFT;
+	const uint32_t warp = threadIdx.x >> TRUNK_MMA_WARP_SHIFT,
+		       part = warp % splits, first_group = part * run;
+	const uint32_t tile = block * (warps / splits) + warp / splits;
+	const uint32_t segment =
+		tile / (arguments.output_size / TRUNK_MMA_TILE_OUTPUTS /
+			arguments.segment_count);
+	const unsigned char *const matrix = arena + arguments.weights_offset;
+	const uint4 *const weights = (const uint4 *)matrix +
+				     ((uint64_t)tile * groups + first_group) *
+					     TRUNK_MMA_GROUP_LOADS +
+				     lane;
+	const unsigned char *const scales =
+		matrix +
+		(uint64_t)arguments.output_size * arguments.input_size +
+		(uint64_t)(tile / TRUNK_MMA_SCALE_TILES) * groups + first_group;
+	const uint32_t *const values =
+		(const uint32_t *)(arena + arguments.values_offset) +
+		((column * arguments.segment_count + segment) * groups +
+		 first_group) *
+			TRUNK_MMA_GROUP_WORDS +
+		quad;
+	const uint32_t row_words =
+		arguments.segment_count * groups * TRUNK_MMA_GROUP_WORDS;
+	/* of the last group from the first: a column without a row takes one that has */
+	const uint32_t last_words =
+		((row_groups - 1) * TRUNK_MMA_GROUP_ROWS -
+		 (last_rows < TRUNK_MMA_GROUP_ROWS && column >= last_rows ?
+			  TRUNK_MMA_GROUP_ROWS - last_rows :
+			  0u)) *
+		row_words;
+	float sums[row_groups][TRUNK_MMA_RESULTS] = {};
+#pragma unroll
+	for (int at = 0; at < run; at++) {
+		uint32_t a[GROUP_A_WORDS];
+		trunk_mma_operands(
+			trunk_mma_weights(weights + at * TRUNK_MMA_GROUP_LOADS),
+			scales[at], a);
+#pragma unroll
+		for (int group = 0; group < row_groups; group++)
+			trunk_mma_group(
+				sums[group], a,
+				values + at * TRUNK_MMA_GROUP_WORDS +
+					(group + 1 < row_groups ?
+						 group * TRUNK_MMA_GROUP_ROWS *
+							 row_words :
+						 last_words));
+	}
+	if (part != 0)
+#pragma unroll
+		for (int group = 0; group < row_groups; group++)
+#pragma unroll
+			for (int index = 0; index < TRUNK_MMA_RESULTS; index++)
+				partials[warp][group][index][lane] =
+					sums[group][index];
+	__syncthreads();
+	if (part != 0)
+		return;
+#pragma unroll
+	for (int group = 0; group < row_groups; group++)
+#pragma unroll
+		for (uint32_t index = 0; index < TRUNK_MMA_RESULTS; index++) {
+			float sum = sums[group][index];
+#pragma unroll
+			for (uint32_t other = 1; other < splits; other++)
+				sum = __fadd_rn(sum,
+						partials[warp + other][group]
+							[index][lane]);
+			const uint32_t row = TRUNK_MMA_LANE_ROWS * quad +
+					     index % TRUNK_MMA_LANE_ROWS;
+			if (last_rows < TRUNK_MMA_GROUP_ROWS &&
+			    group + 1 == row_groups && row >= last_rows)
+				continue;
+			((__nv_bfloat16 *)(arena + arguments.output_offset))
+				[(uint64_t)(group * TRUNK_MMA_GROUP_ROWS + row) *
+					 arguments.output_size +
+				 tile * TRUNK_MMA_TILE_OUTPUTS + column +
+				 index / TRUNK_MMA_LANE_ROWS *
+					 TRUNK_MMA_HALF_OUTPUTS] =
+					__float2bfloat16_rn(sum);
+		}
+}
+#define TRUNK_MMA_THIN_RUN_FORM(name, run, splits, warps, rows)                \
+	extern "C" __global__ void __launch_bounds__(TRUNK_MMA_LANES *(warps)) \
+		name(const struct trunk_linear_bfloat16_arguments arguments,   \
+		     unsigned char *arena)                                     \
+	{                                                                      \
+		trunk_mma_run_thin<run, splits, warps, rows>(arguments, arena, \
+							     blockIdx.x);      \
+	}
+/* a step's rows */
+enum trunk_mma_run_rows { EIGHT_ROWS = 8, TWELVE_ROWS = 12, SIXTEEN_ROWS = 16 };
+#define TRUNK_MMA_THIN_RUN_FORMS(stem, rows)                                   \
+	TRUNK_MMA_THIN_RUN_FORM(stem##r10_s4, RUN_OF_TEN, FOUR_WAY_SPLIT,      \
+				EIGHT_WARPS, rows)                             \
+	TRUNK_MMA_THIN_RUN_FORM(stem##r16_s4, RUN_OF_SIXTEEN, FOUR_WAY_SPLIT,  \
+				EIGHT_WARPS, rows)                             \
+	TRUNK_MMA_THIN_RUN_FORM(stem##r8_s16, RUN_OF_EIGHT, SIXTEEN_WAY_SPLIT, \
+				SIXTEEN_WARPS, rows)
+TRUNK_MMA_THIN_RUN_FORMS(trunk_mma_8_, EIGHT_ROWS)
+/* the shared expert's down too */
+#define TRUNK_MMA_GROUPED_RUN_FORMS(stem, rows)                           \
+	TRUNK_MMA_THIN_RUN_FORMS(stem, rows)                              \
+	TRUNK_MMA_THIN_RUN_FORM(stem##r4_s4, RUN_OF_FOUR, FOUR_WAY_SPLIT, \
+				EIGHT_WARPS, rows)                        \
+	TRUNK_MMA_THIN_RUN_FORM(stem##r5_s4, RUN_OF_FIVE, FOUR_WAY_SPLIT, \
+				EIGHT_WARPS, rows)
+TRUNK_MMA_GROUPED_RUN_FORMS(trunk_mma_12_, TWELVE_ROWS)
+TRUNK_MMA_GROUPED_RUN_FORMS(trunk_mma_16_, SIXTEEN_ROWS)
+
+/* the pair form (trunk_mma_pair_arguments) of two products of one segment and splits of 10 input groups */
+template <uint32_t rows>
+__device__ __forceinline__ void
+trunk_mma_run_pair(const struct trunk_mma_pair_arguments &arguments,
+		   unsigned char *arena)
+{
+	const bool second = blockIdx.x >= arguments.first_blocks;
+	const struct trunk_linear_bfloat16_arguments own = {
+		second ? arguments.second.weights_offset :
+			 arguments.first.weights_offset,
+		second ? arguments.second.values_offset :
+			 arguments.first.values_offset,
+		second ? arguments.second.output_offset :
+			 arguments.first.output_offset,
+		second ? arguments.second.output_size :
+			 arguments.first.output_size,
+		RUN_OF_TEN * SIXTEEN_WAY_SPLIT * TRUNK_MMA_GROUP_INPUTS,
+		rows,
+		1
+	};
+	trunk_mma_run_thin<RUN_OF_TEN, SIXTEEN_WAY_SPLIT, SIXTEEN_WARPS, rows>(
+		own, arena,
+		second ? blockIdx.x - arguments.first_blocks : blockIdx.x);
+}
+#define TRUNK_MMA_THIN_RUN_PAIR(name, rows)                           \
+	extern "C" __global__ void __launch_bounds__(                 \
+		TRUNK_MMA_LANES *SIXTEEN_WARPS)                       \
+		name(const struct trunk_mma_pair_arguments arguments, \
+		     unsigned char *arena)                            \
+	{                                                             \
+		trunk_mma_run_pair<rows>(arguments, arena);           \
+	}
+TRUNK_MMA_THIN_RUN_PAIR(trunk_mma_8_r10_s16_pair, EIGHT_ROWS)
+TRUNK_MMA_THIN_RUN_PAIR(trunk_mma_12_r10_s16_pair, TWELVE_ROWS)
+TRUNK_MMA_THIN_RUN_PAIR(trunk_mma_16_r10_s16_pair, SIXTEEN_ROWS)

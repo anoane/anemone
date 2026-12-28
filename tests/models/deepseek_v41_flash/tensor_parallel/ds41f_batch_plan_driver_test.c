@@ -28,13 +28,13 @@
 #define PLAN_REPORTED_BYTES (1ull << 40u)
 #define PLAN_SESSIONS 8u
 #define PLAN_WIDE_ROWS 1024u
-#define PLAN_MOST_BATCH 8u /* program_records.h's PROGRAM_BATCH_COSTS */
+#define PLAN_MOST_BATCH PROGRAM_BATCH_COSTS
 #define PLAN_CHUNK_PROGRAMS \
 	6u /* wide and full programs of 1,024, 256 and 64 rows */
 #define PLAN_MOST_PROGRAMS (PLAN_MOST_BATCH + PLAN_CHUNK_PROGRAMS)
 #define PLAN_WAIT_NS 1000000000ull
 #define PLAN_DRAFT_ROWS (DS41F_DRAFT_BLOCK + 1u)
-#define PLAN_LAYOUTS 3u
+#define PLAN_LAYOUTS 4u
 #define PLAN_CASES 8u
 #define PLAN_CHUNK_KINDS \
 	2u /* the chunk programs: WIDE ones, then as many FULL ones */
@@ -171,6 +171,18 @@ int main(void)
 		    { 4u, PLAN_DRAFT_ROWS, 24u, 4u },
 		    { 8u, 3u, 32u, 8u },
 		    { 8u, PLAN_DRAFT_ROWS, 48u, 8u } } },
+		/* as many programs as a menu holds: five to eight sessions have one of their own at 16 and 24 rows */
+		{ PLAN_MOST_BATCH,
+		  { 8u, 8u, 8u, 12u, 16u, 16u, 24u, 24u, 32u, 48u },
+		  { 1u, 2u, 4u, 4u, 4u, 8u, 4u, 8u, 8u, 8u },
+		  { { 1u, PLAN_DRAFT_ROWS, 8u, 1u },
+		    { 2u, 4u, 8u, 2u },
+		    { 4u, 2u, 8u, 4u },
+		    { 4u, 4u, 16u, 4u },
+		    { 5u, 3u, 16u, 8u },
+		    { 8u, 2u, 16u, 8u },
+		    { 8u, 3u, 24u, 8u },
+		    { 8u, 4u, 32u, 8u } } },
 		/* equal rows told apart by verifiers, listed out of order: C1 takes BATCH-8 of one, C2 of two */
 		{ 8u,
 		  { 12u, 8u, 8u, 12u, 16u, 24u, 32u, 48u },

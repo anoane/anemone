@@ -49,6 +49,8 @@
  * - On a TP split every program made, text and image, must give each group's cards the same exchanges in the same order
  *   (support/exchange_sequence.h): a card that is one exchange out of step waits for its peers until the deadline.
  *   Each card's attention must read what its own layer wrote (support/ds41f_attention_flow.h).
+ * - On every split the serve's programs must name every area of each card's state (support/ds41f_arena_names.h): an
+ *   area that none names takes memory from the sessions.
  * - Not dumped: the tower as plan_create places it from a pack (registered here), the image encoder's per-image
  *   launches (ds41f_vision_prepare), the step graphs' grouping, the driver's attachments (BATCH verifiers, TP groups
  *   and launchers, flight programs and image programs), a TP stage's description (its input; its plan is dumped),
@@ -77,6 +79,7 @@
 #include "models/deepseek_v41_flash/plan/ds41f_plan.h"
 #include "models/deepseek_v41_flash/builder/ds41f_builder.h"
 #include "models/deepseek_v41_flash/head_offload/ds41f_head.h"
+#include "models/deepseek_v41_flash/support/ds41f_arena_names.h"
 #include "models/deepseek_v41_flash/support/ds41f_attention_flow.h"
 #include "models/deepseek_v41_flash/support/ds41f_test_pack.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_model.h"
@@ -338,6 +341,15 @@ static const struct dump_case knob_cases[] = {
 	  false,
 	  false,
 	  0 },
+	{ "pp5_ladder_halves",
+	  { "--placement=pp5", "--prefill_ladder_halves=1" },
+	  DS41F_TEST_MODEL_V41_CHANGE_NONE,
+	  DUMP_FOLDS_REFUSED,
+	  false,
+	  false,
+	  false,
+	  false,
+	  0 },
 	{ "pp5_chunk_512",
 	  { "--placement=pp5", "--prefill_chunk_rows=512" },
 	  DS41F_TEST_MODEL_V41_CHANGE_NONE,
@@ -425,6 +437,67 @@ static const struct dump_case knob_cases[] = {
 	  false,
 	  false,
 	  0 },
+	/* the n-gram kernels' matrix a stream a rank, thin and BATCH */
+	{ "tp4_exl3_engram_split",
+	  { "--placement=tp4_exl3", "--tp_engram_split=1" },
+	  DS41F_TEST_MODEL_V41_CHANGE_EXL3,
+	  DUMP_FOLDS_REFUSED,
+	  false,
+	  true,
+	  false,
+	  false,
+	  0 },
+	{ "tp4_exl3_multiple_engram_split",
+	  { "--placement=tp4_exl3", "--concurrency=multiple", DUMP_BATCH_SLOTS,
+	    "--tp_engram_split=1" },
+	  DS41F_TEST_MODEL_V41_CHANGE_EXL3,
+	  DUMP_FOLDS_REFUSED,
+	  false,
+	  false,
+	  false,
+	  false,
+	  0 },
+	{ "tp4_fitq_images_engram_split",
+	  { "--placement=tp4_fitq", "--tp_images=1", "--tp_engram_split=1" },
+	  DS41F_TEST_MODEL_V41_CHANGE_EXL3,
+	  DUMP_FOLDS_REFUSED,
+	  false,
+	  false,
+	  false,
+	  false,
+	  0 },
+	/* the token embedding in host memory, BATCH */
+	{ "tp4_exl3_multiple_embedding_in_host",
+	  { "--placement=tp4_exl3", "--concurrency=multiple", DUMP_BATCH_SLOTS,
+	    "--tp_embedding_in_host=1" },
+	  DS41F_TEST_MODEL_V41_CHANGE_EXL3,
+	  DUMP_FOLDS_REFUSED,
+	  false,
+	  false,
+	  false,
+	  false,
+	  0 },
+	/* the pooled layers' keys shared by the cards, at the 1M context's form and BATCH */
+	{ "tp4_exl3_key_shares",
+	  { "--placement=tp4_exl3", "--context_tokens=1048576",
+	    "--tp_index_key_shares=1" },
+	  DS41F_TEST_MODEL_V41_CHANGE_EXL3,
+	  DUMP_FOLDS_REFUSED,
+	  false,
+	  false,
+	  false,
+	  false,
+	  0 },
+	{ "tp4_exl3_multiple_key_shares",
+	  { "--placement=tp4_exl3", "--concurrency=multiple", DUMP_BATCH_SLOTS,
+	    "--tp_index_key_shares=1" },
+	  DS41F_TEST_MODEL_V41_CHANGE_EXL3,
+	  DUMP_FOLDS_REFUSED,
+	  false,
+	  false,
+	  false,
+	  false,
+	  0 },
 	/* the prompts' INT8 products on a mul1 map */
 	{ "tp4_exl3_int8_prompts",
 	  { "--placement=tp4_exl3", "--exl3_prefill_form=1" },
@@ -457,10 +530,10 @@ static const char *const suh_contexts[] = { "--context_tokens=32768",
 	 COUNT_OF(suh_contexts))
 
 /* FITQ 2.0's cases: each of its splits as it starts, at the 1M context's form, with one call of the experts a chunk
- * (2,048 rows: the long tiles' launches), with the map's dense matrices, on the plain launches, for several users;
- * TP4's with its last four layers original, at the rotation four ways by layer (several users' set) and three ways;
- * PP5's with the map's routed experts below its first original layer and in every layer, and in the relaxed CMP order,
- * whose folds are the original layers' and tensors' alone */
+ * (2,048 rows: the long tiles' launches), with the map's dense matrices and with a part of them, on the plain launches,
+ * for several users; TP4's with its last four layers original, at the rotation four ways by layer (several users' set)
+ * and three ways; PP5's with the map's routed experts below its first original layer and in every layer, and in the
+ * relaxed CMP order, whose folds are the original layers' and tensors' alone */
 static const struct fitq2_map {
 	const char *name, *placement;
 	const char *options[DUMP_FITQ2_MOST_WORDS];
@@ -493,6 +566,12 @@ static const struct fitq2_map {
 	  DS41F_TEST_FITQ2_DENSE,
 	  true,
 	  DUMP_FOLDS_REFUSED },
+	{ "tp4_fitq2_narrower",
+	  "--placement=tp4_fitq2",
+	  { "--fitq2_dense=2" },
+	  DS41F_TEST_FITQ2_DENSE | DS41F_TEST_FITQ2_NARROWER,
+	  false,
+	  DUMP_FOLDS_REFUSED },
 	{ "tp4_fitq2_plain",
 	  "--placement=tp4_fitq2",
 	  { "--fitq2_fast=0" },
@@ -503,6 +582,36 @@ static const struct fitq2_map {
 	  "--placement=tp4_fitq2",
 	  { "--concurrency=multiple" },
 	  0u,
+	  false,
+	  DUMP_FOLDS_REFUSED },
+	{ "tp4_fitq2_chunk_steps",
+	  "--placement=tp4_fitq2",
+	  { "--concurrency=multiple", "--fitq2_fast=3" },
+	  0u,
+	  false,
+	  DUMP_FOLDS_REFUSED },
+	{ "tp4_fitq2_engram_split",
+	  "--placement=tp4_fitq2",
+	  { "--concurrency=multiple", "--tp_engram_split=1" },
+	  0u,
+	  false,
+	  DUMP_FOLDS_REFUSED },
+	{ "tp4_fitq2_embedding_in_host",
+	  "--placement=tp4_fitq2",
+	  { "--concurrency=multiple", "--tp_embedding_in_host=1" },
+	  0u,
+	  false,
+	  DUMP_FOLDS_REFUSED },
+	{ "tp4_fitq2_key_shares",
+	  "--placement=tp4_fitq2",
+	  { "--concurrency=multiple", "--tp_index_key_shares=1" },
+	  0u,
+	  false,
+	  DUMP_FOLDS_REFUSED },
+	{ "tp4_fitq2_dense_engram_split",
+	  "--placement=tp4_fitq2",
+	  { "--fitq2_dense=1", "--tp_engram_split=1" },
+	  DS41F_TEST_FITQ2_DENSE,
 	  false,
 	  DUMP_FOLDS_REFUSED },
 	{ "tp4_fitq2_original",
@@ -535,6 +644,12 @@ static const struct fitq2_map {
 	  DS41F_TEST_FITQ2_DENSE,
 	  true,
 	  DUMP_FOLDS_REFUSED },
+	{ "pp5_fitq2_narrower",
+	  "--placement=pp5_fitq2",
+	  { "--fitq2_original_from=40", "--fitq2_dense=2" },
+	  DS41F_TEST_FITQ2_DENSE | DS41F_TEST_FITQ2_NARROWER,
+	  false,
+	  DUMP_FOLDS_REFUSED },
 	{ "pp5_fitq2_plain",
 	  "--placement=pp5_fitq2",
 	  { "--fitq2_original_from=40", "--fitq2_fast=0" },
@@ -545,6 +660,12 @@ static const struct fitq2_map {
 	  "--placement=pp5_fitq2",
 	  { "--fitq2_original_from=40", "--concurrency=multiple" },
 	  0u,
+	  false,
+	  DUMP_FOLDS_REFUSED },
+	{ "pp5_fitq2_ladder_halves",
+	  "--placement=pp5_fitq2",
+	  { "--prefill_ladder_halves=1" },
+	  DS41F_TEST_FITQ2_ORIGINAL_FROM(DUMP_PP5_FITQ2_ORIGINAL_FIRST),
 	  false,
 	  DUMP_FOLDS_REFUSED },
 	{ "pp5_fitq2_relaxed",
@@ -1459,6 +1580,39 @@ static void flow_check(const struct prepared *made)
 	}
 }
 
+/* Every area of a card's state is named by a program of the serve */
+static void areas_check(const struct prepared *made, bool tensor,
+			const char *case_name)
+{
+	const struct ds41f_tp2_model *const split_model =
+		tensor ? (const void *)tensor_model : NULL;
+	const struct execution_program
+		*all[DUMP_MOST_PROGRAMS + DUMP_MOST_PROGRAMS];
+	uint32_t count = 0;
+	for (uint32_t index = 0; index < made->count; index++) {
+		all[count++] = made->programs[index];
+		all[count++] = made->images[index];
+	}
+	for (uint32_t card = 0; card < card_count; card++) {
+		const struct ds41f_card *const planned =
+			tensor ? &split_model->views[card]->cards[card] :
+				 &cli_plan()->cards[card];
+		/* a pipeline's image encoder lies behind the first card's text areas */
+		const uint64_t state_end =
+			planned->lane_offset != 0 ?
+				planned->lane_offset :
+			!tensor && cli_plan()->vision.enabled && card == 0 ?
+				cli_plan()->vision.text_arena_bytes :
+				planned->arena_byte_count;
+		if (ds41f_arena_names_missing(
+			    planned, state_end,
+			    tensor ? split_model->stages[card] : NULL, card,
+			    all, count, case_name) != 0)
+			failed("every area of a card's state is named by a program",
+			       STATUS_INVALID_ARGUMENT);
+	}
+}
+
 static void banks_dump(const struct prepared *made,
 		       const struct serve_program_target *target, bool images)
 {
@@ -1751,6 +1905,8 @@ static bool case_run(const struct dump_case *own_case)
 		exchanges_check(&made);
 		flow_check(&made);
 	}
+	if (status == STATUS_OK)
+		areas_check(&made, tensor, own_case->name);
 	kernels_dump(stand_in_cards);
 	for (uint32_t index = 0; index < made.count; index++) {
 		if (model != NULL) {

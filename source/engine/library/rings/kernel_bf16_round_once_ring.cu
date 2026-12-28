@@ -175,8 +175,7 @@ extern "C" __global__ void bf16_round_once_ring(
 	    arguments.rank >= TP_GROUP_MOST_RANKS ||
 	    (columns && (arguments.vectors == 0 ||
 			 arguments.packs_per_owner % arguments.vectors != 0)) ||
-	    arguments.reserved_words[0] != 0 ||
-	    arguments.reserved_words[1] != 0 ||
+	    arguments.live_step != 0 || arguments.reserved_zero != 0 ||
 	    blockDim.x != ROUND_ONCE_RING_THREADS ||
 	    gridDim.x > EXACT_RING_BLOCKS)
 		asm volatile("trap;");

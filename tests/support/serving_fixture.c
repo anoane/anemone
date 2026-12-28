@@ -30,6 +30,7 @@
 #define METRICS_PUBLICATION_TRIES 100u
 #define METRICS_PUBLICATION_PAUSE_NS 1000000L
 #define PROGRAMS 2u
+#define MOST_PROGRAMS (PROGRAMS + 3u) /* and the one of two drafting sessions */
 #define CARDS 2u /* in the interleaved programs: card 0 visited twice */
 #define TARGET_SEGMENTS 3u /* of the interleaved programs */
 #define QUEUES 2u /* a card's steps, and a decode lane's */
@@ -75,6 +76,9 @@ _Static_assert(LOGITS_OFFSET + (uint64_t)TEST_SERVING_MOST_ROWS *
 				       sizeof(float) <=
 		       STATE_OFFSET,
 	       "the logits fit before the state");
+/* test_serving_set_pairs: the program behind the others, which keeps a round a slot */
+#define PAIR_ROUNDS 2u
+#define PAIR_MOST_SLOTS ((ECHO_OFFSET - ROUND_OFFSET) / STEP_ROUND_BYTES)
 _Static_assert(SESSION_OFFSET + TEST_SERVING_SLOT_ROOM * STEP_SESSION_BYTES <=
 			       RESULT_OFFSET &&
 		       ROUND_OFFSET + STEP_ROUND_BYTES <= ECHO_OFFSET,
@@ -87,6 +91,8 @@ _Static_assert(SESSION_OFFSET + TEST_SERVING_SLOT_ROOM * STEP_SESSION_BYTES <=
 #define WAIT_LIMIT 1000000000ull
 #define LOOK_NANOSECONDS 1000000ll
 #define EVENT_LIMIT 10000000000ull
+#define ROUND_LIMIT \
+	300000000ull /* below WAIT_LIMIT: the held step's pipeline fails after that */
 #define NANOSECONDS_PER_SECOND 1000000000ull
 #define ADDED_TOKENS 3u
 #define EXTRA_TOKEN_BYTES "\x98\x80r\xf0"
@@ -99,6 +105,8 @@ _Static_assert(SESSION_OFFSET + TEST_SERVING_SLOT_ROOM * STEP_SESSION_BYTES <=
 	2u /* card 0's first visit: each row's token plus position to ECHO */
 #define PASS_VALUE 3u /* card 1: holds ECHO to its own rows, adds one */
 #define DRAFT_VALUE 4u /* the device draft's segment */
+#define DRAFT_PAIR_VALUE \
+	6u /* and that of two sessions, a round a slot (test_serving_set_pairs) */
 #define ENCODE_VALUE 5u /* a turn of an image */
 /* test_serving_set_images', which runs one card's programs: a slot's record and an image's patches where the
  * interleaved ones have ECHO */
@@ -120,8 +128,8 @@ _Static_assert(IMAGES_OFFSET + TEST_SERVING_SLOT_ROOM * IMAGE_RECORD_BYTES <=
 #define NGRAM_LEAST 2u
 
 static struct device_card *cards[CARDS], *lane_cards[CARDS];
-static struct kernel_launch launches[PROGRAMS][CARDS][LAUNCHES];
-static struct segment_record segments[PROGRAMS][SEGMENTS];
+static struct kernel_launch launches[MOST_PROGRAMS][CARDS][LAUNCHES];
+static struct segment_record segments[MOST_PROGRAMS][SEGMENTS];
 static uint32_t cone_rows; /* test_serving_set_cone's, for the next open */
 static uint32_t
 	cone_margin; /* test_serving_set_cone_margin's, for the next open */
@@ -137,6 +145,12 @@ static _Atomic uint32_t held_position =
 	UINT32_MAX; /* test_serving_hold_behind's, until a row there has run */
 static atomic_bool steps_held; /* since the step before the one that faults */
 static atomic_bool failing_step_queued;
+/* test_serving_hold_round's: the queue, the first step's place and sequence, the second's place */
+static atomic_bool round_on_lane, round_held, round_released, round_followed,
+	round_faults;
+static _Atomic uint32_t round_from = UINT32_MAX, round_place = UINT32_MAX;
+static _Atomic uint64_t round_sequence;
+static atomic_uint round_order;
 static atomic_bool fault_hangs; /* its card answers nothing from then on */
 static atomic_bool queue_hangs[QUEUES]; /* the card's, and the lane's */
 static _Atomic uint32_t drops_beside_hang;
@@ -146,18 +160,18 @@ static uint32_t image_launch_count; /* the open encoder's */
 static atomic_bool image_began;
 static _Atomic uint64_t rows_seen;
 static _Atomic uint64_t front_rows_seen;
-static struct program_card_record program_cards[PROGRAMS][CARDS];
+static struct program_card_record program_cards[MOST_PROGRAMS][CARDS];
 /* card 0's rows to card 1 behind its first visit, card 1's back to card 0 behind its one */
 static const struct hand_off_record hand_offs[HAND_OFFS] = {
 	{ ECHO_OFFSET, ECHO_OFFSET, 0, sizeof(uint64_t), 0, 0, 1, 0, 0 },
 	{ ECHO_OFFSET, BACK_OFFSET, 0, sizeof(uint64_t), 0, 1, 0, 1, 0 }
 };
-static struct execution_program programs[PROGRAMS];
-static const struct execution_program *pointers[PROGRAMS];
-static struct program_card_record lane_program_cards[PROGRAMS][CARDS];
+static struct execution_program programs[MOST_PROGRAMS];
+static const struct execution_program *pointers[MOST_PROGRAMS];
+static struct program_card_record lane_program_cards[MOST_PROGRAMS][CARDS];
 static struct hand_off_record lane_hand_offs[HAND_OFFS];
-static struct execution_program lane_programs[PROGRAMS];
-static const struct execution_program *lane_pointers[PROGRAMS];
+static struct execution_program lane_programs[MOST_PROGRAMS];
+static const struct execution_program *lane_pointers[MOST_PROGRAMS];
 static uint32_t lane_beside; /* test_serving_set_lane's, for the next open */
 static struct session_range session_ranges
 	[SESSION_RANGES]; /* target state, the optional pool range, the optional draft ring: by identity */
@@ -207,7 +221,8 @@ static unsigned char *_Atomic pool_arena;
 static uint32_t
 	pool_growth, /* test_serving_set_pool_growth's, for the next open */
 	file_limit_ms; /* test_serving_set_file_limit's */
-static struct backend_operations pool_backend;
+/* the host memory backend's, a held round's steps waited for and, with a pool, its holds counted */
+static struct backend_operations model_backend;
 static uint32_t device_block = TEST_MODEL_DRAFT_BLOCK;
 static uint32_t device_rejected_position = TEST_MODEL_DRAFT_BLOCK;
 static uint32_t device_low_confidence = STEP_DRAFT_MOST;
@@ -222,11 +237,17 @@ static uint32_t configured_start_economic;
 static uint32_t configured_lone_fixed;
 static uint32_t configured_round_steps, configured_sampled_block;
 static uint32_t configured_ignore_eos;
+static uint32_t pair_width = PAIR_ROUNDS;
+static uint32_t configured_pair_users, configured_lane_pair_users,
+	configured_lane_pair_steps;
+static enum test_serving_pairs configured_pairs;
 static uint64_t configured_weights = TEST_SERVING_WEIGHTS;
 static uint64_t configured_arithmetic;
 static uint64_t configured_encoder;
-static _Atomic uint64_t device_rounds, device_short_rounds;
+static _Atomic uint64_t device_rounds, device_short_rounds, lane_pair_steps;
 static _Atomic uint32_t device_rejections;
+static _Atomic uint32_t asking_slots,
+	whole_slots; /* test_serving_drafting_slots */
 static uint32_t *
 	trace_slots; /* test_serving_set_trace's: the card thread's while an engine runs */
 static uint32_t trace_capacity;
@@ -293,9 +314,11 @@ static bool echo_rows(const struct step_block *block, unsigned char *arena,
 
 /* A device stand-in: keyed match from the target's results, then function-model proposals from that accepted anchor.
  * Its persistent ring is separate from the target's and is carried by snapshots, as the real draft's rings are. */
-static bool device_round_written(const struct step_block *block,
-				 unsigned char *arena, unsigned char *memory)
+static bool device_rounds_written(const struct step_block *block,
+				  unsigned char *arena, unsigned char *memory,
+				  bool is_pair)
 {
+	uint32_t written = 0, before = 0; /* the first round's place */
 	struct step_row_record rows[TEST_SERVING_MOST_ROWS];
 	struct step_row_result results[TEST_SERVING_MOST_ROWS];
 	unsigned char state[TEST_SERVING_STATE_POSITIONS];
@@ -314,6 +337,8 @@ static bool device_round_written(const struct step_block *block,
 							      device_block;
 		if (asked != 0)
 			atomic_fetch_add(&device_short_rounds, 1u);
+		atomic_fetch_or(asked != 0 ? &asking_slots : &whole_slots,
+				1u << slot);
 		uint32_t emitted = 1, proposed = 0;
 		while (anchor + proposed + 1u < block->row_count &&
 		       rows[anchor + proposed + 1u].session_slot == slot &&
@@ -374,11 +399,23 @@ static bool device_round_written(const struct step_block *block,
 				position == device_low_confidence ? -1.0f :
 								    1.0f;
 		}
-		memcpy(arena + ROUND_OFFSET, &round, sizeof(round));
+		memcpy(arena + ROUND_OFFSET +
+			       (is_pair ? slot : 0u) * sizeof(round),
+		       &round, sizeof(round));
 		atomic_fetch_add(&device_rounds, 1u);
-		return true;
+		if (is_pair && written != 0 &&
+		    configured_pairs == TEST_SERVING_PAIRS_SWAPPED) {
+			memcpy(arena + ROUND_OFFSET + slot * sizeof(round),
+			       arena + ROUND_OFFSET + before * sizeof(round),
+			       sizeof(round));
+			memcpy(arena + ROUND_OFFSET + before * sizeof(round),
+			       &round, sizeof(round));
+		}
+		before = slot;
+		written++;
 	}
-	return false;
+	return is_pair ? written >= PAIR_ROUNDS && written <= pair_width :
+			 written == 1u;
 }
 
 /* A row's token into its unit of the pool range; whether every earlier unit still holds its token, as state has it. */
@@ -396,12 +433,72 @@ static bool pool_units_hold(unsigned char *arena, const unsigned char *state,
 	return holds;
 }
 
+/* Whether the event comes within the limit. */
+static bool is_seen(const atomic_bool *event, uint64_t limit)
+{
+	const struct timespec look = { .tv_nsec = LOOK_NANOSECONDS };
+	for (uint64_t waited = 0; !atomic_load(event) && waited < limit;
+	     waited += LOOK_NANOSECONDS)
+		(void)nanosleep(&look, NULL);
+	return atomic_load(event);
+}
+
 /* A step neither begins its time on the card nor ends it while the steps are held. */
 static void held_steps_awaited(void)
 {
 	const struct timespec look = { .tv_nsec = LOOK_NANOSECONDS };
 	while (atomic_load(&steps_held))
 		(void)nanosleep(&look, NULL);
+}
+
+/* The step whose launch comes next on that queue of card 0, for test_serving_hold_round. Called with the backend open:
+ * the other queue goes on. A step that begins with a refused draft begins no round. */
+static void round_step_held(bool on_lane)
+{
+	const unsigned char *const memory =
+		test_host_memory_backend_arena_of(cards[0]);
+	const unsigned char *const arena = memory + (on_lane ? LANE_AREAS : 0u);
+	struct step_block block;
+	struct step_row_record first;
+	struct step_session settings;
+	memcpy(&block, arena + STEP_OFFSET, sizeof(block));
+	memcpy(&first, arena + STEP_OFFSET + STEP_BLOCK_BYTES_VALUE,
+	       sizeof(first));
+	memcpy(&settings, arena + SESSION_OFFSET, sizeof(settings));
+	const uint64_t sequence = atomic_load(&round_sequence);
+	if (first.session_slot != 0 || sequence == block.sequence ||
+	    (uint32_t)first.position < atomic_load(&round_from))
+		return;
+	if (sequence == 0 && function_drawn(memory + STATE_OFFSET, &settings,
+					    (uint32_t)first.position - 1u) !=
+				     (uint32_t)first.token_id)
+		return;
+	if (sequence == 0) {
+		atomic_store(&round_sequence, block.sequence);
+		atomic_store(&round_held, true);
+		(void)is_seen(&round_released, EVENT_LIMIT);
+		return;
+	}
+	atomic_store(&round_from, UINT32_MAX);
+	atomic_store(&round_place, (uint32_t)first.position);
+	atomic_store(&round_order, is_seen(&round_followed, ROUND_LIMIT) ?
+					   TEST_SERVING_ORDER_PASSED :
+					   TEST_SERVING_ORDER_ALONE);
+	if (atomic_load(&round_faults))
+		atomic_store(&fault_position, (uint32_t)first.position);
+}
+
+MUST_CHECK static result_status
+model_launch_run(struct device_card *queue,
+		 const struct kernel_launch *kernel_launches, uint32_t count)
+{
+	const bool on_lane = queue == lane_cards[0];
+	if ((on_lane || queue == cards[0]) &&
+	    atomic_load(&round_from) != UINT32_MAX &&
+	    on_lane == atomic_load(&round_on_lane))
+		round_step_held(on_lane);
+	return test_host_memory_backend.launch_run(queue, kernel_launches,
+						   count);
 }
 
 static bool model_stand_in(const struct kernel_launch *launch,
@@ -449,8 +546,12 @@ static bool model_stand_in(const struct kernel_launch *launch,
 	    block.row_count > engine_rows || model_script_count == 0) {
 		return false;
 	}
-	if (record.value == DRAFT_VALUE) {
-		return device_round_written(&block, arena, memory);
+	if (record.value == DRAFT_VALUE || record.value == DRAFT_PAIR_VALUE) {
+		if (record.value == DRAFT_PAIR_VALUE &&
+		    card_index >= TEST_HOST_MEMORY_BACKEND_LANE(0u))
+			atomic_fetch_add(&lane_pair_steps, 1u);
+		return device_rounds_written(&block, arena, memory,
+					     record.value == DRAFT_PAIR_VALUE);
 	}
 	if (record.value == ECHO_VALUE ||
 	    record.value ==
@@ -557,6 +658,11 @@ static bool model_stand_in(const struct kernel_launch *launch,
 		is_held_behind = is_held_behind ||
 				 (uint32_t)step_row.position ==
 					 atomic_load(&held_position);
+		if (step_row.session_slot == 0 &&
+		    (uint32_t)step_row.position == atomic_load(&round_place) &&
+		    (card_index >= TEST_HOST_MEMORY_BACKEND_LANE(0u)) !=
+			    atomic_load(&round_on_lane))
+			atomic_store(&round_followed, true);
 		unsigned char *const state =
 			memory + STATE_OFFSET +
 			(size_t)step_row.session_slot *
@@ -820,7 +926,8 @@ uint64_t test_serving_pool_holds(uint32_t slot)
 }
 
 /* test_serving_set_lane's: each card's second queue, the same programs over the lane's areas, joined to the driver. */
-MUST_CHECK static result_status lane_opened(uint32_t card_count)
+MUST_CHECK static result_status lane_opened(uint32_t card_count,
+					    uint32_t program_total)
 {
 	struct step_driver *lane = NULL;
 	result_status status = STATUS_OK;
@@ -841,7 +948,7 @@ MUST_CHECK static result_status lane_opened(uint32_t card_count)
 		lane_hand_offs[index].source_offset += LANE_AREAS;
 		lane_hand_offs[index].destination_offset += LANE_AREAS;
 	}
-	for (uint32_t program = 0; program < PROGRAMS; program++) {
+	for (uint32_t program = 0; program < program_total; program++) {
 		for (uint32_t card = 0; card < card_count; card++) {
 			struct program_card_record *const record =
 				&lane_program_cards[program][card];
@@ -867,12 +974,9 @@ MUST_CHECK static result_status lane_opened(uint32_t card_count)
 	}
 	status = status != STATUS_OK ?
 			 status :
-			 step_driver_create(pool_granule_bytes != 0 ?
-						    &pool_backend :
-						    &test_host_memory_backend,
-					    lane_cards, lane_pointers,
-					    engine_rows == 1 ? 1u : PROGRAMS,
-					    NULL, &test_step_model_numbers,
+			 step_driver_create(&model_backend, lane_cards,
+					    lane_pointers, program_total, NULL,
+					    &test_step_model_numbers,
 					    WAIT_LIMIT, &lane);
 	status = status != STATUS_OK ?
 			 status :
@@ -1044,6 +1148,9 @@ result_status test_serving_open(uint32_t context_tokens,
 		.draft_round_steps = configured_round_steps,
 		.draft_sampled_block = configured_sampled_block,
 		.ignore_eos = configured_ignore_eos,
+		.pair_users_from = configured_pair_users,
+		.lane_pair_users_from = configured_lane_pair_users,
+		.lane_pair_steps = configured_lane_pair_steps,
 		.weights_digest = configured_weights,
 		.snapshot_identity = configured_arithmetic,
 		.image_math_identity = configured_encoder,
@@ -1055,7 +1162,14 @@ result_status test_serving_open(uint32_t context_tokens,
 	const struct fill_record records[TARGET_LAUNCHES] = {
 		{ .value = FRONT_VALUE }, { 0 }
 	};
-	const struct fill_record draft_record = { .value = DRAFT_VALUE };
+	const struct fill_record draft_record = { .value = DRAFT_VALUE },
+				 pair_record = { .value = DRAFT_PAIR_VALUE };
+	const uint32_t program_total =
+		engine_rows == 1 ? 1u :
+		(configured_pair_users | configured_lane_pair_users) != 0 &&
+				configured_pairs != TEST_SERVING_PAIRS_MISSING ?
+				   PROGRAMS + pair_width - 1u :
+				   PROGRAMS;
 	const struct fill_record echo_records[CARDS][LAUNCHES] = {
 		{ { .value = ECHO_VALUE }, { 0 } }, { { .value = PASS_VALUE } }
 	};
@@ -1086,6 +1200,7 @@ result_status test_serving_open(uint32_t context_tokens,
 	atomic_store(&numberless_rest, UINT32_MAX);
 	atomic_store(&holds_failing_step, false);
 	atomic_store(&failing_step_queued, false);
+	test_serving_hold_round(false, UINT32_MAX);
 	atomic_store(&fault_hangs, false);
 	for (uint32_t queue = 0; queue < QUEUES; queue++)
 		atomic_store(&queue_hangs[queue], false);
@@ -1094,6 +1209,9 @@ result_status test_serving_open(uint32_t context_tokens,
 	atomic_store(&image_began, false);
 	atomic_store(&device_rounds, 0);
 	atomic_store(&device_short_rounds, 0);
+	atomic_store(&asking_slots, 0);
+	atomic_store(&whole_slots, 0);
+	atomic_store(&lane_pair_steps, 0);
 	atomic_store(&device_rejections, 0);
 	session_ranges[0] =
 		(struct session_range){ STATE_OFFSET,
@@ -1124,12 +1242,17 @@ result_status test_serving_open(uint32_t context_tokens,
 			     pool_granule_bytes >
 		     POOL_GRANULES_MOST))
 		return STATUS_INVALID_ARGUMENT;
+	if ((configured_pair_users | configured_lane_pair_users) != 0 &&
+	    slot_count > PAIR_MOST_SLOTS)
+		return STATUS_INVALID_ARGUMENT;
 	if (lane_beside != 0 && (!is_function_model || pipeline_depth == 1))
 		return STATUS_INVALID_ARGUMENT;
 	arena_bytes = pool_granule_bytes != 0 ?
 			      POOL_OFFSET + (uint64_t)slot_count * pool_stride :
 		      lane_beside != 0 ? LANE_AREAS + STATE_OFFSET :
 					 ARENA_BYTES;
+	model_backend = test_host_memory_backend;
+	model_backend.launch_run = model_launch_run;
 	if (pool_granule_bytes != 0) {
 		session_ranges[range_count++] =
 			(struct session_range){ .offset = POOL_OFFSET,
@@ -1147,12 +1270,11 @@ result_status test_serving_open(uint32_t context_tokens,
 		atomic_store(&pool_foreign, 0);
 		pool_holds_taken = 0;
 		atomic_store(&pool_arena, NULL);
-		pool_backend = test_host_memory_backend;
-		pool_backend.arena_hold = pool_hold;
-		pool_backend.arena_drop = pool_drop;
-		pool_backend.launch_wait = pool_launch_wait;
-		pool_backend.upload_wait = pool_upload_wait;
-		pool_backend.mark_passed = pool_mark_passed;
+		model_backend.arena_hold = pool_hold;
+		model_backend.arena_drop = pool_drop;
+		model_backend.launch_wait = pool_launch_wait;
+		model_backend.upload_wait = pool_upload_wait;
+		model_backend.mark_passed = pool_mark_passed;
 	}
 	if (device_draft)
 		session_ranges[range_count++] =
@@ -1184,8 +1306,9 @@ result_status test_serving_open(uint32_t context_tokens,
 			 test_host_memory_backend_set_stand_in(
 				 KERNEL_FILE_FILL, KERNEL_FILL_WORDS,
 				 model_stand_in, NULL);
-	for (uint32_t program = 0; program < PROGRAMS; program++) {
+	for (uint32_t program = 0; program < MOST_PROGRAMS; program++) {
 		const uint32_t row_count = program == 0 ? 1u : engine_rows;
+		const bool is_pair = program >= PROGRAMS;
 		for (uint32_t card = 0; card < card_count; card++) {
 			const uint32_t target_launches =
 				is_interleaved ? TARGET_LAUNCHES - card :
@@ -1197,7 +1320,8 @@ result_status test_serving_open(uint32_t context_tokens,
 			     launch++) { /* the model's last */
 				const struct fill_record *const record =
 					launch >= target_launches ?
-						&draft_record :
+						(is_pair ? &pair_record :
+							   &draft_record) :
 					is_interleaved ?
 						&echo_records[card][launch] :
 						&records[TARGET_LAUNCHES -
@@ -1267,6 +1391,8 @@ result_status test_serving_open(uint32_t context_tokens,
 				is_interleaved ? 0 : launch_count - 1u,
 			.cone_rows = cone_rows,
 			.draft_segment_first = target_segments,
+			.draft_sessions =
+				is_pair ? PAIR_ROUNDS + program - PROGRAMS : 0u,
 			.checkpoints = &checkpoint_range,
 			.checkpoint_count =
 				ring_positions == TEST_MODEL_RING_SLOTS &&
@@ -1279,13 +1405,9 @@ result_status test_serving_open(uint32_t context_tokens,
 	}
 	status = status != STATUS_OK ?
 			 status :
-			 step_driver_create(pool_granule_bytes != 0 ?
-						    &pool_backend :
-						    &test_host_memory_backend,
-					    cards, pointers,
-					    engine_rows == 1 ? 1u : PROGRAMS,
-					    NULL, &numbers, WAIT_LIMIT,
-					    &driver);
+			 step_driver_create(&model_backend, cards, pointers,
+					    program_total, NULL, &numbers,
+					    WAIT_LIMIT, &driver);
 	const uint64_t
 		pool_granules[BACKEND_MAXIMUM_CARDS] = { pool_granule_bytes },
 		pool_budgets[BACKEND_MAXIMUM_CARDS] = { pool_budget_bytes };
@@ -1296,7 +1418,7 @@ result_status test_serving_open(uint32_t context_tokens,
 			 step_pipeline_start(driver, pipeline_depth);
 	status = status != STATUS_OK || lane_beside == 0 ?
 			 status :
-			 lane_opened(card_count);
+			 lane_opened(card_count, program_total);
 	/* behind the lane, as a serve attaches them */
 	status = status != STATUS_OK || pool_granule_bytes == 0 ?
 			 status :
@@ -1413,6 +1535,44 @@ void test_serving_hold_behind(uint32_t position)
 	atomic_store(&held_position, position);
 }
 
+void test_serving_hold_round(bool on_lane, uint32_t position)
+{
+	atomic_store(&round_on_lane, on_lane);
+	atomic_store(&round_held, false);
+	atomic_store(&round_released, false);
+	atomic_store(&round_followed, false);
+	atomic_store(&round_faults, false);
+	atomic_store(&round_sequence, 0);
+	atomic_store(&round_place, UINT32_MAX);
+	atomic_store(&round_order, TEST_SERVING_ORDER_OPEN);
+	atomic_store(&round_from, position);
+}
+
+void test_serving_fault_round(void)
+{
+	atomic_store(&round_faults, true);
+}
+
+bool test_serving_round_awaited(void)
+{
+	return is_seen(&round_held, EVENT_LIMIT);
+}
+
+void test_serving_round_released(void)
+{
+	atomic_store(&round_released, true);
+}
+
+enum test_serving_order test_serving_round_order(void)
+{
+	const enum test_serving_order order =
+		(enum test_serving_order)atomic_load(&round_order);
+	return order == TEST_SERVING_ORDER_ALONE &&
+			       atomic_load(&round_followed) ?
+		       TEST_SERVING_ORDER_KEPT :
+		       order;
+}
+
 void test_serving_hang_at_fault(void)
 {
 	atomic_store(&fault_hangs, true);
@@ -1423,23 +1583,14 @@ uint32_t test_serving_drops_beside_hang(void)
 	return atomic_load(&drops_beside_hang);
 }
 
-static bool awaited(atomic_bool *event)
-{
-	const struct timespec look = { .tv_nsec = LOOK_NANOSECONDS };
-	for (uint64_t waited = 0; !atomic_load(event) && waited < EVENT_LIMIT;
-	     waited += LOOK_NANOSECONDS)
-		(void)nanosleep(&look, NULL);
-	return atomic_load(event);
-}
-
 bool test_serving_failing_step_awaited(void)
 {
-	return awaited(&failing_step_queued);
+	return is_seen(&failing_step_queued, EVENT_LIMIT);
 }
 
 bool test_serving_steps_awaited(void)
 {
-	return awaited(&steps_held);
+	return is_seen(&steps_held, EVENT_LIMIT);
 }
 
 void test_serving_set_images(uint32_t turns)
@@ -1449,7 +1600,7 @@ void test_serving_set_images(uint32_t turns)
 
 bool test_serving_image_awaited(void)
 {
-	return awaited(&image_began);
+	return is_seen(&image_began, EVENT_LIMIT);
 }
 
 void test_serving_steps_released(void)
@@ -1500,6 +1651,23 @@ void test_serving_set_device_draft(bool enabled, uint32_t rejected_position)
 	device_rejected_position = rejected_position;
 	device_low_confidence = STEP_DRAFT_MOST;
 	device_wrong_round = false;
+}
+
+void test_serving_set_pair_width(uint32_t width)
+{
+	pair_width = width;
+}
+
+void test_serving_set_pairs(uint32_t users_from, enum test_serving_pairs kind)
+{
+	configured_pair_users = users_from;
+	configured_pairs = kind;
+}
+
+void test_serving_set_lane_pairs(uint32_t users_from, uint32_t most_steps)
+{
+	configured_lane_pair_users = users_from;
+	configured_lane_pair_steps = most_steps;
 }
 
 void test_serving_set_prefill(uint32_t prefill_first, uint32_t prefill_order,
@@ -1585,6 +1753,16 @@ uint64_t test_serving_device_rounds(void)
 uint64_t test_serving_device_short_rounds(void)
 {
 	return atomic_load(&device_short_rounds);
+}
+
+uint32_t test_serving_drafting_slots(bool asked)
+{
+	return atomic_load(asked ? &asking_slots : &whole_slots);
+}
+
+uint64_t test_serving_lane_pair_steps(void)
+{
+	return atomic_load(&lane_pair_steps);
 }
 
 uint32_t test_serving_device_rejections(void)

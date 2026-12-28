@@ -54,5 +54,14 @@
 #define TRUNK_MMA_GROUPED_LEAST_GROUPS 2u
 /* trunk_mma_pair_merge: the two launches it merges */
 #define TRUNK_MMA_PAIR_LAUNCHES 2u
+/* The run forms (--step_shell_kernels), each for splits of one count of input groups (_r<groups>) and one row count:
+ * the _64 form and its reduce at 24 rows (its record, grid and partials) */
+#define TRUNK_MMA_RUN_ROWS 24
+#define TRUNK_MMA_RUN_STEM "trunk_mma_24_r"
+#define TRUNK_MMA_RUN_REDUCE_STEM "trunk_mma_24_reduce_s"
+/* and those of a 1-8-row form at 8, or of a grouped form at 12 and 16: the stem, "r<groups>_s<splits>", with
+ * TRUNK_MMA_PAIR_SUFFIX the pair's */
+#define TRUNK_MMA_TWELVE_STEM "trunk_mma_12_"
+#define TRUNK_MMA_SIXTEEN_STEM "trunk_mma_16_"
 
 #endif

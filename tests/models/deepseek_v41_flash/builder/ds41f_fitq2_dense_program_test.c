@@ -19,6 +19,9 @@
  *     they lie over nothing that a launch still reads. Shown failing: a shared expert's hidden values written between
  *     the cells and their product, and cells between those and the down product. A prompt's cone is a step's row flags:
  *     it changes no launch.
+ *   - A map that gives a part of them (--fitq2_dense=2; DS41F_TEST_FITQ2_NARROWER): the same, and a launch of an
+ *     original matrix reads quantized rows made behind the last operands that lay over them. Shown failing: every
+ *     launch that makes such rows left out in turn.
  *   - A program that is refused leaves its kind, rows, card, layer and the reason as text (common/refusal.h).
  */
 #include <stdbool.h>
@@ -37,8 +40,10 @@
 #include "engine/library/fitq2/fitq2_moe_records.h"
 #include "engine/library/moe/moe_dispatch_records.h"
 #include "engine/library/tensor_parallel/tp_join_records.h"
+#include "models/deepseek_v41_flash/attention/ds41f_attention_output_records.h"
 #include "models/deepseek_v41_flash/attention/ds41f_attention_state_records.h"
 #include "models/deepseek_v41_flash/builder/ds41f_builder.h"
+#include "models/deepseek_v41_flash/hyper_connection/ds41f_site_front_records.h"
 #include "models/deepseek_v41_flash/options/ds41f_options.h"
 #include "models/deepseek_v41_flash/support/ds41f_program_fit.h"
 #include "models/deepseek_v41_flash/support/ds41f_test_pack.h"
@@ -67,6 +72,12 @@
 #define SLAB_ROWS 8u
 #define LAYER_MATRICES \
 	8u /* wq_a, wq_b, wkv, wo_a, wo_b and the shared w1, w3, w2 */
+#define EVEN_LAYER_MATRICES 7u /* of a part: all but wq_a */
+#define ODD_LAYER_MATRICES 6u /* all but wkv and wo_a */
+#define NARROWER_MATRICES                             \
+	((EVEN_LAYER_MATRICES + ODD_LAYER_MATRICES) * \
+	 (DS41F_LAYERS / DS41F_TEST_FITQ2_NARROWER_PERIOD))
+#define MAPS 2u /* every dense matrix from the folder, and a part */
 #define HEAD_ROW_BYTES ((uint64_t)DS41F_HEAD_DIMS * sizeof(uint16_t))
 
 struct program_case {
@@ -375,58 +386,6 @@ static void check_cells(const struct ds41f_plan *plan,
 	       split, asked, "a chunk's wide codes are laid out as cells");
 }
 
-static void check_pipeline_program(const struct ds41f_plan *plan,
-				   const struct program_case *asked,
-				   const char *split, bool is_fast)
-{
-	struct execution_program *program = NULL;
-	const result_status status = ds41f_program_prepare(
-		plan, &test_host_memory_backend, cards, reported, asked->kind,
-		asked->rows, &program);
-	expect(status == STATUS_OK, split, asked, "the program is made");
-	if (status != STATUS_OK)
-		return;
-	expect(ds41f_test_program_fits(split, program), split, asked,
-	       "every launch fits its card and covers its work");
-	const struct dense_counts counts = dense_counts_of(program);
-	uint32_t queries = 0;
-	bool is_whole = true;
-	for (uint32_t card = 0; card < CARDS; card++) {
-		uint32_t own = 0;
-		is_whole = heads_are_whole(card, program->cards[card].launches,
-					   program->cards[card].launch_count,
-					   &own) &&
-			   is_whole;
-		queries += own;
-	}
-	const uint32_t every =
-		DS41F_LAYERS * LAYER_MATRICES +
-		(uint32_t)__builtin_popcountll(DS41F_INDEX_LAYERS) +
-		(uint32_t)__builtin_popcountll(DS41F_ENGRAM_LAYERS);
-	expect(counts.products != 0 &&
-		       (asked->kind == PROGRAM_WIDE ||
-			counts.products + FITQ2_DENSE_PAIR * counts.pairs ==
-				every),
-	       split, asked, "every dense matrix has its launches once");
-	expect(counts.pairs == (is_fast && asked->kind == PROGRAM_THIN ?
-					DS41F_LAYERS :
-					0u),
-	       split, asked, "a step's gate and up are one launch");
-	expect(counts.is_ordered, split, asked,
-	       "every product has its own operands ahead of it");
-	expect(counts.fast == (is_fast ? counts.products : 0u), split, asked,
-	       "the products are the ones asked for");
-	check_cells(plan, program, &counts, asked, split);
-	expect(is_whole && queries != 0, split, asked,
-	       "no operands lie over heads that a queries launch still reads");
-	if (asked->kind == PROGRAM_THIN)
-		expect(order_is_seen(0, program->cards[0].launches,
-				     program->cards[0].launch_count),
-		       split, asked,
-		       "operands ahead of the queries launch are found");
-	ds41f_program_destroy(program);
-}
-
 /* What the launches of a pipeline's chunk write in the pair arrays' bytes: the place of the address in their record,
  * and a row's bytes where others read from inside */
 struct pair_writer {
@@ -515,6 +474,59 @@ static bool shares_workspace(uint32_t card, const struct kernel_launch *launch)
 		shares = shares ||
 			 begins(card, launch, pair_writers[at].kernel);
 	return shares;
+}
+
+/* The launches that make quantized rows; any other launch that names their place reads them there */
+static const char *const row_makers[] = { KERNEL_ACTIVATION_QUANTIZE,
+					  DS41F_KERNEL_SITE_FRONT_STEM,
+					  DS41F_KERNEL_FFN_FRONT_STEM,
+					  DS41F_KERNEL_ATTENTION_GROUPS_STEM };
+
+/* Whether no launch reads quantized rows over which a folder's operands were written since they were made, the launch
+ * at left_out taken as not there; its place in the launches is the count where none is left out */
+static bool rows_are_whole(const struct ds41f_card *own, uint32_t card,
+			   const struct kernel_launch *launches, uint32_t count,
+			   uint32_t rows, uint32_t left_out)
+{
+	const uint64_t first = own->array_offset[DS41F_ARRAY_ROW_OPERANDS];
+	const struct bytes operands = {
+		first,
+		first + (uint64_t)rows * DS41F_WIDEST_ROW * sizeof(uint16_t)
+	};
+	bool is_overwritten = false;
+	for (uint32_t at = 0; at < count; at++) {
+		const struct dense_launch dense = dense_of(card, &launches[at]);
+		size_t place = 0;
+		uint64_t address = 0;
+		bool is_maker = false;
+		is_overwritten =
+			is_overwritten ||
+			(at != left_out && meet(dense.scratch, operands));
+		if (at == left_out || dense.role != DENSE_NONE ||
+		    !address_next(&launches[at], operands, &place, &address))
+			continue;
+		for (size_t of = 0;
+		     of < sizeof(row_makers) / sizeof(row_makers[0]); of++)
+			is_maker = is_maker ||
+				   begins(card, &launches[at], row_makers[of]);
+		if (is_overwritten && !is_maker)
+			return false;
+		is_overwritten = false;
+	}
+	return true;
+}
+
+/* The launches of a card without which one would read a folder's operands as quantized rows */
+static uint32_t rows_makers_needed(const struct ds41f_card *own, uint32_t card,
+				   const struct kernel_launch *launches,
+				   uint32_t count, uint32_t rows)
+{
+	uint32_t needed = 0;
+	for (uint32_t at = 0; at < count; at++)
+		needed += rows_are_whole(own, card, launches, count, rows, at) ?
+				  0u :
+				  1u;
+	return needed;
 }
 
 /* Whether the cells that the launch at first lays lie over nothing another one reads: their product follows before any
@@ -664,6 +676,80 @@ static void check_cells_kept(const struct ds41f_plan *plan, uint32_t rows,
 	ds41f_program_destroy(program);
 }
 
+static void check_pipeline_program(const struct ds41f_plan *plan,
+				   const struct program_case *asked,
+				   const char *split, bool is_fast,
+				   bool is_narrower)
+{
+	struct execution_program *program = NULL;
+	const result_status status = ds41f_program_prepare(
+		plan, &test_host_memory_backend, cards, reported, asked->kind,
+		asked->rows, &program);
+	expect(status == STATUS_OK, split, asked, "the program is made");
+	if (status != STATUS_OK)
+		return;
+	expect(ds41f_test_program_fits(split, program), split, asked,
+	       "every launch fits its card and covers its work");
+	const struct dense_counts counts = dense_counts_of(program);
+	uint32_t queries = 0, makers_needed = 0;
+	bool is_whole = true, are_rows_whole = true;
+	for (uint32_t card = 0; card < CARDS; card++) {
+		uint32_t own = 0;
+		is_whole = heads_are_whole(card, program->cards[card].launches,
+					   program->cards[card].launch_count,
+					   &own) &&
+			   is_whole;
+		queries += own;
+		are_rows_whole =
+			rows_are_whole(&plan->cards[card], card,
+				       program->cards[card].launches,
+				       program->cards[card].launch_count,
+				       asked->rows,
+				       program->cards[card].launch_count) &&
+			are_rows_whole;
+		if (is_narrower && asked->kind == PROGRAM_THIN)
+			makers_needed += rows_makers_needed(
+				&plan->cards[card], card,
+				program->cards[card].launches,
+				program->cards[card].launch_count, asked->rows);
+	}
+	const uint32_t every = is_narrower ?
+				       NARROWER_MATRICES :
+				       DS41F_LAYERS * LAYER_MATRICES +
+					       (uint32_t)__builtin_popcountll(
+						       DS41F_INDEX_LAYERS) +
+					       (uint32_t)__builtin_popcountll(
+						       DS41F_ENGRAM_LAYERS);
+	expect(are_rows_whole, split, asked,
+	       "an original matrix reads its own quantized rows");
+	expect((makers_needed != 0) ==
+		       (is_narrower && asked->kind == PROGRAM_THIN),
+	       split, asked,
+	       "a launch that made them is missed when it is left out");
+	expect(counts.products != 0 &&
+		       (asked->kind == PROGRAM_WIDE ||
+			counts.products + FITQ2_DENSE_PAIR * counts.pairs ==
+				every),
+	       split, asked, "every dense matrix has its launches once");
+	expect(counts.pairs == (is_fast && asked->kind == PROGRAM_THIN ?
+					DS41F_LAYERS :
+					0u),
+	       split, asked, "a step's gate and up are one launch");
+	expect(counts.is_ordered, split, asked,
+	       "every product has its own operands ahead of it");
+	expect(counts.fast == (is_fast ? counts.products : 0u), split, asked,
+	       "the products are the ones asked for");
+	check_cells(plan, program, &counts, asked, split);
+	expect(is_whole && queries != 0, split, asked,
+	       "no operands lie over heads that a queries launch still reads");
+	if (asked->kind == PROGRAM_THIN)
+		expect(order_is_seen(0, program->cards[0].launches,
+				     program->cards[0].launch_count),
+		       split, asked,
+		       "operands ahead of the queries launch are found");
+	ds41f_program_destroy(program);
+}
+
 /* A layer whose wq_a is cut short: the program is refused, and the kept text says which, where and by how much */
 static void check_refusal(struct ds41f_plan *plan, const char *split)
 {
@@ -743,17 +829,22 @@ static bool pipeline_plan(const struct pack_record *pack, uint32_t row_capacity,
 	return is_made;
 }
 
-static void check_pipeline(const struct pack_record *pack, bool is_fast)
+static void check_pipeline(const struct pack_record *pack, bool is_fast,
+			   bool is_narrower)
 {
-	const char *const split = is_fast ? "a pipeline, fast launches" :
-					    "a pipeline, plain launches";
+	const char *const split =
+		is_narrower ? (is_fast ? "a pipeline, a part, fast launches" :
+					 "a pipeline, a part, plain launches") :
+			      (is_fast ? "a pipeline, fast launches" :
+					 "a pipeline, plain launches");
 	struct load_layout *layout = NULL;
 	struct ds41f_plan *plan = NULL;
 	const bool is_made =
 		pipeline_plan(pack, CHUNK_ROWS, split, &layout, &plan);
 	for (uint32_t at = 0;
 	     is_made && at < sizeof(programs) / sizeof(programs[0]); at++)
-		check_pipeline_program(plan, &programs[at], split, is_fast);
+		check_pipeline_program(plan, &programs[at], split, is_fast,
+				       is_narrower);
 	if (is_made)
 		check_refusal(plan, split);
 	ds41f_plan_destroy(plan);
@@ -785,8 +876,11 @@ static bool check_cut_maps(struct ds41f_test_model_v41_change change)
 			for (uint32_t program = 0;
 			     program < sizeof(programs) / sizeof(programs[0]);
 			     program++)
-				check_pipeline_program(plan, &programs[program],
-						       maps[at].split, true);
+				check_pipeline_program(
+					plan, &programs[program],
+					maps[at].split, true,
+					(value & DS41F_TEST_FITQ2_NARROWER) !=
+						0);
 			if (maps[at].original_from == CMP_CUT) {
 				check_no_step(plan, CMP_CUT, "a CMP's layer");
 				check_no_step(plan, PRO_FIRST,
@@ -802,10 +896,14 @@ static bool check_cut_maps(struct ds41f_test_model_v41_change change)
 	return true;
 }
 
-static void check_tensor_split(const struct pack_record *pack, bool is_fast)
+static void check_tensor_split(const struct pack_record *pack, bool is_fast,
+			       bool is_narrower)
 {
-	const char *const split = is_fast ? "TP4, fast launches" :
-					    "TP4, plain launches";
+	const char *const split =
+		is_narrower ? (is_fast ? "TP4, a part, fast launches" :
+					 "TP4, a part, plain launches") :
+			      (is_fast ? "TP4, fast launches" :
+					 "TP4, plain launches");
 	struct ds41f_tp2_model_description description = {
 		.limits = { DS41F_CONTEXT_WITHOUT_CANDIDATES,
 			    CHUNK_ROWS,
@@ -867,6 +965,31 @@ static void check_tensor_split(const struct pack_record *pack, bool is_fast)
 		expect(counts.is_ordered && counts.products != 0, split,
 		       &programs[at],
 		       "every product has its own operands ahead of it");
+		bool are_rows_whole = true;
+		uint32_t makers_needed = 0;
+		for (uint32_t card = 0; card < DS41F_TP4_RANKS; card++) {
+			const struct ds41f_card *const own =
+				&model->views[card]->cards[card];
+			const struct program_card_record *const made =
+				&program->cards[card];
+			are_rows_whole = rows_are_whole(own, card,
+							made->launches,
+							made->launch_count,
+							programs[at].rows,
+							made->launch_count) &&
+					 are_rows_whole;
+			if (is_narrower && programs[at].kind == PROGRAM_THIN)
+				makers_needed += rows_makers_needed(
+					own, card, made->launches,
+					made->launch_count, programs[at].rows);
+		}
+		expect(are_rows_whole, split, &programs[at],
+		       "an original matrix reads its own quantized rows");
+		expect((makers_needed != 0) ==
+			       (is_narrower &&
+				programs[at].kind == PROGRAM_THIN),
+		       split, &programs[at],
+		       "a launch that made them is missed when it is left out");
 		expect((counts.halves != 0) ==
 			       (programs[at].rows == CHUNK_ROWS),
 		       split, &programs[at], "a chunk runs in halves");
@@ -885,15 +1008,23 @@ int main(void)
 {
 	(void)setvbuf(stdout, NULL, _IOLBF,
 		      0); /* a failure's line survives a sanitizer's stop */
-	const struct ds41f_test_model_v41_change change = {
-		.kind = DS41F_TEST_MODEL_V41_CHANGE_FITQ2,
-		.value = DS41F_TEST_FITQ2_DENSE
+	static const uint32_t values[MAPS] = {
+		DS41F_TEST_FITQ2_DENSE,
+		DS41F_TEST_FITQ2_DENSE | DS41F_TEST_FITQ2_NARROWER
 	};
-	struct pack_record *pack = NULL, *draft_pack = NULL;
-	bool is_ready =
-		ds41f_test_model_v41_pack_open(change, &pack) == STATUS_OK &&
-		ds41f_test_model_v41_draft_pack_open(change, &draft_pack) ==
-			STATUS_OK;
+	struct pack_record *packs[MAPS] = { 0 }, *draft_packs[MAPS] = { 0 };
+	bool is_ready = true;
+	for (uint32_t map = 0; map < MAPS; map++) {
+		const struct ds41f_test_model_v41_change change = {
+			.kind = DS41F_TEST_MODEL_V41_CHANGE_FITQ2,
+			.value = values[map]
+		};
+		is_ready = is_ready &&
+			   ds41f_test_model_v41_pack_open(
+				   change, &packs[map]) == STATUS_OK &&
+			   ds41f_test_model_v41_draft_pack_open(
+				   change, &draft_packs[map]) == STATUS_OK;
+	}
 	const uint32_t fast_asked = ds41f_fitq2_fast;
 	for (uint32_t is_fast = 0; is_ready && is_fast <= 1u; is_fast++) {
 		ds41f_fitq2_fast = is_fast != 0 ? DS41F_FITQ2_FAST_ALL : 0u;
@@ -914,11 +1045,16 @@ int main(void)
 					   STATUS_OK &&
 				   is_ready;
 		}
-		if (is_ready) {
-			check_pipeline(pack, is_fast != 0);
+		for (uint32_t map = 0; is_ready && map < MAPS; map++) {
+			const struct ds41f_test_model_v41_change change = {
+				.kind = DS41F_TEST_MODEL_V41_CHANGE_FITQ2,
+				.value = values[map]
+			};
+			check_pipeline(packs[map], is_fast != 0, map != 0);
 			if (is_fast != 0)
-				is_ready = check_cut_maps(change) && is_ready;
-			check_tensor_split(draft_pack, is_fast != 0);
+				is_ready = check_cut_maps(change);
+			check_tensor_split(draft_packs[map], is_fast != 0,
+					   map != 0);
 		}
 		for (uint32_t card = 0; card < CARDS; card++)
 			if (cards[card] != NULL)
@@ -928,8 +1064,10 @@ int main(void)
 	ds41f_fitq2_fast = fast_asked;
 	expect(is_ready, "the map", NULL,
 	       "the packs and the host cards are opened");
-	pack_close(pack);
-	pack_close(draft_pack);
+	for (uint32_t map = 0; map < MAPS; map++) {
+		pack_close(packs[map]);
+		pack_close(draft_packs[map]);
+	}
 	(void)printf("ds41f_fitq2_dense_program_test: %d failures\n", failures);
 	return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

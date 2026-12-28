@@ -69,6 +69,7 @@ variant_checked(const struct step_driver *driver,
 				 driver->engram, &unsupported) == NULL &&
 	    variant->row_count == text->row_count &&
 	    variant->kind == text->kind &&
+	    variant->draft_sessions == text->draft_sessions &&
 	    variant->cone_rows == text->cone_rows &&
 	    program_views_match(variant, text) &&
 	    (driver->companion_segments == NULL ||
@@ -108,9 +109,14 @@ step_image_programs_attach(struct step_driver *driver,
 	    driver->image_programs != NULL || driver->beside_programs != NULL)
 		return STATUS_INVALID_ARGUMENT;
 	result_status status = driver->failure;
+	/* no row of a step in which several sessions draft is an image's */
 	for (uint32_t index = 0; index < program_count; index++)
-		status = THEN(variant_checked(driver, programs[index],
-					      driver->programs[index]));
+		status = programs[index] == NULL &&
+					 driver->programs[index]
+							 ->draft_sessions > 1u ?
+				 status :
+				 THEN(variant_checked(driver, programs[index],
+						      driver->programs[index]));
 	if (status != STATUS_OK)
 		return status;
 	const struct execution_program **const prepared =
@@ -193,6 +199,34 @@ variant_of(const struct step_driver *driver,
 	return beside != NULL ? beside : own;
 }
 
+/* The thin program of the fewest rows that holds row_count and drafts for so many sessions in one step, and its graphs
+ * (NULL: eager); NULL if none. */
+static const struct execution_program *
+drafting_program_of(const struct step_driver *driver, uint32_t row_count,
+		    uint32_t drafts, const uint32_t **run_graphs_out)
+{
+	const struct execution_program *program = NULL;
+	size_t graph_base = 0;
+	*run_graphs_out = NULL;
+	for (uint32_t index = 0; index < driver->program_count; index++) {
+		const struct execution_program *const candidate =
+			driver->programs[index];
+		if (candidate->kind == PROGRAM_THIN &&
+		    candidate->draft_sessions == drafts &&
+		    candidate->row_count >= row_count &&
+		    (program == NULL ||
+		     candidate->row_count < program->row_count)) {
+			program = candidate;
+			*run_graphs_out =
+				driver->run_graphs != NULL ?
+					driver->run_graphs + graph_base :
+					NULL;
+		}
+		graph_base += candidate->segment_count;
+	}
+	return program;
+}
+
 const struct execution_program *
 step_program_for_rows(const struct step_driver *driver,
 		      const struct step_row_record *rows, uint32_t row_count,
@@ -255,6 +289,9 @@ step_program_for_rows(const struct step_driver *driver,
 			}
 			graph_base += candidate->segment_count;
 		}
+	} else if (drafts > 1u) {
+		base = drafting_program_of(driver, row_count, drafts,
+					   run_graphs_out);
 	}
 	/* A headless exact-size FULL chunk avoids preparing unused BATCH heads. */
 	if (!draws && !step_is_front(rows, row_count) &&
@@ -372,4 +409,23 @@ uint32_t step_batch_layout(const struct step_driver *driver, uint32_t *rows_out,
 		verifiers_out[at] = verifiers;
 	}
 	return count;
+}
+
+uint32_t step_batch_sessions(const struct step_driver *driver)
+{
+	uint32_t most_rows = 0, sessions = 0;
+	for (uint32_t index = 0;
+	     driver != NULL && index < driver->program_count; index++) {
+		const struct execution_program *const program =
+			driver->programs[index];
+		if (program->kind != PROGRAM_BATCH ||
+		    program->row_count < most_rows)
+			continue;
+		const uint32_t own = verifiers_of(driver, index);
+		sessions = program->row_count > most_rows || own > sessions ?
+				   own :
+				   sessions;
+		most_rows = program->row_count;
+	}
+	return sessions;
 }

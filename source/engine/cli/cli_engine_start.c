@@ -67,6 +67,8 @@
 #define LADDER_SECOND 1u /* chunk_rows' place behind wide_rows */
 #define LADDER_HALVING \
 	2u /* above the model's ladder top: wide_rows, then its half and that half's halves */
+#define LADDER_HALVES \
+	2u /* --prefill_ladder_halves: 512 and 128 of a ladder of 1,024, 256 and 64 rows */
 #define PROGRAM_FORMS 2u /* text programs, image programs */
 static struct step_companion_program tensor_companions[MOST_PROGRAMS];
 
@@ -137,7 +139,8 @@ void serve_programs_choose(bool tensor, struct serve_programs *chosen)
 		model_options()->prefill_schedule;
 	const struct model_exact_plan *const exact = &model_descriptor()->exact;
 	uint32_t chunk_rows[MOST_CHUNK_PROGRAMS + LADDER_INSERTED_SIZES +
-			    MODEL_LADDER_FINE_MOST + PREFILL_CHUNK_CAPS],
+			    MODEL_LADDER_FINE_MOST + PREFILL_CHUNK_CAPS +
+			    LADDER_HALVES],
 		chunk_count = 0;
 	for (uint32_t rows = wide_rows;
 	     rows >= STEP_WIDE_LEAST_ROWS &&
@@ -199,6 +202,19 @@ void serve_programs_choose(bool tensor, struct serve_programs *chosen)
 			(chunk_count - at) * sizeof(chunk_rows[0]));
 		chunk_rows[at] = extra_rows[extra];
 		chunk_count++;
+	}
+	/* --prefill_ladder_halves: behind a size its half, where the next one is smaller */
+	for (uint32_t at = 0, halves = prefill_ladder_halves * LADDER_HALVES;
+	     halves != 0 && at + 1u < chunk_count; at++) {
+		const uint32_t half = chunk_rows[at] / LADDER_HALVING;
+		if (half <= chunk_rows[at + 1u])
+			continue;
+		uint32_t *const next = &chunk_rows[at + 1u];
+		memmove(next + 1u, next,
+			(chunk_count - at - 1u) * sizeof(*next));
+		*next = half;
+		chunk_count++;
+		halves--;
 	}
 	const enum program_kind chunk_kinds[] = {
 		PROGRAM_WIDE, full_steps != 0 ? PROGRAM_FULL : PROGRAM_WIDE
@@ -371,6 +387,103 @@ static bool has_beside_programs(void)
 		has = has || beside_programs[index] != NULL ||
 		      beside_image_programs[index] != NULL;
 	return has;
+}
+
+/* The users of a step of row_count rows at most: max_users, or as many as have a round's least rows in it. */
+static uint32_t shared_step_most(uint32_t max_users, uint32_t row_count)
+{
+	const uint32_t held = row_count / SHARED_ROUND_LEAST_ROWS;
+	return max_users < held ? max_users : held;
+}
+
+/* The programs for more sessions than choice's, up to its most, behind the one for that many in list */
+MUST_CHECK static bool
+wider_programs_failed(const struct serve_program_target *target,
+		      uint32_t row_count, struct pair_step_choice choice,
+		      struct execution_program **list, uint32_t *count)
+{
+	const uint32_t most = shared_step_most(choice.max_users, row_count);
+	bool failed = false;
+	for (uint32_t sessions = choice.sessions + 1u;
+	     sessions <= most && !failed; sessions++) {
+		choice.sessions = sessions;
+		failed = step_failed(
+			"prepare a program of several drafting sessions",
+			target->model->pair_program_prepare(
+				target->plan, target->backend, target->cards,
+				target->descriptions, row_count, &list[*count],
+				&choice));
+		*count += !failed && list[*count] != NULL ? 1u : 0u;
+	}
+	return failed;
+}
+
+/* The program in which two sessions draft (model_program.h's pair_program_prepare), behind every other one of the
+ * driver's, and from how many writing sessions on the engine takes it; a line with either, or why it has no effect. No
+ * session waits for a step (scheduler_flights.c, users_due) while as many as write may be in flight, so the line
+ * names that number where it is the larger one. */
+MUST_CHECK static bool
+pair_program_failed(const struct serve_program_target *target,
+		    uint32_t row_count,
+		    struct engine_description_record *description)
+{
+	if (target->tensor_programs != NULL ||
+	    target->model->pair_program_prepare == NULL)
+		return false;
+	struct execution_program *made = NULL;
+	struct pair_step_choice choice = { 0 };
+	if (step_failed("prepare the program of two drafting sessions",
+			target->model->pair_program_prepare(
+				target->plan, target->backend, target->cards,
+				target->descriptions, row_count, &made,
+				&choice)))
+		return true;
+	const char *const idle =
+		pipeline_steps <= 1u ?
+			"one step at a time" :
+		description->draft_policy != NULL &&
+				description->draft_policy->depth_policy ==
+					DRAFT_DEPTH_ADAPTIVE ?
+			"--draft_policy sets each round's depth by the last one" :
+		row_count < SERVING_PAIR_LEAST_ROWS ?
+			"it needs --rows=4 or more, for each user the last token and a draft behind it" :
+		made == NULL ?
+			"it needs the draft on the cards, 2 to 32 session slots and the head on its card" :
+			NULL;
+	if ((choice.users_from | choice.lane_users_from) != 0 && idle != NULL)
+		(void)printf("steps of several users: %" PRIu32
+			     " and beside a prompt %" PRIu32
+			     " without effect: %s\n",
+			     choice.users_from, choice.lane_users_from, idle);
+	if (idle != NULL)
+		choice = (struct pair_step_choice){ 0 };
+	if (choice.users_from != 0 &&
+	    description->session_slot_count <= pipeline_steps) {
+		(void)printf(
+			"steps of several users: %" PRIu32
+			" without effect: every session slot has a step of its own in flight\n",
+			choice.users_from);
+		choice.users_from = 0;
+	}
+	description->pair_users_from = choice.users_from;
+	description->lane_pair_users_from = choice.lane_users_from;
+	description->lane_pair_steps = choice.lane_steps;
+	description->pair_prices = choice.prices;
+	if (choice.users_from != 0) {
+		(void)printf("steps of up to %" PRIu32 " users: from %" PRIu32
+			     " users who write answers on, %" PRIu32
+			     " rows at most, %" PRIu32 " steps in flight\n",
+			     shared_step_most(choice.max_users, row_count),
+			     choice.users_from > pipeline_steps ?
+				     choice.users_from :
+				     pipeline_steps + 1u,
+			     row_count, pipeline_steps);
+		programs[program_count++] = made;
+		return wider_programs_failed(target, row_count, choice,
+					     programs, &program_count);
+	}
+	target->model->program_destroy(made);
+	return false;
 }
 
 /* The split's card headroom (model_split_support's card_free_mib_least): after the arenas and before the step graphs,
@@ -581,9 +694,10 @@ MUST_CHECK static result_status graphs_prepared(void)
 static struct row_logits_places row_logits_places = { .driver = &driver };
 
 /* No decode lane starts: the model names its knobs that are without effect. False: nothing failed. */
-static bool decode_lane_idle(void)
+static bool decode_lane_idle(struct engine_description_record *description)
 {
 	const struct model_options_operations *const options = model_options();
+	description->lane_pair_users_from = 0;
 	if (options->lane_idle != NULL)
 		options->lane_idle(stdout);
 	return false; /* nothing failed */
@@ -597,13 +711,13 @@ static bool decode_lane_idle(void)
 MUST_CHECK static bool
 decode_lane_failed(const struct serve_program_target *target,
 		   const struct serve_programs *chosen,
-		   uint32_t vocabulary_size)
+		   struct engine_description_record *description)
 {
 	static struct step_companion_program companions[MOST_PROGRAMS];
 	struct model_tensor_programs tensor_programs = { 0 };
 	const bool tensor = target->tensor_programs != NULL;
 	if (pipeline_steps < LANE_LEAST_PIPELINE || batch_rows[0] != 0)
-		return decode_lane_idle();
+		return decode_lane_idle(description);
 	uint32_t most_beside = 0;
 	const result_status status =
 		tensor ? model_tensor()->describe_lane(
@@ -613,7 +727,7 @@ decode_lane_failed(const struct serve_program_target *target,
 			 target->model->plan_lane_create(
 				 target->plan, &lane_plan, &most_beside);
 	if (status == STATUS_UNSUPPORTED)
-		return decode_lane_idle();
+		return decode_lane_idle(description);
 	bool failed = step_failed("plan the decode lane", status);
 	for (uint32_t card = 0; card < card_count && !failed; card++)
 		failed = step_failed(
@@ -636,6 +750,21 @@ decode_lane_failed(const struct serve_program_target *target,
 					     &lane_programs[lane_program_count],
 					     &companions[lane_program_count]));
 		lane_program_count += failed ? 0u : 1u;
+	}
+	struct pair_step_choice choice = { 0 };
+	if (!failed && description->lane_pair_users_from != 0) {
+		failed = step_failed(
+			"prepare the decode lane's program of two drafting sessions",
+			target->model->pair_program_prepare(
+				lane.plan, target->backend, lane_cards,
+				target->descriptions, chosen->most_rows,
+				&lane_programs[lane_program_count], &choice));
+		lane_program_count +=
+			lane_programs[lane_program_count] != NULL ? 1u : 0u;
+		failed = failed ||
+			 wider_programs_failed(&lane, chosen->most_rows, choice,
+					       lane_programs,
+					       &lane_program_count);
 	}
 	failed =
 		failed ||
@@ -675,7 +804,12 @@ decode_lane_failed(const struct serve_program_target *target,
 				&(const struct step_pipeline_schedule){
 					.order = (enum step_pipeline_order)
 						pipeline_order,
-					.arrival = STEP_PIPELINE_ARRIVAL_QUEUED,
+					/* front and all are the main queues' */
+					.arrival =
+						pipeline_arrival ==
+								STEP_PIPELINE_ARRIVAL_RETURNS ?
+							STEP_PIPELINE_ARRIVAL_RETURNS :
+							STEP_PIPELINE_ARRIVAL_QUEUED,
 					.retire = STEP_PIPELINE_RETIRE_DRAIN,
 					.side_copies = STEP_SIDE_COPIES_OFF,
 					.group_slack =
@@ -691,7 +825,8 @@ decode_lane_failed(const struct serve_program_target *target,
 			     row_logits_parts_choose(
 				     (const struct execution_program *const *)
 					     lane_programs,
-				     lane_program_count, vocabulary_size,
+				     lane_program_count,
+				     description->vocabulary_size,
 				     &row_logits_places.lane))) ||
 		step_failed("join the decode lane",
 			    step_lane_attach(driver, lane_driver, most_beside));
@@ -701,6 +836,21 @@ decode_lane_failed(const struct serve_program_target *target,
 			" in flight at most, %" PRIu32
 			" while a prompt's step is\n",
 			step_pipeline_depth(lane_driver), most_beside);
+		const uint32_t
+			steps = description->lane_pair_steps != 0 &&
+						description->lane_pair_steps <
+							most_beside ?
+					description->lane_pair_steps :
+					most_beside,
+			from = description->lane_pair_users_from;
+		if (from != 0)
+			(void)printf("decode lane: steps of up to %" PRIu32
+				     " users from %" PRIu32
+				     " users who write answers on, %" PRIu32
+				     " in flight at most then\n",
+				     shared_step_most(choice.max_users,
+						      chosen->most_rows),
+				     from > steps ? from : steps + 1u, steps);
 		lane_driver = NULL; /* the driver's */
 	}
 	return failed;
@@ -762,6 +912,30 @@ lead_chunks_reported(const struct engine_description_record *description)
 		(void)printf("prefill lead chunks: %" PRIu32
 			     " without effect: %s\n",
 			     description->prefill_lead_chunks, idle);
+	return true;
+}
+
+/* A BATCH menu whose largest program has fewer draft walks than sessions are open (up to a step's most): the sessions
+ * take turns, which the start says, for a larger menu serves them all in each step. True: it stops nothing. */
+MUST_CHECK static bool
+batch_turns_reported(const struct engine_description_record *description)
+{
+	const uint32_t slots = description->session_slot_count <
+					       STEP_BATCH_MAXIMUM_SESSIONS ?
+				       description->session_slot_count :
+				       STEP_BATCH_MAXIMUM_SESSIONS;
+	const uint32_t held =
+		batch_rows[0] != 0 && description->speculative_depth != 0 &&
+				step_draft_positions(driver) != 0 ?
+			step_batch_sessions(driver) :
+			slots;
+	if (held < slots)
+		(void)printf(
+			"batch steps: at most %" PRIu32
+			" sessions in one, the draft walks of the largest program "
+			"(--batch_rows, --batch_verifiers): the %" PRIu32
+			" session slots take turns\n",
+			held, description->session_slot_count);
 	return true;
 }
 
@@ -916,6 +1090,8 @@ engine_failed_to_start(struct engine_description_record *description)
 		 step_failed("prepare the second forms beside decoders",
 			     beside_programs_prepared(&target,
 						      image_programs_enabled));
+	failed = failed ||
+		 pair_program_failed(&target, chosen.most_rows, description);
 	if (!failed && head_offload_banked())
 		failed = step_failed(
 			"prepare immutable original head program banks",
@@ -1063,13 +1239,13 @@ engine_failed_to_start(struct engine_description_record *description)
 							    pipeline_steps) :
 				step_pipeline_start(driver, pipeline_steps))) ||
 	       !side_copies_reported() ||
-	       decode_lane_failed(&target, &chosen,
-				  description->vocabulary_size) ||
+	       decode_lane_failed(&target, &chosen, description) ||
 	       (session_pool != 0 &&
 		step_failed("attach the elastic session pool",
 			    pool_attached(description))) ||
 	       step_failed("start the engine",
 			   engine_create(driver, description, &model_numbers,
 					 chosen.most_rows, &engine)) ||
+	       !batch_turns_reported(description) ||
 	       !lead_chunks_reported(description);
 }

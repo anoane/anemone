@@ -194,6 +194,10 @@
 #define FAIR_BODY_CAPACITY 256u
 #define FAIR_USER_COUNT 2u
 #define FAIR_QUEUED_TOKEN_LIMIT (LONG_SCRIPT - SERVER_DEFAULT_QUEUE_DEPTH)
+#define TURN_SLOTS 4u /* one more than the chats in turns */
+#define TURN_COUNT 3u
+#define TURN_SHARED_LETTERS 8u
+#define TURN_OWN_LETTERS 40u
 #define POOL_SLOTS 2u
 #define POOL_RESIDENT_LETTERS 16u /* a resident session's two turns */
 #define POOL_HELD_LETTERS 300u /* the head the pool holds */
@@ -5153,6 +5157,51 @@ static void test_namespace_continuation(const struct text_tokenizer *tokenizer)
 	explicit_bzero(keys, sizeof(keys));
 }
 
+/* Chats that begin alike, one request after another on an engine with empty slots: each next turn keeps its own chat's
+ * tokens (server_chosen_session_slot), through the whole server. */
+static void test_chats_in_turns(const struct text_tokenizer *tokenizer)
+{
+	static char request[REQUEST_CAPACITY + LAG_HEAD_BYTES],
+		response[RESPONSE_CAPACITY];
+	static const char letters[] = { 'a', 'b', 'c' };
+	struct inference_engine *engine = NULL;
+	context_text = "chats in turns on empty slots";
+	test_serving_set_engine(TURN_SLOTS, 1, TEST_SERVING_ROWS, 0);
+	expect(test_serving_open(CONTEXT, scripts, SCRIPTS, &engine) ==
+		       STATUS_OK,
+	       "an engine of several slots opens");
+	struct running_server running = { .engine = engine,
+					  .tokenizer = tokenizer };
+	struct server_options options = {
+		.bind_address = SERVER_DEFAULT_ADDRESS,
+		.defaults = { .format = &test_synthetic_prompt_format,
+			      .max_tokens = UINT32_MAX,
+			      .top_p = 1.0f,
+			      .is_seeded = true }
+	};
+	if (engine != NULL && server_started(&running, &options)) {
+		bool kept = true;
+		for (uint32_t turn = 0; turn < TURN_COUNT; turn++) {
+			for (size_t chat = 0; chat < sizeof(letters); chat++) {
+				(void)exchange(end_request(request,
+							   TURN_SHARED_LETTERS,
+							   letters[chat],
+							   TURN_OWN_LETTERS +
+								   turn,
+							   1u),
+					       response);
+				kept = kept &&
+				       (turn == 0 || cached_tokens(response) >=
+							     TURN_OWN_LETTERS);
+			}
+		}
+		expect(kept, "each chat's next turn finds its own slot");
+		server_stopped(&running);
+	}
+	test_serving_close();
+	test_serving_set_engine(1, 1, TEST_SERVING_ROWS, 0);
+}
+
 #if CHECKING_HOOKS_ENABLED
 /* The elastic pool's hold (server.c's next_started) through server_pool_calls: a head held on WAIT holds the requests
  * behind it that need new granules (FIFO among them), but not a resident session's next turn its slot's reserve
@@ -6063,6 +6112,7 @@ int main(void)
 	test_queue_overtakes();
 	test_queue_overtakes_most();
 	test_namespace_continuation(tokenizer);
+	test_chats_in_turns(tokenizer);
 #if CHECKING_HOOKS_ENABLED
 	test_pool_hold(tokenizer);
 #endif

@@ -40,8 +40,10 @@
  *     found, which narrows a prompt's chunks before a session goes (floor_starts); a count tried after the run's plan
  *     is made, which releases that plan
  *     (plan_released_case); and --rows' second program, which costs no session where the command does not give it
- *     (second_cases). PP5 drops its screened head's default, and only the default, where the cards then hold the
- *     sessions (spare_case).
+ *     (second_cases); and the sessions with the token embedding in host memory or the pooled layers' keys shared
+ *     where a given count does not fit otherwise (saving_case), and which a start without a count never takes
+ *     (plain_cases; every other case has neither). PP5 drops its screened head's default, and only the default, where
+ *     the cards then hold the sessions (spare_case).
  */
 #include <inttypes.h>
 #include <stdlib.h>
@@ -50,6 +52,7 @@
 #include <sys/wait.h>
 
 #include "models/deepseek_v41_flash/builder/ds41f_builder.h"
+#include "models/deepseek_v41_flash/indexer/ds41f_index_share_records.h"
 #include "models/deepseek_v41_flash/support/ds41f_test_pack.h"
 #include "engine/storage/io/storage_exl3.h"
 #include "engine/library/sampling/sampler_shard_records.h"
@@ -208,12 +211,15 @@ static struct card_parts card_parts_of(uint32_t card)
 				0u;
 		parts.pools_match =
 			parts.pools_match &&
-			view->pool_session_bytes[layer] ==
-				view->key_session_bytes[layer] /
+			view->key_session_bytes[layer] ==
+				(uint64_t)ds41f_key_entries_held(
+					(uint32_t)(view->pool_session_bytes
+							   [layer] /
+						   DS41F_POOL_ENTRY_BYTES(
+							   ds41f_attention_pool_fp4)),
+					ds41f_key_share_of(planned, layer)) *
 					DS41F_KEY_ENTRY_BYTES(
-						ds41f_index_keys_fp4) *
-					DS41F_POOL_ENTRY_BYTES(
-						ds41f_attention_pool_fp4);
+						ds41f_index_keys_fp4);
 		parts.session_state +=
 			(planned->ring_offset[layer] != PROGRAM_NOWHERE ?
 				 DS41F_RING_SESSION_BYTES :
@@ -1557,6 +1563,100 @@ static bool plan_released_case(void)
 	return child_passed(child);
 }
 
+/* One count of sessions on the cards described, planned as a start plans it: whether it ends as expected, and where it
+ * is held, with the savings of memory it should have taken */
+static bool saving_count_passed(uint32_t *homes, uint32_t sessions,
+				result_status expected, bool in_host,
+				bool key_shares)
+{
+	struct program_limits limits = options_limits();
+	limits.session_capacity = sessions;
+	const result_status status =
+		tensor_plan_fit(&limits, 0, homes, UINT32_MAX);
+	const struct ds41f_tp2_model *const split = (const void *)tensor_model;
+	const bool passed =
+		status == expected &&
+		(status != STATUS_OK ||
+		 (split->description.embedding_in_host == in_host &&
+		  split->description.index_key_shares == key_shares));
+	(void)printf(
+		"SAVINGS %s %" PRIu32 " sessions: %s%s%s%s\n",
+		session_slots_max ? "max, at most" : "given,", sessions,
+		status == STATUS_OK ? "held" : "refused",
+		status == STATUS_OK && split->description.embedding_in_host ?
+			", embedding in host memory" :
+			"",
+		status == STATUS_OK && split->description.index_key_shares ?
+			", keys shared" :
+			"",
+		passed ? "" : ", WRONG");
+	plan_release();
+	return passed;
+}
+
+/* --tp_embedding_in_host=2 and --tp_index_key_shares=2 on TP4_EXL3 with the pool's records, on the cards of
+ * tables_case: the cards alone hold SAVING_SESSIONS, at --session_slots=max as with a count given. A serve whose given
+ * count they refuse has the savings of the knobs that are on left (savings_open), and its second run holds one session
+ * more with each, taking none that a count does not need. */
+#define SAVING_SESSIONS 5u
+static bool saving_case(uint32_t in_host, uint32_t key_shares)
+{
+	const char *const knobs[] = { "--attention_pool_fp4=1", NULL };
+	(void)fflush(stdout);
+	const pid_t child = fork();
+	if (child == 0) {
+		ds41f_tp_embedding_in_host = in_host;
+		ds41f_tp_index_key_shares = key_shares;
+		bool passed = tables_open("--placement=tp4_exl3", knobs,
+					  DS41F_TP4_RANKS, false,
+					  DS41F_TEST_MODEL_V41_CHANGE_EXL3);
+		uint32_t *const homes =
+			passed ? calloc(pack_header_of(pack)->unit_count,
+					sizeof(*homes)) :
+				 NULL;
+		const uint32_t held = SAVING_SESSIONS +
+				      (in_host != 0 ? 1u : 0u) +
+				      (key_shares != 0 ? 1u : 0u);
+		cards_describe(free_bytes_of_card);
+		session_slots_max = true;
+		passed = homes != NULL &&
+			 saving_count_passed(homes, FIT_MOST_SESSIONS,
+					     STATUS_OK, false, false);
+		struct program_limits limits = options_limits();
+		limits.session_capacity = FIT_MOST_SESSIONS;
+		passed = passed &&
+			 tensor_plan_fit(&limits, 0, homes, UINT32_MAX) ==
+				 STATUS_OK &&
+			 limits.session_capacity == SAVING_SESSIONS;
+		plan_release();
+		passed = passed && savings_open(STATUS_OUT_OF_MEMORY) == NULL;
+		session_slots_max = false;
+		passed = passed &&
+			 saving_count_passed(homes, SAVING_SESSIONS, STATUS_OK,
+					     false, false) &&
+			 saving_count_passed(homes, SAVING_SESSIONS + 1u,
+					     STATUS_OUT_OF_MEMORY, false,
+					     false) &&
+			 savings_open(STATUS_OK) == NULL &&
+			 (savings_open(STATUS_OUT_OF_MEMORY) != NULL) ==
+				 (held != SAVING_SESSIONS);
+		is_serving = false;
+		passed = passed && savings_open(STATUS_OUT_OF_MEMORY) == NULL;
+		is_serving = session_savings = true;
+		passed = passed && savings_open(STATUS_OUT_OF_MEMORY) == NULL &&
+			 saving_count_passed(homes, SAVING_SESSIONS, STATUS_OK,
+					     false, false) &&
+			 saving_count_passed(homes, held, STATUS_OK,
+					     in_host != 0, key_shares != 0) &&
+			 saving_count_passed(homes, held + 1u,
+					     STATUS_OUT_OF_MEMORY, false,
+					     false);
+		free(homes);
+		exit(passed ? EXIT_SUCCESS : EXIT_FAILURE);
+	}
+	return child_passed(child);
+}
+
 /* The sessions of a TP4_FITQ serve at --session_slots=max on a pool over the cards' free memory, every card's
  * the same: in steps of 64 MiB around the two edges where another route opens, and in wider ones between them. Thin
  * steps': the least that holds one session on the ladder's first rung, and the least at the command's own settings. A
@@ -2493,6 +2593,146 @@ static bool kept_cases(void)
 	return passed;
 }
 
+/* A start without a count or an axis, from 64K to 1M of context: with the savings of memory at their default it ends as
+ * with both off, on every tensor split of a map, in its sessions, its route, its rung and what BATCH holds beside it.
+ * One session more for less speed is the user's to ask for (--session_slots=N). */
+enum plain_form { PLAIN_WITHOUT, PLAIN_DEFAULT, PLAIN_FORMS };
+struct plain_split {
+	const char *placement, *word; /* NULL: none */
+	enum ds41f_test_model_v41_change_kind map;
+	uint32_t oracles;
+};
+struct plain_end {
+	int64_t held[ORACLES];
+	uint32_t sessions, kind, at_settings;
+	char rung[FIT_RUNG_BYTES];
+};
+
+static bool plain_part(const struct plain_split *split, const char *context,
+		       bool is_default, uint32_t part, struct plain_end *end)
+{
+	const char *const knobs[] = { context, split->word, NULL };
+	ds41f_tp_embedding_in_host = ds41f_tp_index_key_shares =
+		is_default ? DS41F_SAVING_FITTED : DS41F_SAVING_NEVER;
+	if (part < (uint32_t)ORACLES)
+		axis_batch_oracle(part == ORACLE_WIDE ||
+					  part == ORACLE_FALLBACK_WIDE,
+				  part == ORACLE_FALLBACK ||
+					  part == ORACLE_FALLBACK_WIDE);
+	uint32_t *const homes = tables_open(split->placement, knobs,
+					    DS41F_TP4_RANKS, false,
+					    split->map) ?
+					calloc(pack_header_of(pack)->unit_count,
+					       sizeof(*homes)) :
+					NULL;
+	if (homes == NULL)
+		return false;
+	const uint64_t kept =
+		(uint64_t)card_memory_kept_free_mib * BYTES_PER_MIB;
+	sweep_cards(KEPT_STEP);
+	if (part < (uint32_t)ORACLES) {
+		struct program_limits limits = options_limits();
+		end->held[part] = tensor_plan_fit(&limits, kept, homes,
+						  UINT32_MAX) == STATUS_OK ?
+					  (int64_t)limits.session_capacity :
+					  0;
+		plan_release();
+	} else {
+		const struct start_end start =
+			start_end_of(homes, kept, end->held, false);
+		end->sessions = start.sessions;
+		end->kind = start.kind;
+		end->at_settings = start.at_settings;
+		(void)snprintf(end->rung, sizeof(end->rung), "%s",
+			       start.rung != NULL ? start.rung : "");
+	}
+	free(homes);
+	return true;
+}
+
+static bool plain_case_passed(const struct plain_split *split,
+			      const char *context)
+{
+	struct plain_end *const ends = mmap(NULL, PLAIN_FORMS * sizeof(*ends),
+					    PROT_READ | PROT_WRITE,
+					    MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	if (ends == MAP_FAILED)
+		return false;
+	bool passed = true;
+	for (uint32_t form = 0; form < PLAIN_FORMS; form++)
+		for (uint32_t part = 0; part <= (uint32_t)ORACLES; part++) {
+			if (part < (uint32_t)ORACLES && part >= split->oracles)
+				continue;
+			(void)fflush(stdout);
+			const pid_t child = fork();
+			if (child == 0) {
+				const bool taken = plain_part(
+					split, context, form == PLAIN_DEFAULT,
+					part, &ends[form]);
+				(void)fflush(stdout);
+				_exit(taken ? 0 : 1);
+			}
+			passed = child_passed(child) && passed;
+		}
+	const struct plain_end *const without = &ends[PLAIN_WITHOUT],
+				      *const by_default = &ends[PLAIN_DEFAULT];
+	for (uint32_t oracle = 0; oracle < (uint32_t)ORACLES; oracle++)
+		passed = passed &&
+			 by_default->held[oracle] == without->held[oracle];
+	passed = passed && without->sessions != 0u &&
+		 by_default->sessions == without->sessions &&
+		 by_default->kind == without->kind &&
+		 by_default->at_settings == without->at_settings &&
+		 strcmp(by_default->rung, without->rung) == 0;
+	(void)printf("PLAIN %s %s: %" PRIu32 " sessions, route %" PRIu32
+		     "; without the savings %" PRIu32 ", route %" PRIu32 "%s\n",
+		     split->placement, context, by_default->sessions,
+		     by_default->kind, without->sessions, without->kind,
+		     passed ? "" : " FAILED");
+	(void)fflush(stdout);
+	(void)munmap(ends, PLAIN_FORMS * sizeof(*ends));
+	return passed;
+}
+
+/* The cases run side by side */
+static bool plain_cases(void)
+{
+	static const struct plain_split splits[] = {
+		{ "--placement=tp4_exl3", NULL,
+		  DS41F_TEST_MODEL_V41_CHANGE_EXL3, ORACLE_FALLBACK_WIDE },
+		{ "--placement=tp4_fitq", NULL,
+		  DS41F_TEST_MODEL_V41_CHANGE_EXL3, ORACLES },
+		{ "--placement=tp4_fitq2", "--fitq2_dir=folder",
+		  DS41F_TEST_MODEL_V41_CHANGE_FITQ2, ORACLES }
+	};
+	static const char *const contexts[] = { "--context_tokens=65536",
+						"--context_tokens=131072",
+						"--context_tokens=262144",
+						"--context_tokens=524288",
+						"--context_tokens=1048576" };
+	enum {
+		SPLITS = sizeof(splits) / sizeof(splits[0]),
+		CONTEXTS = sizeof(contexts) / sizeof(contexts[0])
+	};
+	pid_t children[SPLITS][CONTEXTS];
+	(void)fflush(stdout);
+	for (uint32_t split = 0; split < SPLITS; split++)
+		for (uint32_t context = 0; context < CONTEXTS; context++) {
+			children[split][context] = fork();
+			if (children[split][context] == 0)
+				_exit(plain_case_passed(&splits[split],
+							contexts[context]) ?
+					      0 :
+					      1);
+		}
+	bool passed = true;
+	for (uint32_t split = 0; split < SPLITS; split++)
+		for (uint32_t context = 0; context < CONTEXTS; context++)
+			passed = child_passed(children[split][context]) &&
+				 passed;
+	return passed;
+}
+
 /* A concurrency=multiple serve of TP4_EXL3 at 128K, KEPT_CARD_MIB free a card, whose count BATCH's memory may not hold:
  * a count above a BATCH step's sessions then runs again with thin steps (batch_unheld_thin), and that run holds it, as
  * v0.0.18 served it; not with --batch_rows of the command's own, nor a count of one step's, nor one BATCH holds. */
@@ -3373,7 +3613,16 @@ int main(int argument_count, char **arguments)
 			"--exl3_expert_rotation=3", "--wide_rows=1024",
 			"--tp_router_gather_rows=512", "--decode_lane=2", NULL
 		};
+		/* the token embedding and every key on the cards, but for saving_case and plain_cases: the parts are a
+		 * card's own */
+		ds41f_tp_embedding_in_host = DS41F_SAVING_NEVER;
+		ds41f_tp_index_key_shares = DS41F_SAVING_NEVER;
 		const bool passed =
+			saving_case(DS41F_SAVING_NEVER, DS41F_SAVING_NEVER) &&
+			saving_case(DS41F_SAVING_FITTED, DS41F_SAVING_NEVER) &&
+			saving_case(DS41F_SAVING_NEVER, DS41F_SAVING_FITTED) &&
+			saving_case(DS41F_SAVING_FITTED, DS41F_SAVING_FITTED) &&
+			plain_cases() &&
 			tables_case("--placement=tp4_pro", NULL,
 				    DS41F_TP2_PROGRAM_CARDS, true,
 				    DS41F_TEST_MODEL_V41_CHANGE_NONE) &&
@@ -3389,6 +3638,9 @@ int main(int argument_count, char **arguments)
 				    false, DS41F_TEST_MODEL_V41_CHANGE_EXL3) &&
 			tables_case("--placement=tp4_exl3",
 				    "--index_keys_fp4=1", DS41F_TP4_RANKS,
+				    false, DS41F_TEST_MODEL_V41_CHANGE_EXL3) &&
+			tables_case("--placement=tp4_exl3",
+				    "--tp_index_key_shares=1", DS41F_TP4_RANKS,
 				    false, DS41F_TEST_MODEL_V41_CHANGE_EXL3) &&
 			tables_case("--placement=tp4_fitq", "--tp_images=1",
 				    DS41F_TP4_RANKS, false,

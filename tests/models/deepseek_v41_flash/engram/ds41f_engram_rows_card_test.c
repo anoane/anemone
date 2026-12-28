@@ -342,10 +342,77 @@ static bool moved_rows_hold(const uint16_t *outputs, const uint16_t *of_eight, c
     return holds;
 }
 
+/* The gate a rank (--tp_engram_split): each stream's own gate from its key alone into its quarter, as the ranks'
+ * exchange leaves the four, then the add. */
+struct rank_ranges {
+	struct linear_range keys[STREAMS];
+	struct linear_range addend;
+	struct linear_range gates;
+};
+
+static bool rank_ranges_set(struct test_linear_card *card,
+			    struct rank_ranges *ranks)
+{
+	const uint64_t part_bytes = (uint64_t)HIDDEN * VALUE_BYTES;
+	bool is_put = true;
+	for (uint32_t part = 0; part <= STREAMS; part++) {
+		const struct linear_range range =
+			test_linear_card_work(card, ROWS * part_bytes);
+		*(part < STREAMS ? &ranks->keys[part] : &ranks->addend) = range;
+		for (uint32_t row = 0; row < ROWS && is_put; row++)
+			is_put = test_linear_card_put(
+				card, range, row * part_bytes,
+				&host_projection[(size_t)row * PROJECTION +
+						 (size_t)part * HIDDEN],
+				part_bytes);
+	}
+	ranks->gates = test_linear_card_work(card, (uint64_t)STREAMS * ROWS *
+							   sizeof(float));
+	return is_put;
+}
+
+static void rank_gates_check(struct test_linear_card *card,
+			     const struct card_ranges *ranges,
+			     const struct rank_ranges *ranks,
+			     const struct ds41f_engram_rows_kernels *kernels)
+{
+	struct ds41f_engram_split_description description = {
+		.rows = ranges->description,
+		.addend = ranks->addend,
+		.gates = ranks->gates,
+		.gate_rows = ROWS
+	};
+	struct kernel_launch run[STREAMS + 1u];
+	const struct linear_range streams = ranges->description.streams;
+	for (uint32_t stream = 0; stream < STREAMS; stream++) {
+		struct kernel_launch launches[DS41F_ENGRAM_SPLIT_LAUNCH_COUNT];
+		description.stream = stream;
+		description.rows.projection = ranks->keys[stream];
+		if (!test_linear_expect_status(
+			    ds41f_engram_split_prepare(&description,
+						       card->arena_byte_count,
+						       kernels, launches),
+			    STATUS_OK, "a rank's launches are prepared"))
+			return;
+		run[stream] = launches[DS41F_ENGRAM_SPLIT_OWN_LAUNCH];
+		run[STREAMS] = launches[DS41F_ENGRAM_SPLIT_ADD_LAUNCH];
+	}
+	test_linear_expect(
+		test_linear_card_upload(card, streams, 0, streams.byte_count) &&
+			test_linear_card_run(card, run, STREAMS + 1u) &&
+			test_linear_card_fetch(card) &&
+			test_linear_card_get(card, streams, 0, card_streams,
+					     sizeof(card_streams)) &&
+			memcmp(card_streams, first_streams,
+			       sizeof(first_streams)) == 0,
+		"the four ranks' gates and the add leave the whole gate's streams, bit for bit");
+}
+
 static void synthetic_cases(struct test_linear_card *card,
 			    const struct ds41f_engram_rows_kernels *kernels)
 {
     struct card_ranges ranges;
+    struct rank_ranges ranks;
     const struct ds41f_engram_rows_description *const description =
 	    &ranges.description;
     uint64_t equal_count = 0;
@@ -353,14 +420,19 @@ static void synthetic_cases(struct test_linear_card *card,
     ds41f_test_engram_rows_rows_fill(host_rows, ROWS * CASE_TABLE_ROWS);
     ds41f_test_engram_rows_gate_fill(host_streams, host_projection, host_query_weight, host_key_weight);
     card_ranges_set(card, &ranges, CASE_TABLE_ROWS);
-    if (!test_linear_card_has_room(card) ||
-        !test_linear_card_put(card, description->rows, 0, host_rows, sizeof(host_rows)) ||
-        !test_linear_card_put(card, description->projection, 0, host_projection, sizeof(host_projection)) ||
-        !test_linear_card_put(card, description->query_weight, 0, host_query_weight, sizeof(host_query_weight)) ||
-        !test_linear_card_put(card, description->key_weight, 0, host_key_weight, sizeof(host_key_weight)) ||
-        !test_linear_card_put(card, description->streams, 0, host_streams, sizeof(host_streams)) ||
-        !test_linear_card_load(card)) {
-        return;
+    if (!rank_ranges_set(card, &ranks) || !test_linear_card_has_room(card) ||
+	!test_linear_card_put(card, description->rows, 0, host_rows,
+			      sizeof(host_rows)) ||
+	!test_linear_card_put(card, description->projection, 0, host_projection,
+			      sizeof(host_projection)) ||
+	!test_linear_card_put(card, description->query_weight, 0,
+			      host_query_weight, sizeof(host_query_weight)) ||
+	!test_linear_card_put(card, description->key_weight, 0, host_key_weight,
+			      sizeof(host_key_weight)) ||
+	!test_linear_card_put(card, description->streams, 0, host_streams,
+			      sizeof(host_streams)) ||
+	!test_linear_card_load(card)) {
+	    return;
     }
     test_linear_context("card %" PRIu32 ": values", card->card_index);
     if (card_case_run(card, &ranges, ROWS, kernels,
@@ -393,6 +465,7 @@ static void synthetic_cases(struct test_linear_card *card,
 		    test_linear_percent(equal_count,
 					(uint64_t)ROWS * STREAM_VALUES),
 		    ROWS * STREAM_VALUES);
+	    rank_gates_check(card, &ranges, &ranks, kernels);
     }
     for (uint32_t run = 0; run < RUNS_OF_MOVED_CASES; run++) {
         const uint32_t row_count = moved_row_counts[run];
@@ -976,9 +1049,13 @@ static void card_run(uint32_t card_index, struct replay *replay)
         return;
     }
     if (test_linear_expect_status(
-		ds41f_engram_rows_kernels_prepare(&backend_cuda_value, card.card,
-					    &kernels),
-		STATUS_OK, "the kernels of the n-gram rows are prepared")) {
+		ds41f_engram_rows_kernels_prepare(&backend_cuda_value,
+						  card.card, 0, &kernels),
+		STATUS_OK, "the kernels of the n-gram rows are prepared") &&
+	test_linear_expect_status(
+		ds41f_engram_split_kernels_prepare(&backend_cuda_value,
+						   card.card, &kernels),
+		STATUS_OK, "a rank's kernels are prepared")) {
 	    synthetic_cases(&card, &kernels);
 	    for (uint32_t table = 0;
 		 replay != NULL && table < ENGRAM_LAYER_COUNT; table++) {

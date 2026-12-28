@@ -87,6 +87,11 @@ void test_batch_set_draft_policy(const struct draft_policy_record *policy,
 /* Before open: request-local mode and all prepared BATCH cost seeds; 0,NULL restores the fixture defaults. */
 void test_batch_set_draft_costs(uint32_t session_acceptance,
 				const uint32_t step_costs[SERVING_BATCH_COSTS]);
+/* Before an open, kept until set again: a BATCH engine's programs, in place of the two of 1 and the engine's rows,
+ * those of rows[i] rows whose steps hold verifiers[i] drafting sessions (--batch_rows, --batch_verifiers): count of
+ * them, at most SERVING_BATCH_COSTS, the largest of the engine's rows. count 0: the two programs again. */
+void test_batch_set_menu(uint32_t count, const uint32_t *rows,
+			 const uint32_t *verifiers);
 void test_batch_set_device_round_fault(bool wrong_emitted);
 uint64_t test_batch_device_rounds(void);
 uint32_t test_batch_device_rejections(void);

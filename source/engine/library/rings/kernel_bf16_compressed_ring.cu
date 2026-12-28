@@ -258,8 +258,7 @@ extern "C" __global__ void bf16_compressed_ring(
 	    arguments.rank >= TP_GROUP_MOST_RANKS ||
 	    (arguments.vectors == 0 && columns) ||
 	    (columns && arguments.packs_per_owner % arguments.vectors != 0) ||
-	    arguments.reserved_words[0] != 0 ||
-	    arguments.reserved_words[1] != 0 ||
+	    arguments.live_step != 0 || arguments.reserved_zero != 0 ||
 	    peers[next].route != ORDERED_COLLECTIVE_DIRECT_ROUTE ||
 	    peers[previous].route != ORDERED_COLLECTIVE_DIRECT_ROUTE ||
 	    blockDim.x != COMPRESSED_RING_THREADS ||

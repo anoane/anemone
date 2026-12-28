@@ -233,6 +233,15 @@ static bool draft_block_is_wrong(const struct step_driver *driver,
 		positions > driver->programs[0]->limits.draft_positions);
 }
 
+/* Whether several sessions of a thin step draft: their rules are a BATCH step's then, and a program that drafts for so
+ * many takes the step or none does (step_program_for_rows). */
+static bool several_sessions_draft(const struct step_row_record *rows,
+				   uint32_t row_count)
+{
+	return row_count <= LINEAR_MAXIMUM_ROWS &&
+	       step_draft_count(rows, row_count) > 1u;
+}
+
 /* The speculative row rules, after ordinary positions, tokens and flags were checked. The anchor can follow prompt
  * rows of its session, and other sessions may be interleaved, so find it in session order. */
 static uint32_t speculative_wrong_row(const struct step_driver *driver,
@@ -240,7 +249,8 @@ static uint32_t speculative_wrong_row(const struct step_driver *driver,
 				      uint32_t row_count)
 {
 	const struct execution_program *const first = driver->programs[0];
-	if (step_rounds_is_batch(driver))
+	if (step_rounds_is_batch(driver) ||
+	    several_sessions_draft(rows, row_count))
 		return batch_speculative_wrong_row(driver, rows, row_count);
 	uint32_t session = STEP_NO_SESSION, anchor = row_count,
 		 drafts = row_count, proposed = 0;
@@ -451,7 +461,7 @@ static unsigned char *table_destination(const struct step_driver *driver,
 {
 	const struct execution_program *const first = driver->programs[0];
 	const uint64_t table_bytes =
-		(uint64_t)driver->rows_per_token * ENGRAM_ROW_BYTES;
+		(uint64_t)driver->rows_per_token * driver->engram_row_bytes;
 	for (uint32_t card = 0; card < first->card_count; card++) {
 		const uint32_t tables = first->cards[card].engram_tables;
 		if ((tables >> table & 1u) == 0)
@@ -508,7 +518,7 @@ card_tables(struct step_driver *driver, struct engram_step *engram_step,
 	const uint64_t token_rows =
 		(uint64_t)driver->table_count * driver->rows_per_token;
 	const uint64_t table_bytes =
-		(uint64_t)driver->rows_per_token * ENGRAM_ROW_BYTES;
+		(uint64_t)driver->rows_per_token * driver->engram_row_bytes;
 	uint32_t source_card = card;
 	for (uint32_t prior = 0; driver->engram_shared && prior < card;
 	     prior++) {
@@ -821,6 +831,56 @@ void step_front_results(uint32_t row_count, struct step_row_result *results_out)
 	}
 }
 
+/* Whether round answers the DRAFTS row anchor of a thin step: the step's own, the anchor's session and the draws of its
+ * rows, as many of its proposals as the row asks for, each a token of the vocabulary with a finite confidence. */
+static bool round_answers(const struct step_driver *driver,
+			  const struct step_round *round, uint64_t sequence,
+			  const struct step_row_record *rows,
+			  uint32_t row_count, uint32_t anchor,
+			  const struct step_row_result *results)
+{
+	const uint32_t slot = rows[anchor].session_slot,
+		       asked = STEP_ROW_DRAFT_POSITIONS(rows[anchor].flags),
+		       vocabulary = driver->vocabulary_size;
+	uint32_t proposed = 0, last = row_count;
+	for (uint32_t row = anchor; row < row_count; row++) {
+		if (rows[row].session_slot != slot)
+			continue;
+		proposed += (rows[row].flags & STEP_ROW_PROPOSED) != 0 ? 1u :
+									 0u;
+		last = (int64_t)rows[row].position + 1 ==
+				       round->anchor_position ?
+			       row :
+			       last;
+	}
+	bool answers =
+		round->sequence == sequence && round->reserved_zero == 0 &&
+		round->session_slot == slot && round->emitted_count != 0 &&
+		round->emitted_count <= proposed + 1u &&
+		(int64_t)round->anchor_position ==
+			(int64_t)rows[anchor].position + round->emitted_count &&
+		last != row_count &&
+		round->anchor_token == results[last].token_id &&
+		round->proposal_count ==
+			(asked != 0 ?
+				 asked :
+				 driver->programs[0]->limits.draft_positions);
+	for (uint32_t position = 0; position < STEP_DRAFT_MOST; position++)
+		answers =
+			answers &&
+			(position < round->proposal_count ?
+				 round->proposals[position] >= 0 &&
+					 (vocabulary == 0 ||
+					  (uint32_t)round->proposals[position] <
+						  vocabulary) &&
+					 isfinite(round->confidence_logits
+							  [position]) :
+				 round->proposals[position] == 0 &&
+					 round->confidence_logits[position] ==
+						 0.0f);
+	return answers;
+}
+
 result_status step_result_take(struct step_driver *driver,
 			       const unsigned char *block, uint64_t sequence,
 			       const struct step_row_record *rows,
@@ -848,71 +908,34 @@ result_status step_result_take(struct step_driver *driver,
 					    (uint32_t)token <
 						    driver->vocabulary_size));
 	}
+	const uint32_t drafts = step_draft_count(rows, row_count);
+	const struct execution_program *const first = driver->programs[0];
+	const struct program_card_record *const card =
+		&first->cards[first->result_card];
 	struct step_round round = { .session_slot = STEP_NO_SESSION };
-	if (step_drafts(rows, row_count)) {
-		const struct execution_program *const first =
-			driver->programs[0];
-		const struct program_card_record *const card =
-			&first->cards[first->result_card];
+	struct step_round_table table = {
+		0
+	}; /* of a step of several drafting sessions */
+	for (uint32_t row = 0; row < row_count && answers; row++) {
+		if ((rows[row].flags & STEP_ROW_DRAFTS) == 0)
+			continue;
+		const uint32_t slot = rows[row].session_slot;
 		memcpy(&round,
-		       result_bytes + card->round_offset - card->result_offset,
+		       result_bytes + card->round_offset - card->result_offset +
+			       (drafts > 1u ? slot * sizeof(round) : 0u),
 		       sizeof(round));
-		uint32_t anchor = 0, proposed = 0, last = row_count;
-		for (uint32_t row = 0; row < row_count; row++) {
-			anchor = (rows[row].flags & STEP_ROW_DRAFTS) != 0 ?
-					 row :
-					 anchor;
-			proposed += (rows[row].flags & STEP_ROW_PROPOSED) != 0 ?
-					    1u :
-					    0u;
-		}
-		for (uint32_t row = anchor; row < row_count; row++) {
-			last = rows[row].session_slot ==
-						       rows[anchor]
-							       .session_slot &&
-					       (int64_t)rows[row].position +
-							       1 ==
-						       round.anchor_position ?
-				       row :
-				       last;
-		}
-		const uint32_t asked =
-			STEP_ROW_DRAFT_POSITIONS(rows[anchor].flags);
-		answers = answers && round.sequence == sequence &&
-			  round.reserved_zero == 0 &&
-			  round.session_slot == rows[anchor].session_slot &&
-			  round.emitted_count != 0 &&
-			  round.emitted_count <= proposed + 1u &&
-			  (int64_t)round.anchor_position ==
-				  (int64_t)rows[anchor].position +
-					  round.emitted_count &&
-			  last != row_count &&
-			  round.anchor_token == results_out[last].token_id &&
-			  round.proposal_count ==
-				  (asked != 0 ? asked :
-						first->limits.draft_positions);
-		for (uint32_t position = 0; position < STEP_DRAFT_MOST;
-		     position++) {
-			answers =
-				answers &&
-				(position < round.proposal_count ?
-					 round.proposals[position] >= 0 &&
-						 (driver->vocabulary_size ==
-							  0 ||
-						  (uint32_t)round.proposals
-								  [position] <
-							  driver->vocabulary_size) &&
-						 isfinite(
-							 round.confidence_logits
-								 [position]) :
-					 round.proposals[position] == 0 &&
-						 round.confidence_logits
-								 [position] ==
-							 0.0f);
+		answers = round_answers(driver, &round, sequence, rows,
+					row_count, row, results_out);
+		if (drafts > 1u) {
+			table.rounds[slot] = round;
+			table.valid_mask |= 1u << slot;
+			round = (struct step_round){ .session_slot =
+							     STEP_NO_SESSION };
 		}
 	}
 	if (answers) {
 		driver->last_round = round;
+		driver->last_rounds = table;
 	}
 	return answers ? OK : STATUS_DEVICE_ERROR;
 }
@@ -1124,6 +1147,12 @@ uint32_t step_side_copy_cards(const struct step_driver *driver)
 	return driver != NULL ? driver->side_cards : 0;
 }
 
+/* 0 and 1 alike: one draft round */
+static uint32_t drafting_sessions(const struct execution_program *program)
+{
+	return program->draft_sessions > 1u ? program->draft_sessions : 1u;
+}
+
 result_status
 step_driver_create(const struct backend_operations *backend,
 		   struct device_card *const *cards,
@@ -1158,7 +1187,8 @@ step_driver_create(const struct backend_operations *backend,
 					       cards, engram, &is_unsupported);
 		/* a step's rows find one program: a wide program takes front rows, a full one other rows of its
 		 * exact count, the thin ones the rest, so two programs of one kind and row count would compete; BATCH
-		 * programs of one row count are told apart by their verifiers (step_batch_verifiers_attach) */
+		 * programs of one row count are told apart by their verifiers (step_batch_verifiers_attach), a thin
+		 * one of several drafting sessions by them */
 		for (uint32_t other = 0; other < index && problem == NULL;
 		     other++) {
 			problem =
@@ -1168,7 +1198,11 @@ step_driver_create(const struct backend_operations *backend,
 						programs[other]->kind ==
 							programs[index]->kind &&
 						programs[index]->kind !=
-							PROGRAM_BATCH ?
+							PROGRAM_BATCH &&
+						drafting_sessions(
+							programs[other]) ==
+							drafting_sessions(
+								programs[index]) ?
 					"two programs of one kind and row count" :
 					NULL;
 		}
@@ -1260,6 +1294,7 @@ step_driver_create(const struct backend_operations *backend,
 		.table_count = tables != NULL ? tables->table_count : 0,
 		.sessions_changed = true,
 		.rows_per_token = tables != NULL ? tables->rows_per_token : 0,
+		.engram_row_bytes = tables != NULL ? tables->row_bytes : 0,
 		.vocabulary_size = tables != NULL ? tables->vocabulary_size : 0
 	};
 	for (uint32_t card = 0; card < BACKEND_MAXIMUM_CARDS; card++) {
@@ -1292,9 +1327,14 @@ step_driver_create(const struct backend_operations *backend,
 	}
 	const struct program_card_record *const result_card =
 		&first->cards[first->result_card];
+	uint64_t round_bytes = 0; /* the most a program's rounds take */
+	for (uint32_t index = 0; index < program_count; index++) {
+		const uint64_t bytes = step_round_bytes(programs[index]);
+		round_bytes = bytes > round_bytes ? bytes : round_bytes;
+	}
 	const uint64_t round_span =
 		first->draft_segment_first < first->segment_count ?
-			result_card->round_offset + step_round_bytes(first) -
+			result_card->round_offset + round_bytes -
 				result_card->result_offset :
 			0;
 	driver->view_staging =
@@ -1308,8 +1348,11 @@ step_driver_create(const struct backend_operations *backend,
 			(size_t)__builtin_popcount(
 				first->cards[card].engram_tables),
 			size_multiply(largest, driver->rows_per_token));
-		end = size_add(end,
-			       size_multiply(engram_rows, ENGRAM_ROW_BYTES));
+		end = size_add(
+			end,
+			size_round_up(size_multiply(engram_rows,
+						    driver->engram_row_bytes),
+				      sizeof(uint64_t)));
 	}
 	for (uint32_t index = 0;
 	     index < first->hand_off_count && driver->hand_off_staging != NULL;
@@ -1580,7 +1623,8 @@ step_program_of(const struct step_driver *driver, uint32_t row_count,
 				is_front && candidate->row_count == row_count :
 			candidate->kind == PROGRAM_FULL ?
 				!is_front && candidate->row_count == row_count :
-				candidate->row_count >= row_count;
+				candidate->draft_sessions <= 1u &&
+					candidate->row_count >= row_count;
 		const bool is_fewer =
 			holds && (program == NULL ||
 				  candidate->row_count < program->row_count);
@@ -1641,6 +1685,24 @@ uint32_t step_draft_positions(const struct step_driver *driver)
 	return driver != NULL ? driver->programs[0]->limits.draft_positions : 0;
 }
 
+uint32_t step_drafting_users(const struct step_driver *driver, uint32_t rows)
+{
+	bool drafts_for[SHARED_STEP_MOST_USERS + 1u] = { false };
+	for (uint32_t index = 0;
+	     driver != NULL && index < driver->program_count; index++) {
+		const struct execution_program *const program =
+			driver->programs[index];
+		if (program->kind == PROGRAM_THIN &&
+		    program->row_count >= rows &&
+		    program->draft_sessions <= SHARED_STEP_MOST_USERS)
+			drafts_for[program->draft_sessions] = true;
+	}
+	uint32_t users = 1u;
+	while (users < SHARED_STEP_MOST_USERS && drafts_for[users + 1u])
+		users++;
+	return users;
+}
+
 result_status step_round_take(const struct step_driver *driver,
 			      struct step_round *round_out)
 {
@@ -1674,9 +1736,11 @@ result_status step_round_take_for_session(const struct step_driver *driver,
 	if (driver == NULL || round_out == NULL || !driver->has_finished ||
 	    session_slot >= driver->programs[0]->limits.session_capacity)
 		return STATUS_INVALID_ARGUMENT;
-	if (step_rounds_is_batch(driver)) {
-		if ((driver->last_rounds.valid_mask & (1u << session_slot)) ==
-		    0)
+	if (step_rounds_is_batch(driver) ||
+	    driver->last_rounds.valid_mask != 0) {
+		if (session_slot >= STEP_BATCH_MOST_SLOTS ||
+		    (driver->last_rounds.valid_mask & (1u << session_slot)) ==
+			    0)
 			return STATUS_INVALID_ARGUMENT;
 		*round_out = driver->last_rounds.rounds[session_slot];
 	} else {

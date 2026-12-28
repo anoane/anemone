@@ -50,6 +50,7 @@
 #define EXPONENTS 40u
 #define CODES (FITQ2_CODES + 1u) /* plain8 behind them */
 #define DOWN_INPUTS 2304u
+#define FOUR_USERS_ROWS 24u /* a wide step's */
 #define HALF_STEP 0.5f
 #define EVEN_CHANCE 0.5
 #define WHOLE_SPAN 1024.0 /* whole numbers of -512 to 511 */
@@ -208,6 +209,13 @@ static void quantum_cases(void)
 	       "another row's quanta are 2^7 down to 2^0, then 0, every one seen");
 	expect(is_small,
 	       "a block that counts 0 is under half of the largest step");
+	const float unit = fitq2_step_floor(1.0f),
+		    last = fitq2_power_shifted(
+			    unit, (int32_t)FITQ2_QUANTUM_SHIFTS - 1);
+	expect(fitq2_quantum(last, unit) == 1 << (FITQ2_QUANTUM_SHIFTS - 1u) &&
+		       fitq2_quantum(TWICE * last, unit) == 0 &&
+		       fitq2_quantum(fitq2_step(INFINITY, unit), unit) == 0,
+	       "past an int32's binades, as a step that is not finite, 0");
 }
 
 /* A code's largest |2 value - centre_x2|: over the values it has, from the decoder's table */
@@ -701,6 +709,72 @@ static const struct long_choice long_choices[] = {
 	  "fitq2_chunk_down_tall_fq3p5_fq4p5" }
 };
 
+/* a tensor split's calls with the step's scratch: which of them a wide step's products take */
+struct step_choice {
+	struct chunk_choice choice;
+	bool has_wide_step, has_scratch;
+};
+static const struct step_choice step_choices[] = {
+	{ { 9u, NARROW_SLICE, ARITHMETIC_CLASS_SM_80,
+	    FITQ2_THREE_CODES(FITQ2_FQ2), "fitq2_wide_step_gate_up_fq2_fq3",
+	    "fitq2_wide_step_down_fq2_fq3", 20u },
+	  true,
+	  true },
+	{ { 24u, SLICE, ARITHMETIC_CLASS_SM_80, FITQ2_THREE_CODES(FITQ2_FQ3),
+	    "fitq2_wide_step_gate_up_fq3_fq4", "fitq2_wide_step_down_fq3_fq4",
+	    20u },
+	  true,
+	  true },
+	{ { 64u, SLICE, ARITHMETIC_CLASS_SM_80, FITQ2_THREE_CODES(FITQ2_FQ1P5),
+	    "fitq2_wide_step_gate_up_fq1p5_fq2",
+	    "fitq2_wide_step_down_fq1p5_fq2", 20u },
+	  true,
+	  true },
+	/* one code: the first set that has it */
+	{ { 24u, SLICE, ARITHMETIC_CLASS_SM_80, 1u << FITQ2_FQ2P5,
+	    "fitq2_wide_step_gate_up_fq1p75_fq2p5",
+	    "fitq2_wide_step_down_fq1p75_fq2p5", 20u },
+	  true,
+	  true },
+	/* fewer rows, more rows, a whole slice, codes of none of its sets, the PRO, no scratch, not asked for */
+	{ { 8u, SLICE, ARITHMETIC_CLASS_SM_80, FITQ2_THREE_CODES(FITQ2_FQ2P5),
+	    "fitq2_chunk_gate_up_few_fq2p5_fq3p5",
+	    "fitq2_chunk_down_few_fq2p5_fq3p5", 5u },
+	  true,
+	  true },
+	{ { 65u, SLICE, ARITHMETIC_CLASS_SM_80, FITQ2_THREE_CODES(FITQ2_FQ2P5),
+	    "fitq2_chunk_gate_up_fq2p5_fq3p5",
+	    "fitq2_chunk_down_few_fq2p5_fq3p5", 5u },
+	  true,
+	  true },
+	{ { 16u, FITQ2_DOWN_INPUTS, ARITHMETIC_CLASS_SM_80,
+	    FITQ2_THREE_CODES(FITQ2_FQ2P5),
+	    "fitq2_chunk_gate_up_few_fq2p5_fq3p5",
+	    "fitq2_chunk_down_fq2p5_fq3p5", 40u },
+	  true,
+	  true },
+	{ { 32u, NARROW_SLICE, ARITHMETIC_CLASS_SM_80,
+	    FITQ2_THREE_CODES(FITQ2_FQ5), "fitq2_chunk_gate_up_few_fq5_fq6",
+	    "fitq2_chunk_down_few_fq5_fq6", 5u },
+	  true,
+	  true },
+	{ { 16u, SLICE, ARITHMETIC_CLASS_SM_120, FITQ2_THREE_CODES(FITQ2_FQ2P5),
+	    "fitq2_chunk_gate_up_fq2p5_fq3p5",
+	    "fitq2_chunk_down_few_fq2p5_fq3p5", 5u },
+	  true,
+	  true },
+	{ { 24u, SLICE, ARITHMETIC_CLASS_SM_80, FITQ2_THREE_CODES(FITQ2_FQ2P5),
+	    "fitq2_chunk_gate_up_few_fq2p5_fq3p5",
+	    "fitq2_chunk_down_few_fq2p5_fq3p5", 5u },
+	  true,
+	  false },
+	{ { 24u, SLICE, ARITHMETIC_CLASS_SM_80, FITQ2_THREE_CODES(FITQ2_FQ2P5),
+	    "fitq2_chunk_gate_up_few_fq2p5_fq3p5",
+	    "fitq2_chunk_down_few_fq2p5_fq3p5", 5u },
+	  false,
+	  true }
+};
+
 /* Every tile of a code the call has goes to one launch of each pass, whatever its pairs, and an empty tile to none */
 static void tiles_expect(const struct kernel_launch *launches, uint32_t count,
 			 uint32_t codes)
@@ -731,9 +805,11 @@ static void tiles_expect(const struct kernel_launch *launches, uint32_t count,
 	expect(is_right, "a tile goes to one launch of each pass");
 }
 
-/* A chunk's launches: the operands, a kernel or, with one for the long tiles, two for each pass, the sums */
-static void choice_case(const struct chunk_choice *choice,
-			const char *long_gate_up, const char *long_down)
+/* The launches of a chunk of these rows, slice and codes; false: it does not prepare */
+static bool choice_prepare(const struct chunk_choice *choice,
+			   bool has_wide_step, bool has_scratch,
+			   struct kernel_launch launches[FITQ2_MOE_LAUNCHES],
+			   uint32_t *count_out)
 {
 	static const struct fitq2_moe_geometry geometry = {
 		.module = "a_model",
@@ -763,6 +839,11 @@ static void choice_case(const struct chunk_choice *choice,
 							&geometry, choice->rows,
 							choice->slice)),
 		.output = range_behind(&end, rows * HIDDEN * sizeof(float)),
+		.scratch = range_behind(
+			&end, has_scratch ? (uint64_t)FITQ2_MOE_SCRATCH_PLACES *
+						    HIDDEN * sizeof(int64_t) :
+					    0u),
+		.has_wide_step = has_wide_step,
 		.row_count = choice->rows,
 		.intermediate = choice->slice,
 		.gate_up_codes = choice->codes,
@@ -771,16 +852,25 @@ static void choice_case(const struct chunk_choice *choice,
 		.step_floor = fitq2_step_floor(1.0f),
 		.arithmetic_class = choice->arithmetic_class
 	};
+	listed_count = 0;
+	return fitq2_moe_prepare(&chunk, &geometry, ARENA_BYTES, &backend,
+				 &card, launches, count_out) == STATUS_OK;
+}
+
+/* A chunk's launches: the operands, a kernel or, with one for the long tiles, two for each pass, the sums */
+static void choice_case(const struct chunk_choice *choice,
+			const char *long_gate_up, const char *long_down,
+			bool has_wide_step, bool has_scratch)
+{
 	struct kernel_launch launches[FITQ2_MOE_LAUNCHES];
 	uint32_t count = 0;
-	listed_count = 0;
 	/* the long tiles' launch before the short ones' */
 	const bool is_long = long_down != NULL;
 	const uint32_t gate_up = is_long ? GATE_UP_LAUNCH + 1u : GATE_UP_LAUNCH,
 		       down = is_long ? LONG_DOWN_LAUNCH + 1u : DOWN_LAUNCH;
 	const bool is_right =
-		fitq2_moe_prepare(&chunk, &geometry, ARENA_BYTES, &backend,
-				  &card, launches, &count) == STATUS_OK &&
+		choice_prepare(choice, has_wide_step, has_scratch, launches,
+			       &count) &&
 		count == (is_long ? LONG_CHUNK_LAUNCHES : CHUNK_LAUNCHES) &&
 		strcmp(listed[launches[gate_up].kernel], choice->gate_up) ==
 			0 &&
@@ -798,16 +888,59 @@ static void choice_case(const struct chunk_choice *choice,
 	tiles_expect(launches, count, choice->codes);
 }
 
+/* A wide step's call of every run of neighbouring codes, those of its sets and others: each tile has one launch of each
+ * pass; codes of its sets alone take wide steps alone, codes of none none, all of them both kinds */
+static void mixed_code_cases(void)
+{
+	for (uint32_t first = 0; first < CODES; first++)
+		for (uint32_t end = first + 1u; end <= CODES; end++) {
+			const struct chunk_choice choice = {
+				.rows = FOUR_USERS_ROWS,
+				.slice = SLICE,
+				.arithmetic_class = ARITHMETIC_CLASS_SM_80,
+				.codes = (1u << end) - (1u << first)
+			};
+			struct kernel_launch launches[FITQ2_MOE_LAUNCHES];
+			uint32_t count = 0, wide = 0;
+			expect(choice_prepare(&choice, true, true, launches,
+					      &count),
+			       "a call of mixed codes prepares");
+			tiles_expect(launches, count, choice.codes);
+			for (uint32_t at = GATE_UP_LAUNCH; at + 1u < count;
+			     at++)
+				wide += strstr(listed[launches[at].kernel],
+					       "_wide_step_") != NULL ?
+						1u :
+						0u;
+			const uint32_t products = count - OUTER_LAUNCHES;
+			if (first >= FITQ2_FQ1P25 && end <= FITQ2_FQ4 + 1u)
+				expect(wide == products,
+				       "its sets' codes take wide steps");
+			if (end <= FITQ2_FQ1P25 || first > FITQ2_FQ4)
+				expect(wide == 0u,
+				       "other codes take the chunk's launches");
+			if (first == 0 && end == CODES)
+				expect(wide != 0 && wide < products,
+				       "every code: both kinds of launches");
+		}
+}
+
 static void choice_cases(void)
 {
+	mixed_code_cases();
 	for (uint32_t which = 0; which < sizeof(choices) / sizeof(choices[0]);
 	     which++)
-		choice_case(&choices[which], NULL, NULL);
+		choice_case(&choices[which], NULL, NULL, false, false);
 	for (uint32_t which = 0;
 	     which < sizeof(long_choices) / sizeof(long_choices[0]); which++)
 		choice_case(&long_choices[which].choice,
 			    long_choices[which].long_gate_up,
-			    long_choices[which].long_down);
+			    long_choices[which].long_down, false, false);
+	for (uint32_t which = 0;
+	     which < sizeof(step_choices) / sizeof(step_choices[0]); which++)
+		choice_case(&step_choices[which].choice, NULL, NULL,
+			    step_choices[which].has_wide_step,
+			    step_choices[which].has_scratch);
 }
 
 int main(void)

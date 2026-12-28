@@ -99,10 +99,14 @@ extern const struct ds41f_test_model_v41_tensor *const ds41f_test_model_v41_draf
  * second pair, K2.5 for w1 and w3 and K3 for w2; value DS41F_TEST_MIXED_THIRD_PAIR: layer 2's expert 2 at a third,
  * K3 and K2; DS41F_TEST_MIXED_UP_APART: layer 2's expert 1's w3 at K3, its w1 at K2.5; DS41F_TEST_MIXED_ONE_PAIR:
  * every expert at K3, a single-width FITQ map; DS41F_TEST_MIXED_HYBRID: _HYBRID's layers in FITQ, its original ones
- * E2M1); or a FITQ 2.0 map's (_FITQ2: w1 and w3 fq2p5, or of the stored width value where that is not 0; w2 fq3; with
- * a name, value is that routed matrix's alone; with DS41F_TEST_FITQ2_DENSE in value its attention, shared experts and
- * n-gram projections too: fq6, fq4 and plain8; with DS41F_TEST_FITQ2_NARROW_DOWN in it w2 fq1 for fq3; with
- * DS41F_TEST_FITQ2_MANY_DOWNS w2 in one code more than a layer holds pairs, by turns over the experts; with
+ * E2M1); or a FITQ 2.0 map's (_FITQ2: w1 and w3 fq2p5, or of the stored width value where that is not 0; w2 fq3;
+ * with a name, value is that routed matrix's alone; with DS41F_TEST_FITQ2_DENSE in value its attention, shared
+ * experts and n-gram projections too: fq6, fq4 and plain8, and with DS41F_TEST_FITQ2_NARROWER beside it only wq_b,
+ * wo_b, the shared experts, the even layers' wo_a and wkv and the odd layers' wq_a; with
+ * DS41F_TEST_FITQ2_NARROW_DOWN in it w2 fq1 for fq3; with DS41F_TEST_FITQ2_EVERY_PAIR in it every pair of a gate's
+ * and up's code and a down's in every layer; with DS41F_TEST_FITQ2_THREE_CODES in it the three from fq1p5 on in
+ * turn, an expert's all of one; with DS41F_TEST_FITQ2_TABLES in it a block of each n-gram table in fq6, of unit
+ * DS41F_TEST_FITQ2_TABLE_UNIT(layer), with DS41F_TEST_FITQ2_ORIGINAL_TABLES one of the original's rows; with
  * DS41F_TEST_FITQ2_ORIGINAL_FROM(layer) in it the routed experts from that layer on original). */
 enum ds41f_test_model_v41_change_kind {
 	DS41F_TEST_MODEL_V41_CHANGE_NONE,
@@ -127,7 +131,14 @@ enum ds41f_test_mixed_defect {
 #define DS41F_TEST_FITQ2_DENSE \
 	0x100u /* a bit of value beside the stored width */
 #define DS41F_TEST_FITQ2_NARROW_DOWN 0x200u
-#define DS41F_TEST_FITQ2_MANY_DOWNS 0x400u
+#define DS41F_TEST_FITQ2_EVERY_PAIR 0x400u
+#define DS41F_TEST_FITQ2_TABLES 0x800u
+#define DS41F_TEST_FITQ2_ORIGINAL_TABLES 0x1000u
+#define DS41F_TEST_FITQ2_TABLE_UNIT(layer) (1.0f / (float)((layer) + 1u))
+#define DS41F_TEST_FITQ2_NARROWER 0x2000u
+#define DS41F_TEST_FITQ2_THREE_CODES 0x4000u
+#define DS41F_TEST_FITQ2_NARROWER_PERIOD \
+	2u /* its even layers and its odd ones differ */
 #define DS41F_TEST_FITQ2_LAYER_SHIFT 16u
 #define DS41F_TEST_FITQ2_ORIGINAL_FROM(layer) \
 	((uint32_t)(layer) << DS41F_TEST_FITQ2_LAYER_SHIFT)

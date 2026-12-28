@@ -102,6 +102,9 @@ MUST_CHECK result_status fitq2_container_open(
 	const char *folder_path, struct fitq2_container *container_out,
 	char problem[FITQ2_PROBLEM_BYTES]);
 void fitq2_container_close(struct fitq2_container *container);
+/* What the values of its matrices in a code (FITQ2_PACKED) hold in all, in thousandths of a bit a weight; 0: it has
+ * none */
+uint32_t fitq2_container_millibits(const struct fitq2_container *container);
 /* The record of a name, or NULL */
 const struct fitq2_record *
 fitq2_container_find(const struct fitq2_container *container, const char *name);

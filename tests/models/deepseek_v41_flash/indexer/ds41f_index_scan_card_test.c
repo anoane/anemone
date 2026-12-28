@@ -22,9 +22,10 @@
  * TREE with the same keys as FP4 records (--index_keys_fp4), which hold k / 16 exactly at a scale of 2^-3, 2^-4 or
  * 2^-5, another a group of 32 dims: the same scores, bit for bit.
  * A candidate reader's rows over pools of the longest context (DS41F_CONTEXT_MOST), with EXACT and TREE values and both
- * kinds of keys: a row far into its session reads 2,048 kept tiles spread over the whole pool, its last one the
- * pool's last. Every tile that no row of its session keeps holds keys that are no numbers. The scores are the host's of
- * the kept entries, bit for bit, the selection the host's sort of them, as positions of the pool.
+ * kinds of keys, at the context's own segments a launch and at a decode step's 256: a row far into its session reads
+ * 2,048 kept tiles spread over the whole pool, its last one the pool's last. Every tile that no row of its session
+ * keeps holds keys that are no numbers. The scores are the host's of the kept entries, bit for bit, the selection
+ * the host's sort of them, as positions of the pool.
  * Replay (a folder of stepwise_capture.py): at every index layer and capture position the folder holds
  * up to its last snapshot, one row at that position with the captured index queries and weights, and the keys of the
  * layer's owner from the first snapshot at or after it (the owner writes each entry once: model.py:546-547): the
@@ -593,18 +594,20 @@ static bool operands_put(struct test_linear_card *card,
 static void deep_run(struct test_linear_card *card,
 		     const struct ds41f_index_scan_kernels *kernels,
 		     const struct scan_case *made, const struct deep_case *deep,
-		     uint32_t key_records)
+		     uint32_t most_segments, uint32_t key_records)
 {
 	const uint64_t tile_bytes =
 		(uint64_t)KEYS_PER_TILE * DS41F_KEY_ENTRY_BYTES(key_records);
 	struct kernel_launch launches[DS41F_INDEX_SCAN_LAUNCH_COUNT];
 	uint32_t launch_count = 0;
 	unsigned char *const unread = malloc(DEEP_TILES * tile_bytes);
-	struct scan_ranges ranges = { .key_records = key_records };
+	struct scan_ranges ranges = { .most_segments = most_segments,
+				      .key_records = key_records };
 	test_linear_context(
 		"card %" PRIu32
-		", kept tiles of the longest context, key records %" PRIu32,
-		card->card_index, key_records);
+		", kept tiles of the longest context, at most %" PRIu32
+		" segments (0: the context's), key records %" PRIu32,
+		card->card_index, most_segments, key_records);
 	test_linear_card_clear(card);
 	ranges.step = test_linear_card_work(
 		card, STEP_BLOCK_BYTES_VALUE + ROWS * STEP_ROW_BYTES_VALUE);
@@ -981,6 +984,15 @@ static bool replay_case(struct test_linear_card *card,
 
 /* --index_scan_segments: the context's own segments, then few of many tiles each, a last one short of the others */
 static const uint32_t segment_cuts[] = { 0, 3, 1 };
+/* the longest context's: its own segments, then those of a decode step's slab (--step_shell_kernels) */
+struct deep_run_record {
+	uint32_t most_segments, key_records;
+};
+static const struct deep_run_record deep_runs[] = { { 0, 0 },
+						    { 0, 1 },
+						    { 256, 0 },
+						    { 256, 1 } };
+#define COUNT_OF_DEEP_RUNS (sizeof(deep_runs) / sizeof(deep_runs[0]))
 
 static void card_run(uint32_t card_index, const struct scan_case *cases,
 		     const struct deep_case *deep,
@@ -1014,11 +1026,13 @@ static void card_run(uint32_t card_index, const struct scan_case *cases,
 				     &cases[kind],
 				     segment_cuts[run / CASE_COUNT], 1);
 	    }
-	    for (uint32_t key_records = 0; key_records <= 1u; key_records++) {
+	    for (uint32_t run = 0; run < COUNT_OF_DEEP_RUNS; run++) {
+		    const uint32_t key_records = deep_runs[run].key_records,
+				   most_segments = deep_runs[run].most_segments;
 		    deep_run(&card, &kernels, &cases[CASE_EXACT_DIRECT],
-			     &deep[0], key_records);
+			     &deep[0], most_segments, key_records);
 		    deep_run(&card, &kernels, &cases[CASE_TREE_DIRECT],
-			     &deep[1], key_records);
+			     &deep[1], most_segments, key_records);
 	    }
 	    for (size_t layer = 0;
 		 capture != NULL &&

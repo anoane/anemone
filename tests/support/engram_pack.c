@@ -41,31 +41,41 @@ enum tensor {
 /* each head's prime of a table: head h's rows are the h-th run of that many rows */
 static const int64_t primes[TEST_ENGRAM_PACK_TABLES] = { 13, 17 };
 
+/* The rows of a table's block: the original's, or a code's; a code that is none has the original's. */
+static uint32_t rows_in_block(const struct test_engram_rows *rows)
+{
+	const uint32_t bytes = engram_row_bytes_of(rows->row_code);
+	return bytes == 0 ? ENGRAM_ROWS_PER_BLOCK : PACK_BLOCK_BYTES / bytes;
+}
+
 /* The blocks of a table's extent: heads runs of its prime's rows. */
-static uint32_t table_blocks(uint32_t table, uint32_t heads)
+static uint32_t table_blocks(uint32_t table, uint32_t heads,
+			     const struct test_engram_rows *rows)
 {
 	return (uint32_t)(((uint64_t)heads * (uint64_t)primes[table] - 1u) /
-				  ENGRAM_ROWS_PER_BLOCK +
+				  rows_in_block(&rows[table]) +
 			  1u);
 }
 
 /* The pack's bytes: block 0, the tables, then the stage's, the tables' and the constants' extents. */
-static uint64_t pack_bytes_of(uint32_t heads)
+static uint64_t pack_bytes_of(uint32_t heads,
+			      const struct test_engram_rows *rows)
 {
 	uint64_t blocks = FIRST_EXTENT_BLOCK + STAGE_BLOCKS + CONSTANTS_BLOCKS;
 	for (uint32_t table = 0; table < TEST_ENGRAM_PACK_TABLES; table++)
-		blocks += table_blocks(table, heads);
+		blocks += table_blocks(table, heads, rows);
 	return blocks * PACK_BLOCK_BYTES;
 }
 
-/* The pack of heads heads into pack_bytes_of(heads) zeroed bytes, its extents' digests taken; the header's and the
+/* The pack of heads heads into pack_bytes_of's zeroed bytes, its extents' digests taken; the header's and the
  * tables' are not. */
 MUST_CHECK static result_status pack_write(unsigned char *pack_bytes,
-					   uint32_t heads)
+					   uint32_t heads,
+					   const struct test_engram_rows *rows)
 {
 	const uint32_t block_counts[UNITS] = { STAGE_BLOCKS,
-					       table_blocks(0, heads),
-					       table_blocks(1, heads),
+					       table_blocks(0, heads, rows),
+					       table_blocks(1, heads, rows),
 					       CONSTANTS_BLOCKS };
 	static const int64_t multipliers[TEST_ENGRAM_PACK_TABLES * LOOKBACK] = {
 		3, 5, 7, 9
@@ -111,7 +121,8 @@ MUST_CHECK static result_status pack_write(unsigned char *pack_bytes,
 					.format_version = PACK_FORMAT_VERSION,
 					.block_byte_count = PACK_BLOCK_BYTES,
 					.model_name = "engram-test-model",
-					.file_byte_count = pack_bytes_of(heads),
+					.file_byte_count =
+						pack_bytes_of(heads, rows),
 					.tables_byte_count = PACK_BLOCK_BYTES,
 					.extent_count = UNITS,
 					.unit_count = UNITS,
@@ -160,6 +171,12 @@ MUST_CHECK static result_status pack_write(unsigned char *pack_bytes,
 			.name_byte_count = name_length,
 			.element_type = types[tensor]
 		};
+		if (tensor >= TENSOR_TABLE_0) {
+			const struct test_engram_rows *const form =
+				&rows[tensor - TENSOR_TABLE_0];
+			tensors[tensor].bits_per_weight = form->row_code;
+			tensors[tensor].row_unit_bits = form->row_unit_bits;
+		}
 		for (uint32_t dimension = 0;
 		     dimension < PACK_MAXIMUM_DIMENSIONS; dimension++) {
 			tensors[tensor].dimensions[dimension] =
@@ -226,14 +243,25 @@ result_status test_engram_pack_open_heads(uint32_t heads,
 					  unsigned char **pack_out,
 					  struct engram_record **engram_out)
 {
+	static const struct test_engram_rows
+		originals[TEST_ENGRAM_PACK_TABLES] = { { 0, 0 } };
+	return test_engram_pack_open_coded(heads, originals, pack_out,
+					   engram_out);
+}
+
+result_status test_engram_pack_open_coded(
+	uint32_t heads,
+	const struct test_engram_rows rows[TEST_ENGRAM_PACK_TABLES],
+	unsigned char **pack_out, struct engram_record **engram_out)
+{
 	const char *const copy_path = "copy";
 	struct storage_reader *reader = NULL;
 	struct pack_record *pack = NULL;
 	struct engram_record *engram = NULL;
 	if (heads == 0 || heads > ENGRAM_MAXIMUM_ROWS_PER_TOKEN ||
-	    pack_out == NULL || engram_out == NULL)
+	    rows == NULL || pack_out == NULL || engram_out == NULL)
 		return STATUS_INVALID_ARGUMENT;
-	const uint64_t pack_byte_count = pack_bytes_of(heads);
+	const uint64_t pack_byte_count = pack_bytes_of(heads, rows);
 	unsigned char *const pack_bytes =
 		aligned_alloc(PACK_BLOCK_BYTES, (size_t)pack_byte_count);
 	if (pack_bytes == NULL)
@@ -241,7 +269,7 @@ result_status test_engram_pack_open_heads(uint32_t heads,
 	memset(pack_bytes, 0, (size_t)pack_byte_count);
 	const struct pack_extent *const extents =
 		(const void *)(pack_bytes + PACK_BLOCK_BYTES);
-	result_status status = pack_write(pack_bytes, heads);
+	result_status status = pack_write(pack_bytes, heads, rows);
 	if (status == STATUS_OK)
 		test_pack_reseal(pack_bytes);
 	test_memory_storage_reset();

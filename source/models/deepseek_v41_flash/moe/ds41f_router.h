@@ -63,7 +63,7 @@ struct ds41f_router_description {
 	struct linear_range affinities; /* written: float32 [row_count][384] */
 	enum linear_order_code order;
 	uint32_t expert_count; /* 384, or 128 for the draft's router */
-	uint32_t pick_count; /* 6, or 3 for the draft's router */
+	uint32_t pick_count; /* 6, 3 for a draft, 1 for ds41f_router_draft_one_prepare */
 	uint64_t gate_up_bytes_elsewhere; /* as struct router_wide_description's (moe_dispatch.h) */
 };
 MUST_CHECK result_status
@@ -71,5 +71,11 @@ ds41f_router_select_prepare(const struct ds41f_router_description *description,
 			    uint64_t arena_byte_count,
 			    const struct ds41f_router_kernels_record *kernels,
 			    struct kernel_launch *launch_out);
+
+/* Only for a paired draft with one pick and DS41F_KERNEL_ROUTER_SELECT_DRAFT_ONE. */
+MUST_CHECK result_status ds41f_router_draft_one_prepare(
+	const struct ds41f_router_description *description,
+	uint64_t arena_byte_count, uint32_t kernel,
+	struct kernel_launch *launch_out);
 
 #endif

@@ -86,6 +86,9 @@ struct engine_stats {
 	uint64_t prompt_tokens, cached_tokens, generated_tokens, prefill_tokens;
 	uint64_t served, failed, cancelled, backpressure_stalls;
 	uint64_t steps_landed, steps[STATS_STEP_KINDS];
+	/* a pipeline's, by the sessions that drew and drafted in one (description pair_users_from) */
+	uint64_t drafting_steps[SHARED_STEP_MOST_USERS + 1u];
+	uint64_t pair_left_out; /* the proposals they gave up to fit in one */
 	/* Computed prompt + emitted generation tokens per landed engine iteration; metrics opt-in. */
 	uint64_t iteration_tokens[STATS_ITERATION_BUCKETS + 1u],
 		iteration_token_sum;

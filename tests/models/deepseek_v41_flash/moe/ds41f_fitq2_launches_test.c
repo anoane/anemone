@@ -1,13 +1,14 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
  * ds41f_fitq2_launches_test.c: every launch that fitq2_moe_prepare makes for the model's routed experts, on the host:
- * both classes of card, the three slices, steps of a job table and chunks from one row to the most, each code alone, a
- * chunk's sets of codes and all of them, the engine's runs and the long ones.
+ * both classes of card, the three slices, steps of a job table, wide steps and chunks from one row to the most, each
+ * code alone, a chunk's sets of codes and all of them, the engine's runs and the long ones.
  *   - Each launch is one its card would take (support/kernel_limits.h) and covers exactly the outputs its record names
  *     (fitq2_launch_cover.h).
  *   - Of a chunk's products each code of the layer has one launch a pass for the short tiles and one for the long
  *     ones, which may be the same; of a step's by rows one down, the last, has the grid row for the rows without a job.
  *   - A step by rows keeps a digit a lane where that was measured to be faster, and nowhere else (samples).
+ *   - The PRO reads an expert's matrices once for a step's rows where that was measured to be faster, and nowhere else.
  *   - No call of 1 to EVERY_ROWS_MOST rows gets the plain products beside the fast launches, on either class of card,
  *     but the ones plain_calls names, which do get them. A step of eight rows on the PRO once did.
  *   - A launch with an eighth of its columns, and one with more shared memory than a card has, are seen.
@@ -50,13 +51,17 @@ struct call_rows {
 	uint32_t rows;
 };
 static const struct call_rows call_rows[] = {
-	{ 1 },	  { 2 },    { 3 },
-	{ 6 },	  { 7 },    { 8 },
-	{ 9 },	  { 64 },   { 65 },
-	{ 128 },  { 129 },  { 256 },
-	{ 300 },  { 512 },  { 520 },
-	{ 1000 }, { 1024 }, { 1500 },
-	{ 2048 }, { 3072 }, { DS41F_FITQ2_MOST_ROWS }
+	{ 1 },	  { 2 },
+	{ 3 },	  { 6 },
+	{ 7 },	  { 8 },
+	{ 9 },	  { 24 },
+	{ 64 },	  { 65 },
+	{ 128 },  { 129 },
+	{ 256 },  { 300 },
+	{ 512 },  { 520 },
+	{ 1000 }, { 1024 },
+	{ 1500 }, { 2048 },
+	{ 3072 }, { DS41F_FITQ2_MOST_ROWS }
 };
 #define SET_CODES(name, codes, tall_groups, few_groups, resident, \
 		  few_gate_rows)                                  \
@@ -66,8 +71,24 @@ static const struct code_set {
 } code_sets[] = { FITQ2_CHUNK_SETS(SET_CODES){ EVERY_CODE } };
 #define SETS (uint32_t)(sizeof(code_sets) / sizeof(code_sets[0]))
 
-/* A call's way: from a job table with the scratch and without it, a chunk's; each plain and fast */
-enum call_kind { CALL_STEP, CALL_STEP_NO_SCRATCH, CALL_CHUNK, CALL_KINDS };
+/* A call's way: from a job table with the scratch and without it, a chunk's, and that with a wide step's products
+ * where they take it; each plain and fast */
+enum call_kind {
+	CALL_STEP,
+	CALL_STEP_NO_SCRATCH,
+	CALL_CHUNK,
+	CALL_WIDE_STEP,
+	CALL_KINDS
+};
+/* The most rows that are asked for a kind; of a wide step one more than its products take */
+static const struct kind_rows {
+	uint32_t most;
+} kind_rows[CALL_KINDS] = {
+	[CALL_STEP] = { DS41F_FITQ2_MOST_STEP_ROWS },
+	[CALL_STEP_NO_SCRATCH] = { DS41F_FITQ2_MOST_STEP_ROWS },
+	[CALL_CHUNK] = { DS41F_FITQ2_MOST_ROWS },
+	[CALL_WIDE_STEP] = { FITQ2_WIDE_STEP_MOST_ROWS + 1u }
+};
 struct call {
 	uint32_t card, inner, rows, codes, tall_rows;
 	enum call_kind kind;
@@ -132,9 +153,12 @@ description_of(const struct call *call,
 		.activation_limit = ACTIVATION_LIMIT,
 		.step_floor = STEP_FLOOR,
 		.is_plain = call->is_plain,
+		.has_wide_step = call->kind == CALL_WIDE_STEP,
+		.has_own_steps = call->is_even,
+		.has_job_tiles = call->is_even,
 		.arithmetic_class = classes[call->card]
 	};
-	if (call->kind == CALL_CHUNK) {
+	if (call->kind >= CALL_CHUNK) {
 		description.tiles = range_next(
 			&end, (uint64_t)ROUTER_WIDE_TILES(call->rows) *
 				      sizeof(struct wide_expert_tile));
@@ -144,7 +168,7 @@ description_of(const struct call *call,
 		description.jobs = range_next(
 			&end, places * sizeof(struct expert_job_record));
 	}
-	if (call->kind == CALL_STEP)
+	if (call->kind == CALL_STEP || call->kind == CALL_WIDE_STEP)
 		description.scratch = range_next(
 			&end, (uint64_t)FITQ2_MOE_SCRATCH_PLACES *
 				      geometry->hidden * sizeof(int64_t));
@@ -347,34 +371,149 @@ static void check_every_row(uint32_t card, uint32_t inner, uint32_t codes)
 				.kind = (enum call_kind)kind,
 				.is_even = true
 			};
-			if (kind == CALL_CHUNK ||
-			    rows <= DS41F_FITQ2_MOST_STEP_ROWS)
+			if (rows <= kind_rows[kind].most)
 				check_fast(&call);
 		}
 }
 
 #define THREE_CODES 7u /* neighbours, from the first on */
-/* A step's calls on a CMP card and whether they keep a digit a lane, on both sides of the measured limits */
+#define OWN_LAUNCHES 2u /* gate and up, down */
+/* A step's calls on a CMP card and whether they keep a digit a lane, on both sides of the measured limits. own: the end
+ * of the name of both launches' kernels, those for exactly these codes; NULL: their groups' */
 struct form_sample {
 	uint32_t inner, rows, codes;
 	bool is_by_digit;
+	const char *own;
 };
 static const struct form_sample form_samples[] = {
-	{ DS41F_FITQ2_FULL_SLICE, 1, THREE_CODES << FITQ2_FQ2P5, false },
-	{ DS41F_FITQ2_FULL_SLICE, 2, THREE_CODES << FITQ2_FQ2P5, true },
-	{ DS41F_FITQ2_FULL_SLICE, 8, 1u << FITQ2_FQ1P75, true },
-	{ DS41F_FITQ2_FULL_SLICE, 8, THREE_CODES << FITQ2_FQ1P75, false },
-	{ DS41F_FITQ2_FULL_SLICE, 8, 1u << FITQ2_FQ4, false },
-	{ DS41F_FITQ2_WIDE_SLICE, 3, THREE_CODES << FITQ2_FQ2, false },
-	{ DS41F_FITQ2_WIDE_SLICE, 6, THREE_CODES << FITQ2_FQ2, true },
-	{ DS41F_FITQ2_WIDE_SLICE, 6, THREE_CODES << FITQ2_FQ1P5, false },
-	{ DS41F_FITQ2_NARROW_SLICE, 1, THREE_CODES << FITQ2_FQ1P5, true },
-	{ DS41F_FITQ2_NARROW_SLICE, 6, 1u << FITQ2_FQ3P5, false },
+	{ DS41F_FITQ2_FULL_SLICE, 1, THREE_CODES << FITQ2_FQ2P5, false, NULL },
+	{ DS41F_FITQ2_FULL_SLICE, 2, THREE_CODES << FITQ2_FQ2P5, true, NULL },
+	{ DS41F_FITQ2_FULL_SLICE, 8, 1u << FITQ2_FQ1P75, true, NULL },
+	{ DS41F_FITQ2_FULL_SLICE, 7, THREE_CODES << FITQ2_FQ1P75, false, NULL },
+	{ DS41F_FITQ2_FULL_SLICE, 8, 1u << FITQ2_FQ4, false, NULL },
+	{ DS41F_FITQ2_WIDE_SLICE, 3, THREE_CODES << FITQ2_FQ2, false, NULL },
+	{ DS41F_FITQ2_WIDE_SLICE, 6, THREE_CODES << FITQ2_FQ2, true, NULL },
+	{ DS41F_FITQ2_WIDE_SLICE, 6, THREE_CODES << FITQ2_FQ1P5, false, NULL },
+	{ DS41F_FITQ2_NARROW_SLICE, 1, THREE_CODES << FITQ2_FQ1P5, true, NULL },
+	{ DS41F_FITQ2_NARROW_SLICE, 6, 1u << FITQ2_FQ3P5, false, NULL },
+	{ DS41F_FITQ2_NARROW_SLICE, 7, THREE_CODES << FITQ2_FQ2, true, NULL },
+	{ DS41F_FITQ2_NARROW_SLICE, 7, THREE_CODES << FITQ2_FQ2P5, true, NULL },
+	{ DS41F_FITQ2_WIDE_SLICE, 7, THREE_CODES << FITQ2_FQ3, false, NULL },
+	{ DS41F_FITQ2_FULL_SLICE, 7, THREE_CODES << FITQ2_FQ2, true, NULL },
+	/* eight rows, the kernels for exactly these codes, over slices and whole matrices: two rows a read, a digit a
+	 * lane by another name */
+	{ DS41F_FITQ2_NARROW_SLICE, 8, THREE_CODES << FITQ2_FQ2, false,
+	  "_fq2_fq3" },
+	{ DS41F_FITQ2_WIDE_SLICE, 8, THREE_CODES << FITQ2_FQ2, false,
+	  "_fq2_fq3" },
+	{ DS41F_FITQ2_NARROW_SLICE, 8, THREE_CODES << FITQ2_FQ2P5, false,
+	  "_fq2p5_fq3p5" },
+	{ DS41F_FITQ2_NARROW_SLICE, 8, THREE_CODES << FITQ2_FQ3, false,
+	  "_fq3_fq4" },
+	{ DS41F_FITQ2_WIDE_SLICE, 8, THREE_CODES << FITQ2_FQ3, false,
+	  "_fq3_fq4" },
+	{ DS41F_FITQ2_FULL_SLICE, 8, THREE_CODES << FITQ2_FQ2, false,
+	  "_fq2_fq3" },
+	{ DS41F_FITQ2_FULL_SLICE, 8, THREE_CODES << FITQ2_FQ2P5, false,
+	  "_fq2p5_fq3p5" },
+	{ DS41F_FITQ2_FULL_SLICE, 8, THREE_CODES << FITQ2_FQ3, false,
+	  "_fq3_fq4" },
+	/* with a quarter code among them too, one launch a pass */
+	{ DS41F_FITQ2_FULL_SLICE, 8, THREE_CODES << FITQ2_FQ0P75, false,
+	  "_fq0p75_fq1p25" },
+	{ DS41F_FITQ2_NARROW_SLICE, 8, THREE_CODES << FITQ2_FQ0P75, false,
+	  "_fq0p75_fq1p25" },
+	{ DS41F_FITQ2_FULL_SLICE, 8, THREE_CODES << FITQ2_FQ1, false,
+	  "_fq1_fq1p5" },
+	{ DS41F_FITQ2_WIDE_SLICE, 8, THREE_CODES << FITQ2_FQ1, false,
+	  "_fq1_fq1p5" },
+	{ DS41F_FITQ2_FULL_SLICE, 8, THREE_CODES << FITQ2_FQ1P25, false,
+	  "_fq1p25_fq1p75" },
+	{ DS41F_FITQ2_NARROW_SLICE, 8, THREE_CODES << FITQ2_FQ1P25, false,
+	  "_fq1p25_fq1p75" },
+	{ DS41F_FITQ2_FULL_SLICE, 8, THREE_CODES << FITQ2_FQ1P5, false,
+	  "_fq1p5_fq2" },
+	{ DS41F_FITQ2_WIDE_SLICE, 8, THREE_CODES << FITQ2_FQ1P5, false,
+	  "_fq1p5_fq2" },
+	{ DS41F_FITQ2_FULL_SLICE, 8, THREE_CODES << FITQ2_FQ1P75, false,
+	  "_fq1p75_fq2p5" },
+	{ DS41F_FITQ2_NARROW_SLICE, 8, THREE_CODES << FITQ2_FQ1P75, false,
+	  "_fq1p75_fq2p5" },
+	{ DS41F_FITQ2_FULL_SLICE, 7, THREE_CODES << FITQ2_FQ1P5, true, NULL },
+	{ DS41F_FITQ2_FULL_SLICE, 8, THREE_CODES << FITQ2_FQ0P5, false, NULL },
+	/* a layer of one code from fq3p5 to fq4p5: over slices, and over whole matrices fq4p5 */
+	{ DS41F_FITQ2_NARROW_SLICE, 8, 1u << FITQ2_FQ3P5, false,
+	  "_fq3p5_fq4p5" },
+	{ DS41F_FITQ2_WIDE_SLICE, 8, 1u << FITQ2_FQ4, false, "_fq3p5_fq4p5" },
+	{ DS41F_FITQ2_NARROW_SLICE, 8, 1u << FITQ2_FQ4P5, false,
+	  "_fq3p5_fq4p5" },
+	{ DS41F_FITQ2_FULL_SLICE, 8, 1u << FITQ2_FQ4P5, false, "_fq3p5_fq4p5" },
+	{ DS41F_FITQ2_NARROW_SLICE, 7, 1u << FITQ2_FQ4P5, false, NULL },
+	{ DS41F_FITQ2_NARROW_SLICE, 8, 1u << FITQ2_FQ3, false, NULL },
+	{ DS41F_FITQ2_WIDE_SLICE, 8, THREE_CODES << FITQ2_FQ3P5, false,
+	  "_fq3p5_fq4p5" },
+	{ DS41F_FITQ2_FULL_SLICE, 8, THREE_CODES << FITQ2_FQ3P5, false,
+	  "_fq3p5_fq4p5" },
+	{ DS41F_FITQ2_FULL_SLICE, 8, 1u << FITQ2_FQ3P5, true, NULL },
+	{ DS41F_FITQ2_WIDE_SLICE, 8, THREE_CODES << FITQ2_FQ4, false, NULL },
 };
+
+static bool ends_with(const char *text, const char *end)
+{
+	const size_t most = strlen(text), length = strlen(end);
+	return most >= length && strcmp(text + most - length, end) == 0;
+}
+/* Whether a kernel's name ends as the sample says: with these codes, or with no set's */
+static bool is_as_named(const char *name, const char *own)
+{
+	return own != NULL ? ends_with(name, own) : strstr(name, "_fq") == NULL;
+}
+
+/* Whether a card's kernel has one of these ends */
+static bool is_one_of(uint32_t card, uint32_t kernel_index,
+		      const char *const *ends, size_t end_count)
+{
+	struct test_host_memory_backend_kernel kernel;
+	bool is_one = !test_host_memory_backend_kernel_of(card, kernel_index,
+							  &kernel);
+	for (size_t end = 0; end < end_count && !is_one; end++)
+		is_one = ends_with(kernel.function_name, ends[end]);
+	return is_one;
+}
+
+/* A step's launches, those that keep a digit a lane and those named as is_as_named says; 0 of a call that is refused */
+struct form_count {
+	uint32_t launches, by_digit, as_named;
+};
+static struct form_count
+forms_of(const struct call *call,
+	 const struct fitq2_moe_description *description, const char *own)
+{
+	static const char digit_prefix[] = "fitq2_rows_digit_";
+	const struct fitq2_moe_geometry geometry = DS41F_FITQ2_MOE_GEOMETRY;
+	struct kernel_launch launches[FITQ2_MOE_LAUNCHES];
+	struct form_count forms = { 0, 0, 0 };
+	if (fitq2_moe_prepare(description, &geometry, ARENA_BYTES,
+			      &test_host_memory_backend, cards[call->card],
+			      launches, &forms.launches) != STATUS_OK)
+		return (struct form_count){ 0, 0, 0 };
+	for (uint32_t index = 0; index < forms.launches; index++) {
+		struct test_host_memory_backend_kernel kernel;
+		if (!test_host_memory_backend_kernel_of(
+			    call->card, launches[index].kernel, &kernel))
+			continue;
+		forms.by_digit += strncmp(kernel.function_name, digit_prefix,
+					  strlen(digit_prefix)) == 0 ?
+					  1u :
+					  0u;
+		forms.as_named += is_as_named(kernel.function_name, own) ? 1u :
+									   0u;
+	}
+	return forms;
+}
 
 static void check_forms(void)
 {
-	static const char digit_prefix[] = "fitq2_rows_digit_";
 	const struct fitq2_moe_geometry geometry = DS41F_FITQ2_MOE_GEOMETRY;
 	for (size_t at = 0; at < sizeof(form_samples) / sizeof(form_samples[0]);
 	     at++) {
@@ -385,26 +524,216 @@ static void check_forms(void)
 					   .tall_rows = DS41F_FITQ2_TALL_ROWS,
 					   .kind = CALL_STEP,
 					   .is_even = true };
+		struct fitq2_moe_description description =
+			description_of(&call, &geometry);
+		struct form_count forms =
+			forms_of(&call, &description, sample->own);
+		expect(forms.launches != 0 &&
+			       forms.by_digit == (sample->is_by_digit ?
+							  forms.launches :
+							  0u),
+		       &call, "a digit a lane where it was measured faster");
+		expect(forms.launches != 0 && forms.as_named == forms.launches,
+		       &call,
+		       "the kernels of these codes alone where they were measured faster");
+		if (sample->own == NULL)
+			continue;
+		/* one launch a pass: the last one alone writes the rows */
+		expect(forms.launches == OWN_LAUNCHES &&
+			       fitq2_moe_rows_by_last(&description),
+		       &call, "a set's codes in one launch a pass");
+		description.down_codes <<= 1u;
+		forms = forms_of(&call, &description, NULL);
+		expect(forms.launches != 0 && forms.as_named == forms.launches,
+		       &call, "a down of other codes: the groups' kernels");
+	}
+}
+
+/* The layers of the 2.60 and the 3.25 bpw map have three neighbours for a pass, the same for both passes, the first of
+ * them fq0p75 to fq3: no step of theirs takes a kernel for layers of one code or of the wide ones */
+static void check_map_layers(void)
+{
+	static const char *const others[] = {
+		"_twos_gate_fq3p5_fq4p5", "_twos_short_down_fq3p5_fq4p5",
+		"_twos_down_fq3p5_fq4p5", "_twos_gate_wide", "_twos_down_wide"
+	};
+	static const uint32_t slices[] = { DS41F_FITQ2_NARROW_SLICE,
+					   DS41F_FITQ2_WIDE_SLICE,
+					   DS41F_FITQ2_FULL_SLICE };
+	const struct fitq2_moe_geometry geometry = DS41F_FITQ2_MOE_GEOMETRY;
+	for (uint32_t first = FITQ2_FQ0P75; first <= FITQ2_FQ3; first++)
+		for (uint32_t slice = 0;
+		     slice < sizeof(slices) / sizeof(slices[0]); slice++)
+			for (uint32_t rows = 1;
+			     rows <= DS41F_FITQ2_MOST_STEP_ROWS; rows++) {
+				const struct call call = {
+					.inner = slices[slice],
+					.rows = rows,
+					.codes = THREE_CODES << first,
+					.tall_rows = DS41F_FITQ2_TALL_ROWS,
+					.kind = CALL_STEP,
+					.is_even = true
+				};
+				const struct fitq2_moe_description description =
+					description_of(&call, &geometry);
+				struct kernel_launch
+					launches[FITQ2_MOE_LAUNCHES];
+				uint32_t count = 0, taken = 0;
+				const bool is_made =
+					fitq2_moe_prepare(
+						&description, &geometry,
+						ARENA_BYTES,
+						&test_host_memory_backend,
+						cards[call.card], launches,
+						&count) == STATUS_OK;
+				for (uint32_t at = 0; is_made && at < count;
+				     at++)
+					taken +=
+						is_one_of(
+							call.card,
+							launches[at].kernel,
+							others,
+							sizeof(others) /
+								sizeof(others[0])) ?
+							1u :
+							0u;
+				expect(is_made && count != 0 && taken == 0,
+				       &call,
+				       "a layer of the maps keeps its launches");
+			}
+}
+
+/* Steps with codes of five bits or more and their launches in order: in one of eight rows two rows of a job share a
+ * read, but for the down over a slice */
+#define WIDE_STEP_LAUNCHES 4u /* the most of a sample */
+struct wide_sample {
+	uint32_t inner, rows, codes;
+	const char *kernels[WIDE_STEP_LAUNCHES]; /* NULL behind the last */
+};
+static const struct wide_sample wide_samples[] = {
+	{ DS41F_FITQ2_NARROW_SLICE,
+	  8,
+	  1u << FITQ2_FQ5,
+	  { "fitq2_rows_twos_gate_wide", "fitq2_rows_wide_short_down" } },
+	{ DS41F_FITQ2_WIDE_SLICE,
+	  8,
+	  THREE_CODES << FITQ2_FQ4,
+	  { "fitq2_rows_gate", "fitq2_rows_twos_gate_wide",
+	    "fitq2_rows_short_down", "fitq2_rows_wide_short_down" } },
+	{ DS41F_FITQ2_WIDE_SLICE,
+	  7,
+	  1u << FITQ2_CODES,
+	  { "fitq2_rows_wide_gate", "fitq2_rows_wide_short_down" } },
+	{ DS41F_FITQ2_FULL_SLICE,
+	  8,
+	  1u << FITQ2_CODES,
+	  { "fitq2_rows_twos_gate_wide", "fitq2_rows_twos_down_wide" } },
+	{ DS41F_FITQ2_FULL_SLICE,
+	  7,
+	  1u << FITQ2_FQ6,
+	  { "fitq2_rows_wide_gate", "fitq2_rows_wide_down" } },
+};
+
+static void check_wide_steps(void)
+{
+	const struct fitq2_moe_geometry geometry = DS41F_FITQ2_MOE_GEOMETRY;
+	for (size_t at = 0; at < sizeof(wide_samples) / sizeof(wide_samples[0]);
+	     at++) {
+		const struct wide_sample *const sample = &wide_samples[at];
+		const struct call call = { .inner = sample->inner,
+					   .rows = sample->rows,
+					   .codes = sample->codes,
+					   .tall_rows = DS41F_FITQ2_TALL_ROWS,
+					   .kind = CALL_STEP,
+					   .is_even = true };
 		const struct fitq2_moe_description description =
 			description_of(&call, &geometry);
 		struct kernel_launch launches[FITQ2_MOE_LAUNCHES];
-		uint32_t count = 0, by_digit = 0;
+		uint32_t count = 0, expected = 0, as_named = 0;
 		const bool is_made =
 			fitq2_moe_prepare(&description, &geometry, ARENA_BYTES,
 					  &test_host_memory_backend,
 					  cards[call.card], launches,
-					  &count) == STATUS_OK &&
-			count != 0;
+					  &count) == STATUS_OK;
+		while (expected < WIDE_STEP_LAUNCHES &&
+		       sample->kernels[expected] != NULL)
+			expected++;
+		for (uint32_t index = 0;
+		     is_made && index < count && index < expected; index++) {
+			struct test_host_memory_backend_kernel kernel;
+			as_named +=
+				test_host_memory_backend_kernel_of(
+					call.card, launches[index].kernel,
+					&kernel) &&
+						strcmp(kernel.function_name,
+						       sample->kernels[index]) ==
+							0 ?
+					1u :
+					0u;
+		}
+		expect(is_made && count == expected && as_named == expected,
+		       &call, "a wide code's matrix read once for two rows");
+	}
+}
+
+/* A step's calls and whether they are by jobs, a matrix read once for all its rows: the four launches of that form */
+#define JOB_LAUNCHES 4u
+struct job_sample {
+	uint32_t card, inner, rows, codes, launches;
+};
+static const struct job_sample job_samples[] = {
+	{ PRO_CARD, DS41F_FITQ2_FULL_SLICE, 8, THREE_CODES << FITQ2_FQ3,
+	  JOB_LAUNCHES },
+	{ PRO_CARD, DS41F_FITQ2_FULL_SLICE, 7, THREE_CODES << FITQ2_FQ3, 0 },
+	{ PRO_CARD, DS41F_FITQ2_FULL_SLICE, 8, THREE_CODES << FITQ2_FQ2P5, 0 },
+	{ PRO_CARD, DS41F_FITQ2_FULL_SLICE, 8, 1u << FITQ2_FQ3, 0 },
+	{ PRO_CARD, DS41F_FITQ2_WIDE_SLICE, 8, THREE_CODES << FITQ2_FQ3, 0 },
+	{ CMP_CARD, DS41F_FITQ2_FULL_SLICE, 8, THREE_CODES << FITQ2_FQ3, 0 },
+};
+
+static void check_jobs(void)
+{
+	static const char *const names[] = { "fitq2_pro_job_operands",
+					     "fitq2_pro_gate_up_fq3_fq4_step",
+					     "fitq2_pro_down_fq3_fq4_step",
+					     "fitq2_pro_job_sum" };
+	const struct fitq2_moe_geometry geometry = DS41F_FITQ2_MOE_GEOMETRY;
+	for (size_t at = 0; at < sizeof(job_samples) / sizeof(job_samples[0]);
+	     at++) {
+		const struct job_sample *const sample = &job_samples[at];
+		const struct call call = { .card = sample->card,
+					   .inner = sample->inner,
+					   .rows = sample->rows,
+					   .codes = sample->codes,
+					   .tall_rows = DS41F_FITQ2_TALL_ROWS,
+					   .kind = CALL_STEP,
+					   .is_even = true };
+		const struct fitq2_moe_description description =
+			description_of(&call, &geometry);
+		struct kernel_launch launches[FITQ2_MOE_LAUNCHES];
+		uint32_t count = 0, by_jobs = 0;
+		const bool is_made =
+			fitq2_moe_prepare(&description, &geometry, ARENA_BYTES,
+					  &test_host_memory_backend,
+					  cards[call.card], launches,
+					  &count) == STATUS_OK;
 		for (uint32_t index = 0; is_made && index < count; index++) {
 			struct test_host_memory_backend_kernel kernel;
-			by_digit += test_host_memory_backend_kernel_of(
-					    call.card, launches[index].kernel,
-					    &kernel) &&
-				    strncmp(kernel.function_name, digit_prefix,
-					    strlen(digit_prefix)) == 0;
+			by_jobs +=
+				index < JOB_LAUNCHES &&
+						test_host_memory_backend_kernel_of(
+							call.card,
+							launches[index].kernel,
+							&kernel) &&
+						strcmp(kernel.function_name,
+						       names[index]) == 0 ?
+					1u :
+					0u;
 		}
-		expect(is_made && by_digit == (sample->is_by_digit ? count : 0),
-		       &call, "a digit a lane where it was measured faster");
+		expect(is_made && by_jobs == sample->launches &&
+			       (by_jobs == 0 || by_jobs == count),
+		       &call,
+		       "a matrix once for a step's rows where that was measured faster");
 	}
 }
 
@@ -429,8 +758,7 @@ static void check_calls(uint32_t card, uint32_t inner, uint32_t rows,
 				.is_plain = is_plain,
 				.is_even = is_even
 			};
-			if (kind == CALL_CHUNK ||
-			    rows <= DS41F_FITQ2_MOST_STEP_ROWS)
+			if (rows <= kind_rows[kind].most)
 				check_call(&call);
 		}
 }
@@ -479,6 +807,9 @@ int main(void)
 		}
 	if (is_open) {
 		check_forms();
+		check_map_layers();
+		check_wide_steps();
+		check_jobs();
 		check_planted();
 	}
 	for (uint32_t card = 0; card < CARDS; card++)

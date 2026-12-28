@@ -123,7 +123,12 @@ static const char *content_flaw(const struct pack_tensor *tensor,
 	    .input_size = tensor->dimensions[1],
 	    .bits_per_weight = tensor->bits_per_weight
     };
+    /* a table's rows, whose code engram_open checks */
+    const bool is_coded_rows = tensor->weight_format == WEIGHT_FORMAT_NONE &&
+			       tensor->bits_per_weight != 0;
     uint64_t stored_byte_count = 0;
+    if (tensor->row_unit_bits != 0 && !is_coded_rows)
+	    return "its row_unit_bits are zero";
     const result_status stored_status =
 	    format == NULL ?
 		    STATUS_INVALID_ARGUMENT :
@@ -132,7 +137,12 @@ static const char *content_flaw(const struct pack_tensor *tensor,
 	    return plain_byte_count == UINT64_MAX ||
 				   tensor->byte_count != plain_byte_count ?
 			   "its byte count is its dimensions by an element" :
-		   tensor->bits_per_weight != 0 ?
+		   is_coded_rows &&
+				   (tensor->element_type !=
+					    PACK_ELEMENT_UINT8 ||
+				    tensor->dimension_count !=
+					    MATRIX_DIMENSION_COUNT ||
+				    tensor->dimensions[1] != PACK_BLOCK_BYTES) ?
 			   "as a plain tensor its bits_per_weight is zero" :
 			   NULL;
     }
@@ -290,9 +300,6 @@ MUST_CHECK static result_status check_tables(struct pack_record *pack,
 						       tensor->name_byte_offset,
 					       tensor->name_byte_count) >= 0 ?
 				 "its name sorts after the name before it" :
-		!bytes_are_zero(tensor->reserved_zero,
-				sizeof(tensor->reserved_zero)) ?
-				 "its reserved words are zero" :
 				 NULL;
 	if (rule == unsupported_width_rule) {
 		LOG_ERROR("unsupported pack: tensor %" PRIu32

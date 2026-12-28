@@ -179,40 +179,51 @@ extern "C" __global__ void __launch_bounds__(DS41F_DRAFT_HEAD_THREADS, 1)
 	}
 }
 
-extern "C" __global__ void __launch_bounds__(DS41F_DRAFT_HEAD_THREADS, 1)
-	draft_codes_product(struct ds41f_draft_codes_product_arguments arguments,
-			    unsigned char *arena)
+/* The products of draft_count drafts over one read of the codes: each draft has its own rows, sums and logits. */
+template <uint32_t draft_count>
+__device__ static __forceinline__ void
+drafts_product(const struct ds41f_draft_codes_product_arguments *drafts,
+	       unsigned char *arena)
 {
+	const struct ds41f_draft_codes_product_arguments &shared = drafts[0];
 	const uint32_t lane = threadIdx.x % THREADS_PER_WARP,
 		       place = lane & DS41F_LANE_PLACE_MASK,
 		       group = lane >> DS41F_LANE_GROUP_SHIFT;
 	const uint32_t first_tile = (blockIdx.x * DS41F_HEAD_WARPS +
 				     threadIdx.x / THREADS_PER_WARP) *
 				    DS41F_DRAFT_WARP_TILES;
-	const uint32_t loads = arguments.inputs / DS41F_DRAFT_CODE_LOAD_INPUTS;
-	const uint32_t rows =
-		min(((const struct step_block *)(arena +
-						 arguments.draft_step_offset))
-			    ->row_count,
-		    arguments.row_count);
-	LINEAR_DEVICE_CHECK(loads % PRODUCT_LOADS_AHEAD == 0 &&
-			    arguments.row_count <= LANE_GROUPS_PER_WARP);
-	if (blockIdx.x == 0 && threadIdx.x < STEP_DRAFT_MOST)
-		((uint32_t *)(arena + arguments.scratch_offset))[threadIdx.x] =
-			0;
-	if (rows == 0)
+	const uint32_t loads = shared.inputs / DS41F_DRAFT_CODE_LOAD_INPUTS;
+	uint32_t rows[draft_count], live_rows = 0;
+	const uint4 *hidden[draft_count];
+#pragma unroll
+	for (uint32_t draft = 0; draft < draft_count; draft++) {
+		const struct ds41f_draft_codes_product_arguments &own =
+			drafts[draft];
+		rows[draft] =
+			min(((const struct step_block *)(arena +
+							 own.draft_step_offset))
+				    ->row_count,
+			    own.row_count);
+		LINEAR_DEVICE_CHECK(loads % PRODUCT_LOADS_AHEAD == 0 &&
+				    own.row_count <= LANE_GROUPS_PER_WARP);
+		if (blockIdx.x == 0 && threadIdx.x < STEP_DRAFT_MOST)
+			((uint32_t *)(arena +
+				      own.scratch_offset))[threadIdx.x] = 0;
+		live_rows += rows[draft];
+		hidden[draft] =
+			(const uint4 *)(arena + own.hidden_offset) +
+			(size_t)(group < rows[draft] ? group : 0u) *
+				(shared.inputs / DS41F_VALUES_PER_UINT4) +
+			DS41F_VECTOR_LOADS_PER_LANE * place;
+	}
+	if (live_rows == 0)
 		return;
-	const uint4 *const hidden =
-		(const uint4 *)(arena + arguments.hidden_offset) +
-		(size_t)(group < rows ? group : 0u) *
-			(arguments.inputs / DS41F_VALUES_PER_UINT4) +
-		DS41F_VECTOR_LOADS_PER_LANE * place;
 	const size_t tile_loads = (size_t)loads * THREADS_PER_WARP;
 	const uint4 *const codes =
-		(const uint4 *)(arena + arguments.codes_offset) +
+		(const uint4 *)(arena + shared.codes_offset) +
 		first_tile * tile_loads + lane;
-	float sums[DS41F_DRAFT_WARP_TILES][ELEMENTS_PER_LANE] = {},
-	      ones[ELEMENTS_PER_LANE] = {};
+	float sums[draft_count][DS41F_DRAFT_WARP_TILES][ELEMENTS_PER_LANE] = {},
+	      ones[draft_count][ELEMENTS_PER_LANE] = {};
 	uint4 ring[PRODUCT_LOADS_AHEAD][DS41F_DRAFT_WARP_TILES];
 #pragma unroll
 	for (uint32_t ahead = 0; ahead < PRODUCT_LOADS_AHEAD; ahead++)
@@ -240,23 +251,27 @@ extern "C" __global__ void __launch_bounds__(DS41F_DRAFT_HEAD_THREADS, 1)
 							THREADS_PER_WARP +
 						tile * tile_loads);
 			}
-			const uint4 first =
-				__ldg(hidden +
-				      load * DS41F_VECTOR_LOADS_PER_CODE_LOAD);
-			const uint4 second = __ldg(
-				hidden +
-				load * DS41F_VECTOR_LOADS_PER_CODE_LOAD + 1u);
-			vector_sums(ones, first, second);
 #pragma unroll
-			for (uint32_t tile = 0; tile < DS41F_DRAFT_WARP_TILES;
-			     tile++)
-				codes_product(sums[tile], taken[tile], first,
-					      second);
+			for (uint32_t draft = 0; draft < draft_count; draft++) {
+				if (draft_count > 1u && rows[draft] == 0)
+					continue;
+				const uint4 *const values =
+					hidden[draft] +
+					load * DS41F_VECTOR_LOADS_PER_CODE_LOAD;
+				const uint4 first = __ldg(values),
+					    second = __ldg(values + 1u);
+				vector_sums(ones[draft], first, second);
+#pragma unroll
+				for (uint32_t tile = 0;
+				     tile < DS41F_DRAFT_WARP_TILES; tile++)
+					codes_product(sums[draft][tile],
+						      taken[tile], first,
+						      second);
+			}
 		}
 	}
 	const float *const steps =
-		(const float *)(arena + arguments.steps_offset);
-	float *const logits = (float *)(arena + arguments.logits_offset);
+		(const float *)(arena + shared.steps_offset);
 #pragma unroll
 	for (uint32_t tile = 0; tile < DS41F_DRAFT_WARP_TILES; tile++) {
 #pragma unroll
@@ -266,23 +281,72 @@ extern "C" __global__ void __launch_bounds__(DS41F_DRAFT_HEAD_THREADS, 1)
 				OUTPUTS_PER_HALF_TILE * half;
 			const float step = steps[token];
 #pragma unroll
-			for (uint32_t column = 0; column < COLUMNS_PER_LANE;
-			     column++) {
-				const uint32_t row =
-					COLUMNS_PER_LANE * place + column;
-				if (row < rows)
-					logits[(size_t)row *
-						       arguments.vocabulary_size +
-					       token] =
-						step *
-						(sums[tile]
-						     [COLUMNS_PER_LANE * half +
-						      column] -
-						 DS41F_DRAFT_CODE_OFFSET *
-							 ones[column]);
+			for (uint32_t cell = 0;
+			     cell < draft_count * COLUMNS_PER_LANE; cell++) {
+				const uint32_t
+					draft = cell / COLUMNS_PER_LANE,
+					column = cell % COLUMNS_PER_LANE,
+					row = COLUMNS_PER_LANE * place + column;
+				if (row < rows[draft])
+					((float *)(arena +
+						   drafts[draft].logits_offset))
+						[(size_t)row *
+							 shared.vocabulary_size +
+						 token] =
+							step *
+							(sums[draft][tile]
+							     [COLUMNS_PER_LANE *
+								      half +
+							      column] -
+							 DS41F_DRAFT_CODE_OFFSET *
+								 ones[draft]
+								     [column]);
 			}
 		}
 	}
+}
+
+extern "C" __global__ void __launch_bounds__(DS41F_DRAFT_HEAD_THREADS, 1)
+	draft_codes_product(struct ds41f_draft_codes_product_arguments arguments,
+			    unsigned char *arena)
+{
+	drafts_product<1u>(&arguments, arena);
+}
+
+/* The products of count drafts, unrolled for that many: their records with the head's part, which they share */
+template <uint32_t count>
+__device__ static __forceinline__ void
+shared_product(const struct ds41f_draft_codes_pair_arguments &arguments,
+	       unsigned char *arena)
+{
+	struct ds41f_draft_codes_product_arguments drafts[count];
+#pragma unroll
+	for (uint32_t index = 0; index < count; index++) {
+		const auto &own = arguments.drafts[index];
+		drafts[index] = { arguments.codes_offset,
+				  arguments.steps_offset,
+				  own.hidden_offset,
+				  own.draft_step_offset,
+				  own.logits_offset,
+				  own.scratch_offset,
+				  arguments.vocabulary_size,
+				  arguments.inputs,
+				  own.row_count,
+				  0 };
+	}
+	drafts_product<count>(drafts, arena);
+}
+
+extern "C" __global__ void __launch_bounds__(DS41F_DRAFT_HEAD_THREADS, 1)
+	draft_codes_pair(struct ds41f_draft_codes_pair_arguments arguments,
+			 unsigned char *arena)
+{
+	if (arguments.count == DS41F_DRAFT_GROUP)
+		shared_product<DS41F_DRAFT_GROUP>(arguments, arena);
+	else if (arguments.count > DS41F_DRAFT_PAIR)
+		shared_product<DS41F_DRAFT_GROUP - 1u>(arguments, arena);
+	else
+		shared_product<DS41F_DRAFT_PAIR>(arguments, arena);
 }
 
 /* The largest key of the block, in every thread (sampler_block_maximum for this block's warps). */

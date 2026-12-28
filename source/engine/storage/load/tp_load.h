@@ -233,6 +233,13 @@ MUST_CHECK result_status
 tp_host_load_run(const struct tp_host_load_request *request,
 		 struct tp_host_load_result *result_out);
 
+/* One extent, a card's too, into destination as tp_host_load_run reads the host-only ones: request's plan names the
+ * pack alone, its host_arena is destination, of at least the extent's bytes; its external_host_extents are not read.
+ * First user: a token embedding in host memory. */
+MUST_CHECK result_status tp_host_extent_run(
+	const struct tp_host_load_request *request, uint32_t extent_index,
+	struct tp_host_load_result *result_out);
+
 /* The TP host arena (serving's, the load stage's points): byte_count bytes aligned to TP_HOST_ARENA_PAGE_BYTES, a
  * whole number of them. With external tables (loader.h) an anonymous MAP_NORESERVE mapping one page longer, the arena
  * aligned inside it; without, posix_memalign's, as before. The caller advises its pages. A byte_count of 0 is an empty

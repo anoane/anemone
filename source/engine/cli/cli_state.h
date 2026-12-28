@@ -99,6 +99,8 @@ extern bool pipeline_steps_defaulted;
 #define STEP_GRAPHS_BESIDE 2u
 extern uint32_t session_slots, step_graphs, pipeline_steps, prefill_cone;
 extern bool session_slots_max;
+/* The run is a serve's second one, for a given count of sessions that fitted in no form of the command: savings_open */
+extern bool session_savings;
 extern uint32_t tp_pipeline_overlap;
 extern uint32_t pipeline_order, pipeline_arrival, pipeline_retire, side_copies;
 extern uint32_t pro_emulation;
@@ -106,6 +108,7 @@ extern enum cmp_order_code cmp_order;
 extern enum numerics_code numerics;
 extern uint32_t batch_rows[PROGRAM_BATCH_COSTS];
 extern uint32_t batch_step_us[SERVING_BATCH_COSTS];
+extern bool batch_costs_were_given;
 extern uint32_t batch_verifiers[PROGRAM_BATCH_COSTS];
 extern enum gpu_split_code execution_placement;
 extern uint32_t prefix_reuse;
@@ -353,12 +356,13 @@ bool sessions_refused(const struct slot_fit *fit,
 #define MOST_CHUNK_PROGRAMS \
 	4 /* of each kind: 1,024, 256 and 64 rows; 2,048, 512, 128 and 64 */
 #define EXTRA_CHUNK_PROGRAMS \
-	26u /* --prefill_ladder_1024's two, --prefill_ladder_1536's two, --prefill_ladder_fine's
-	       six, --prefill_front_tail's three, the two long tails' and --prefill_thin_tail's six
-	       and twelve past the slack */
+	30u /* --prefill_ladder_1024's two, --prefill_ladder_1536's two, --prefill_ladder_fine's
+	       six, --prefill_ladder_halves' four, --prefill_front_tail's three, the two long
+	       tails' and --prefill_thin_tail's six and twelve past the slack */
 #define MOST_PROGRAMS                                                         \
 	(MOST_THIN_PROGRAMS + PROGRAM_BATCH_COSTS + 2 * MOST_CHUNK_PROGRAMS + \
-	 EXTRA_CHUNK_PROGRAMS) /* and wide and full ones, the knobs' */
+	 EXTRA_CHUNK_PROGRAMS + SHARED_STEP_MOST_USERS -                      \
+	 1u) /* and wide and full ones, the knobs', and those of two to four drafting sessions */
 enum serve_program_rule {
 	SERVE_BATCH_ROWS, /* --batch_rows on a TP split, in place of the thin ones */
 	SERVE_THIN_ROWS, /* 1, 2, --rows' second count and the most rows a step */
@@ -429,7 +433,7 @@ MUST_CHECK result_status plan_grown(struct model_plan *grown_plan);
 
 /* REUSE-IgnoreStart: the tag below is the printed notice's, not this file's */
 #define PROGRAM_ATTRIBUTION_NOTICE                                                               \
-	"Anemone v0.0.21-beta\nCopyright (C) 2026 Fabiano Anemone <fabiano.anemone@gmail.com>\n" \
+	"Anemone v0.0.22-beta\nCopyright (C) 2026 Fabiano Anemone <fabiano.anemone@gmail.com>\n" \
 	"SPDX-License-Identifier: AGPL-3.0-or-later\n" /* REUSE-IgnoreEnd */
 #define NANOSECONDS_PER_SECOND 1e9
 #define DECIMAL_BASE 10
@@ -534,6 +538,7 @@ extern uint32_t prefill_tail_rows;
 extern uint32_t prefill_ladder_1024;
 extern uint32_t prefill_ladder_fine;
 extern uint32_t prefill_ladder_1536;
+extern uint32_t prefill_ladder_halves;
 extern uint32_t prefill_front_tail;
 extern uint32_t prefill_thin_tail;
 extern uint32_t draft_start_economic;
@@ -618,7 +623,7 @@ bool tensor_placement_selected(void);
 bool image_prefix_is_off(void);
 /* whether the run's split, CMP order and prefill values let chunks hold several prompts' rows; and
  * --prefill_shared_chunks as the engine takes it: the given value, else 1 for such a serve; and --prefill_mixed_chunks:
- * the given value, else the shared chunks' */
+ * the given value, else 1 with shared chunks (PREFILL_MIXED_CHUNKS_DEFAULT) */
 bool shared_chunks_are_possible(void);
 uint32_t prefill_shared_chunks_applied(void);
 uint32_t prefill_mixed_chunks_applied(void);
@@ -649,6 +654,7 @@ void wrong_usage(void);
 bool model_options_present(
 	void); /* the run's model has options: the cli can read them */
 void tp_queue_depth_report(void);
+void batch_costs_report(void);
 void pipeline_schedule_report(void);
 void sessions_max_report(const struct program_limits *limits,
 			 const uint64_t *budget_bytes_of_card,
@@ -772,6 +778,10 @@ bool fit_rung_yields_tie(const char *rung);
  * spare word (spared_from: fit_rung_for's) */
 bool batch_weighed_unheld(result_status planned, const char *rung,
 			  uint32_t spared_from);
+/* The knobs of the run's model, by name, whose savings of the cards' memory a serve has not tried yet for the count its
+ * command gives, which is refused (planned) without them; NULL: none (model_options.h savings_left). At
+ * --session_slots=max none ever is. */
+const char *savings_open(result_status planned);
 /* Whether a concurrency=multiple serve of more sessions than a BATCH step's (axis_arguments_record.thin_if_refused)
  * runs again with thin steps, which may hold the count: its BATCH set does not (planned) and no rung of the ladder does
  * (rung NULL). Not where the command gives --batch_rows itself: that BATCH is refused. */

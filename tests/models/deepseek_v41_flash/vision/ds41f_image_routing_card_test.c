@@ -27,6 +27,9 @@
 #define TABLE_ENTRIES (DS41F_EXPERTS * DS41F_EXPERT_MATRICES)
 #define STREAM_VALUES (DS41F_STREAMS * DS41F_HIDDEN)
 #define ROW_VALUES DS41F_ENGRAM_ROWS_PROJECTION
+#define VALUES_OF_RANKS_AT \
+	((uint64_t)STREAM_VALUES * sizeof(uint16_t)) /* the first row's value */
+#define GATE_ROWS 8u
 #define LANES LINEAR_THREADS_PER_WARP
 
 static void launch_fill(struct kernel_launch *launch, uint32_t kernel,
@@ -188,8 +191,24 @@ static bool router_run(struct test_linear_card *card,
 				  "a view without a row gives no job");
 }
 
+/* The text row took half its value in every stream, the image row nothing */
+static bool engram_rows_hold(struct test_linear_card *card,
+			     struct linear_range streams, const char *what)
+{
+	static uint16_t output[TEST_ROWS][STREAM_VALUES];
+	bool valid =
+		test_linear_card_get(card, streams, 0, output, sizeof(output));
+	for (uint32_t index = 0; index < STREAM_VALUES; index++)
+		valid = valid && output[0][index] == BF16_HALF &&
+			output[IMAGE_ROW][index] == 0;
+	return test_linear_expect(valid, what);
+}
+
+/* rank: the gate as four ranks make it (--tp_engram_split), all four here */
 static bool engram_run(struct test_linear_card *card,
-		       const struct ds41f_image_routing_kernels *kernels)
+		       const struct ds41f_image_routing_kernels *kernels,
+		       const struct ds41f_engram_rows_kernels *rows_kernels,
+		       bool rank)
 {
 	test_linear_card_clear(card);
 	struct step_block block = { .sequence = 1, .row_count = TEST_ROWS };
@@ -206,16 +225,18 @@ static bool engram_run(struct test_linear_card *card,
 	const struct linear_range streams = test_linear_card_work(
 		card, (uint64_t)TEST_ROWS * (uint64_t)STREAM_VALUES *
 			      sizeof(uint16_t));
+	const struct linear_range gates = test_linear_card_work(
+		card, (uint64_t)DS41F_STREAMS * GATE_ROWS * sizeof(float));
 	static uint16_t projection_values[TEST_ROWS][ROW_VALUES],
 		weight_values[STREAM_VALUES];
-	static uint16_t output[TEST_ROWS][STREAM_VALUES];
 	memset(projection_values, 0, sizeof(projection_values));
 	for (uint32_t index = 0; index < STREAM_VALUES; index++) {
 		weight_values[index] = BF16_ONE;
 	}
 	for (uint32_t row = 0; row < TEST_ROWS; row++) {
-		for (uint32_t index = STREAM_VALUES; index < ROW_VALUES;
-		     index++) {
+		/* the image row's keys too: they lie where a rank's value of it does */
+		for (uint32_t index = row == IMAGE_ROW ? 0 : STREAM_VALUES;
+		     index < ROW_VALUES; index++) {
 			projection_values[row][index] = BF16_ONE;
 		}
 	}
@@ -226,9 +247,34 @@ static bool engram_run(struct test_linear_card *card,
 			  .streams_offset = streams.byte_offset },
 		.step_offset = step.byte_offset
 	};
-	struct kernel_launch launch;
-	launch_fill(&launch, kernels->engram_gate, DS41F_STREAMS, TEST_ROWS,
-		    DS41F_ENGRAM_ROWS_GATE_THREADS, &record, sizeof(record));
+	const struct ds41f_engram_add_arguments add = {
+		.gates_offset = gates.byte_offset,
+		.addend_offset = projection.byte_offset + VALUES_OF_RANKS_AT,
+		.streams_offset = streams.byte_offset,
+		.gate_rows = GATE_ROWS
+	};
+	struct kernel_launch launches[DS41F_STREAMS + 1u];
+	launch_fill(&launches[0], kernels->engram_gate, DS41F_STREAMS,
+		    TEST_ROWS, DS41F_ENGRAM_ROWS_GATE_THREADS, &record,
+		    sizeof(record));
+	for (uint32_t stream = 0; rank && stream < DS41F_STREAMS; stream++) {
+		const struct ds41f_image_engram_own_arguments own = {
+			.base = { .key_offset = projection.byte_offset,
+				  .query_weight_offset = query.byte_offset,
+				  .key_weight_offset = key.byte_offset,
+				  .streams_offset = streams.byte_offset,
+				  .gates_offset = gates.byte_offset,
+				  .stream = stream,
+				  .gate_rows = GATE_ROWS },
+			.step_offset = step.byte_offset
+		};
+		launch_fill(&launches[stream], kernels->engram_own_gate, 1,
+			    TEST_ROWS, DS41F_ENGRAM_ROWS_GATE_THREADS, &own,
+			    sizeof(own));
+	}
+	launch_fill(&launches[DS41F_STREAMS], rows_kernels->add, DS41F_STREAMS,
+		    TEST_ROWS, DS41F_ENGRAM_ROWS_GATE_THREADS, &add,
+		    sizeof(add));
 	if (!test_linear_card_has_room(card) ||
 	    !test_linear_card_put(card, step, 0, &block, sizeof(block)) ||
 	    !test_linear_card_put(card, step, sizeof(block), rows,
@@ -240,19 +286,14 @@ static bool engram_run(struct test_linear_card *card,
 	    !test_linear_card_put(card, key, 0, weight_values,
 				  sizeof(weight_values)) ||
 	    !test_linear_card_load(card) ||
-	    !test_linear_card_run(card, &launch, 1) ||
-	    !test_linear_card_fetch(card) ||
-	    !test_linear_card_get(card, streams, 0, output, sizeof(output))) {
+	    !test_linear_card_run(card, launches,
+				  rank ? DS41F_STREAMS + 1u : 1u) ||
+	    !test_linear_card_fetch(card))
 		return false;
-	}
-	bool valid = true;
-	for (uint32_t index = 0; index < STREAM_VALUES; index++) {
-		valid = valid && output[0][index] == BF16_HALF &&
-			output[IMAGE_ROW][index] == 0;
-	}
-	return test_linear_expect(
-		valid,
-		"image Engram rows remain unchanged while text rows receive their gate");
+	return engram_rows_hold(
+		card, streams,
+		rank ? "the ranks' gates leave image Engram rows unchanged and give text rows their gate" :
+		       "image Engram rows remain unchanged while text rows receive their gate");
 }
 
 int main(void)
@@ -275,14 +316,24 @@ int main(void)
 	}
 	static struct test_linear_card card;
 	struct ds41f_image_routing_kernels kernels = { 0 };
+	struct ds41f_engram_rows_kernels rows_kernels = { 0 };
 	bool valid =
 		test_linear_card_open(&card, 0, WORK_BYTES, WEIGHT_BYTES) &&
 		test_linear_expect_status(
 			ds41f_image_routing_kernels_prepare(
 				&backend_cuda_value, card.card, &kernels),
-			STATUS_OK, "prepare image routing kernels");
+			STATUS_OK, "prepare image routing kernels") &&
+		test_linear_expect_status(
+			ds41f_image_engram_split_kernel_prepare(
+				&backend_cuda_value, card.card, &kernels),
+			STATUS_OK, "prepare a rank's image gate") &&
+		test_linear_expect_status(
+			ds41f_engram_split_kernels_prepare(
+				&backend_cuda_value, card.card, &rows_kernels),
+			STATUS_OK, "prepare a rank's gate and the add");
 	valid = valid && router_run(&card, &kernels) &&
-		engram_run(&card, &kernels);
+		engram_run(&card, &kernels, &rows_kernels, false) &&
+		engram_run(&card, &kernels, &rows_kernels, true);
 	test_linear_card_close(&card);
 	return valid && test_linear_failures() == 0 ? EXIT_SUCCESS :
 						      EXIT_FAILURE;

@@ -10,6 +10,10 @@
  *     (r % ROWS_PER_BLOCK) * ROW_BYTES; the rest of a block, and the rows behind the last one, are zero. The
  *     extent's one tensor is "<table name>.rows", UINT8, [blocks, PACK_BLOCK_BYTES]; the converter names a
  *     table as its checkpoint does, and the engine finds a table by its unit, not by that name.
+ *   - The rows of a pack's tables may be in a code of FITQ 2.0 instead, which their tensors then state
+ *     (pack_tensor.bits_per_weight, the code's number in enum exl3_fitq2_width, and row_unit_bits): a row is one ring
+ *     of the code's words and its FP16 scale, and the rows that fit in a block lie in it as above, engram_row_bytes_of
+ *     each. engram_open refuses tables of two codes, a number that is no code's and a unit that is no positive number.
  *   - The constants of the hashing are tensors the converter computed with the model's own reference code, so
  *     that no tokenizer normaliser, random generator or prime search is rebuilt here. They lie in one extent of a
  *     host-only unit (the converter writes a unit of that one extent, behind every other unit), which
@@ -58,6 +62,7 @@
 #define ENGRAM_VALUE_BYTES_VALUE 256
 #define ENGRAM_SCALE_BYTES 8
 #define ENGRAM_ROW_BYTES (ENGRAM_VALUE_BYTES_VALUE + ENGRAM_SCALE_BYTES)
+#define ENGRAM_CODED_SCALE_BYTES 2u /* a coded row's, FP16 */
 #define ENGRAM_ROWS_PER_BLOCK (PACK_BLOCK_BYTES / ENGRAM_ROW_BYTES)
 #define ENGRAM_MAXIMUM_TABLES 4
 #define ENGRAM_MAXIMUM_LOOKBACK 8
@@ -70,13 +75,19 @@ struct engram_description {
 	uint32_t head_count;
 	uint32_t rows_per_token; /* per table: (lookback - 1) * head_count */
 	uint32_t vocabulary_size; /* token ids are below it */
-	uint32_t reserved_zero;
+	uint32_t row_code; /* 0: the rows are the original's; else enum exl3_fitq2_width */
 	uint64_t row_count[ENGRAM_MAXIMUM_TABLES];
 	uint32_t table_unit_index
 		[ENGRAM_MAXIMUM_TABLES]; /* where the loader's layout puts each table */
+	uint32_t row_bytes, rows_per_block; /* of every table */
+	uint32_t row_unit_bits
+		[ENGRAM_MAXIMUM_TABLES]; /* with a row_code: pack_tensor's */
 };
 
 struct engram_record;
+
+/* The bytes of a row in that code: ENGRAM_ROW_BYTES, the most of any, for 0; 0 for a number that is no code's. */
+uint32_t engram_row_bytes_of(uint32_t row_code);
 
 /* First user: the program's load, before anything is loaded. storage and reader are the open copies of the pack.
  * On failure engram_out is untouched. The pack and the reader may be closed afterwards. */
@@ -104,7 +115,7 @@ MUST_CHECK result_status engram_row_ids_entry(
 	const struct engram_record *engram, const uint32_t *token_ids,
 	const uint8_t *token_is_dead, uint64_t position, uint64_t *row_ids_out);
 
-/* Copies row_count rows of one table, in the order of row_ids, into rows_out (row_count * ENGRAM_ROW_BYTES).
+/* Copies row_count rows of one table, in the order of row_ids, into rows_out (row_count times the row_bytes).
  * A row id at or above the table's row count is STATUS_INVALID_ARGUMENT and rows_out is then unspecified. */
 MUST_CHECK result_status engram_gather_entry(const struct engram_record *engram,
 					     uint32_t table_index,

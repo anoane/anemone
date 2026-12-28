@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
  * ds41f_draft_head_records.h: the draft's own 4-bit head (--draft_quantized_head; ds41f_draft_head.cu): its codes, the
- * records of its three kernels and what they compute. C11 and CUDA. A draft's arithmetic is its own: it changes what is
+ * records of its four kernels and what they compute. C11 and CUDA. A draft's arithmetic is its own: it changes what is
  * proposed and how much of it is accepted, never a token.
  *
  * Contract: ds41f_dspark_records.h's for a kernel, but draft_position, which counts its blocks' arrivals by atomic
@@ -18,6 +18,9 @@
  *     steps r_v, float32 [V], lie apart.
  *   - draft_codes_product: logits [row][v] of the rows of the draft's step (its row_count, at most the record's) from
  *     the head's codes; block 0 zeroes the arrivals of every position.
+ *   - draft_codes_pair: that of two to four drafts, each over its own rows into its own logits and arrivals, over one
+ *     read of the codes: every logit has the bits of draft_codes_product's. A draft whose step has no row writes its
+ *     arrivals alone.
  *   - draft_position, launch j for position j of the block, behind the product: the previous token t is the draft
  *     step's row 0's for j = 0, else result area j - 1's; E = W1[t], which block 0 copies to the Markov row j (C6).
  *     For each token v: l_v = logits[v] + (the Markov head's codes' row v) E, and its key: l_v at temperature 0, else
@@ -38,6 +41,7 @@
 #define DS41F_MODULE_DRAFT_HEAD "ds41f_draft_head"
 #define DS41F_KERNEL_DRAFT_CODES_PACK "draft_codes_pack"
 #define DS41F_KERNEL_DRAFT_CODES_PRODUCT "draft_codes_product"
+#define DS41F_KERNEL_DRAFT_CODES_PAIR "draft_codes_pair"
 #define DS41F_KERNEL_DRAFT_POSITION "draft_position"
 #define DS41F_DRAFT_CODES_PACK_ARGUMENT_BYTES 32u
 #define DS41F_DRAFT_CODES_PRODUCT_ARGUMENT_BYTES 64u
@@ -99,6 +103,18 @@ struct ds41f_draft_codes_product_arguments {
 	uint32_t inputs;
 	uint32_t row_count; /* the most rows: 1 to 8 */
 	uint32_t reserved_zero;
+};
+/* The products of a step's drafts: the head and the sizes once for all, so that a launch's record holds four */
+#define DS41F_DRAFT_PAIR 2u
+#define DS41F_DRAFT_GROUP 4u
+struct ds41f_draft_codes_pair_arguments {
+	uint64_t codes_offset, steps_offset;
+	uint32_t vocabulary_size, inputs, count, reserved_zero;
+	struct {
+		uint64_t hidden_offset, draft_step_offset, logits_offset,
+			scratch_offset;
+		uint32_t row_count, reserved_zero;
+	} drafts[DS41F_DRAFT_GROUP];
 };
 struct ds41f_draft_position_arguments {
 	uint64_t draft_step_offset; /* read: the draft's step area, its row 0 */

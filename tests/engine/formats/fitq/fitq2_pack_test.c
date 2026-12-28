@@ -148,6 +148,7 @@ static struct fitq2_record records[] = {
 	  .parts = { PLACE(table), PLACE(table_scales) } }
 };
 static uint32_t down_group = FITQ2_OWN_SIGNS; /* gate and up are group 0 */
+static bool are_bound; /* an expert's matrices */
 static struct fitq2_container container = { .shards = shards,
 					    .records = records,
 					    .shard_count = COUNT_OF(shards),
@@ -182,6 +183,7 @@ static bool place(const char *name, uint32_t name_byte_count,
 		       matrix + 1u == MATRICES ? "down" : "gate_up");
 	source_out->first_output = matrix == 1u ? HALF_OUTPUTS : 0u;
 	source_out->sign_group = matrix + 1u == MATRICES ? down_group : 0u;
+	source_out->is_bound = are_bound;
 	return true;
 }
 
@@ -564,6 +566,68 @@ static void refusals_checked(void)
 	shards[0] = whole;
 }
 
+/* The matrices a build takes from the container beside the units on demand, and of those */
+static void taken(uint32_t rest, uint32_t on_demand, const char *what)
+{
+	struct snapshot_pack *pack = NULL;
+	struct fitq2_pack_summary summary = { 0 };
+	expect(fitq2_pack_build(&request, &pack, &summary, problem) ==
+			       STATUS_OK &&
+		       summary.rest.matrix_count == rest &&
+		       summary.on_demand.matrix_count == on_demand,
+	       what);
+	snapshot_pack_free(pack);
+}
+
+/* enum fitq2_pack_rest, the last expert's unit made one that is not on demand: what would save nothing stays the base's
+ * there, and only there. */
+static void narrower_checked(unsigned char *bytes)
+{
+	const struct pack_record *const base = request.base;
+	const char *const paths[] = { base_path };
+	const struct pack_header *const header = (const void *)bytes;
+	struct pack_unit_record *const units =
+		(void *)(bytes + PACK_BLOCK_BYTES +
+			 (size_t)header->extent_count *
+				 sizeof(struct pack_extent));
+	struct storage_reader *reader = NULL;
+	struct pack_record *other = NULL;
+	units[UNITS - 1u].unit_kind = PLACEMENT_UNIT_STAGE;
+	test_pack_reseal(bytes);
+	expect(test_memory_storage.reader_open(paths, 1, &reader) ==
+			       STATUS_OK &&
+		       pack_open_entry(&test_memory_storage, reader, &other) ==
+			       STATUS_OK,
+	       "the base with one expert on demand opens");
+	if (other != NULL) {
+		const struct fitq2_record coded = records[0];
+		request.base = other;
+		taken(MATRICES + MATRICES, MATRICES,
+		      "every matrix of both units");
+		request.rest = FITQ2_PACK_REST_NARROWER;
+		taken(MATRICES, MATRICES, "a unit's BF16 matrices stay");
+		records[0].kind = FITQ2_PLAIN8;
+		records[0].code = FITQ2_CODES;
+		taken(MATRICES - 1u, MATRICES, "a plain8 matrix stays too");
+		are_bound = true;
+		taken(MATRICES, MATRICES, "a bound one comes with the others");
+		request.rest = FITQ2_PACK_REST_NARROWER_UNBOUND;
+		taken(0u, MATRICES, "and stays with them");
+		are_bound = false;
+		taken(MATRICES - 1u, MATRICES,
+		      "one that is bound to none comes");
+		records[0] = coded;
+		records[1].name = "gate_uq";
+		refused(STATUS_UNSUPPORTED, "a record the container has not");
+		records[1].name = "gate_up";
+		request.rest = FITQ2_PACK_REST_WHOLE;
+		request.base = base;
+	}
+	pack_close(other);
+	if (reader != NULL)
+		test_memory_storage.reader_close(reader);
+}
+
 #if CHECKING_HOOKS_ENABLED
 static void faults_checked(void)
 {
@@ -636,6 +700,7 @@ int main(void)
 #if CHECKING_HOOKS_ENABLED
 		faults_checked();
 #endif
+		narrower_checked(bytes);
 	}
 	snapshot_pack_free(flat);
 	pack_close(base);

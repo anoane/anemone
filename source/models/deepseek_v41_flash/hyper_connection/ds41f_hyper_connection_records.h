@@ -93,16 +93,22 @@ struct ds41f_hyper_post_arguments {
 	uint32_t reserved_zero;
 };
 
-/* step: the step area; embedding: bfloat16 [vocabulary_size][DS41F_HIDDEN], or with embedding_codes int8
+/* step: the step area; embedding: bfloat16 [vocabulary_size][DS41F_HIDDEN], or by codes int8
  * [vocabulary_size][DS41F_HIDDEN] and behind them float32 [vocabulary_size], a row's value its code times its scale,
- * rounded to bfloat16 (to nearest, ties to even); streams and pre written. */
+ * rounded to bfloat16 (to nearest, ties to even), or by an address: the arena holds an address word
+ * (backend_seam.h's exchange_attach), at the bfloat16 rows it names; streams and pre written. */
+enum ds41f_embedding_form {
+	DS41F_EMBEDDING_BF16 = 0,
+	DS41F_EMBEDDING_CODES = 1,
+	DS41F_EMBEDDING_BY_ADDRESS = 2
+};
 struct ds41f_hyper_embed_arguments {
 	uint64_t step_offset;
 	uint64_t embedding_offset;
 	uint64_t streams_offset;
 	uint64_t pre_offset;
 	uint32_t vocabulary_size; /* what the checked modules hold a token id to */
-	uint32_t embedding_codes; /* 1: the rows by codes, 0: bfloat16 */
+	uint32_t embedding_form; /* enum ds41f_embedding_form */
 };
 
 /* input: STREAM_MEAN streams [row][4][5,120], ROW_NORM bfloat16 [row][5,120]; weight: ROW_NORM the norm's, bfloat16

@@ -494,8 +494,9 @@ result_status ds41f_test_program_view_create(
 							 &reading.router[card]);
 	    status = status != STATUS_OK || cards[card] == NULL ?
 			     status :
-			     ds41f_engram_rows_kernels_prepare(backend, cards[card],
-							 &reading.engram[card]);
+			     ds41f_engram_rows_kernels_prepare(
+				     backend, cards[card], 0,
+				     &reading.engram[card]);
 	    status = status != STATUS_OK || cards[card] == NULL ?
 			     status :
 			     ds41f_site_front_kernels_prepare(backend, cards[card],

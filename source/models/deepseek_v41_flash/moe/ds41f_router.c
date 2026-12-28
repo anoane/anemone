@@ -76,11 +76,11 @@ ds41f_router_kernels_prepare(const struct backend_operations *backend,
     return STATUS_OK;
 }
 
-result_status
-ds41f_router_select_prepare(const struct ds41f_router_description *description,
-			    uint64_t arena_byte_count,
-			    const struct ds41f_router_kernels_record *kernels,
-			    struct kernel_launch *launch_out)
+MUST_CHECK static result_status
+select_prepare(const struct ds41f_router_description *description,
+	       uint64_t arena_byte_count,
+	       const struct ds41f_router_kernels_record *kernels,
+	       struct kernel_launch *launch_out, bool one)
 {
     static const char what[] = "the router";
     uint64_t gate_up_byte_count = 0;
@@ -93,22 +93,26 @@ ds41f_router_select_prepare(const struct ds41f_router_description *description,
     }
     const uint32_t expert_count = description->expert_count, pick_count = description->pick_count;
     const bool is_draft = expert_count == DS41F_DRAFT_EXPERTS &&
-			  pick_count == DS41F_DRAFT_EXPERTS_PER_ROW;
-    if (!is_draft && (expert_count != DS41F_EXPERTS || pick_count != PICKS)) {
+			  pick_count ==
+				  (one ? 1u : DS41F_DRAFT_EXPERTS_PER_ROW);
+    if (!is_draft &&
+	(one || expert_count != DS41F_EXPERTS || pick_count != PICKS)) {
 	    LOG_ERROR("%s: %" PRIu32 " experts of %" PRIu32
 		      " picks a row: the model's %u of %u or the draft's %u "
 		      "of %u",
 		      what, expert_count, pick_count, DS41F_EXPERTS, PICKS,
-		      DS41F_DRAFT_EXPERTS, DS41F_DRAFT_EXPERTS_PER_ROW);
+		      DS41F_DRAFT_EXPERTS,
+		      one ? 1u : DS41F_DRAFT_EXPERTS_PER_ROW);
 	    return STATUS_INVALID_ARGUMENT;
     }
     const uint32_t kernel = is_draft ? kernels->select_draft : kernels->select;
     const struct linear_routed_experts_description *const experts =
 	    description->experts;
     if (!prepare_kernel_is_prepared(what, kernel,
+				    one ? DS41F_KERNEL_ROUTER_SELECT_DRAFT_ONE :
 				    is_draft ?
-					    DS41F_KERNEL_ROUTER_SELECT_DRAFT :
-					    DS41F_KERNEL_ROUTER_SELECT) ||
+					  DS41F_KERNEL_ROUTER_SELECT_DRAFT :
+					  DS41F_KERNEL_ROUTER_SELECT) ||
 	!router_counts_are_valid(
 		what,
 		experts->row_count != 0 &&
@@ -187,3 +191,23 @@ ds41f_router_select_prepare(const struct ds41f_router_description *description,
     return STATUS_OK;
 }
 
+result_status
+ds41f_router_select_prepare(const struct ds41f_router_description *description,
+			    uint64_t arena_byte_count,
+			    const struct ds41f_router_kernels_record *kernels,
+			    struct kernel_launch *launch_out)
+{
+	return select_prepare(description, arena_byte_count, kernels,
+			      launch_out, false);
+}
+
+result_status ds41f_router_draft_one_prepare(
+	const struct ds41f_router_description *description,
+	uint64_t arena_byte_count, uint32_t kernel,
+	struct kernel_launch *launch_out)
+{
+	const struct ds41f_router_kernels_record kernels = { .select_draft =
+								     kernel };
+	return select_prepare(description, arena_byte_count, &kernels,
+			      launch_out, true);
+}

@@ -58,10 +58,11 @@ struct ds41f_attention_core_kernels {
 	uint32_t attention_core_weighted_values;
 	uint32_t attention_core_row_scores; /* the row form's, then the next: class 80 alone */
 	uint32_t attention_core_row_values;
+	uint32_t attention_core_row_joined_values; /* in place of the row form's softmax and values: class 80 alone */
 };
 
 /* First user: the model's load, once for each open card that runs an attention core. It prepares the first three, on
- * class 80 the last four as well, and leaves attention_core_block and the records' BACKEND_NO_KERNEL (a card without
+ * class 80 the last five as well, and leaves attention_core_block and the records' BACKEND_NO_KERNEL (a card without
  * the draft keeps its handles: ds41f_dspark.h; a plan without the pool's FP4 records needs no records' kernels). */
 MUST_CHECK result_status ds41f_attention_core_kernels_prepare(
 	const struct backend_operations *backend, struct device_card *card,
@@ -121,7 +122,8 @@ struct ds41f_attention_core_description {
 				  are overwritten. */
 	uint32_t row_blocks; /* 0, or 1 (--core_row_blocks): with softmax_once where that applies and all 64 heads: the
 				scores and the values of a row by one block each, the same bits; elsewhere the launches
-				without it */
+				without it. DS41F_ATTENTION_CORE_ROWS_JOINED: the softmax by the values' block too, two
+				launches, and the scores stay */
 };
 /* The core of a step of up to eight rows, whose scores array nothing else holds behind its layer's scan. A tensor-
  * parallel rank's 16 heads with a pool, in the fixed order on class 80, take two launches by way of the scores
@@ -132,6 +134,14 @@ MUST_CHECK result_status ds41f_attention_core_step_prepare(
 	const struct ds41f_attention_core_kernels *kernels,
 	struct kernel_launch launches_out[DS41F_ATTENTION_CORE_MOST_LAUNCHES],
 	uint32_t *launch_count_out);
+/* The values' launch of a prepared core with the scores held (--step_shell_kernels; ds41f_attention_core_records.h):
+ * held_kernel's in the place of attention_core_values', the same bits, where the launches are the reference order's two
+ * on class 80 over an FP16 pool and the values' blocks take 16 heads. False, and the launches as they were, elsewhere
+ * and with BACKEND_NO_KERNEL. */
+bool ds41f_attention_core_scores_hold(
+	const struct ds41f_attention_core_description *description,
+	uint32_t held_kernel, struct kernel_launch *launches,
+	uint32_t launch_count);
 MUST_CHECK result_status ds41f_attention_core_prepare(
 	const struct ds41f_attention_core_description *description,
 	uint64_t arena_byte_count,

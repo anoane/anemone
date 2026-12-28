@@ -17,10 +17,15 @@
 
 struct ds41f_image_routing_kernels {
 	uint32_t select, wide_select, engram_gate;
+	uint32_t engram_own_gate; /* ds41f_image_engram_split_prepare's */
 };
 MUST_CHECK result_status ds41f_image_routing_kernels_prepare(
 	const struct backend_operations *backend, struct device_card *card,
 	struct ds41f_image_routing_kernels *kernels_out);
+/* engram_own_gate likewise (a plan with engram_split). */
+MUST_CHECK result_status ds41f_image_engram_split_kernel_prepare(
+	const struct backend_operations *backend, struct device_card *card,
+	struct ds41f_image_routing_kernels *kernels);
 MUST_CHECK result_status ds41f_image_router_select_prepare(
 	const struct ds41f_router_description *description,
 	struct linear_range vision_bias, uint64_t arena_byte_count,
@@ -35,6 +40,13 @@ MUST_CHECK result_status ds41f_image_router_wide_prepare(
 	struct kernel_launch *launches_out);
 MUST_CHECK result_status ds41f_image_engram_rows_prepare(
 	const struct ds41f_engram_rows_description *description,
+	struct linear_range step, uint64_t arena_byte_count,
+	const struct ds41f_engram_rows_kernels *base_kernels,
+	const struct ds41f_image_routing_kernels *kernels,
+	struct kernel_launch *launches_out);
+/* A rank's launches (ds41f_engram_split_prepare), its own gate the image variant. */
+MUST_CHECK result_status ds41f_image_engram_split_prepare(
+	const struct ds41f_engram_split_description *description,
 	struct linear_range step, uint64_t arena_byte_count,
 	const struct ds41f_engram_rows_kernels *base_kernels,
 	const struct ds41f_image_routing_kernels *kernels,

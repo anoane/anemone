@@ -16,16 +16,16 @@
 #define AXIS_DECIMAL_BASE 10 /* knob values are decimal */
 
 /* AXIS_BOUND_WORD_BYTES: a knob word (key=value) a bound writes; AXIS_BOUND_WORDS_MOST: the bounded knobs one row
- * inserts at most, with a BATCH rerun's wide rows and fallback knobs and the split's own word. */
+ * inserts at most, with a BATCH rerun's wide rows and fallback knobs and the split's own words. */
 enum {
 	AXIS_OPTION_START = 2,
 	AXIS_SOURCE_KEY_BYTES = 64,
 	AXIS_BOUND_WORD_BYTES = 64,
 	/* a row's fallback knobs (struct axis_choice batch_fallback) */
 	AXIS_FALLBACK_WORDS_MOST = 4,
-	/* 8 a row's bounds, a BATCH rerun's wide rows (AXIS_BATCH_WIDE_SETTING), the split's own word (split_word) and
-	 * the row's fallback knobs */
-	AXIS_BOUND_WORDS_MOST = 10 + AXIS_FALLBACK_WORDS_MOST
+	/* 8 a row's bounds, a BATCH rerun's wide rows (AXIS_BATCH_WIDE_SETTING), twelve of the split's own words
+	 * (split_words) and the row's fallback knobs */
+	AXIS_BOUND_WORDS_MOST = 21 + AXIS_FALLBACK_WORDS_MOST
 };
 enum axis_index { AXIS_CATEGORY, AXIS_EXACTNESS, AXIS_CONCURRENCY, AXIS_FOCUS };
 #define AXIS_PLACEMENT_OPTION "--placement="
@@ -188,16 +188,50 @@ static const struct model_split_support *borrowed_rows_support(const char *split
 		       NULL;
 }
 
-/* The word the GPU split named split takes in place of word, one of the axis set it runs
- * (model_split_support.axis_word); NULL: word */
-static const char *split_word(const char *split, const char *word)
+/* The own words of the GPU split named split, from the first (model_split_support.axis_words); NULL: none */
+static const struct axis_split_word *split_words(const char *split)
 {
 	const struct model_split_support *const support =
 		borrowed_rows_support(split);
-	return support != NULL && support->axis_word != NULL &&
-			       strcmp(support->axis_word, word) == 0 ?
-		       support->axis_word_here :
-		       NULL;
+	return support != NULL ? support->axis_words : NULL;
+}
+
+/* Whether own goes with choice's --focus and --concurrency. */
+static bool split_word_taken(const struct axis_split_word *own,
+			     const struct axis_choice *choice)
+{
+	return (own->focus == NULL ||
+		strcmp(own->focus, choice->value[AXIS_FOCUS]) == 0) &&
+	       (own->concurrency == NULL ||
+		strcmp(own->concurrency, choice->value[AXIS_CONCURRENCY]) == 0);
+}
+
+/* The word that split takes in place of word, one of the axis set it runs; NULL: word */
+static const char *split_word(const char *split,
+			      const struct axis_choice *choice,
+			      const char *word)
+{
+	for (const struct axis_split_word *own = split_words(split);
+	     own != NULL && own->here != NULL; own++)
+		if (own->word != NULL && strcmp(own->word, word) == 0 &&
+		    split_word_taken(own, choice))
+			return own->here;
+	return NULL;
+}
+
+/* Whether a serve of split takes a word of its own with word's key, so that word, one of the axis set it runs, is left
+ * out. */
+static bool split_key_taken(const char *split, const struct axis_choice *choice,
+			    const char *word)
+{
+	const size_t key_bytes = strcspn(word, "=") + 1u;
+	for (const struct axis_split_word *own = split_words(split);
+	     own != NULL && own->here != NULL; own++)
+		if (own->word == NULL &&
+		    strncmp(own->here, word, key_bytes) == 0 &&
+		    split_word_taken(own, choice))
+			return true;
+	return false;
 }
 
 /* The class of choice, a row the GPU split named split runs, and why it is held, both as that split prints them: on
@@ -893,6 +927,13 @@ static void live_expansion_drop(const char *storage)
 				live_expansions[index].end = 0u;
 }
 
+bool scheduling_help_asked(int count, char *const *values)
+{
+	return count == AXIS_OPTION_START + 1 &&
+	       strcmp(values[1], "serve") == 0 &&
+	       strcmp(values[AXIS_OPTION_START], "--help-scheduling") == 0;
+}
+
 bool axis_expand(int count, char **values, struct axis_arguments_record *result)
 {
 	if (result == NULL || count < 1 || values == NULL)
@@ -958,9 +999,10 @@ bool axis_expand(int count, char **values, struct axis_arguments_record *result)
 		       axes_off_expand(count, values, off_index, result);
 	/* Stage 3: without an axis flag, generate and serve take the split's
 	 * all-balanced row (its base), capture as generate; other commands insert nothing. */
-	if (count < AXIS_OPTION_START || (strcmp(values[1], "generate") != 0 &&
-					  strcmp(values[1], "capture") != 0 &&
-					  strcmp(values[1], "serve") != 0))
+	if (count < AXIS_OPTION_START || scheduling_help_asked(count, values) ||
+	    (strcmp(values[1], "generate") != 0 &&
+	     strcmp(values[1], "capture") != 0 &&
+	     strcmp(values[1], "serve") != 0))
 		return rerun_unused(&rerun, "not a serve") &&
 		       result->selected_count == 0;
 	/* The table is keyed on (split, weight family): an explicit --placement names the split, --weights alone its
@@ -1019,10 +1061,11 @@ bool axis_expand(int count, char **values, struct axis_arguments_record *result)
 	}
 	result->weight_family = result->choice->weight_family;
 	result->gpu_split = split;
-	if (result->choice->hold[0] != '\0') {
+	/* a split on another's rows may refuse one that the other runs (axis_exact_refusal) */
+	const char *const hold = row_hold(result->choice, split);
+	if (hold[0] != '\0') {
 		selection_log(result, stderr);
-		(void)fprintf(stderr, "axes refused: %s\n",
-			      row_hold(result->choice, split));
+		(void)fprintf(stderr, "axes refused: %s\n", hold);
 		return false;
 	}
 	/* A set that holds a most session count (TP4_EXL3 BATCH's 32) applies where the user's --session_slots is at
@@ -1189,7 +1232,10 @@ bool axis_expand(int count, char **values, struct axis_arguments_record *result)
 			free(storage);
 			return false;
 		}
-		const char *const here = split_word(split, setting);
+		if (serving && split_key_taken(split, result->choice, setting))
+			continue;
+		const char *const here =
+			split_word(split, result->choice, setting);
 		if (here != NULL && words_used < AXIS_BOUND_WORDS_MOST)
 			setting =
 				memcpy(words + (size_t)(words_used++ *
@@ -1227,6 +1273,19 @@ bool axis_expand(int count, char **values, struct axis_arguments_record *result)
 			result->inserted_count++;
 		}
 	}
+	/* the words the split takes with these axis values */
+	for (const struct axis_split_word *own = split_words(split);
+	     serving && own != NULL && own->here != NULL; own++)
+		if (own->word == NULL &&
+		    split_word_taken(own, result->choice) &&
+		    !explicit_key(own->here, count, values) &&
+		    words_used < AXIS_BOUND_WORDS_MOST) {
+			expanded[expanded_count++] =
+				memcpy(words + (size_t)(words_used++ *
+							AXIS_BOUND_WORD_BYTES),
+				       own->here, strlen(own->here) + 1u);
+			result->inserted_count++;
+		}
 	for (int index = AXIS_OPTION_START; index < count; index++)
 		if (index >= option_end || axis_option(values[index]) < 0)
 			expanded[expanded_count++] = values[index];
@@ -1387,6 +1446,35 @@ static void choices_help(FILE *stream, bool available)
 	}
 }
 
+/* The GPU splits that run another split's rows (gpu_splits.h axes_of) and each one's own words there */
+static void borrowed_rows_help(FILE *stream)
+{
+	(void)fputs(
+		"\nGPU splits on another split's rows: its base above and its choices below, with these\n"
+		"words of their own (a word given wins; the start prints the words it takes):\n",
+		stream);
+	for (uint32_t split = 0; split < GPU_SPLITS; split++) {
+		if (gpu_splits[split].axes_of == NULL)
+			continue;
+		(void)fprintf(stream, "\n%s, on the rows of %s:\n",
+			      gpu_splits[split].name,
+			      gpu_splits[split].axes_of);
+		for (const struct axis_split_word *own =
+			     split_words(gpu_splits[split].name);
+		     own != NULL && own->here != NULL; own++)
+			(void)fprintf(
+				stream, "  %s%s%s%s%s%s%s\n", own->here,
+				own->word != NULL ? " in place of " : "",
+				own->word != NULL ? own->word : "",
+				own->focus != NULL ? ", focus=" : "",
+				own->focus != NULL ? own->focus : "",
+				own->concurrency != NULL ? ", concurrency=" :
+							   "",
+				own->concurrency != NULL ? own->concurrency :
+							   "");
+	}
+}
+
 int help_axes(FILE *stream)
 {
 	(void)fputs(
@@ -1452,6 +1540,7 @@ int help_axes(FILE *stream)
 			base->gpu_split, base->route, base->settings,
 			base->raw_defaults);
 	}
+	borrowed_rows_help(stream);
 	(void)fputs("\nRunnable axis choices:\n", stream);
 	choices_help(stream, true);
 	(void)fputs("\nHeld axis choices:\n", stream);

@@ -125,7 +125,7 @@ struct step_driver {
 	uint64_t session_staging, result_staging, view_staging, staging_bytes,
 		sequence, wait_limit_nanoseconds;
 	uint32_t program_count, largest_row_count, table_count, rows_per_token,
-		vocabulary_size; /* 0: no n-grams */
+		engram_row_bytes, vocabulary_size; /* 0: no n-grams */
 	uint32_t *batch_verifiers; /* [program] a BATCH program's drafting sessions a step (step_batch_verifiers_
 				      attach); NULL: its rows / (draft positions + 1) */
 	/* the card the deferred hand-offs leave (BACKEND_MAXIMUM_CARDS: none), a bit each card they go to, the

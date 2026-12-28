@@ -52,6 +52,8 @@
 #define CARD_MEMORY_BYTES 1048576u
 #define ARENA_BYTES (1ull << 40u)
 #define ALIGNMENT LINEAR_OFFSET_ALIGNMENT_BYTES
+#define DRAFT_STRIDE \
+	(ARENA_BYTES / 8u) /* between the arrays of a step's drafts */
 #define MISALIGNMENT (ALIGNMENT / 2u)
 #define DRAFT_KERNEL_COUNT \
 	8u /* the draft's members of four families, then ds41f_dspark's three */
@@ -1003,6 +1005,124 @@ static void expect_head_refused(struct ds41f_draft_head_description broken,
 	expect(launches[0].kernel == UNTOUCHED_WORD, "the launch untouched");
 }
 
+/* The products of two, three and four drafts in one launch, from first (its record: product) and those of others over
+ * arrays of their own: the head's part once, each draft's at its place; one draft and five are refused. */
+static void group_products_expected(
+	const struct ds41f_draft_head_description *head,
+	const struct ds41f_draft_head_kernels *kernels,
+	const struct kernel_launch *first,
+	const struct ds41f_draft_codes_product_arguments *product)
+{
+	struct ds41f_draft_head_description other = *head;
+	struct linear_range *const own[] = { &other.hidden, &other.draft_step,
+					     &other.logits, &other.scratch };
+	static struct kernel_launch others[DS41F_DRAFT_GROUP][1u + POSITIONS],
+		launch;
+	const struct kernel_launch *products[DS41F_DRAFT_GROUP + 1u] = { first };
+	static struct ds41f_draft_codes_pair_arguments expected;
+	char logged[CAPTURE_CAPACITY];
+	expected.codes_offset = product->codes_offset;
+	expected.steps_offset = product->steps_offset;
+	expected.inputs = product->inputs;
+	expected.vocabulary_size = product->vocabulary_size;
+	for (uint32_t draft = 0; draft < DS41F_DRAFT_GROUP; draft++) {
+		if (draft != 0) {
+			for (uint32_t range = 0;
+			     range < sizeof(own) / sizeof(own[0]); range++)
+				own[range]->byte_offset += DRAFT_STRIDE;
+			expect(ds41f_draft_head_prepare(
+				       &other, ARENA_BYTES, kernels,
+				       others[draft]) == STATUS_OK,
+			       "a draft over arrays of its own");
+			products[draft] = &others[draft][0];
+		}
+		expected.drafts[draft].hidden_offset = other.hidden.byte_offset;
+		expected.drafts[draft].draft_step_offset =
+			other.draft_step.byte_offset;
+		expected.drafts[draft].logits_offset = other.logits.byte_offset;
+		expected.drafts[draft].scratch_offset =
+			other.scratch.byte_offset;
+		expected.drafts[draft].row_count = product->row_count;
+		expected.count = draft + 1u;
+		if (draft == 0)
+			continue;
+		expect(ds41f_draft_products_prepare(products, draft + 1u,
+						    kernels,
+						    &launch) == STATUS_OK,
+		       "the products of several drafts are taken");
+		expect_launch(&launch, kernels->pair,
+			      DS41F_DRAFT_POSITION_BLOCKS, 1,
+			      DS41F_DRAFT_HEAD_THREADS, &expected,
+			      sizeof(expected),
+			      "the product of several drafts");
+	}
+	products[DS41F_DRAFT_GROUP] = first;
+	capture_begin();
+	expect(ds41f_draft_products_prepare(products, 1u, kernels, &launch) ==
+			       INVALID &&
+		       ds41f_draft_products_prepare(
+			       products, DS41F_DRAFT_GROUP + 1u, kernels,
+			       &launch) == INVALID,
+	       "one draft, and five");
+	capture_end(logged, sizeof(logged));
+}
+
+/* The product of two drafts is refused where a launch is no product, where one array is both drafts' and where the
+ * heads differ. */
+static void
+pair_product_refused(const struct ds41f_draft_head_description *head,
+		     const struct ds41f_draft_head_kernels *kernels,
+		     const struct kernel_launch *first)
+{
+	struct ds41f_draft_head_description other = *head;
+	struct linear_range *const own[] = { &other.hidden, &other.draft_step,
+					     &other.logits, &other.scratch };
+	const struct linear_range *const shared[] = {
+		&head->hidden, &head->draft_step, &head->logits, &head->scratch
+	};
+	/* static: a 64-byte move to a local that ASan aligns to 32 */
+	static struct kernel_launch second[1u + POSITIONS], pair;
+	for (uint32_t range = 0; range < sizeof(own) / sizeof(own[0]); range++)
+		own[range]->byte_offset += ALIGNMENT;
+	expect(ds41f_draft_head_prepare(&other, ARENA_BYTES, kernels, second) ==
+		       STATUS_OK,
+	       "a second draft over arrays of its own");
+	char logged[CAPTURE_CAPACITY];
+	capture_begin();
+	expect(ds41f_draft_products_prepare(
+		       (const struct kernel_launch *const[]){ first,
+							      &second[1] },
+		       DS41F_DRAFT_PAIR, kernels, &pair) == INVALID,
+	       "a position's launch is no product");
+	capture_end(logged, sizeof(logged));
+	for (uint32_t range = 0; range < sizeof(own) / sizeof(own[0]);
+	     range++) {
+		const struct linear_range kept = *own[range];
+		*own[range] = *shared[range];
+		capture_begin();
+		expect(ds41f_draft_head_prepare(&other, ARENA_BYTES, kernels,
+						second) == STATUS_OK &&
+			       ds41f_draft_products_prepare(
+				       (const struct kernel_launch *const[]){
+					       first, &second[0] },
+				       DS41F_DRAFT_PAIR, kernels,
+				       &pair) == INVALID,
+		       "an array of one draft for both");
+		capture_end(logged, sizeof(logged));
+		*own[range] = kept;
+	}
+	other.codes.byte_offset += ALIGNMENT;
+	capture_begin();
+	expect(ds41f_draft_head_prepare(&other, ARENA_BYTES, kernels, second) ==
+			       STATUS_OK &&
+		       ds41f_draft_products_prepare(
+			       (const struct kernel_launch *const[]){
+				       first, &second[0] },
+			       DS41F_DRAFT_PAIR, kernels, &pair) == INVALID,
+	       "two heads");
+	capture_end(logged, sizeof(logged));
+}
+
 static void test_quantized_head(void)
 {
 	struct device_card *card = NULL;
@@ -1020,7 +1140,8 @@ static void test_quantized_head(void)
 			       &test_host_memory_backend, card, &kernels) ==
 			       STATUS_OK &&
 		       kernels.pack != kernels.product &&
-		       kernels.product != kernels.position,
+		       kernels.product != kernels.pair &&
+		       kernels.pair != kernels.position,
 	       "the program's module holds its kernels");
 	test_host_memory_backend.card_close(card, 0);
 	const uint64_t markov_bytes =
@@ -1118,6 +1239,8 @@ static void test_quantized_head(void)
 			      DS41F_DRAFT_HEAD_THREADS, &record, sizeof(record),
 			      "a position");
 	}
+	group_products_expected(&head, &kernels, &launches[0], &product);
+	pair_product_refused(&head, &kernels, &launches[0]);
 	struct linear_range *const ranges[HEAD_RANGES] = {
 		&head.codes,	   &head.head,	   &head.embedding,
 		&head.markov_head, &head.hidden,   &head.draft_step,

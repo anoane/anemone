@@ -130,6 +130,18 @@ long_run_of(const struct fitq2_moe_description *description,
 	return NULL;
 }
 
+/* has_job_tiles: a step of eight rows on the PRO, of whole matrices with the three codes from fq3 on both sides, that
+ * reads an expert's matrices once for all the rows that picked it: a tile a job, by the chunk's products */
+static bool is_step_by_jobs(const struct fitq2_moe_description *description)
+{
+	return description->has_job_tiles && fitq2_moe_is_pro(description) &&
+	       description->jobs.byte_count != 0 &&
+	       description->intermediate == FITQ2_DOWN_INPUTS &&
+	       description->row_count == FITQ2_PRO_ROWS &&
+	       description->gate_up_codes == FITQ2_THREE_CODES(FITQ2_FQ3) &&
+	       description->down_codes == FITQ2_THREE_CODES(FITQ2_FQ3);
+}
+
 /* A product's kernel for a chunk of rows: the runs, the form its block's shared memory has, the grid's columns */
 struct chunk_product {
 	const char *name;
@@ -177,6 +189,14 @@ product_of(const struct fitq2_moe_description *description,
 			is_held ? held : outputs, FITQ2_CHUNK_THREADS
 		};
 	}
+	if (is_step_by_jobs(description))
+		return (struct chunk_product){
+			is_down ? "fitq2_pro_down_fq3_fq4_step" :
+				  "fitq2_pro_gate_up_fq3_fq4_step",
+			is_down ? FITQ2_CHUNK_DOWN : FITQ2_CHUNK_GATE_BESIDE_UP,
+			FITQ2_SHORT_RUN, outputs,
+			is_down ? FITQ2_CHUNK_THREADS : FITQ2_PRO_GATE_THREADS
+		};
 	if (is_pro && description->intermediate == FITQ2_DOWN_INPUTS &&
 	    (is_tall || rows >= PRO_ROWS))
 		product = (struct chunk_product){
@@ -209,6 +229,45 @@ long_product_of(const struct fitq2_moe_description *description,
 				       (hidden + FITQ2_CHUNK_HELD_CELLS - 1u) /
 					       FITQ2_CHUNK_HELD_CELLS,
 				       FITQ2_CHUNK_THREADS };
+}
+
+/* The wide step's kernels (fitq2_chunk_records.h) by the codes they take */
+struct wide_step {
+	const char *gate_up, *down;
+	uint32_t codes;
+};
+#define WIDE_STEP(name, first)                                             \
+	{ "fitq2_wide_step_gate_up_" #name, "fitq2_wide_step_down_" #name, \
+	  FITQ2_THREE_CODES(first) },
+static const struct wide_step wide_steps[] = { FITQ2_WIDE_STEP_SETS(
+	WIDE_STEP) };
+
+/* The wide step that takes the most of codes, if those are no fewer than the chunk's set takes; or NULL, as for every
+ * call that is none */
+static const struct wide_step *
+wide_step_of(const struct fitq2_moe_description *description,
+	     const struct chunk_set *set, uint32_t codes)
+{
+	const struct wide_step *widest = NULL;
+	int most = __builtin_popcount(set->codes & codes) - 1;
+	if (!description->has_wide_step ||
+	    description->arithmetic_class != ARITHMETIC_CLASS_SM_80 ||
+	    description->scratch.byte_count == 0 ||
+	    description->intermediate >
+		    FITQ2_WIDE_STEP_MOST_BLOCKS * FITQ2_BLOCK ||
+	    description->row_count <= FITQ2_MOE_FEW_ROWS ||
+	    description->row_count > FITQ2_WIDE_STEP_MOST_ROWS)
+		return NULL;
+	for (uint32_t at = 0; at < sizeof(wide_steps) / sizeof(wide_steps[0]);
+	     at++) {
+		const int count =
+			__builtin_popcount(wide_steps[at].codes & codes);
+		if (count > most) {
+			most = count;
+			widest = &wide_steps[at];
+		}
+	}
+	return widest;
 }
 
 /* A kernel and its launch behind those already made */
@@ -263,6 +322,32 @@ product_put(const struct backend_operations *backend, struct device_card *card,
 			  launches_out, launch_count_out);
 }
 
+/* The same of a wide step, over every tile of its codes */
+MUST_CHECK static result_status
+wide_step_put(const struct backend_operations *backend,
+	      struct device_card *card,
+	      const struct fitq2_moe_geometry *geometry,
+	      const struct fitq2_moe_record *call, const struct wide_step *step,
+	      uint32_t pass, uint32_t codes,
+	      struct kernel_launch launches_out[FITQ2_MOE_LAUNCHES],
+	      uint32_t *launch_count_out)
+{
+	const bool is_down = pass == FITQ2_MOE_DOWN;
+	const uint32_t columns =
+		is_down ? geometry->hidden /
+				  (FITQ2_WIDE_STEP_DOWN_CELLS * FITQ2_BLOCK) :
+			  FITQ2_WIDE_STEP_PARTS * call->intermediate /
+				  FITQ2_BLOCK;
+	struct fitq2_moe_record record = *call;
+	record.pass = pass;
+	record.codes = codes | FITQ2_ALL_TILES;
+	return launch_put(backend, card, geometry->module,
+			  is_down ? step->down : step->gate_up, columns,
+			  call->tile_count, FITQ2_WIDE_STEP_THREADS,
+			  FITQ2_WIDE_STEP_SHARED_BYTES, &record, launches_out,
+			  launch_count_out);
+}
+
 /* The products of a step on the PRO by the codes their decoders take, the smallest decoder first. The sums of the
  * first three have 32 bits, the others' 64: the last one is for a pass with codes on both sides */
 static const struct step_product {
@@ -288,7 +373,8 @@ static const struct step_product *pro_step_of(uint32_t codes)
 /* A step of any rows that fitq2_moe_prepare does not give a chunk's launches has the PRO's own */
 RECORD_HOLDS(FITQ2_PRO_ROWS >= FITQ2_MOE_FEW_ROWS);
 
-/* A step on the PRO uses the same decoder as a chunk. A grid row per route, even for an empty slot. */
+/* A step on the PRO uses the same decoder as a chunk. A grid row per route, even for an empty slot, or per job
+ * (is_step_by_jobs) */
 result_status
 fitq2_pro_step_prepare(const struct fitq2_moe_description *description,
 		       const struct fitq2_moe_geometry *geometry,
@@ -302,6 +388,10 @@ fitq2_pro_step_prepare(const struct fitq2_moe_description *description,
 	if (description->intermediate != FITQ2_DOWN_INPUTS ||
 	    description->row_count > FITQ2_PRO_ROWS)
 		return STATUS_OK;
+	if (is_step_by_jobs(description))
+		return fitq2_chunk_prepare(description, geometry, call, backend,
+					   card, launches_out,
+					   launch_count_out);
 	const struct step_product *const gate_up = pro_step_of(
 						 description->gate_up_codes),
 					 *const down = pro_step_of(
@@ -345,17 +435,21 @@ fitq2_chunk_prepare(const struct fitq2_moe_description *description,
 	const uint32_t hidden_blocks = geometry->hidden / FITQ2_BLOCK;
 	const uint32_t threads = hidden_blocks / ROW_WARP_BLOCKS * WARP;
 	*launch_count_out = 0;
-	/* a step's first launch makes its tiles and pairs from the jobs too: the plain launches' */
-	result_status status =
-		description->jobs.byte_count != 0 ?
-			launch_put(backend, card, geometry->module,
-				   "fitq2_moe_operands", 1u + call->row_count,
-				   1u, threads, 0, call, launches_out,
-				   launch_count_out) :
-			launch_put(backend, card, geometry->chunk_down_module,
-				   "fitq2_chunk_operands", call->row_count, 1u,
-				   threads, 0, call, launches_out,
-				   launch_count_out);
+	const bool by_jobs = is_step_by_jobs(description),
+		   has_jobs = description->jobs.byte_count != 0;
+	/* a step's first launch makes its tiles and pairs from the jobs too */
+	result_status status = launch_put(
+		backend, card,
+		has_jobs && !by_jobs ? geometry->module :
+				       geometry->chunk_down_module,
+		by_jobs	 ? "fitq2_pro_job_operands" :
+		has_jobs ? "fitq2_moe_operands" :
+			   "fitq2_chunk_operands",
+		by_jobs ?
+			1u + FITQ2_PRO_SPLITS(call->row_count * hidden_blocks) :
+			call->row_count + (has_jobs ? 1u : 0u),
+		1u, by_jobs ? FITQ2_PRO_WARPS * WARP : threads, 0, call,
+		launches_out, launch_count_out);
 	for (uint32_t pass = FITQ2_MOE_GATE_UP; pass <= FITQ2_MOE_DOWN;
 	     pass++) {
 		const bool is_down = pass == FITQ2_MOE_DOWN;
@@ -363,6 +457,17 @@ fitq2_chunk_prepare(const struct fitq2_moe_description *description,
 					   description->gate_up_codes;
 		while (codes != 0 && status == STATUS_OK) {
 			const struct chunk_set *const set = widest_set(codes);
+			const struct wide_step *const step =
+				wide_step_of(description, set, codes);
+			if (step != NULL) {
+				status = wide_step_put(backend, card, geometry,
+						       call, step, pass,
+						       codes & step->codes,
+						       launches_out,
+						       launch_count_out);
+				codes &= ~step->codes;
+				continue;
+			}
 			const struct chunk_product product =
 				product_of(description, geometry, set, is_down);
 			const struct long_run *const run =
@@ -393,6 +498,12 @@ fitq2_chunk_prepare(const struct fitq2_moe_description *description,
 					launches_out, launch_count_out);
 		}
 	}
+	if (status == STATUS_OK && by_jobs)
+		return launch_put(backend, card, geometry->chunk_down_module,
+				  "fitq2_pro_job_sum", hidden_blocks,
+				  call->row_count,
+				  geometry->routes_per_row * WARP, 0, call,
+				  launches_out, launch_count_out);
 	return status != STATUS_OK ?
 		       status :
 		       launch_put(backend, card, geometry->chunk_down_module,

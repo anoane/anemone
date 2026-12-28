@@ -180,6 +180,10 @@ uint32_t step_batch_verifiers(const struct step_driver *driver, uint32_t rows);
  * are more than most (or none). */
 uint32_t step_batch_layout(const struct step_driver *driver, uint32_t *rows_out,
 			   uint32_t *verifiers_out, uint32_t most);
+/* The most sessions that may draft in one step, whatever rows they bring up to the largest BATCH program's: the
+ * drafting sessions of the last program in that order. More of them find no program once their rows need the largest
+ * one, so more sessions than these take turns. 0: no BATCH program, or a largest one without a whole draft walk. */
+uint32_t step_batch_sessions(const struct step_driver *driver);
 
 /* host_arena: host_byte_count bytes (loader.h); NULL when the programs keep no expert in host memory. A failed driver
  * answers its failure. A NULL driver, a second attach, no arena for host experts and an expert outside it are
@@ -240,8 +244,9 @@ MUST_CHECK result_status step_pipeline_start(struct step_driver *driver,
  * a wait for the card.
  *   - order DIAGONAL: the ready task of the least diagonal, a step's sequence plus its visit's index, the later step
  *     on a tie: a card visited twice a step queues a later step's first visit ahead of an earlier step's second.
- *   - arrival FRONT: a front step's hand-off counts as sent once its copies arrived (the sender's mark passed); ALL:
- *     every step's.
+ *   - arrival FRONT: a front step's hand-off counts as sent once its copies arrived (the sender's mark passed);
+ *     RETURNS: and a thin step's to a card it visited before, from a submit beside a step in flight on, until one into
+ *     an empty pipeline: a step alone keeps its queued hand-offs; ALL: every step's.
  *   - retire MARK: a card's last task of a step records the slot's retire mark, and the step is done on the card once
  *     it passed, instead of a wait for the card at the task's end.
  *   - side copies LARGE: a row hand-off's copies of a MiB or more (a prefill step's) leave the cards' streams for a
@@ -262,6 +267,7 @@ enum step_pipeline_order {
 enum step_pipeline_arrival {
 	STEP_PIPELINE_ARRIVAL_QUEUED,
 	STEP_PIPELINE_ARRIVAL_FRONT,
+	STEP_PIPELINE_ARRIVAL_RETURNS,
 	STEP_PIPELINE_ARRIVAL_ALL
 };
 enum step_pipeline_retire {
@@ -341,7 +347,8 @@ step_lane_of(const struct step_driver *driver); /* NULL: none */
 uint32_t step_lane_beside(
 	const struct step_driver *driver); /* its most_beside; 0: no lane */
 /* Of a driver and its lane, each with a step in flight: waits until the oldest step of one has ended or failed and
- * returns that one, the lane first; its step_finish then takes the results without a wait. */
+ * returns that one; its step_finish then takes the results without a wait. Of two that ended the lane's lands first
+ * and the driver's next, whatever of the lane ends meanwhile. */
 struct step_driver *step_landing_wait(struct step_driver *driver);
 
 /* The last successfully finished step's round. Without DRAFTS it is zeroed with session_slot NO_SESSION.
@@ -356,6 +363,9 @@ MUST_CHECK result_status step_round_take(const struct step_driver *driver,
 MUST_CHECK result_status step_round_take_for_session(
 	const struct step_driver *driver, uint32_t session_slot,
 	struct step_round *round_out);
+/* The most sessions that may draw in one step of so many rows: the driver has a thin program for that number
+ * (execution_program's draft_sessions) and for every one from two on; 1: none, or a NULL driver. */
+uint32_t step_drafting_users(const struct step_driver *driver, uint32_t rows);
 /* The admitted device draft block's positions; 0 without a device drafter or with a NULL driver. */
 uint32_t step_draft_positions(const struct step_driver *driver);
 

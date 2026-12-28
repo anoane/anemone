@@ -10,6 +10,12 @@
  *   - ds41f_index_scan_prepare at each ratio, at 1 and 8 rows, at the smallest context, 16,384 tokens and the
  *     most, and as a candidate source and reader: its launches (the candidates' for a source alone), every byte, as
  *     ds41f_index_scan_records.h states them, worked out here by hand, and their count.
+ *   - A layer's keys held by four cards in turn (ds41f_index_share.h): each entry's card and place there and back, the
+ *     entries a card has of every count, against a count by hand; the selection of the cards' 512 best each is the
+ *     whole pool's, with a few scores that thousands of entries share; the two launches, every byte, and their
+ *     refusals.
+ *   - The span forms (--index_span_kernels): the four kernels asked and what a failure leaves; the launches of 64 rows
+ *     by them, every byte the usual ones' but the kernels and the scan's shared memory; their refusals.
  *   - Each refusal of ds41f_index_scan.h and prepare_checks.h: INVALID_ARGUMENT, one error line that names the rule,
  *     the launches untouched. Every range once off the alignment, a byte short, leaving the arena; two ranges that
  *     share a byte; an arena a byte short of the last range.
@@ -32,6 +38,7 @@
 #include "engine/backend/backend_seam.h"
 #include "support/log_expectation.h"
 #include "models/deepseek_v41_flash/indexer/ds41f_index_scan.h"
+#include "models/deepseek_v41_flash/indexer/ds41f_index_share.h"
 #include "models/deepseek_v41_flash/indexer/ds41f_index_scan_records.h"
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
 #include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
@@ -52,6 +59,27 @@
 #define SPLIT_CUT_LOW_HANDLE 23u
 #define SPLIT_OUTPUT_HANDLE 24u
 #define SCAN_RECORDS_HANDLE 25u
+#define PICKS_HANDLE 26u
+#define MERGE_HANDLE 27u
+#define SPAN_SCAN_HANDLE 28u
+#define SPAN_HISTOGRAM_HIGH_HANDLE 29u
+#define SPAN_HISTOGRAM_LOW_HANDLE 30u
+#define SPAN_OUTPUT_HANDLE 31u
+#define SPAN_FORMS 2u /* by_span: 0 or 1 */
+#define SPAN_KERNELS 4u /* the scan's, both histograms', the output's */
+#define SPAN_SHARED_BYTES \
+	(3u * 4u * DS41F_TILE_BYTES) /* three stages of four key tiles */
+#define SHARES DS41F_KEY_SHARES
+#define SHARE_KERNELS 2u /* the picks', the merge's */
+#define SHARE_COUNTED_ENTRIES \
+	200u /* counts up to here by hand: six turns of the cards and a part */
+#define SHARE_SCORE_FIRST \
+	0x3C00u /* a share case's scores: so few that thousands of entries tie at the cut */
+#define SHARE_SCORES 7u
+#define SHARE_HASH_FACTOR 2654435761u
+#define SHARE_HASH_SHIFT 13u
+#define SHARE_ROWS 5u
+#define SHARE_FIRST_ROW 3u
 #define KEY_RECORD_BYTES 68u /* an index key's FP4 record (--index_keys_fp4) */
 #define KEY_FORMS 2u
 #define DEEP_SPLIT_MIDDLE_ROWS 16u
@@ -115,6 +143,7 @@ static const struct placed_by_hand keys_by_hand[] = {
 
 /* Words of the error line of each rule. */
 #define RULE_COUNTS "1 to 4096 rows; ratio 1 or 2"
+#define RULE_SHARES "a share of 1 to 4"
 #define RULE_ALIGNED "an offset is a multiple of"
 #define RULE_ARENA "leaves the arena"
 #define RULE_TOUCHED "the launches touch"
@@ -271,8 +300,25 @@ static void test_kernels_prepare(void)
 		   kernels.candidates ==
 			   FIRST_RECORDED_HANDLE + DS41F_INDEX_SCAN_LAUNCH_CANDIDATES,
 	   "the handles are given in the order of the members");
-    expect(kernels.scan_records == BACKEND_NO_KERNEL,
-	   "the scan of the keys' records is left unprepared");
+    expect(kernels.scan_records == BACKEND_NO_KERNEL &&
+		   kernels.picks == BACKEND_NO_KERNEL &&
+		   kernels.merge == BACKEND_NO_KERNEL,
+	   "the scan of the keys' records and the shares' kernels are left unprepared");
+    asked_count = 0;
+    expect(ds41f_index_share_kernels_prepare(&recording, card, CLASS_80,
+					     &kernels) == STATUS_OK &&
+		   asked_count == SHARE_KERNELS &&
+		   kernels.picks == FIRST_RECORDED_HANDLE &&
+		   kernels.merge == FIRST_RECORDED_HANDLE + 1u &&
+		   strcmp(kernels_asked[0].function_name,
+			  DS41F_KERNEL_INDEX_PICKS) == 0 &&
+		   kernels_asked[0].argument_byte_count ==
+			   sizeof(struct ds41f_index_picks_arguments) &&
+		   strcmp(kernels_asked[1].function_name,
+			  DS41F_KERNEL_INDEX_MERGE) == 0 &&
+		   kernels_asked[1].argument_byte_count ==
+			   sizeof(struct ds41f_index_merge_arguments),
+	   "the shares' two kernels are asked with their records");
     asked_count = 0;
     expect(ds41f_index_scan_records_prepare(&recording, card,
 					    ARITHMETIC_CLASS_SM_120_NATIVE,
@@ -323,6 +369,108 @@ static void test_kernels_prepare(void)
     test_host_memory_backend.card_close(card, 0);
 }
 
+/* ds41f_index_span_kernels_prepare: four kernels of the reference module, each with the record of the one whose place
+ * it takes, and the split's own cuts; a missing argument or a class without the forms is refused, and a failure
+ * leaves the handles as they were. */
+static void test_span_kernels_prepare(void)
+{
+	static const struct backend_operations recording = {
+		.name = "recording", .kernel_prepare = recording_kernel_prepare
+	};
+	static const struct kernel_asked expected[SPAN_KERNELS] = {
+		{ DS41F_MODULE_INDEX_SCAN, DS41F_KERNEL_INDEX_SPAN_SCAN,
+		  sizeof(struct ds41f_index_scan_arguments_record) },
+		{ DS41F_MODULE_INDEX_SCAN,
+		  DS41F_KERNEL_INDEX_SPAN_HISTOGRAM_HIGH,
+		  sizeof(struct ds41f_index_split_arguments) },
+		{ DS41F_MODULE_INDEX_SCAN,
+		  DS41F_KERNEL_INDEX_SPAN_HISTOGRAM_LOW,
+		  sizeof(struct ds41f_index_split_arguments) },
+		{ DS41F_MODULE_INDEX_SCAN, DS41F_KERNEL_INDEX_SPAN_OUTPUT,
+		  sizeof(struct ds41f_index_split_arguments) }
+	};
+	struct device_card *card = NULL;
+	struct ds41f_index_scan_kernels kernels, before;
+	char logged[CAPTURE_CAPACITY];
+	context_text = "the span forms of a card";
+	test_host_memory_backend_reset(1, CARD_MEMORY_BYTES);
+	expect(test_host_memory_backend.card_open(0, CARD_MEMORY_BYTES,
+						  &card) == STATUS_OK,
+	       "a card opens");
+	asked_count = 0;
+	expect(ds41f_index_scan_kernels_prepare(&recording, card, CLASS_80,
+						&kernels) == STATUS_OK,
+	       "the scan's kernels before them");
+	before = kernels;
+	expect(kernels.span_scan == BACKEND_NO_KERNEL,
+	       "the span forms are left unprepared");
+	for (uint32_t stage = 0; stage < DS41F_INDEX_SPLIT_LAUNCH_COUNT;
+	     stage++)
+		expect(kernels.span_split[stage] == BACKEND_NO_KERNEL,
+		       "the span forms of the selection are left unprepared");
+	asked_count = 0;
+	capture_begin();
+	expect(ds41f_index_span_kernels_prepare(NULL, card, CLASS_80,
+						&kernels) ==
+			       STATUS_INVALID_ARGUMENT &&
+		       ds41f_index_span_kernels_prepare(&recording, NULL,
+							CLASS_80, &kernels) ==
+			       STATUS_INVALID_ARGUMENT &&
+		       ds41f_index_span_kernels_prepare(&recording, card,
+							CLASS_80, NULL) ==
+			       STATUS_INVALID_ARGUMENT &&
+		       ds41f_index_span_kernels_prepare(
+			       &recording, card, ARITHMETIC_CLASS_SM_120_NATIVE,
+			       &kernels) == STATUS_INVALID_ARGUMENT,
+	       "a missing argument and a card without the forms are refused");
+	capture_end(logged, sizeof(logged));
+	expect(test_log_is_expected(logged, "a card without them", false) &&
+		       asked_count == 0,
+	       "a refusal asks no kernel and says why");
+	for (uint32_t kernel = 0; kernel < SPAN_KERNELS; kernel++) {
+		asked_count = 0;
+		failing_call_number = kernel + 1u;
+		capture_begin();
+		expect(ds41f_index_span_kernels_prepare(&recording, card,
+							CLASS_80, &kernels) ==
+			       STATUS_DEVICE_ERROR,
+		       "the status of a kernel_prepare that fails is the answer");
+		capture_end(logged, sizeof(logged));
+		expect(memcmp(&kernels, &before, sizeof(kernels)) == 0 &&
+			       asked_count == failing_call_number,
+		       "a failure leaves all handles untouched");
+		expect_one_error_line_with(logged,
+					   expected[kernel].function_name,
+					   "the failure names its kernel");
+	}
+	failing_call_number = 0;
+	asked_count = 0;
+	expect(ds41f_index_span_kernels_prepare(&recording, card, CLASS_80,
+						&kernels) == STATUS_OK &&
+		       asked_count == SPAN_KERNELS,
+	       "the span forms are asked once each");
+	for (uint32_t kernel = 0; kernel < SPAN_KERNELS; kernel++)
+		expect(strcmp(kernels_asked[kernel].kernel_file_name,
+			      expected[kernel].kernel_file_name) == 0 &&
+			       strcmp(kernels_asked[kernel].function_name,
+				      expected[kernel].function_name) == 0 &&
+			       kernels_asked[kernel].argument_byte_count ==
+				       expected[kernel].argument_byte_count,
+		       "each is asked of the scan's file with the size of its record");
+	uint32_t handle = FIRST_RECORDED_HANDLE;
+	before.span_scan = handle++;
+	before.span_split[DS41F_INDEX_SPLIT_HISTOGRAM_HIGH] = handle++;
+	before.span_split[DS41F_INDEX_SPLIT_CUT_HIGH] =
+		before.split[DS41F_INDEX_SPLIT_CUT_HIGH];
+	before.span_split[DS41F_INDEX_SPLIT_HISTOGRAM_LOW] = handle++;
+	before.span_split[DS41F_INDEX_SPLIT_CUT_LOW] =
+		before.split[DS41F_INDEX_SPLIT_CUT_LOW];
+	before.span_split[DS41F_INDEX_SPLIT_OUTPUT] = handle;
+	expect(memcmp(&kernels, &before, sizeof(kernels)) == 0,
+	       "the forms' handles, the split's own cuts, and every other handle as it was");
+	test_host_memory_backend.card_close(card, 0);
+}
+
 /* ---- the launches ---- */
 
 static const struct ds41f_index_scan_kernels made_up_kernels = {
@@ -332,7 +480,13 @@ static const struct ds41f_index_scan_kernels made_up_kernels = {
 	.split = { SPLIT_FIRST_HANDLE, SPLIT_CUT_HIGH_HANDLE,
 		   SPLIT_HISTOGRAM_LOW_HANDLE, SPLIT_CUT_LOW_HANDLE,
 		   SPLIT_OUTPUT_HANDLE },
-	.scan_records = SCAN_RECORDS_HANDLE
+	.scan_records = SCAN_RECORDS_HANDLE,
+	.picks = PICKS_HANDLE,
+	.merge = MERGE_HANDLE,
+	.span_scan = SPAN_SCAN_HANDLE,
+	.span_split = { SPAN_HISTOGRAM_HIGH_HANDLE, SPLIT_CUT_HIGH_HANDLE,
+			SPAN_HISTOGRAM_LOW_HANDLE, SPLIT_CUT_LOW_HANDLE,
+			SPAN_OUTPUT_HANDLE }
 };
 
 /* The next range of byte_count bytes from *end, which moves on to the next multiple of the alignment. */
@@ -417,7 +571,8 @@ expected_split_launches(const struct ds41f_index_scan_description *description,
 		.context_token_limit = description->context_token_limit,
 		.ratio = description->ratio,
 		.segments = DS41F_INDEX_SPLIT_SEGMENTS,
-		.is_block = is_block ? 1u : 0u
+		.is_block = is_block ? 1u : 0u,
+		.key_share = description->key_share
 	};
 	for (uint32_t pass = 0; pass < DS41F_INDEX_SPLIT_LAUNCH_COUNT; pass++) {
 		struct kernel_launch *const launch = &launches[pass];
@@ -438,6 +593,15 @@ expected_split_launches(const struct ds41f_index_scan_description *description,
 	}
 }
 
+/* The entries whose keys a card holds of a session's: with a share, a tile of each turn of the cards */
+static uint32_t held_entries(uint32_t entries, uint32_t key_share)
+{
+	const uint32_t turn = DS41F_KEYS_PER_TILE * DS41F_KEY_SHARES;
+	return key_share == 0 ?
+		       entries :
+		       (entries + turn - 1u) / turn * DS41F_KEYS_PER_TILE;
+}
+
 /* The launches of a description, by hand: the records in the order of their members, the key tiles of a session
  * one behind another (ds41f_geometry.h); the candidates' launch for a source alone. Their count. */
 static uint32_t
@@ -448,8 +612,9 @@ expected_launches(const struct ds41f_index_scan_description *description,
 			       DS41F_INDEX_CANDIDATES_READER;
 	const bool is_source = description->candidate_role ==
 			       DS41F_INDEX_CANDIDATES_SOURCE;
-	const uint32_t entries =
-		description->context_token_limit / description->ratio;
+	const uint32_t entries = held_entries(description->context_token_limit /
+						      description->ratio,
+					      description->key_share);
 	const uint32_t row_scores =
 		is_reader ? DS41F_CONTEXT_WITHOUT_CANDIDATES : entries;
 	const uint32_t segments =
@@ -476,7 +641,9 @@ expected_launches(const struct ds41f_index_scan_description *description,
 		description->context_token_limit,
 		description->session_capacity,
 		0,
-		description->row_count
+		description->row_count,
+		description->key_share,
+		0
 	};
 	const struct ds41f_index_select_arguments_record select = {
 		description->step.byte_offset,
@@ -486,7 +653,7 @@ expected_launches(const struct ds41f_index_scan_description *description,
 		description->context_token_limit,
 		description->ratio,
 		0,
-		0
+		description->key_share
 	};
 	const struct ds41f_index_candidates_arguments kept = {
 		description->step.byte_offset,
@@ -631,6 +798,19 @@ static void test_accepted(void)
 							  &arena);
 				expect_accepted(&description, arena);
 			}
+			/* the last share of a layer's keys: its own tiles, places and scores alone */
+			struct ds41f_index_scan_description share =
+				valid_description(rows[row], DS41F_POOLED_RATIO,
+						  contexts[context], &arena);
+			const uint64_t held = held_entries(
+				contexts[context] / DS41F_POOLED_RATIO,
+				DS41F_KEY_SHARES);
+			share.key_share = DS41F_KEY_SHARES;
+			share.keys.byte_count =
+				SESSIONS * held * DS41F_KEY_BYTES;
+			share.scores.byte_count =
+				rows[row] * held * DS41F_INDEX_SCORE_BYTES;
+			expect_accepted(&share, arena);
 			for (size_t role = 0; role < COUNT_OF(roles); role++) {
 				const struct ds41f_index_scan_description description =
 					valid_description_of_role(
@@ -800,6 +980,90 @@ static void test_most_segments(void)
 	}
 }
 
+/* by_span: every launch as without it but for the kernels, and the scan's shared memory: of one session's 64 rows at
+ * both ratios (the selection split at the deep contexts and whole at the short), of a share of the keys, of one row. */
+static void test_by_span(void)
+{
+	static const struct {
+		uint32_t rows, ratio, context, key_share;
+		bool is_split;
+	} cases[] = { { DS41F_SPAN_ROWS, DS41F_POOLED_RATIO, DS41F_CONTEXT_MOST,
+			0, true },
+		      { DS41F_SPAN_ROWS, DS41F_DIRECT_RATIO, DS41F_CONTEXT_MOST,
+			0, true },
+		      { DS41F_SPAN_ROWS, DS41F_POOLED_RATIO, DS41F_CONTEXT_MOST,
+			DS41F_KEY_SHARES, true },
+		      { DS41F_SPAN_ROWS, DS41F_POOLED_RATIO, SMALLEST_CONTEXT,
+			0, false },
+		      { 1, DS41F_POOLED_RATIO, DS41F_CONTEXT_MOST, 0, true } };
+	context_text = "the span forms of a scan";
+	for (size_t index = 0; index < COUNT_OF(cases); index++) {
+		struct kernel_launch usual[DS41F_INDEX_SCAN_LAUNCH_COUNT];
+		struct kernel_launch spans[DS41F_INDEX_SCAN_LAUNCH_COUNT];
+		uint32_t usual_count = 0, span_count = 0;
+		uint64_t arena = 0;
+		struct ds41f_index_scan_description description =
+			valid_description(cases[index].rows, cases[index].ratio,
+					  cases[index].context, &arena);
+		if (cases[index].key_share != 0) {
+			const uint64_t held = held_entries(
+				cases[index].context / cases[index].ratio,
+				cases[index].key_share);
+			description.key_share = cases[index].key_share;
+			description.keys.byte_count =
+				SESSIONS * held * DS41F_KEY_BYTES;
+			description.scores.byte_count = cases[index].rows *
+							held *
+							DS41F_INDEX_SCORE_BYTES;
+		}
+		/* the split selection at any row count, as eight rows take it, its annex behind the scores */
+		uint64_t end = arena;
+		(void)next_range(&end, (uint64_t)cases[index].rows *
+					       DS41F_INDEX_SPLIT_ROW_BYTES);
+		description.split_rows = LINEAR_MAXIMUM_ROWS;
+		description.selection =
+			next_range(&end, (uint64_t)cases[index].rows *
+						 DS41F_SELECTION_ROW_BYTES);
+		arena = description.selection.byte_offset +
+			description.selection.byte_count;
+		memset(usual, UNTOUCHED_BYTE, sizeof(usual));
+		memset(spans, UNTOUCHED_BYTE, sizeof(spans));
+		expect(ds41f_index_scan_prepare(&description, arena,
+						&made_up_kernels, usual,
+						&usual_count) == STATUS_OK,
+		       "the usual launches are prepared");
+		description.by_span = 1;
+		expect(ds41f_index_scan_prepare(&description, arena,
+						&made_up_kernels, spans,
+						&span_count) == STATUS_OK &&
+			       span_count == usual_count &&
+			       span_count ==
+				       (cases[index].is_split ?
+						1u + DS41F_INDEX_SPLIT_LAUNCH_COUNT :
+						DS41F_INDEX_SCAN_LAUNCH_CANDIDATES),
+		       "as many launches by the span forms");
+		struct kernel_launch *const scan =
+			&usual[DS41F_INDEX_SCAN_LAUNCH_SCAN];
+		expect(scan->kernel == SCAN_HANDLE &&
+			       scan->dynamic_shared_byte_count ==
+				       DS41F_INDEX_QUERIES_ROW_BYTES,
+		       "the usual scan's kernel and shared memory");
+		scan->kernel = SPAN_SCAN_HANDLE;
+		scan->dynamic_shared_byte_count = SPAN_SHARED_BYTES;
+		for (uint32_t stage = 0; cases[index].is_split &&
+					 stage < DS41F_INDEX_SPLIT_LAUNCH_COUNT;
+		     stage++) {
+			expect(usual[1u + stage].kernel ==
+				       made_up_kernels.split[stage],
+			       "the usual selection's kernels");
+			usual[1u + stage].kernel =
+				made_up_kernels.span_split[stage];
+		}
+		expect(memcmp(spans, usual, sizeof(spans)) == 0,
+		       "nothing but the kernels and the scan's shared memory changes");
+	}
+}
+
 /* A description that breaks a rule: refused with one error line holding the words, the launches untouched. */
 static void expect_refused(const struct ds41f_index_scan_description *description,
 			   uint64_t arena,
@@ -866,6 +1130,20 @@ static void test_refused(void)
 	broken.key_records = KEY_FORMS;
 	expect_refused(&broken, arena, &made_up_kernels, true,
 		       "key_records 2: 0 or 1", "a key form of neither");
+	broken = valid;
+	broken.by_span = SPAN_FORMS;
+	expect_refused(&broken, arena, &made_up_kernels, true,
+		       "by_span 2: 0, or", "a span form of neither");
+	broken.by_span = 1;
+	broken.key_records = 1;
+	expect_refused(&broken, arena, &made_up_kernels, true,
+		       "by_span 1: 0, or",
+		       "the span forms read no FP4 records");
+	broken.key_records = 0;
+	struct ds41f_index_scan_kernels without_spans = made_up_kernels;
+	without_spans.span_scan = BACKEND_NO_KERNEL;
+	expect_refused(&broken, arena, &without_spans, true, RULE_KERNEL,
+		       "the span form of the scan is not prepared");
 	for (size_t index = 0; index < COUNT_OF(bad_rows); index++) {
 		broken = valid;
 		broken.row_count = bad_rows[index];
@@ -905,6 +1183,10 @@ static void test_refused(void)
     broken = valid;
     broken.candidate_role = DS41F_INDEX_CANDIDATES_READER + 1u;
     expect_refused(&broken, arena, &made_up_kernels, true, RULE_COUNTS, "a candidate role not known");
+    broken = valid;
+    broken.key_share = DS41F_KEY_SHARES + 1u;
+    expect_refused(&broken, arena, &made_up_kernels, true, RULE_COUNTS,
+		   "a share of the keys beyond the last");
     uint64_t role_arena = 0;
     const struct ds41f_index_scan_description reader = valid_description_of_role(
 	    LINEAR_MAXIMUM_ROWS, DS41F_DIRECT_RATIO, LARGEST_CONTEXT,
@@ -912,6 +1194,10 @@ static void test_refused(void)
     broken = reader;
     broken.ratio = DS41F_POOLED_RATIO;
     expect_refused(&broken, role_arena, &made_up_kernels, true, RULE_COUNTS, "a candidate role at ratio 2");
+    broken = reader;
+    broken.key_share = 1u;
+    expect_refused(&broken, role_arena, &made_up_kernels, true, RULE_COUNTS,
+		   "a candidate role over a share of the keys");
     broken = reader;
     broken.candidates.byte_offset += 1u;
     expect_refused(&broken, role_arena, &made_up_kernels, true, RULE_ALIGNED, "the candidates off the alignment");
@@ -946,6 +1232,23 @@ static void test_split_refused(void)
 	    expect_refused(&valid, arena, &kernels, true, RULE_KERNEL,
 			   "each split pass needs a prepared kernel");
     }
+    broken.by_span = 1;
+    expect_refused(&broken, arena, &made_up_kernels, true, "by_span 1: 0, or",
+		   "a candidate source has no span form");
+    uint64_t span_arena = 0;
+    struct ds41f_index_scan_description spans =
+	    valid_description(DS41F_INDEX_SPLIT_MAX_ROWS, DS41F_POOLED_RATIO,
+			      DS41F_CONTEXT_MOST, &span_arena);
+    spans.by_span = 1;
+    for (uint32_t pass = 0; pass < DS41F_INDEX_SPLIT_LAUNCH_COUNT; pass++) {
+	    kernels = made_up_kernels;
+	    kernels.span_split[pass] = BACKEND_NO_KERNEL;
+	    expect_refused(
+		    &spans, span_arena, &kernels, true, RULE_KERNEL,
+		    "each split pass by the span forms needs a prepared kernel");
+    }
+    broken = valid;
+    kernels = made_up_kernels;
     broken.scores.byte_count -= 1u;
     expect_refused(&broken, arena, &made_up_kernels, true, RULE_TOUCHED,
                    "scratch bytes cannot hide a short score payload");
@@ -1005,6 +1308,268 @@ static void test_split_refused(void)
 			       SELECT_HANDLE,
 	       "small and wide fallback needs no scratch or split handles");
     }
+}
+
+/* ---- the key shares ---- */
+
+static void test_share_places(void)
+{
+	uint32_t own[SHARES] = { 0 };
+	context_text = "the entries of the cards";
+	for (uint32_t entry = 0; entry <= SHARE_COUNTED_ENTRIES; entry++) {
+		uint32_t sum = 0;
+		for (uint32_t share = 0; share < SHARES; share++) {
+			sum += ds41f_key_share_entries(entry, share);
+			expect(ds41f_key_share_entries(entry, share) ==
+					       own[share] &&
+				       own[share] <= ds41f_key_entries_held(
+							     entry, share + 1u),
+			       "a card has the entries of its tiles, and room for them");
+		}
+		expect(sum == entry &&
+			       ds41f_key_entries_held(entry, 0) == entry,
+		       "every entry is one card's; without shares a card holds all");
+		const uint32_t share = entry / DS41F_KEYS_PER_TILE % SHARES;
+		expect(ds41f_key_share_place(entry) == own[share] &&
+			       ds41f_key_share_entry(own[share], share) ==
+				       entry,
+		       "an entry's place is the count of its card's before it, and back");
+		own[share]++;
+	}
+	const uint32_t most = DS41F_CONTEXT_MOST / DS41F_POOLED_RATIO;
+	expect(ds41f_key_share_entry(ds41f_key_share_place(most - 1u),
+				     SHARES - 1u) == most - 1u &&
+		       ds41f_key_entries_held(most, 1u) == most / SHARES,
+	       "the longest context's last entry is the last card's");
+}
+
+/* A pool's scores of an entry each, a card's of its own, and of the entries that some card picked */
+struct share_scores {
+	uint16_t *whole, *own, *best;
+	uint32_t *entries;
+	bool *is_picked;
+};
+
+/* `count` entries' scores: the whole pool's selection, and that of the cards' own 512 best together. */
+static bool share_selection_is_whole(const struct share_scores *scores,
+				     uint32_t count)
+{
+	int32_t whole[SELECTED], merged[SELECTED], places[SELECTED];
+	uint32_t picked = 0;
+	for (uint32_t entry = 0; entry < count; entry++)
+		scores->whole[entry] = (uint16_t)(SHARE_SCORE_FIRST +
+						  (entry * SHARE_HASH_FACTOR >>
+						   SHARE_HASH_SHIFT) %
+							  SHARE_SCORES);
+	for (uint32_t share = 0; share < SHARES; share++) {
+		const uint32_t held = ds41f_key_share_entries(count, share);
+		for (uint32_t place = 0; place < held; place++)
+			scores->own[place] =
+				scores->whole[ds41f_key_share_entry(place,
+								    share)];
+		ds41f_test_index_select(scores->own, held, false, places);
+		for (uint32_t pick = 0; pick < SELECTED && places[pick] >= 0;
+		     pick++)
+			scores->is_picked[ds41f_key_share_entry(
+				(uint32_t)places[pick], share)] = true;
+	}
+	for (uint32_t entry = 0; entry < count; entry++)
+		if (scores->is_picked[entry]) {
+			scores->entries[picked] = entry;
+			scores->best[picked++] = scores->whole[entry];
+		}
+	ds41f_test_index_select(scores->whole, count, false, whole);
+	ds41f_test_index_select(scores->best, picked, false, merged);
+	for (uint32_t pick = 0; pick < SELECTED && merged[pick] >= 0; pick++)
+		merged[pick] = (int32_t)scores->entries[merged[pick]];
+	return memcmp(whole, merged, sizeof(whole)) == 0;
+}
+
+static void share_selection_held(uint32_t count)
+{
+	const struct share_scores scores = {
+		calloc(count + 1u, sizeof(*scores.whole)),
+		calloc(count + 1u, sizeof(*scores.own)),
+		calloc(count + 1u, sizeof(*scores.best)),
+		calloc(count + 1u, sizeof(*scores.entries)),
+		calloc(count + 1u, sizeof(*scores.is_picked))
+	};
+	expect(scores.whole != NULL && scores.own != NULL &&
+		       scores.best != NULL && scores.entries != NULL &&
+		       scores.is_picked != NULL &&
+		       share_selection_is_whole(&scores, count),
+	       "the best of the cards' best are the whole pool's");
+	free(scores.whole);
+	free(scores.own);
+	free(scores.best);
+	free(scores.entries);
+	free(scores.is_picked);
+}
+
+/* A valid description of a card's share, ranges one behind another; its scores last. */
+static struct ds41f_index_share_description
+share_description(uint64_t *arena_out)
+{
+	const uint64_t held =
+		held_entries(LARGEST_CONTEXT / DS41F_POOLED_RATIO, SHARES - 1u);
+	uint64_t end = 0;
+	struct ds41f_index_share_description own = {
+		.share_stride = (uint64_t)STEP_WIDE_LEAST_ROWS *
+				DS41F_ARRAY_ALIGNMENT_BYTES *
+				LINEAR_MAXIMUM_ROWS,
+		.context_token_limit = LARGEST_CONTEXT,
+		.ratio = DS41F_POOLED_RATIO,
+		.key_share = SHARES - 1u,
+		.row_count = SHARE_ROWS,
+		.step_row_first = SHARE_FIRST_ROW
+	};
+	own.step = next_range(&end,
+			      STEP_BLOCK_BYTES_VALUE +
+				      (uint64_t)(SHARE_FIRST_ROW + SHARE_ROWS) *
+					      STEP_ROW_BYTES_VALUE);
+	own.selection = next_range(&end, (uint64_t)SHARE_ROWS *
+						 DS41F_SELECTION_ROW_BYTES);
+	own.picks =
+		next_range(&end, (SHARES - 1u) * own.share_stride +
+					 (uint64_t)SHARE_ROWS *
+						 DS41F_INDEX_PICKS_ROW_BYTES);
+	own.scores =
+		next_range(&end, SHARE_ROWS * held * DS41F_INDEX_SCORE_BYTES);
+	*arena_out = own.scores.byte_offset + own.scores.byte_count;
+	return own;
+}
+
+static void test_share_launches(void)
+{
+	uint64_t arena = 0;
+	const struct ds41f_index_share_description own =
+		share_description(&arena);
+	const struct ds41f_index_picks_arguments picks = {
+		own.step.byte_offset,
+		own.scores.byte_offset,
+		own.selection.byte_offset,
+		own.picks.byte_offset + (own.key_share - 1u) * own.share_stride,
+		own.context_token_limit,
+		own.ratio,
+		own.key_share,
+		own.step_row_first
+	};
+	const struct ds41f_index_merge_arguments merge = {
+		own.step.byte_offset,	 own.picks.byte_offset,
+		own.share_stride,	 own.selection.byte_offset,
+		own.context_token_limit, own.ratio,
+		own.step_row_first,	 0
+	};
+	const void *const records[] = { &picks, &merge };
+	const uint32_t handles[] = { PICKS_HANDLE, MERGE_HANDLE };
+	struct kernel_launch made[COUNT_OF(records)];
+	context_text = "the launches of a card's share";
+	expect(ds41f_index_picks_prepare(&own, arena, &made_up_kernels,
+					 &made[0]) == STATUS_OK &&
+		       ds41f_index_merge_prepare(&own, own.scores.byte_offset,
+						 &made_up_kernels,
+						 &made[1]) == STATUS_OK,
+	       "both are prepared, the merge without the scores");
+	for (size_t launch = 0; launch < COUNT_OF(records); launch++) {
+		struct kernel_launch expected;
+		memset(&expected, 0, sizeof(expected));
+		expected.kernel = handles[launch];
+		expected.grid[0] = SHARE_ROWS;
+		expected.block[0] = DS41F_INDEX_SHARE_THREADS;
+		for (uint32_t axis = 1; axis < LAUNCH_DIMENSIONS; axis++)
+			expected.grid[axis] = expected.block[axis] = 1;
+		expected.argument_byte_count = sizeof(picks);
+		memcpy(expected.argument, records[launch], sizeof(picks));
+		expect(memcmp(&made[launch], &expected, sizeof(expected)) == 0,
+		       "a launch is its record's, every byte");
+	}
+}
+
+/* A broken description: refused by both, or by the picks alone, with a line of the words. */
+static void share_refused(const struct ds41f_index_share_description *own,
+			  uint64_t arena,
+			  const struct ds41f_index_scan_kernels *kernels,
+			  bool merge_too, const char *words, const char *what)
+{
+	struct kernel_launch launch;
+	char logged[CAPTURE_CAPACITY];
+	capture_begin();
+	const result_status status =
+		ds41f_index_picks_prepare(own, arena, kernels, &launch);
+	capture_end(logged, sizeof(logged));
+	expect(status == STATUS_INVALID_ARGUMENT, what);
+	expect_one_error_line_with(logged, words, what);
+	capture_begin();
+	const result_status merged =
+		ds41f_index_merge_prepare(own, arena, kernels, &launch);
+	capture_end(logged, sizeof(logged));
+	expect(merged == (merge_too ? STATUS_INVALID_ARGUMENT : STATUS_OK),
+	       what);
+}
+
+static void test_share_refused(void)
+{
+	uint64_t arena = 0;
+	const struct ds41f_index_share_description valid =
+		share_description(&arena);
+	struct ds41f_index_share_description own = valid;
+	struct ds41f_index_scan_kernels kernels = made_up_kernels;
+	context_text = "a refused share";
+	kernels.picks = BACKEND_NO_KERNEL;
+	share_refused(&valid, arena, &kernels, false, RULE_KERNEL,
+		      "the picks' kernel is not prepared");
+	own.key_share = 0;
+	share_refused(&own, arena, &made_up_kernels, true, RULE_SHARES,
+		      "no share");
+	own.key_share = SHARES + 1u;
+	share_refused(&own, arena, &made_up_kernels, true, RULE_SHARES,
+		      "a share beyond the last");
+	own = valid;
+	own.row_count = 0;
+	share_refused(&own, arena, &made_up_kernels, true, RULE_SHARES,
+		      "no row");
+	own = valid;
+	own.share_stride += LINEAR_OFFSET_ALIGNMENT_BYTES >> 1u;
+	share_refused(&own, arena, &made_up_kernels, true, RULE_SHARES,
+		      "a stride off the arrays' alignment");
+	own = valid;
+	own.share_stride = 0;
+	share_refused(&own, arena, &made_up_kernels, true, RULE_SHARES,
+		      "a stride that does not hold the rows");
+	own = valid;
+	own.picks.byte_count -= 1u;
+	share_refused(&own, arena, &made_up_kernels, true, RULE_TOUCHED,
+		      "the picks a byte short");
+	own = valid;
+	own.scores.byte_count -= 1u;
+	share_refused(&own, arena, &made_up_kernels, false, RULE_TOUCHED,
+		      "the scores a byte short, which the merge does not read");
+	own = valid;
+	own.picks.byte_offset = own.selection.byte_offset;
+	share_refused(&own, arena, &made_up_kernels, true, RULE_SHARED,
+		      "the picks on the selection");
+}
+
+static void test_key_shares(void)
+{
+	static const uint32_t counts[] = {
+		0,
+		1,
+		DS41F_KEYS_PER_TILE,
+		DS41F_KEY_SHARE_TURN_ENTRIES + 1u,
+		SELECTED,
+		SELECTED + 1u,
+		SHARES * SELECTED - 1u,
+		SHARES * SELECTED + DS41F_KEYS_PER_TILE,
+		LARGEST_CONTEXT,
+		DS41F_CONTEXT_MOST / DS41F_POOLED_RATIO
+	};
+	test_share_places();
+	context_text = "the selection from the cards' picks";
+	for (size_t index = 0; index < COUNT_OF(counts); index++)
+		share_selection_held(counts[index]);
+	test_share_launches();
+	test_share_refused();
 }
 
 /* ---- the reference ---- */
@@ -1163,12 +1728,15 @@ int main(void)
         return EXIT_FAILURE;
     }
     test_kernels_prepare();
+    test_span_kernels_prepare();
     test_accepted();
     test_most_segments();
+    test_by_span();
     test_span_rows();
     test_offset_rows();
     test_refused();
     test_split_refused();
+    test_key_shares();
     test_rounding();
     test_layouts_and_hand_cases();
     (void)close(capture_descriptor);

@@ -615,9 +615,8 @@ result_status ds41f_tp_program_prepare(
 					slabs;
 			if ((canonical->cards[card].layers >> layer & 1u) !=
 				    0 &&
-			    ds41f_fitq2_matrix(
-				    &canonical->layer_tensors
-					     [layer][DS41F_TENSOR_SHARED_GATE]))
+			    ds41f_fitq2_dense_layer(
+				    canonical->layer_tensors[layer]))
 				launch_capacity[card] +=
 					DS41F_FITQ2_DENSE_EXTRA_LAUNCHES *
 					slabs;
@@ -831,6 +830,7 @@ result_status ds41f_tp_program_prepare(
 			0, has_views ? made->views[card] : NULL,
 			has_views ? slabs + (halves ? DS41F_HALF_VIEWS : 0u) :
 				    0,
+			canonical->engram_row_code,
 			canonical->limits.draft_positions == 0 ||
 					card != canonical->result_card ?
 				PROGRAM_NOWHERE :

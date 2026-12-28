@@ -39,6 +39,7 @@
 #include "models/deepseek_v41_flash/hyper_connection/ds41f_hyper_connection.h"
 #include "engine/library/tensor_parallel/peer_row_copy.h"
 #include "models/deepseek_v41_flash/indexer/ds41f_index_scan.h"
+#include "models/deepseek_v41_flash/indexer/ds41f_index_share.h"
 #include "models/deepseek_v41_flash/vision/ds41f_image_routing.h"
 #include "models/deepseek_v41_flash/moe/ds41f_router.h"
 #include "engine/library/block_scaled_linear/relaxed_linear.h"
@@ -94,11 +95,46 @@ bool ds41f_card_has_exl3(const struct ds41f_plan *plan, uint32_t card)
 	return false;
 }
 
+/* --tp_index_key_shares: of each such layer a card's tiles, which are no copies of another card's: an identity a layer
+ * and card, behind every other range's. A unit is the card's tile of a turn, so the units of a session's tokens hold
+ * every tile that the card has of them. */
+static uint32_t key_share_ranges_make(const struct ds41f_plan *plan,
+				      struct session_range *ranges)
+{
+	uint32_t count = 0;
+	const uint32_t tile =
+		DS41F_KEYS_PER_TILE * DS41F_KEY_ENTRY_BYTES(plan->key_records);
+	for (uint32_t layer = 0; layer < DS41F_WALK_LAYERS; layer++) {
+		const uint64_t keys = plan->key_session_bytes[layer];
+		for (uint32_t card = 0; card < plan->card_count; card++) {
+			const struct ds41f_card *const planned =
+				&plan->cards[card];
+			if (ds41f_key_share_of(planned, layer) != 0 &&
+			    planned->key_tiles_offset[layer] != PROGRAM_NOWHERE)
+				ranges[count++] = (struct session_range){
+					planned->key_tiles_offset[layer],
+					keys,
+					keys / tile,
+					tile,
+					DS41F_POOLED_RATIO *
+						DS41F_KEY_SHARE_TURN_ENTRIES,
+					card,
+					DS41F_WALK_LAYERS *
+							DS41F_SESSION_KINDS +
+						layer * BACKEND_MAXIMUM_CARDS +
+						card
+				};
+		}
+	}
+	return count;
+}
+
 /* What a session keeps on the cards (model_program.h): of each walk layer, on every card that holds them, its window
  * ring,
  * its compressor slots, its pool's entries and its key tiles (a mirror's too), identity SESSION_KINDS *
  * layer + kind;
- * a draft stage has its ring alone (160, 164, 168), so a plan without the draft keeps its identities. */
+ * a draft stage has its ring alone (160, 164, 168), so a plan without the draft keeps its identities. Key tiles that
+ * the cards hold in turn: key_share_ranges_make's, behind those. */
 uint32_t ds41f_session_ranges_make(const struct ds41f_plan *plan,
 				   struct session_range *ranges)
 {
@@ -141,7 +177,11 @@ uint32_t ds41f_session_ranges_make(const struct ds41f_plan *plan,
 						  ratio * DS41F_KEYS_PER_TILE,
 						  card, 0 }
 					};
-				if (kinds[kind].offset != PROGRAM_NOWHERE) {
+				const bool is_shared =
+					kind == DS41F_SESSION_KEYS &&
+					ds41f_key_share_of(planned, layer) != 0;
+				if (kinds[kind].offset != PROGRAM_NOWHERE &&
+				    !is_shared) {
 					ranges[count] = kinds[kind];
 					ranges[count++].identity =
 						layer * DS41F_SESSION_KINDS +
@@ -150,7 +190,7 @@ uint32_t ds41f_session_ranges_make(const struct ds41f_plan *plan,
 			}
 		}
 	}
-	return count;
+	return count + key_share_ranges_make(plan, &ranges[count]);
 }
 
 void ds41f_checkpoints_make(const struct ds41f_plan *plan,
@@ -299,6 +339,7 @@ void ds41f_rows_select(struct ds41f_builder *b, uint32_t view,
 					b->plan->span_core,
 					planned->core_span_rows != 0,
 					b->plan->pairs_narrow,
+					b->plan->heads_narrow,
 					(enum ds41f_array)array,
 					(enum ds41f_rows)ds41f_array_bytes[array]
 						.rows);
@@ -501,6 +542,8 @@ MUST_CHECK result_status ds41f_card_select(struct ds41f_builder *b,
 	b->card = card;
 	b->arena = b->plan->cards[card].arena_byte_count;
 	b->draft_carry_kernel = BACKEND_NO_KERNEL;
+	for (uint32_t kernel = 0; kernel < DS41F_STEP_SHELL_KERNELS; kernel++)
+		b->step_shell_kernels[kernel] = BACKEND_NO_KERNEL;
 	ds41f_chunk_select(b);
 	const uint32_t arithmetic_class =
 		b->descriptions[card].arithmetic_class;
@@ -527,6 +570,11 @@ MUST_CHECK result_status ds41f_card_select(struct ds41f_builder *b,
 			 status;
 	status = DS41F_THEN(ds41f_index_scan_kernels_prepare(
 		b->backend, opened, arithmetic_class, &b->scan));
+	if (b->plan->index_span_kernels != 0 && b->plan->key_records == 0 &&
+	    arithmetic_class == ARITHMETIC_CLASS_SM_80 &&
+	    b->program_rows >= DS41F_INDEX_SPAN_LEAST_ROWS)
+		status = DS41F_THEN(ds41f_index_span_kernels_prepare(
+			b->backend, opened, arithmetic_class, &b->scan));
 	status = DS41F_THEN(ds41f_attention_core_kernels_prepare(
 		b->backend, opened, arithmetic_class, &b->core));
 	/* the pool's FP4 records: their compressor and core kernels on every card */
@@ -543,13 +591,23 @@ MUST_CHECK result_status ds41f_card_select(struct ds41f_builder *b,
 		status = DS41F_THEN(ds41f_index_scan_records_prepare(
 			b->backend, opened, arithmetic_class, &b->scan));
 	}
+	if (b->plan->cards[card].key_share != 0)
+		status = DS41F_THEN(ds41f_index_share_kernels_prepare(
+			b->backend, opened, arithmetic_class, &b->scan));
 	status = DS41F_THEN(ds41f_engram_rows_kernels_prepare(
-		b->backend, opened, &b->engram));
+		b->backend, opened, b->plan->engram_row_code, &b->engram));
+	if (b->plan->engram_split)
+		status = DS41F_THEN(ds41f_engram_split_kernels_prepare(
+			b->backend, opened, &b->engram));
 	status = DS41F_THEN(
 		sampler_kernels_prepare(b->backend, opened, &b->sampler));
 	if (b->vision_active) {
 		status = DS41F_THEN(ds41f_image_routing_kernels_prepare(
 			b->backend, opened, &b->image_routing));
+		if (b->plan->engram_split)
+			status = DS41F_THEN(
+				ds41f_image_engram_split_kernel_prepare(
+					b->backend, opened, &b->image_routing));
 		/* the cards that embed: card 0, or every rank of a TP split with images */
 		if (card == 0 || b->tp_description != NULL) {
 			status = DS41F_THEN(ds41f_vision_kernels_prepare(
@@ -629,6 +687,19 @@ MUST_CHECK result_status ds41f_card_select(struct ds41f_builder *b,
 				 b->backend, opened, DS41F_MODULE_TRUNK_RELAXED,
 				 arithmetic_class, &b->relaxed)) :
 			 status;
+	/* --core_row_blocks=3: a chunk's dense products read and write whole words, by kernels in the same places */
+	if (b->plan->core_row_joined && b->slab_count > 1u &&
+	    b->plan->cards[card].core_span_rows != 0 &&
+	    arithmetic_class == ARITHMETIC_CLASS_SM_80) {
+		status = DS41F_THEN(relaxed_linear_words_prepare(
+			b->backend, opened, DS41F_MODULE_TRUNK_RELAXED,
+			&b->relaxed));
+		status = DS41F_THEN(b->backend->kernel_prepare(
+			opened, KERNEL_FILE_ACTIVATION_QUANTIZE,
+			KERNEL_ACTIVATION_QUANTIZE_WORDS,
+			ACTIVATION_QUANTIZE_ARGUMENT_BYTES,
+			&b->linear.activation_quantize));
+	}
 	status = arithmetic_class == ARITHMETIC_CLASS_SM_80 &&
 				 b->plan->cards[card].layers != 0 &&
 				 (b->chunk_rows >= b->plan->expert_tile_rows ||

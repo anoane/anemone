@@ -370,6 +370,16 @@ MUST_CHECK result_status engram_sources_prepare(void)
 	/* over a FITQ 2.0 folder the tables are the original pack's, read from its copies */
 	const bool is_beside = fitq2_source_is_open() &&
 			       !snapshot_source_is_open();
+	const struct engram_description *const tables =
+		engram_description_of(engram);
+	if (tables != NULL && tables->row_code != 0) {
+		(void)fprintf(
+			stderr,
+			"engram: refused: a FITQ 2.0 folder's own Engram tables (--fitq2_tables=1) are served from RAM "
+			"alone: free host memory or give --engram_ram_percent=100, or --fitq2_tables=0 for the "
+			"original weights' tables\n");
+		return STATUS_UNSUPPORTED;
+	}
 	if (is_beside)
 		count = fitq2_original_paths(&given);
 	if (storage_operations == &storage_snapshot && !is_beside) {

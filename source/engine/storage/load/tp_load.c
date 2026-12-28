@@ -1303,21 +1303,98 @@ host_extent_read_parallel(const struct tp_host_load_request *request,
 	return wrong_digest ? STATUS_CORRUPT_PACK : last_status;
 }
 
+/* host_extent_read, on request's threads where it names any */
+MUST_CHECK static result_status
+host_extent_take(const struct tp_host_load_request *request,
+		 const struct storage_description *storage,
+		 const struct pack_extent *extent, unsigned char *destination,
+		 struct tp_host_load_result *result)
+{
+	return request->worker_count != 0 ?
+		       host_extent_read_parallel(request, storage, extent,
+						 destination, result) :
+		       host_extent_read(request, storage, extent, destination,
+					result);
+}
+
+static bool host_request_is_valid(const struct tp_host_load_request *request,
+				  const struct tp_host_load_result *result)
+{
+	return request != NULL && result != NULL && request->plan != NULL &&
+	       request->plan->pack != NULL &&
+	       request->plan->extent_offsets != NULL &&
+	       request->storage != NULL && request->reader != NULL &&
+	       request->storage->reader_describe != NULL &&
+	       request->storage->reader_read != NULL &&
+	       (request->host_arena != NULL ||
+		request->host_arena_byte_count == 0) &&
+	       request->worker_count <= TP_LOAD_MAXIMUM_WORKERS &&
+	       request->chunk_bytes % PACK_BLOCK_BYTES == 0 &&
+	       request->chunk_bytes <= TP_HOST_LOAD_CHUNK_BYTES_MOST &&
+	       host_request_apart(request, result);
+}
+
+/* The reader's description, checked against the request's pack and host arena */
+MUST_CHECK static result_status
+host_storage_describe(const struct tp_host_load_request *request,
+		      struct storage_description *storage)
+{
+	const result_status status =
+		request->storage->reader_describe(request->reader, storage);
+	if (status != STATUS_OK)
+		return status;
+	return storage->byte_count == pack_header_of(request->plan->pack)
+					       ->file_byte_count &&
+			       storage->copy_count != 0 &&
+			       storage->copy_count <= STORAGE_MAXIMUM_COPIES &&
+			       storage->block_alignment_bytes != 0 &&
+			       (storage->block_alignment_bytes &
+				(storage->block_alignment_bytes - 1u)) == 0 &&
+			       PACK_BLOCK_BYTES %
+					       storage->block_alignment_bytes ==
+				       0 &&
+			       (uintptr_t)request->host_arena %
+					       storage->block_alignment_bytes ==
+				       0 ?
+		       STATUS_OK :
+		       STATUS_INVALID_ARGUMENT;
+}
+
+result_status tp_host_extent_run(const struct tp_host_load_request *request,
+				 uint32_t extent_index,
+				 struct tp_host_load_result *result_out)
+{
+	if (!host_request_is_valid(request, result_out))
+		return STATUS_INVALID_ARGUMENT;
+	const struct pack_header *const header =
+		pack_header_of(request->plan->pack);
+	if (extent_index >= header->extent_count)
+		return STATUS_INVALID_ARGUMENT;
+	const struct pack_extent *const extent =
+		&pack_extents_of(request->plan->pack)[extent_index];
+	if (extent->byte_count == 0 ||
+	    extent->byte_count % PACK_BLOCK_BYTES != 0 ||
+	    extent->byte_offset % PACK_BLOCK_BYTES != 0 ||
+	    extent->byte_offset > header->file_byte_count ||
+	    extent->byte_count >
+		    header->file_byte_count - extent->byte_offset ||
+	    extent->byte_count > request->host_arena_byte_count)
+		return STATUS_INVALID_ARGUMENT;
+	struct storage_description storage;
+	struct tp_host_load_result result = { 0 };
+	result_status status = host_storage_describe(request, &storage);
+	if (status == STATUS_OK)
+		status = host_extent_take(request, &storage, extent,
+					  request->host_arena, &result);
+	if (status == STATUS_OK)
+		*result_out = result;
+	return status;
+}
+
 result_status tp_host_load_run(const struct tp_host_load_request *request,
 			       struct tp_host_load_result *result_out)
 {
-	if (request == NULL || result_out == NULL || request->plan == NULL ||
-	    request->plan->pack == NULL ||
-	    request->plan->extent_offsets == NULL || request->storage == NULL ||
-	    request->reader == NULL ||
-	    request->storage->reader_describe == NULL ||
-	    request->storage->reader_read == NULL ||
-	    (request->host_arena == NULL &&
-	     request->host_arena_byte_count != 0) ||
-	    request->worker_count > TP_LOAD_MAXIMUM_WORKERS ||
-	    request->chunk_bytes % PACK_BLOCK_BYTES != 0 ||
-	    request->chunk_bytes > TP_HOST_LOAD_CHUNK_BYTES_MOST ||
-	    !host_request_apart(request, result_out))
+	if (!host_request_is_valid(request, result_out))
 		return STATUS_INVALID_ARGUMENT;
 	struct tp_host_load_plan checked;
 	result_status status = host_layout_check(request->plan->pack,
@@ -1332,20 +1409,10 @@ result_status tp_host_load_run(const struct tp_host_load_request *request,
 	    (checked.host_byte_count != 0 && request->host_arena == NULL))
 		return STATUS_INVALID_ARGUMENT;
 	struct storage_description storage;
-	status = request->storage->reader_describe(request->reader, &storage);
+	status = host_storage_describe(request, &storage);
 	if (status != STATUS_OK)
 		return status;
-	if (storage.byte_count !=
-		    pack_header_of(checked.pack)->file_byte_count ||
-	    storage.copy_count == 0 ||
-	    storage.copy_count > STORAGE_MAXIMUM_COPIES ||
-	    storage.block_alignment_bytes == 0 ||
-	    (storage.block_alignment_bytes &
-	     (storage.block_alignment_bytes - 1u)) != 0 ||
-	    PACK_BLOCK_BYTES % storage.block_alignment_bytes != 0 ||
-	    (uintptr_t)request->host_arena % storage.block_alignment_bytes !=
-		    0 ||
-	    checked.host_byte_count > UINT64_MAX / storage.copy_count)
+	if (checked.host_byte_count > UINT64_MAX / storage.copy_count)
 		return STATUS_INVALID_ARGUMENT;
 	const struct pack_extent *const extents = pack_extents_of(checked.pack);
 	struct tp_host_load_result result = { 0 };
@@ -1363,14 +1430,8 @@ result_status tp_host_load_run(const struct tp_host_load_request *request,
 		unsigned char *const destination =
 			(unsigned char *)request->host_arena +
 			checked.extent_offsets[index];
-		status = request->worker_count != 0 ?
-				 host_extent_read_parallel(request, &storage,
-							   &extents[index],
-							   destination,
-							   &result) :
-				 host_extent_read(request, &storage,
-						  &extents[index], destination,
-						  &result);
+		status = host_extent_take(request, &storage, &extents[index],
+					  destination, &result);
 	}
 	role_claimed(request->copies, TP_LOAD_ROLE_HOST);
 	if (status == STATUS_OK)

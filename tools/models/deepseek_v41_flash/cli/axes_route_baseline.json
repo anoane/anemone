@@ -2,7 +2,7 @@
   "SPDX_License_Identifier": "AGPL-3.0-or-later",
   "schema": 2,
   "source_commit": "5ea26e720c79f85f0d78d8c62a6a3324243756d5",
-  "scope": "Test-only route and hold envelope per GPU split, recorded at the per-split axis tables (8 Nov 2026: baselines are raw engine defaults, explicit --placement pins the split) and re-recorded at stage 2 (category=code depth 7, focus=decode arm 1, TP4_PRO decode rows 6, clamped bounds). Each row stage 2 changed keeps its stage-1 values and names its basis: a route arm below or unmeasured (stage 2's GPU confirmation set covers them). The TP splits' concurrency=balanced repeats the single set until stage 3, so TP4_PRO's balanced rows take their single rows' bases (stage 2 changes no TP4_EXL3 row). The recipes yield their draft knobs (and TP4_PRO's rows) to the stage-2 sets, so each recipe row no stage-2 set reaches is the recipe as measured. A later route-family or schedule change needs recorded native comparison; modifiers also need route-local evidence. Re-recorded at stage 3 (each split's base recipe over the raw defaults; the owner's concurrency=balanced rule; the TP4_EXL3 exact-shaping set): each row stage 3 changed keeps its stage-2 values under stage2 and names stage3_basis (q4_on, r7c_g3, same_parsed_configuration, or unmeasured: the per-split run of 9 Nov 2026). Relabelled (stage 3 review D1): same_parsed_configuration is only TP4_EXL3's single rows, whose serve at the default 1M context fits one session and so takes --session_slots=1's defaults, the stage-2 row's parse (U6 arm A5); TP4_PRO's single rows serve the most sessions that fit (two at 1M) where stage 2 served one, so they are unmeasured (U6). Re-recorded for unbounded sessions (9 Nov: context is the user's choice, default 1M, and serve takes as many sessions as fit; no axis set pins --context_tokens or --session_slots): each row this changed keeps its stage-3 values under stage3 and names unbounded_basis unbounded_defaults (unmeasured until U6). The raw defaults themselves (U5a: 1M context on both commands, serve --session_slots=max) change the geometry of every row that pins neither, without changing its route signature; U6 measures them. Re-recorded at v0.0.9-beta (30 Nov 2026): PP5's base takes the balanced recipe's measured settings over its route (the R5 layout, the draft set of session acceptance 6, draft block 7 and 7 positions, the diagonal order and the arrival gate on front steps), focus=decode adds its recipe's L4 layout and focus=prefill its recipe's Z8 layout and schedule (route arms balanced_r5, decode_l4, prefill_z8; PP5 at pipeline depth 5 with 6 serving slots at 1M, outputs identical to v0.0.8-alpha's release executable's). Each row this changed keeps its v0.0.8 values under v008 and names v009_basis: the arm whose measured recipe it is (concurrency=balanced rows), or unmeasured (concurrency=single, whose 6 rows clamp the draft block; concurrency=multiple, the depth-8 recipe under the base's schedule and the focus layouts). PP5's base also serves with prompt chunks (--prefill_prompt_chunks=1, 30 Nov 2026): the same 96 rows take their new signature, keep their v0.0.8 values and v009_basis, and name v009_serve_basis: prompt_chunks_r5 (the base rows, R5), prompt_chunks_l4 (focus=decode, L4) or unmeasured (focus=prefill's Z8, concurrency single and multiple). Re-recorded for GPU split TP4_A4NX (2 Dec 2026): GPU split TP4_A4NX's rows are added, each a new route (tp4_a4nx_basis new_split) on TP4_EXL3's engine and recipes over the A4NX map with the split's I8X2 default; their measured arms are the A4NX R&D and TP4_EXL3 auto-batching runs of 1-2 Dec 2026 (TP4_EXL3 on the A4NX map with --exl3_unrated_map=1 --exl3_tc_form=1), and exactness=exact is held (no reference recipe). Re-recorded at v0.0.10 (2 Dec 2026): PP5 gains an exactness=fast set, the pool's FP4 records (--attention_pool_fp4=1, lossy with its measured loss) and, under focus=prefill, the PR layout that spends the memory they free in place of Z8. Each PP5 fast row this changed keeps its v0.0.9-beta values under v009_fp16 and names v010_basis: a lossy arm (lossy_arms: fast_base, fast_prefill, fast_multiple; outputs differ by design, their loss measured) or unmeasured (concurrency=single, focus=decode, and concurrency=multiple with focus=decode or prefill). Of a lossy arm, evidence_sha256 is its arm record's and source_commit the build's commit. Re-recorded for GPU split PP5_A4NX (2 Dec 2026): GPU split PP5_A4NX's rows are added, each a new route (pp5_a4nx_basis new_split) on PP5's pipeline and recipes over its hybrid map (the CMPs' layers A4NX on the tensor cores at the full intermediate, the PRO's original) with the split's I8X2 default; exactness=exact is held (no reference recipe) and its fast rows are its balanced rows (no fast set). Re-recorded for GPU split TP4_FITQ (5 Dec 2026, R&D branch rnd/v011-fitq, never a release default): GPU split TP4_FITQ's rows are added, each a new route (tp4_fitq_basis new_split): TP4_A4NX's sets with --placement=tp4_fitq on a FITQ map (weight format 7), unmeasured; exactness=exact is held (no reference recipe). Re-recorded for the PP5 draft (v0.0.15, 19 Dec 2026): the base drafts with block 7 by the rate policy at checkpoint 1214's round costs and acceptance, and concurrency=single and multiple and focus=decode leave the draft to it; the changed rows keep their former values under v014_draft5 and name their basis (v015_basis): draft_rate7 (exactness=balanced, concurrency balanced or single, focus balanced or ttft) or unmeasured. Re-recorded for v0.0.16 fix1 (21 Dec 2026): the PP5 and PP5_A4NX bases serve with --prefix_reuse_tokens=0 (any kept prefix reused, as v0.0.15 did; the raw 64 read a repeated short prompt's kept prefix again); each changed row keeps its former values (after any receipt that took it there) under v016_reuse_previous and names v016_reuse_basis: reuse_any_r5 (the all-balanced PP5 route, measured with identical outputs) or unmeasured (the other PP5 routes; PP5_A4NX, whose map of 1214 is not on the workstation). The change is the serving front's alone: which kept tokens a request goes on from.",
+  "scope": "Test-only route and hold envelope per GPU split, recorded at the per-split axis tables (8 Nov 2026: baselines are raw engine defaults, explicit --placement pins the split) and re-recorded at stage 2 (category=code depth 7, focus=decode arm 1, TP4_PRO decode rows 6, clamped bounds). Each row stage 2 changed keeps its stage-1 values and names its basis: a route arm below or unmeasured (stage 2's GPU confirmation set covers them). The TP splits' concurrency=balanced repeats the single set until stage 3, so TP4_PRO's balanced rows take their single rows' bases (stage 2 changes no TP4_EXL3 row). The recipes yield their draft knobs (and TP4_PRO's rows) to the stage-2 sets, so each recipe row no stage-2 set reaches is the recipe as measured. A later route-family or schedule change needs recorded native comparison; modifiers also need route-local evidence. Re-recorded at stage 3 (each split's base recipe over the raw defaults; the owner's concurrency=balanced rule; the TP4_EXL3 exact-shaping set): each row stage 3 changed keeps its stage-2 values under stage2 and names stage3_basis (q4_on, r7c_g3, same_parsed_configuration, or unmeasured: the per-split run of 9 Nov 2026). Relabelled (stage 3 review D1): same_parsed_configuration is only TP4_EXL3's single rows, whose serve at the default 1M context fits one session and so takes --session_slots=1's defaults, the stage-2 row's parse (U6 arm A5); TP4_PRO's single rows serve the most sessions that fit (two at 1M) where stage 2 served one, so they are unmeasured (U6). Re-recorded for unbounded sessions (9 Nov: context is the user's choice, default 1M, and serve takes as many sessions as fit; no axis set pins --context_tokens or --session_slots): each row this changed keeps its stage-3 values under stage3 and names unbounded_basis unbounded_defaults (unmeasured until U6). The raw defaults themselves (U5a: 1M context on both commands, serve --session_slots=max) change the geometry of every row that pins neither, without changing its route signature; U6 measures them. Re-recorded at v0.0.9-beta (30 Nov 2026): PP5's base takes the balanced recipe's measured settings over its route (the R5 layout, the draft set of session acceptance 6, draft block 7 and 7 positions, the diagonal order and the arrival gate on front steps), focus=decode adds its recipe's L4 layout and focus=prefill its recipe's Z8 layout and schedule (route arms balanced_r5, decode_l4, prefill_z8; PP5 at pipeline depth 5 with 6 serving slots at 1M, outputs identical to v0.0.8-alpha's release executable's). Each row this changed keeps its v0.0.8 values under v008 and names v009_basis: the arm whose measured recipe it is (concurrency=balanced rows), or unmeasured (concurrency=single, whose 6 rows clamp the draft block; concurrency=multiple, the depth-8 recipe under the base's schedule and the focus layouts). PP5's base also serves with prompt chunks (--prefill_prompt_chunks=1, 30 Nov 2026): the same 96 rows take their new signature, keep their v0.0.8 values and v009_basis, and name v009_serve_basis: prompt_chunks_r5 (the base rows, R5), prompt_chunks_l4 (focus=decode, L4) or unmeasured (focus=prefill's Z8, concurrency single and multiple). Re-recorded for GPU split TP4_A4NX (2 Dec 2026): GPU split TP4_A4NX's rows are added, each a new route (tp4_a4nx_basis new_split) on TP4_EXL3's engine and recipes over the A4NX map with the split's I8X2 default; their measured arms are the A4NX R&D and TP4_EXL3 auto-batching runs of 1-2 Dec 2026 (TP4_EXL3 on the A4NX map with --exl3_unrated_map=1 --exl3_tc_form=1), and exactness=exact is held (no reference recipe). Re-recorded at v0.0.10 (2 Dec 2026): PP5 gains an exactness=fast set, the pool's FP4 records (--attention_pool_fp4=1, lossy with its measured loss) and, under focus=prefill, the PR layout that spends the memory they free in place of Z8. Each PP5 fast row this changed keeps its v0.0.9-beta values under v009_fp16 and names v010_basis: a lossy arm (lossy_arms: fast_base, fast_prefill, fast_multiple; outputs differ by design, their loss measured) or unmeasured (concurrency=single, focus=decode, and concurrency=multiple with focus=decode or prefill). Of a lossy arm, evidence_sha256 is its arm record's and source_commit the build's commit. Re-recorded for GPU split PP5_A4NX (2 Dec 2026): GPU split PP5_A4NX's rows are added, each a new route (pp5_a4nx_basis new_split) on PP5's pipeline and recipes over its hybrid map (the CMPs' layers A4NX on the tensor cores at the full intermediate, the PRO's original) with the split's I8X2 default; exactness=exact is held (no reference recipe) and its fast rows are its balanced rows (no fast set). Re-recorded for GPU split TP4_FITQ (5 Dec 2026, R&D branch rnd/v011-fitq, never a release default): GPU split TP4_FITQ's rows are added, each a new route (tp4_fitq_basis new_split): TP4_A4NX's sets with --placement=tp4_fitq on a FITQ map (weight format 7), unmeasured; exactness=exact is held (no reference recipe). Re-recorded for the PP5 draft (v0.0.15, 19 Dec 2026): the base drafts with block 7 by the rate policy at checkpoint 1214's round costs and acceptance, and concurrency=single and multiple and focus=decode leave the draft to it; the changed rows keep their former values under v014_draft5 and name their basis (v015_basis): draft_rate7 (exactness=balanced, concurrency balanced or single, focus balanced or ttft) or unmeasured. Re-recorded for v0.0.16 fix1 (21 Dec 2026): the PP5 and PP5_A4NX bases serve with --prefix_reuse_tokens=0 (any kept prefix reused, as v0.0.15 did; the raw 64 read a repeated short prompt's kept prefix again); each changed row keeps its former values (after any receipt that took it there) under v016_reuse_previous and names v016_reuse_basis: reuse_any_r5 (the all-balanced PP5 route, measured with identical outputs) or unmeasured (the other PP5 routes; PP5_A4NX, whose map of 1214 is not on the workstation). The change is the serving front's alone: which kept tokens a request goes on from. Re-recorded for v0.0.22's fix of TP4_FITQ's focus=decode (28 Dec 2026): it no longer gives --prefill_decode_rows=2048 and --prefill_decode_rounds=1, which every thin serve of several sessions takes by itself since --prefill_decode_share; each changed row keeps its former values under v022_focus_previous and names v022_focus_basis same_parsed_configuration: the parser gives a serve of several sessions the same values as before. BATCH keeps its recipe's 1,024 rows, now also beside an explicit --wide_rows=2048.",
   "rows": [
     {
       "split": "pp5",
@@ -20223,12 +20223,21 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "e55effa8771d479886d81e445ff87f170fb77a6d835f847c9bd4e6f7773830e8",
+      "route_sha256": "5cd2dad4cb03f2ba2df5291cfde411f7ec543850051a3a5c1509eead5548dd8e",
       "session_values": [
         "0",
         null
       ],
-      "tp4_fitq_basis": "new_split"
+      "tp4_fitq_basis": "new_split",
+      "v022_focus_previous": {
+        "held": false,
+        "route_sha256": "9f841ab317cd190098a909459a62d3a0efc26dfa228d8415e56571bbcf156a17",
+        "session_values": [
+          "0",
+          null
+        ]
+      },
+      "v022_focus_basis": "same_parsed_configuration"
     },
     {
       "split": "tp4_fitq",
@@ -20305,7 +20314,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "d30970822e69458c4b1ba7ec2a520a521b485243bd9806895c0871010cabcb7d",
+      "route_sha256": "931873bd8f8345ff142e156c301bd6103863c6db9d91e8f65226bdbdad18cafd",
       "session_values": [
         "0",
         "0"
@@ -20319,7 +20328,16 @@
           "0"
         ]
       },
-      "v016_basis": "batch_r3_fitq"
+      "v016_basis": "batch_r3_fitq",
+      "v022_focus_previous": {
+        "held": false,
+        "route_sha256": "d30970822e69458c4b1ba7ec2a520a521b485243bd9806895c0871010cabcb7d",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "v022_focus_basis": "same_parsed_configuration"
     },
     {
       "split": "tp4_fitq",
@@ -20387,12 +20405,21 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "e55effa8771d479886d81e445ff87f170fb77a6d835f847c9bd4e6f7773830e8",
+      "route_sha256": "5cd2dad4cb03f2ba2df5291cfde411f7ec543850051a3a5c1509eead5548dd8e",
       "session_values": [
         "0",
         null
       ],
-      "tp4_fitq_basis": "new_split"
+      "tp4_fitq_basis": "new_split",
+      "v022_focus_previous": {
+        "held": false,
+        "route_sha256": "9f841ab317cd190098a909459a62d3a0efc26dfa228d8415e56571bbcf156a17",
+        "session_values": [
+          "0",
+          null
+        ]
+      },
+      "v022_focus_basis": "same_parsed_configuration"
     },
     {
       "split": "tp4_fitq",
@@ -20469,7 +20496,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "55d4b5c8865708a01cbc24e326daa7a6ae7012ed0d36955c86be8977afcb11b0",
+      "route_sha256": "8fbf9ced276d9cfccde958c2cb87d4b1182d0c37c4b99f0599c05e3b0e70e9c6",
       "session_values": [
         "0",
         null
@@ -20483,7 +20510,16 @@
           null
         ]
       },
-      "v013_basis": "fitq_i5"
+      "v013_basis": "fitq_i5",
+      "v022_focus_previous": {
+        "held": false,
+        "route_sha256": "7c7b3704042f5bb5315d16bd9d5175c7b9bcdaf55490f6487294a65958992a0c",
+        "session_values": [
+          "0",
+          null
+        ]
+      },
+      "v022_focus_basis": "same_parsed_configuration"
     },
     {
       "split": "tp4_fitq",
@@ -20587,7 +20623,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "d41ea4b49e5d30440ba7fb857f3f061d9398b9557fac50a6a617b702aadc62e0",
+      "route_sha256": "fa59af6b174eda547a113a5ad14e035d4cb269ca59573e095f5bbb32e911ab06",
       "session_values": [
         "0",
         "0"
@@ -20610,7 +20646,16 @@
           "0"
         ]
       },
-      "v016_basis": "batch_r3_fitq"
+      "v016_basis": "batch_r3_fitq",
+      "v022_focus_previous": {
+        "held": false,
+        "route_sha256": "d41ea4b49e5d30440ba7fb857f3f061d9398b9557fac50a6a617b702aadc62e0",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "v022_focus_basis": "same_parsed_configuration"
     },
     {
       "split": "tp4_fitq",
@@ -20705,7 +20750,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "55d4b5c8865708a01cbc24e326daa7a6ae7012ed0d36955c86be8977afcb11b0",
+      "route_sha256": "8fbf9ced276d9cfccde958c2cb87d4b1182d0c37c4b99f0599c05e3b0e70e9c6",
       "session_values": [
         "0",
         null
@@ -20719,7 +20764,16 @@
           null
         ]
       },
-      "v013_basis": "fitq_i5"
+      "v013_basis": "fitq_i5",
+      "v022_focus_previous": {
+        "held": false,
+        "route_sha256": "7c7b3704042f5bb5315d16bd9d5175c7b9bcdaf55490f6487294a65958992a0c",
+        "session_values": [
+          "0",
+          null
+        ]
+      },
+      "v022_focus_basis": "same_parsed_configuration"
     },
     {
       "split": "tp4_fitq",
@@ -20979,12 +21033,21 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b",
+      "route_sha256": "69154c326e525e74177f57ba5805d292ba87f7a0b9833e9e5a813603ba40e3db",
       "session_values": [
         "0",
         null
       ],
-      "tp4_fitq_basis": "new_split"
+      "tp4_fitq_basis": "new_split",
+      "v022_focus_previous": {
+        "held": false,
+        "route_sha256": "ba8823d1aa807582e4ecdab476e8b9c2feda0442f69a6aeaf699ffc16112d5b7",
+        "session_values": [
+          "0",
+          null
+        ]
+      },
+      "v022_focus_basis": "same_parsed_configuration"
     },
     {
       "split": "tp4_fitq",
@@ -21061,7 +21124,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "be17dea1813f7c5a17650ed05e20602fb1514f394ae183810a3c24345c2d3e0a",
+      "route_sha256": "5e462e4f158433ced058725a3bbe29c64afe8a931e49d3182a1f1322bd36b7db",
       "session_values": [
         "0",
         "0"
@@ -21075,7 +21138,16 @@
           "0"
         ]
       },
-      "v016_basis": "batch_r3_fitq"
+      "v016_basis": "batch_r3_fitq",
+      "v022_focus_previous": {
+        "held": false,
+        "route_sha256": "be17dea1813f7c5a17650ed05e20602fb1514f394ae183810a3c24345c2d3e0a",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "v022_focus_basis": "same_parsed_configuration"
     },
     {
       "split": "tp4_fitq",
@@ -21143,12 +21215,21 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b",
+      "route_sha256": "69154c326e525e74177f57ba5805d292ba87f7a0b9833e9e5a813603ba40e3db",
       "session_values": [
         "0",
         null
       ],
-      "tp4_fitq_basis": "new_split"
+      "tp4_fitq_basis": "new_split",
+      "v022_focus_previous": {
+        "held": false,
+        "route_sha256": "ba8823d1aa807582e4ecdab476e8b9c2feda0442f69a6aeaf699ffc16112d5b7",
+        "session_values": [
+          "0",
+          null
+        ]
+      },
+      "v022_focus_basis": "same_parsed_configuration"
     },
     {
       "split": "tp4_fitq",
@@ -21207,12 +21288,21 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b",
+      "route_sha256": "69154c326e525e74177f57ba5805d292ba87f7a0b9833e9e5a813603ba40e3db",
       "session_values": [
         "0",
         null
       ],
-      "tp4_fitq_basis": "new_split"
+      "tp4_fitq_basis": "new_split",
+      "v022_focus_previous": {
+        "held": false,
+        "route_sha256": "ba8823d1aa807582e4ecdab476e8b9c2feda0442f69a6aeaf699ffc16112d5b7",
+        "session_values": [
+          "0",
+          null
+        ]
+      },
+      "v022_focus_basis": "same_parsed_configuration"
     },
     {
       "split": "tp4_fitq",
@@ -21289,7 +21379,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "be17dea1813f7c5a17650ed05e20602fb1514f394ae183810a3c24345c2d3e0a",
+      "route_sha256": "5e462e4f158433ced058725a3bbe29c64afe8a931e49d3182a1f1322bd36b7db",
       "session_values": [
         "0",
         "0"
@@ -21303,7 +21393,16 @@
           "0"
         ]
       },
-      "v016_basis": "batch_r3_fitq"
+      "v016_basis": "batch_r3_fitq",
+      "v022_focus_previous": {
+        "held": false,
+        "route_sha256": "be17dea1813f7c5a17650ed05e20602fb1514f394ae183810a3c24345c2d3e0a",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "v022_focus_basis": "same_parsed_configuration"
     },
     {
       "split": "tp4_fitq",
@@ -21371,12 +21470,21 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b",
+      "route_sha256": "69154c326e525e74177f57ba5805d292ba87f7a0b9833e9e5a813603ba40e3db",
       "session_values": [
         "0",
         null
       ],
-      "tp4_fitq_basis": "new_split"
+      "tp4_fitq_basis": "new_split",
+      "v022_focus_previous": {
+        "held": false,
+        "route_sha256": "ba8823d1aa807582e4ecdab476e8b9c2feda0442f69a6aeaf699ffc16112d5b7",
+        "session_values": [
+          "0",
+          null
+        ]
+      },
+      "v022_focus_basis": "same_parsed_configuration"
     },
     {
       "split": "tp4_fitq",
@@ -21627,12 +21735,21 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b",
+      "route_sha256": "69154c326e525e74177f57ba5805d292ba87f7a0b9833e9e5a813603ba40e3db",
       "session_values": [
         "0",
         null
       ],
-      "tp4_fitq_basis": "new_split"
+      "tp4_fitq_basis": "new_split",
+      "v022_focus_previous": {
+        "held": false,
+        "route_sha256": "ba8823d1aa807582e4ecdab476e8b9c2feda0442f69a6aeaf699ffc16112d5b7",
+        "session_values": [
+          "0",
+          null
+        ]
+      },
+      "v022_focus_basis": "same_parsed_configuration"
     },
     {
       "split": "tp4_fitq",
@@ -21709,7 +21826,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "d74b2a596202efec6775a37e4da438bcf20fe6097e5353973738a091be0a1de2",
+      "route_sha256": "430147229d9740845dc5d63ae8096726d1ffd15572184f8158a01b28fe8b417e",
       "session_values": [
         "0",
         "0"
@@ -21723,7 +21840,16 @@
           "0"
         ]
       },
-      "v016_basis": "batch_r3_fitq"
+      "v016_basis": "batch_r3_fitq",
+      "v022_focus_previous": {
+        "held": false,
+        "route_sha256": "d74b2a596202efec6775a37e4da438bcf20fe6097e5353973738a091be0a1de2",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "v022_focus_basis": "same_parsed_configuration"
     },
     {
       "split": "tp4_fitq",
@@ -21791,12 +21917,21 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b",
+      "route_sha256": "69154c326e525e74177f57ba5805d292ba87f7a0b9833e9e5a813603ba40e3db",
       "session_values": [
         "0",
         null
       ],
-      "tp4_fitq_basis": "new_split"
+      "tp4_fitq_basis": "new_split",
+      "v022_focus_previous": {
+        "held": false,
+        "route_sha256": "ba8823d1aa807582e4ecdab476e8b9c2feda0442f69a6aeaf699ffc16112d5b7",
+        "session_values": [
+          "0",
+          null
+        ]
+      },
+      "v022_focus_basis": "same_parsed_configuration"
     },
     {
       "split": "tp4_fitq",
@@ -21855,12 +21990,21 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b",
+      "route_sha256": "69154c326e525e74177f57ba5805d292ba87f7a0b9833e9e5a813603ba40e3db",
       "session_values": [
         "0",
         null
       ],
-      "tp4_fitq_basis": "new_split"
+      "tp4_fitq_basis": "new_split",
+      "v022_focus_previous": {
+        "held": false,
+        "route_sha256": "ba8823d1aa807582e4ecdab476e8b9c2feda0442f69a6aeaf699ffc16112d5b7",
+        "session_values": [
+          "0",
+          null
+        ]
+      },
+      "v022_focus_basis": "same_parsed_configuration"
     },
     {
       "split": "tp4_fitq",
@@ -21937,7 +22081,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "d74b2a596202efec6775a37e4da438bcf20fe6097e5353973738a091be0a1de2",
+      "route_sha256": "430147229d9740845dc5d63ae8096726d1ffd15572184f8158a01b28fe8b417e",
       "session_values": [
         "0",
         "0"
@@ -21951,7 +22095,16 @@
           "0"
         ]
       },
-      "v016_basis": "batch_r3_fitq"
+      "v016_basis": "batch_r3_fitq",
+      "v022_focus_previous": {
+        "held": false,
+        "route_sha256": "d74b2a596202efec6775a37e4da438bcf20fe6097e5353973738a091be0a1de2",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "v022_focus_basis": "same_parsed_configuration"
     },
     {
       "split": "tp4_fitq",
@@ -22019,12 +22172,21 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b",
+      "route_sha256": "69154c326e525e74177f57ba5805d292ba87f7a0b9833e9e5a813603ba40e3db",
       "session_values": [
         "0",
         null
       ],
-      "tp4_fitq_basis": "new_split"
+      "tp4_fitq_basis": "new_split",
+      "v022_focus_previous": {
+        "held": false,
+        "route_sha256": "ba8823d1aa807582e4ecdab476e8b9c2feda0442f69a6aeaf699ffc16112d5b7",
+        "session_values": [
+          "0",
+          null
+        ]
+      },
+      "v022_focus_basis": "same_parsed_configuration"
     },
     {
       "split": "tp4_fitq",
@@ -22851,12 +23013,21 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b",
+      "route_sha256": "69154c326e525e74177f57ba5805d292ba87f7a0b9833e9e5a813603ba40e3db",
       "session_values": [
         "0",
         null
       ],
-      "tp4_fitq_basis": "new_split"
+      "tp4_fitq_basis": "new_split",
+      "v022_focus_previous": {
+        "held": false,
+        "route_sha256": "ba8823d1aa807582e4ecdab476e8b9c2feda0442f69a6aeaf699ffc16112d5b7",
+        "session_values": [
+          "0",
+          null
+        ]
+      },
+      "v022_focus_basis": "same_parsed_configuration"
     },
     {
       "split": "tp4_fitq",
@@ -22933,7 +23104,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "72ad93bfceb29b24f74d8ae03c4c612db533d2469a610eee4785d151d7fa7431",
+      "route_sha256": "36b8f67137501ed53574091b2d61630ef4b067bcf3d080da536f1ad3213c56c6",
       "session_values": [
         "0",
         "0"
@@ -22947,7 +23118,16 @@
           "0"
         ]
       },
-      "v016_basis": "batch_r3_fitq"
+      "v016_basis": "batch_r3_fitq",
+      "v022_focus_previous": {
+        "held": false,
+        "route_sha256": "72ad93bfceb29b24f74d8ae03c4c612db533d2469a610eee4785d151d7fa7431",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "v022_focus_basis": "same_parsed_configuration"
     },
     {
       "split": "tp4_fitq",
@@ -23015,12 +23195,21 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b",
+      "route_sha256": "69154c326e525e74177f57ba5805d292ba87f7a0b9833e9e5a813603ba40e3db",
       "session_values": [
         "0",
         null
       ],
-      "tp4_fitq_basis": "new_split"
+      "tp4_fitq_basis": "new_split",
+      "v022_focus_previous": {
+        "held": false,
+        "route_sha256": "ba8823d1aa807582e4ecdab476e8b9c2feda0442f69a6aeaf699ffc16112d5b7",
+        "session_values": [
+          "0",
+          null
+        ]
+      },
+      "v022_focus_basis": "same_parsed_configuration"
     },
     {
       "split": "tp4_fitq",
@@ -23079,12 +23268,21 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b",
+      "route_sha256": "69154c326e525e74177f57ba5805d292ba87f7a0b9833e9e5a813603ba40e3db",
       "session_values": [
         "0",
         null
       ],
-      "tp4_fitq_basis": "new_split"
+      "tp4_fitq_basis": "new_split",
+      "v022_focus_previous": {
+        "held": false,
+        "route_sha256": "ba8823d1aa807582e4ecdab476e8b9c2feda0442f69a6aeaf699ffc16112d5b7",
+        "session_values": [
+          "0",
+          null
+        ]
+      },
+      "v022_focus_basis": "same_parsed_configuration"
     },
     {
       "split": "tp4_fitq",
@@ -23161,7 +23359,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "72ad93bfceb29b24f74d8ae03c4c612db533d2469a610eee4785d151d7fa7431",
+      "route_sha256": "36b8f67137501ed53574091b2d61630ef4b067bcf3d080da536f1ad3213c56c6",
       "session_values": [
         "0",
         "0"
@@ -23175,7 +23373,16 @@
           "0"
         ]
       },
-      "v016_basis": "batch_r3_fitq"
+      "v016_basis": "batch_r3_fitq",
+      "v022_focus_previous": {
+        "held": false,
+        "route_sha256": "72ad93bfceb29b24f74d8ae03c4c612db533d2469a610eee4785d151d7fa7431",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "v022_focus_basis": "same_parsed_configuration"
     },
     {
       "split": "tp4_fitq",
@@ -23243,12 +23450,21 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b",
+      "route_sha256": "69154c326e525e74177f57ba5805d292ba87f7a0b9833e9e5a813603ba40e3db",
       "session_values": [
         "0",
         null
       ],
-      "tp4_fitq_basis": "new_split"
+      "tp4_fitq_basis": "new_split",
+      "v022_focus_previous": {
+        "held": false,
+        "route_sha256": "ba8823d1aa807582e4ecdab476e8b9c2feda0442f69a6aeaf699ffc16112d5b7",
+        "session_values": [
+          "0",
+          null
+        ]
+      },
+      "v022_focus_basis": "same_parsed_configuration"
     },
     {
       "split": "tp4_fitq",

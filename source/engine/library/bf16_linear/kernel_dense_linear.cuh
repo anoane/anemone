@@ -452,3 +452,106 @@ DENSE_EVERY_STAGED_INSTANCE
 	}
 DENSE_EVERY_WIDE_INSTANCE
 #undef DENSE_WIDE_STAMP
+
+/* The fixed form (--step_shell_kernels): one output of the 8 rows of group blockIdx.y (in the last group block_rows),
+ * bfloat16 weights, a float32 output, no flags, `inputs` inputs: the wide instance of one output without the row
+ * scale's squares, the output types and the loop's end, so half its registers. Every chain, exchange and warp sum is
+ * that instance's: its bytes. */
+template <uint32_t inputs, uint32_t block_rows>
+__device__ __forceinline__ void
+dense_linear_fixed(const struct dense_linear_arguments &arguments,
+		   unsigned char *arena)
+{
+	constexpr uint32_t chunk_count = inputs / DENSE_CHUNK_INPUTS;
+	__shared__ float warp_sums[DENSE_WARPS][block_rows];
+	LINEAR_DEVICE_CHECK(
+		blockDim.x == DENSE_THREADS_VALUE &&
+		gridDim.x == arguments.output_size &&
+		arguments.input_size == inputs &&
+		(block_rows == LINEAR_MAXIMUM_ROWS ?
+			 arguments.row_count >=
+				 (blockIdx.y + 1u) * LINEAR_MAXIMUM_ROWS :
+			 arguments.row_count ==
+				 blockIdx.y * LINEAR_MAXIMUM_ROWS +
+					 block_rows) &&
+		arguments.flags == 0 && arguments.output_type == DENSE_FLOAT32);
+	const uint32_t first_row = blockIdx.y * LINEAR_MAXIMUM_ROWS;
+	const uint4 *const weights =
+		(const uint4 *)(arena + arguments.weights_offset) +
+		(size_t)blockIdx.x * chunk_count;
+	const uint4 *const rows =
+		(const uint4 *)(arena + arguments.rows_offset) +
+		(size_t)first_row * chunk_count;
+	float sums[block_rows] = {};
+#pragma unroll
+	for (uint32_t turn = 0; turn * DENSE_THREADS_VALUE < chunk_count;
+	     turn++) {
+		const uint32_t chunk = turn * DENSE_THREADS_VALUE + threadIdx.x;
+		if (chunk >= chunk_count)
+			break;
+		const uint4 chunk_weights = weights[chunk];
+		uint4 values[block_rows];
+#pragma unroll
+		for (uint32_t row = 0; row < block_rows; row++)
+			values[row] = rows[row * chunk_count + chunk];
+#pragma unroll
+		for (uint32_t index = 0; index < DENSE_CHUNK_INPUTS; index++) {
+			const float weight = dense_value<DENSE_BFLOAT16>(
+				chunk_weights, index);
+#pragma unroll
+			for (uint32_t row = 0; row < block_rows; row++)
+				sums[row] = fmaf(weight,
+						 dense_value<DENSE_BFLOAT16>(
+							 values[row], index),
+						 sums[row]);
+		}
+	}
+#pragma unroll
+	for (uint32_t distance = DENSE_FIRST_DISTANCE; distance != 0;
+	     distance >>= 1u)
+#pragma unroll
+		for (uint32_t row = 0; row < block_rows; row++)
+			sums[row] += __shfl_xor_sync(DENSE_FULL_WARP, sums[row],
+						     distance);
+	if (threadIdx.x % THREADS_PER_WARP == 0)
+#pragma unroll
+		for (uint32_t row = 0; row < block_rows; row++)
+			warp_sums[threadIdx.x / THREADS_PER_WARP][row] =
+				sums[row];
+	__syncthreads();
+	const uint32_t row = threadIdx.x;
+	if (row >= block_rows)
+		return;
+	float sum = 0.0f;
+#pragma unroll
+	for (uint32_t warp = 0; warp < DENSE_WARPS; warp++)
+		sum += warp_sums[warp][row];
+	((float *)(arena +
+		   arguments.output_offset))[(size_t)(first_row + row) *
+						     arguments.output_size +
+					     blockIdx.x] =
+		sum * arguments.output_scale;
+}
+#define DENSE_FIXED_FORM(name, inputs)                                     \
+	extern "C" __global__ void __launch_bounds__(                      \
+		DENSE_THREADS_VALUE, DENSE_BLOCKS_PER_MULTIPROCESSOR)      \
+		name(struct dense_linear_arguments arguments,              \
+		     unsigned char *arena)                                 \
+	{                                                                  \
+		dense_linear_fixed<inputs, LINEAR_MAXIMUM_ROWS>(arguments, \
+								arena);    \
+	}
+/* the same for rows whose last group has last_rows */
+#define DENSE_FIXED_FORM_LAST(name, inputs, last_rows)                   \
+	extern "C" __global__ void __launch_bounds__(                    \
+		DENSE_THREADS_VALUE, DENSE_BLOCKS_PER_MULTIPROCESSOR)    \
+		name(struct dense_linear_arguments arguments,            \
+		     unsigned char *arena)                               \
+	{                                                                \
+		if (blockIdx.y + 1u == gridDim.y)                        \
+			dense_linear_fixed<inputs, last_rows>(arguments, \
+							      arena);    \
+		else                                                     \
+			dense_linear_fixed<inputs, LINEAR_MAXIMUM_ROWS>( \
+				arguments, arena);                       \
+	}

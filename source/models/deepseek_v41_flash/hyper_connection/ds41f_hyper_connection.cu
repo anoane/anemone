@@ -237,9 +237,13 @@ extern "C" __global__ void __launch_bounds__(DS41F_HYPER_PIECE_THREADS, 1)
 		    .token_id;
     LINEAR_DEVICE_CHECK(blockDim.x * gridDim.x == ROW_THREADS && token_id >= 0 &&
                         (uint32_t)token_id < arguments.vocabulary_size);
-    const unsigned char *const embedding = arena + arguments.embedding_offset;
+    const unsigned char *const place = arena + arguments.embedding_offset;
+    const unsigned char *const embedding =
+	    arguments.embedding_form == DS41F_EMBEDDING_BY_ADDRESS ?
+		    *(const unsigned char *const *)place :
+		    place;
     uint4 value;
-    if (arguments.embedding_codes != 0) {
+    if (arguments.embedding_form == DS41F_EMBEDDING_CODES) {
         const uint2 codes = ((const uint2 *)embedding)[(size_t)token_id * ROW_THREADS + thread];
         const float scale = ((const float *)(embedding + (size_t)arguments.vocabulary_size * DS41F_HIDDEN))[token_id];
         float values[VALUES];

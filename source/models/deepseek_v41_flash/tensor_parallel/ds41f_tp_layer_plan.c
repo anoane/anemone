@@ -39,9 +39,14 @@ int ds41f_tp2_pending_compare(const void *first, const void *second)
 						     *const right = second;
 	if (left->extent != right->extent)
 		return left->extent < right->extent ? -1 : 1;
-	return left->job.tensor_index < right->job.tensor_index ? -1 :
-	       left->job.tensor_index > right->job.tensor_index ? 1 :
-								  0;
+	if (left->job.tensor_index != right->job.tensor_index)
+		return left->job.tensor_index < right->job.tensor_index ? -1 :
+									  1;
+	/* two parts of one tensor on a card (engram_split) */
+	const uint32_t first_output = left->job.shard.description.first_output,
+		       second_output =
+			       right->job.shard.description.first_output;
+	return first_output < second_output ? -1 : first_output > second_output;
 }
 
 MUST_CHECK result_status ds41f_tp2_tensor_find(

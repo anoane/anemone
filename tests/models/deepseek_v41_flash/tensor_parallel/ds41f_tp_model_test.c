@@ -26,6 +26,8 @@
 #define TEST_IMAGE_CARD \
 	2u /* images_check: the encoder's card and the sessions */
 #define TEST_IMAGE_SESSIONS 3u
+#define TEST_HOST_EMBEDDING_ROUNDING \
+	4096u /* host_embedding_check: the word and the areas' alignment */
 #define TEST_HOST_PAGES 2u /* TEST_HOST_BYTES in whole 2 MiB pages */
 #define TEST_HOST_BYTES  \
 	((3ull << 20u) + \
@@ -391,7 +393,8 @@ static void exl3_wide_scratch_check(const struct pack_record *pack,
 
 /* --tp_images=1: a split with images is the split without them, byte for byte up to its text arena, then every rank's
  * window of image rows and records, and on one card the encoder with the tower's jobs. */
-static void images_check(const struct pack_record *pack)
+/* a TP4 split of a map whose ranks each embed */
+static struct ds41f_tp2_model_description quad_all_make(void)
 {
 	struct ds41f_tp2_model_description description = description_make();
 	description.tensor_layout = DS41F_TP_LAYOUT_QUAD_ALL;
@@ -405,6 +408,12 @@ static void images_check(const struct pack_record *pack)
 	description.limits.draft_positions = DS41F_DRAFT_BLOCK;
 	description.exl3_fast_products = true;
 	description.wide_exchange = DS41F_TP_EXCHANGE_CE_RINGS;
+	return description;
+}
+
+static void images_check(const struct pack_record *pack)
+{
+	struct ds41f_tp2_model_description description = quad_all_make();
 	struct ds41f_tp2_model *plain = NULL, *model = NULL, *refused = NULL;
 	expect(ds41f_tp2_model_create(pack, &description, &plain) ==
 			       STATUS_OK &&
@@ -571,15 +580,172 @@ static void load_failure(struct ds41f_tp2_model *model,
 	       "failed load object cannot be reused");
 }
 
-#if CHECKING_HOOKS_ENABLED
 MUST_CHECK static result_status allocation_kept(uint64_t bytes, void **out)
 {
 	(void)bytes;
 	allocations++;
-	*out = &staged; /* no callback reads it: the host arena's allocation fails first */
+	*out = &staged; /* no callback reads it: the load fails first */
 	return STATUS_OK;
 }
 
+static uint64_t exchange_bytes;
+static uint32_t exchanges_taken, exchanges_freed;
+
+/* the first call has no room; the next one gives a stand-in, which nothing reads or fills: every read fails first */
+MUST_CHECK static result_status exchange_counted(uint64_t bytes, void **out)
+{
+	exchange_bytes = bytes;
+	exchanges_taken++;
+	if (exchanges_taken == 1u)
+		return STATUS_OUT_OF_MEMORY;
+	*out = &staged;
+	return STATUS_OK;
+}
+
+static void exchange_given_back(void *exchange)
+{
+	expect(exchange == &staged, "host embedding: its own memory goes back");
+	exchanges_freed++;
+}
+
+MUST_CHECK static result_status
+exchange_never(struct device_card *card, const void *exchange, uint64_t word)
+{
+	(void)card;
+	(void)exchange;
+	(void)word;
+	expect(false, "host embedding: no word is written after a failed load");
+	return STATUS_UNSUPPORTED;
+}
+
+/* A load of model whose embedding_in_host memory the backend has not, has no room for or gives; each fails, and the
+ * memory it had goes back with the model. */
+static void host_embedding_load(const struct pack_record *pack,
+				const struct ds41f_tp2_model_description *asked,
+				const struct storage_reader *reader)
+{
+	const uint32_t found = pack_find_tensor(pack, "embed.weight",
+						sizeof("embed.weight") - 1u);
+	enum turn { NO_MEMORY_KIND, NO_ROOM, READS_FAIL, TURNS };
+	static const result_status answers[TURNS] = {
+		[NO_MEMORY_KIND] = STATUS_UNSUPPORTED,
+		[NO_ROOM] = STATUS_OUT_OF_MEMORY,
+		[READS_FAIL] = STATUS_INPUT_OUTPUT_ERROR
+	};
+	for (uint32_t turn = 0; turn < TURNS; turn++) {
+		struct ds41f_tp2_model *model = NULL;
+		if (ds41f_tp2_model_create(pack, asked, &model) != STATUS_OK) {
+			expect(false, "host embedding: a fresh load object");
+			continue;
+		}
+		struct backend_operations backend = test_host_memory_backend;
+		backend.staging_allocate = allocation_kept;
+		backend.staging_retire = staging_retire;
+		backend.launch_wait = card_wait;
+		backend.peer_connect = peer_connect;
+		backend.exchange_allocate =
+			turn == NO_MEMORY_KIND ? NULL : exchange_counted;
+		backend.exchange_free = exchange_given_back;
+		backend.exchange_attach = exchange_never;
+		struct device_card *cards[TEST_CARDS];
+		for (uint32_t card = 0; card < TEST_CARDS; card++)
+			cards[card] = (void *)&card_handles[card];
+		struct ds41f_tp2_model_load_request request = {
+			.backend = &backend,
+			.cards = cards,
+			.storage = &test_memory_storage,
+			.reader = reader,
+			.wait_limit_nanoseconds = TEST_WAIT_NANOSECONDS
+		};
+		for (uint32_t card = 0; card < DS41F_TP4_RANKS; card++)
+			request.qualified_writer_masks[card] =
+				((1u << DS41F_TP4_RANKS) - 1u) ^ (1u << card);
+		const uint32_t taken = exchanges_taken;
+		const result_status status =
+			ds41f_tp2_model_load(model, &request);
+		expect((status == answers[turn] ||
+			(turn == READS_FAIL && status != STATUS_OK)) &&
+			       !model->ready && exchanges_freed == 0 &&
+			       exchanges_taken ==
+				       taken + (turn == NO_MEMORY_KIND ? 0u :
+									 1u),
+		       "host embedding: the load fails and says why");
+		expect((model->embedding_memory != NULL) ==
+			       (turn == READS_FAIL),
+		       "host embedding: the model keeps the memory it got");
+		ds41f_tp2_model_destroy(model);
+		expect(exchanges_freed == (turn == READS_FAIL ? 1u : 0u),
+		       "host embedding: it goes with the model");
+	}
+	expect(found != PACK_NOT_FOUND &&
+		       exchange_bytes ==
+			       pack_extents_of(
+				       pack)[pack_tensors_of(pack)[found]
+						     .extent_index]
+				       .byte_count,
+	       "host embedding: the memory holds the embedding's extent");
+	exchanges_taken = exchanges_freed = 0;
+}
+
+/* --tp_embedding_in_host: no card loads embed.weight, each holds an address word in its place, and nothing else
+ * changes; refused where card 0 alone embeds. */
+static void host_embedding_check(const struct pack_record *pack,
+				 const struct storage_reader *reader)
+{
+	struct ds41f_tp2_model_description description = quad_all_make();
+	struct ds41f_tp2_model *plain = NULL, *model = NULL, *refused = NULL;
+	expect(ds41f_tp2_model_create(pack, &description, &plain) == STATUS_OK,
+	       "host embedding: the split without it prepares");
+	description.embedding_in_host = true;
+	expect(ds41f_tp2_model_create(pack, &description, &model) == STATUS_OK,
+	       "host embedding: the split with it prepares");
+	const uint32_t found = pack_find_tensor(pack, "embed.weight",
+						sizeof("embed.weight") - 1u);
+	for (uint32_t card = 0;
+	     plain != NULL && model != NULL && card < DS41F_TP4_RANKS; card++) {
+		const struct linear_range whole =
+			plain->views[card]
+				->globals[DS41F_TENSOR_EMBEDDING]
+				.stored;
+		const struct linear_range word =
+			model->views[card]
+				->globals[DS41F_TENSOR_EMBEDDING]
+				.stored;
+		const struct ds41f_card *const with =
+			&model->canonical->cards[card];
+		const uint64_t before =
+			plain->canonical->cards[card].arena_byte_count;
+		expect(whole.byte_count == DS41F_DRAFT_EMBEDDING_BYTES &&
+			       word.byte_count == BACKEND_ADDRESS_WORD_BYTES &&
+			       word.byte_offset % DS41F_ARRAY_ALIGNMENT_BYTES ==
+				       0 &&
+			       word.byte_offset >= with->state_offset &&
+			       word.byte_offset + word.byte_count <=
+				       with->arena_byte_count,
+		       "host embedding: an address word in the card's state");
+		expect(with->arena_byte_count + whole.byte_count - before <=
+			       TEST_HOST_EMBEDDING_ROUNDING,
+		       "host embedding: the card is smaller by the table");
+		expect(model->stages[card]->job_count + 1u ==
+			       plain->stages[card]->job_count,
+		       "host embedding: one tensor less to load");
+		for (uint32_t job = 0; job < model->stages[card]->job_count;
+		     job++)
+			expect(model->stages[card]->jobs[job].tensor_index !=
+				       found,
+			       "host embedding: no card loads it");
+	}
+	ds41f_tp2_model_destroy(model);
+	ds41f_tp2_model_destroy(plain);
+	host_embedding_load(pack, &description, reader);
+	description.replicated_embedding = false;
+	expect(ds41f_tp2_model_create(pack, &description, &refused) !=
+			       STATUS_OK &&
+		       refused == NULL,
+	       "host embedding: refused where card 0 alone embeds");
+}
+
+#if CHECKING_HOOKS_ENABLED
 /* SF1 in the TP model (SFF2): the arena is an unaccounted MAP_NORESERVE mapping exactly when the request names an
  * external extent, else posix_memalign's as before. The arena's fault point fails the allocation after the choice is
  * recorded, so no host memory or card is touched. */
@@ -706,6 +872,7 @@ int main(void)
 	pack_close(pack);
 	test_memory_storage.reader_close(reader);
 	test_memory_storage_reset();
+	reader = NULL;
 	pack = NULL;
 	const struct ds41f_test_model_v41_change exl3 = {
 		.kind = DS41F_TEST_MODEL_V41_CHANGE_EXL3
@@ -723,9 +890,15 @@ int main(void)
 	pack = NULL;
 	expect(ds41f_test_model_v41_tower_pack_open(exl3, &pack) == STATUS_OK,
 	       "images: the EXL3 metadata with the image encoder opens");
-	if (pack != NULL)
+	const bool reads = test_memory_storage.reader_open(paths, 1, &reader) ==
+			   STATUS_OK;
+	expect(reads, "host embedding: the tables' reader opens");
+	if (pack != NULL && reads) {
 		images_check(pack);
+		host_embedding_check(pack, reader);
+	}
 	pack_close(pack);
+	test_memory_storage.reader_close(reader);
 	test_memory_storage_reset();
 	if (failures == 0)
 		(void)puts(

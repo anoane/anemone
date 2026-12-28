@@ -57,6 +57,7 @@ enum rule_tensor { TENSOR_FIRST, TENSOR_SECOND, TENSOR_THIRD };     /* those of 
 #define RULE_TENSOR_COUNT (RULE_EXTENT_COUNT * RULE_TENSORS_PER_EXTENT)
 #define RULE_NAME_BYTES 33                      /* "unit00000.extent00000.tensor00000" */
 #define RULE_NAME_BYTE_COUNT (RULE_TENSOR_COUNT * RULE_NAME_BYTES)
+#define CODED_ROWS 15u /* EXL3_FITQ2_FQ6 */
 #define RULE_FIRST_EXTENT_BYTES 8192
 #define RULE_FIRST_TENSOR_BYTES 2688            /* a third of the first extent in whole alignment units: 128 are left */
 /* The smallest matrix of each weight format this build carries, sized by hand: [16, 64] at 4 bits is 512 bytes of
@@ -344,8 +345,7 @@ static void expect_pack_is_the_rule_plan(const struct pack_record *pack,
 					       PACK_MAXIMUM_DIMENSIONS - 1) &&
 				tensor->weight_format == WEIGHT_FORMAT_NONE &&
 				tensor->bits_per_weight == 0 &&
-				words_are_zero(tensor->reserved_zero,
-					       PACK_TENSOR_RESERVED_WORDS);
+				tensor->row_unit_bits == 0;
 			names_are_planned =
 				names_are_planned &&
 				length == RULE_NAME_BYTES &&
@@ -453,6 +453,9 @@ struct pack_change {
 /* The first tensor is made a matrix of 4-bit weights, or that matrix in no bytes, and then one field is changed. */
 #define IN_MATRIX(member)                            \
 	make_e2m1_matrix, PART_TENSOR, TENSOR_FIRST, \
+		FIELD_OF(struct pack_tensor, member)
+#define IN_CODED_ROWS(member)                       \
+	make_coded_rows, PART_TENSOR, TENSOR_FIRST, \
 		FIELD_OF(struct pack_tensor, member)
 #define IN_NO_BYTES(member)                           \
 	make_empty_matrix, PART_TENSOR, TENSOR_FIRST, \
@@ -662,6 +665,26 @@ static void make_empty_matrix(struct pack_view *view)
 
 /* A matrix of one dimension has no inputs left to say, and an unused dimension is zero: its format refuses the
  * shape too, so this is the one change of a matrix that breaks two rules. */
+/* An n-gram table's block of rows in a code of FITQ 2.0, with their unit. */
+static void make_coded_rows(struct pack_view *view)
+{
+	struct pack_tensor *const tensor = &view->tensors[TENSOR_FIRST];
+	tensor->element_type = PACK_ELEMENT_UINT8;
+	tensor->dimension_count = MATRIX_DIMENSIONS;
+	tensor->dimensions[0] = 1;
+	tensor->dimensions[1] = BLOCK;
+	tensor->byte_count = BLOCK;
+	tensor->bits_per_weight = CODED_ROWS;
+	tensor->row_unit_bits = 1;
+}
+
+static void break_coded_rows_blocks(struct pack_view *view)
+{
+	make_coded_rows(view);
+	view->tensors[TENSOR_FIRST].dimensions[0] = MATRIX_DIMENSIONS;
+	view->tensors[TENSOR_FIRST].dimensions[1] = BLOCK / MATRIX_DIMENSIONS;
+}
+
 static void break_matrix_to_one_dimension(struct pack_view *view)
 {
     make_e2m1_matrix(view);
@@ -789,8 +812,14 @@ static const struct pack_change broken_table_rules[] = {
 	  IN_MATRIX(byte_count), CHANGE_ADD, ALIGNMENT },
 	{ "a matrix's bytes are its format's (an alignment unit less)",
 	  IN_MATRIX(byte_count), CHANGE_SUBTRACT, ALIGNMENT },
-	{ "a matrix's reserved word is zero", IN_MATRIX(reserved_zero[0]),
-	  CHANGE_SET, 1 },
+	{ "a matrix has no unit of rows", IN_MATRIX(row_unit_bits), CHANGE_SET,
+	  1 },
+	{ "the rows of a table that state a code are bytes",
+	  IN_CODED_ROWS(element_type), CHANGE_SET, PACK_ELEMENT_INT8 },
+	{ "the rows of a table that state a code lie in blocks",
+	  BY_FUNCTION(break_coded_rows_blocks) },
+	{ "rows of no code have no unit", IN_CODED_ROWS(bits_per_weight),
+	  CHANGE_SET, 0 },
 	{ "a tensor's name is not empty",
 	  IN_TENSOR(TENSOR_FIRST, name_byte_count), CHANGE_SET, 0 },
 	{ "a name begins in the names",
@@ -808,12 +837,8 @@ static const struct pack_change broken_table_rules[] = {
 	  IN_TENSOR(TENSOR_SECOND, name_byte_count), CHANGE_SUBTRACT, 1 },
 	{ "names are sorted (as unsigned bytes)",
 	  IN_NAME_BYTE(RULE_NAME_BYTES - 1), CHANGE_SET, HIGH_BYTE },
-	{ "a tensor's reserved words are zero (the first)",
-	  IN_TENSOR(TENSOR_FIRST, reserved_zero[0]), CHANGE_SET, 1 },
-	{ "a tensor's reserved words are zero (the last)",
-	  IN_TENSOR(TENSOR_FIRST,
-		    reserved_zero[PACK_TENSOR_RESERVED_WORDS - 1]),
-	  CHANGE_SET, 1 },
+	{ "a plain tensor has no unit of rows",
+	  IN_TENSOR(TENSOR_FIRST, row_unit_bits), CHANGE_SET, 1 },
 };
 
 /* Each breaks no rule: it shows that the changing and the sealing refuse nothing, and where a rule ends. */
@@ -845,6 +870,8 @@ static const struct pack_change allowed_changes[] = {
 	  BY_FUNCTION(allow_no_dimension) },
 	{ "a tensor may have every dimension",
 	  BY_FUNCTION(allow_every_dimension) },
+	{ "a tensor may be a table's rows in a code",
+	  BY_FUNCTION(make_coded_rows) },
 	{ "a tensor may be a matrix of 4-bit weights and their scales",
 	  BY_FUNCTION(make_e2m1_matrix) },
 	{ "a tensor may be a matrix of 8-bit weights and their scales",

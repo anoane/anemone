@@ -28,6 +28,7 @@
 #define TILE 16u
 #define RING_VALUES 256u
 #define WORD_BITS 32u
+#define MILLIBITS_A_BYTE 8000u
 #define PHASES 4u
 #define DEFAULT_A8_BLOCK 128u
 #define LEAST_A8_BLOCK 16u
@@ -1296,6 +1297,21 @@ void fitq2_container_close(struct fitq2_container *container)
 	free(container->shards);
 	free(container->records);
 	*container = (struct fitq2_container){ 0 };
+}
+
+uint32_t fitq2_container_millibits(const struct fitq2_container *container)
+{
+	uint64_t weights = 0, bytes = 0;
+	for (uint32_t index = 0; index < container->record_count; index++) {
+		const struct fitq2_record *const record =
+			&container->records[index];
+		if (record->kind != FITQ2_PACKED)
+			continue;
+		weights += (uint64_t)record->outputs * record->inputs;
+		bytes += record->parts[FITQ2_PART_VALUES].byte_count;
+	}
+	return weights == 0 ? 0 :
+			      (uint32_t)(bytes * MILLIBITS_A_BYTE / weights);
 }
 
 const struct fitq2_record *

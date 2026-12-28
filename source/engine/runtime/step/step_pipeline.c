@@ -31,7 +31,11 @@
  * the card idle behind the other card's work). With the arrival gate (STEP_PIPELINE_ARRIVAL_FRONT; _ALL for every
  * step) a front step's hand-off counts as sent only once its copies arrived (the sender's mark passed: mark_passed,
  * polled every ARRIVAL_POLL_NANOSECONDS while a worker has work), so a card queues a visit of a front step only behind
- * work that can run at once and never holds its stream behind another card's. A card with one visit
+ * work that can run at once and never holds its stream behind another card's. _RETURNS also gates a
+ * thin step's return, a later visit of a card, from a submit beside a step in flight to the next into an empty
+ * pipeline: queued ahead, a return holds the card's stream, and its worker in the wait behind the step's last task,
+ * from other steps' first visits for as long as the step is on the other cards. A step alone holds nobody up: its
+ * return is queued ahead, behind the sender's mark. A card with one visit
  * in the programs, which no deferred hand-off goes to, takes its first task of a step once the older steps ran theirs,
  * puts the step's areas up and waits for its hand-offs in turn: so its uploads go up before its inputs arrive, and a
  * contiguous layout runs as when a worker ran its card's part of each step in order.
@@ -141,12 +145,15 @@ struct step_pipeline {
 	uint32_t depth, worker_count, every_card;
 	uint32_t prefix_segments; /* nonzero only for disjoint prefix/tail workers */
 	uint64_t submitted, finished; /* the last sequences */
+	uint64_t passed_over; /* the step that had ended when the lane's landed instead: lands next */
 	uint64_t moves; /* counts every change a waiter may wait for */
 	result_status failure;
 	bool is_ending, has_lock, has_condition;
 	bool is_oldest_first; /* the oldest step's ready task, not the least diagonal (see the top) */
 	bool polls_arrival; /* a front step's hand-off is sent once arrived (mark_passed; see the top) */
 	bool polls_every_step; /* every step's, not only a front step's */
+	bool polls_returns; /* a thin step's later visits' too, while gates_returns */
+	bool gates_returns; /* set by each submit: a step was in flight beside it */
 	bool retires_by_mark; /* a card's last task of a step records the retire mark (see the top) */
 	uint32_t slot_marks; /* marks a slot's runs may take on their card: 0 where the backend has none */
 	uint32_t borrowed,
@@ -252,17 +259,27 @@ static bool is_handed(const struct step_driver *driver,
 	       (!slot->is_front || driver->deferred[index] == 0);
 }
 
-/* Whether hand-off index of the slot's step, sent, has arrived: always unless the pipeline polls arrival for a front
- * step and the run that sent it took a mark the card has not passed yet (a query failure counts as arrived: the task's
- * own copies then fail as they did). */
+/* With the lock held: whether the card's task (task) of the slot's step waits for its hand-offs' arrival (see the top):
+ * a front step's, every step's, or a thin step's return beside another step. */
+static bool is_gated(const struct step_pipeline *pipeline,
+		     const struct pipeline_slot *slot, uint32_t card,
+		     uint32_t task)
+{
+	const bool is_return = task != 0 && task < slot->visit_count[card] &&
+			       slot->program->kind == PROGRAM_THIN;
+	return pipeline->polls_arrival &&
+	       (slot->is_front || pipeline->polls_every_step ||
+		(is_return && pipeline->gates_returns));
+}
+
+/* Whether hand-off index of the slot's step, sent, has arrived: the card passed the mark of the run that sent it, or
+ * the run took none (a query failure counts as arrived: the task's own copies then fail as they did). */
 static bool has_arrived(const struct step_driver *driver,
 			const struct pipeline_slot *slot, uint32_t index)
 {
 	const struct step_pipeline *const pipeline = driver->pipeline;
 	const uint32_t mark = pipeline->hand_off_marks[index];
-	if (!pipeline->polls_arrival ||
-	    (!slot->is_front && !pipeline->polls_every_step) ||
-	    mark >= pipeline->slot_marks)
+	if (mark >= pipeline->slot_marks)
 		return true;
 	bool passed = true;
 	const result_status status = driver->backend->mark_passed(
@@ -312,13 +329,15 @@ static bool task_is_ready(const struct step_driver *driver,
 	}
 	const bool is_early = task == 0 &&
 			      (pipeline->early_cards >> card & 1u) != 0;
+	const bool waits_arrival = is_gated(pipeline, slot, card, task);
 	for (uint32_t index = 0;
 	     index < visit->incoming_count && is_ready && !is_early; index++) {
 		const uint32_t hand_off =
 			pipeline->incoming[visit->first_incoming + index];
 		is_ready = !is_handed(driver, slot, hand_off) ||
 			   (slot->sent[hand_off] != 0 &&
-			    has_arrived(driver, slot, hand_off));
+			    (!waits_arrival ||
+			     has_arrived(driver, slot, hand_off)));
 	}
 	return is_ready;
 }
@@ -1263,6 +1282,9 @@ MUST_CHECK static result_status pipeline_start(struct step_driver *driver,
 	pipeline->polls_every_step = pipeline->polls_arrival &&
 				     schedule->arrival ==
 					     STEP_PIPELINE_ARRIVAL_ALL;
+	pipeline->polls_returns = pipeline->polls_arrival &&
+				  schedule->arrival ==
+					  STEP_PIPELINE_ARRIVAL_RETURNS;
 	pipeline->retires_by_mark = polls_marks && pipeline->slot_marks > 1u &&
 				    schedule->retire ==
 					    STEP_PIPELINE_RETIRE_MARK;
@@ -1577,6 +1599,9 @@ result_status step_submit(struct step_driver *driver,
 	status = THEN(pipeline->failure);
 	if (status == OK) {
 		step_history_commit(driver, rows, row_count);
+		pipeline->gates_returns = pipeline->polls_returns &&
+					  pipeline->submitted !=
+						  pipeline->finished;
 		pipeline->submitted = sequence;
 		moved(pipeline);
 	}
@@ -1659,11 +1684,17 @@ struct step_driver *step_landing_wait(struct step_driver *driver)
 {
 	const struct timespec interval = { .tv_nsec =
 						   ARRIVAL_POLL_NANOSECONDS };
+	struct step_pipeline *const pipeline = driver->pipeline;
+	const uint64_t oldest = pipeline->finished + 1u;
 	/* a step that ends nowhere fails its pipeline: its workers' waits are bounded */
 	for (;;) {
-		if (oldest_ended(driver->lane))
+		const bool has_ended = oldest_ended(driver);
+		if (oldest_ended(driver->lane) &&
+		    !(has_ended && pipeline->passed_over == oldest)) {
+			pipeline->passed_over = has_ended ? oldest : 0;
 			return driver->lane;
-		if (oldest_ended(driver))
+		}
+		if (has_ended)
 			return driver;
 		(void)clock_nanosleep(CLOCK_MONOTONIC, 0, &interval, NULL);
 	}

@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-# Model data for Anemone v0.0.21-beta
+# Model data for Anemone v0.0.22-beta
 
 The release can prepare its model data on a CPU machine from two public,
 revision-pinned Hugging Face snapshots. The converters are separate from the
@@ -27,12 +27,13 @@ computed and matched against the public pinned Hugging Face tree metadata.
 | Official weights of checkpoint 1214 (PP5 and TP4_FITQ in v0.0.14-beta) | [deepseek-ai/DeepSeek-V4.1-Flash-1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/tree/8108c1f477ea07125394e8be834696f6f9b13cfe) | `8108c1f477ea07125394e8be834696f6f9b13cfe` |
 | Quantized routed experts of checkpoint 1214 (layers 18 to 22 at K2, the others at K3) | [LibertAIDAI/DeepSeek-V4.1-Flash-1214-EXL3-2.9bpw](https://huggingface.co/LibertAIDAI/DeepSeek-V4.1-Flash-1214-EXL3-2.9bpw/tree/014871e1a8cb08053af54f803dca48f638f70a8d) | `014871e1a8cb08053af54f803dca48f638f70a8d` |
 | FITQ 2.0 folder of checkpoint 1214, 2.60 bpw (PP5_FITQ2 and TP4_FITQ2) | [Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw](https://huggingface.co/Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw/tree/7909f6e2e8aa5b920d9f03551bc8bcfdba15b4d1) | `7909f6e2e8aa5b920d9f03551bc8bcfdba15b4d1` |
+| FITQ 2.0 folder of checkpoint 1214, 3.25 bpw (PP5_FITQ2 and TP4_FITQ2) | [AdrienBrault/DeepSeek-V4.1-Flash-1214-FITQ2-3.25bpw](https://huggingface.co/AdrienBrault/DeepSeek-V4.1-Flash-1214-FITQ2-3.25bpw/tree/41d8f8f3b323a9cb1ddfce66d60d060d0ed57ff9) | `41d8f8f3b323a9cb1ddfce66d60d060d0ed57ff9` |
 
 Checkpoint 1214 has 1017's architecture, file names and tokenizer tables (`tokenizer.bin` a5ce9880…, the same
 bytes); its weights and `encoding/encoding.py` (git blob 0aad4176: grounding markers in an assistant's text are
 control tokens, which the template follows on both checkpoints) differ. Both revisions ship the encoder's test pairs
 `encoding/tests` (10 files, byte-identical), which neither hash list selects: `make_front_end_golden.py` needs them
-beside `encoding.py`. On 1214 PP5 and TP4_FITQ are qualified; PP5_FITQ2 and TP4_FITQ2 (R&D) run the FITQ 2.0 folder
+beside `encoding.py`. On 1214 PP5 and TP4_FITQ are qualified; PP5_FITQ2 and TP4_FITQ2 (R&D) run the FITQ 2.0 folders
 named above. TP4_EXL3 runs the EXL3 checkpoint named above (its
 map records no quality, so with `--exl3_unrated_map=1`); TP4_PRO would load the 1214 pack (the same two files as PP5) but
 has no 1214 gate or measurement; no A4NX checkpoint of 1214 exists. Its checks are [official-1214.sha256](model-data/official-1214.sha256)
@@ -316,8 +317,19 @@ snapshot_download('Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw', revision=
                   ignore_patterns=[f'model-{n:05d}-of-00054.safetensors' for n in (45, 46, 47, 48, 49, 50, 51, 53, 54)])
 ```
 
-`fitq2` beside `original.anemone` is the name `--model_dir` reads; any other place goes into `--fitq2_dir`
-([USAGE.md](../../USAGE.md)).
+Of the 3.25 bpw folder it needs the manifest and shards 4 to 55, 219.2 GB of 648.4; shards 1 to 3 (7.1 GB: embedding,
+attention, shared experts, head) are read with `--fitq2_dense` alone. Its n-gram tables hold the original's values, so
+there is no reason to fetch them:
+
+```python
+from huggingface_hub import snapshot_download
+snapshot_download('AdrienBrault/DeepSeek-V4.1-Flash-1214-FITQ2-3.25bpw', revision='41d8f8f3b323a9cb1ddfce66d60d060d0ed57ff9',
+                  local_dir='/absolute/data_1214/fitq2_325', token=False,
+                  allow_patterns=['fitq_manifest.json', *(f'model-{n:05d}-of-00065.safetensors' for n in range(1, 56))])
+```
+
+`--fitq2_dir` names the folder ([USAGE.md](../../USAGE.md)). With the pack, give `tokenizer.bin` and `original.anemone`
+as the last two arguments: v0.0.22-beta does not take them from `--model_dir` on these two splits.
 
 ### A FITQ 1.0 map
 

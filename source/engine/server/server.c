@@ -304,8 +304,65 @@ static void prefix_loss_counted(struct http_server *server,
 	}
 }
 
+/* The tokens a head's command reserves: its prompt and its limit, within the context, or under a growing reserve its
+ * prompt and a growth step (engine_submit's own reserve). */
+static uint32_t room_tokens_of(const struct http_server *server,
+			       const struct connection *connection)
+{
+	const uint32_t remaining = server->description.context_token_limit -
+				   connection->token_count;
+	return engine_command_room(server->engine, connection->token_count,
+				   connection->request.max_tokens > remaining ?
+					   remaining :
+					   connection->request.max_tokens);
+}
+
+/* Of the tokens a request may keep in a slot, those that speak for the slot: all where it goes on with the slot's
+ * chat (it shares the last prompt, whose last token may open the reasoning a client leaves out of the next) or where
+ * the slot keeps at least what it loses; else none: it only begins like that chat, whose next turn would read the rest
+ * again. */
+static uint32_t kept_counted(const struct http_server *server,
+			     const struct slot_history *history, uint32_t kept)
+{
+	const uint32_t lost = history->processed_count > kept ?
+				      history->processed_count - kept :
+				      0u;
+	const bool goes_on = history->prompt_token_count != 0 &&
+			     kept + server->model.kept_granule >=
+				     history->prompt_token_count;
+	return goes_on || kept >= lost ? kept : 0u;
+}
+
+/* The free slot that holds nothing and was used least recently, where the elastic pool has room there for the request
+ * beside every session it holds (a growing reserve takes that room at once: its command comes next) and no head waits
+ * for room; else chosen. */
+static uint32_t empty_slot_or(const struct http_server *server,
+			      const struct connection *connection,
+			      uint32_t chosen)
+{
+	const uint32_t count = server->description.session_slot_count;
+	uint32_t empty = count;
+	for (uint32_t slot = 0; slot < count; slot++) {
+		if (server->active[slot].token_ids == NULL &&
+		    !server->slot_read_leased[slot] &&
+		    server->slot_histories[slot].token_count == 0 &&
+		    (empty == count ||
+		     server->slot_histories[slot].last_used <
+			     server->slot_histories[empty].last_used))
+			empty = slot;
+	}
+	const bool fits =
+		empty != count && server->pool_held == NO_CONNECTION &&
+		POOL_CALL(room, engine_session_room)(
+			server->engine, empty,
+			room_tokens_of(server, connection)) == ENGINE_ROOM_FITS;
+	return fits ? empty : chosen;
+}
+
 /* Protection is a preference over free slots, never a reservation that stalls dispatch. Namespace identity gates
- * content matching before numeric eligibility; affinity cannot make a nonmatching prefix reusable. */
+ * content matching before numeric eligibility; affinity cannot make a nonmatching prefix reusable. A request that goes
+ * on with no slot's chat (kept_counted) takes an empty slot (empty_slot_or), else the oldest of those it shares a
+ * beginning with, short chats all (kept_lag), else the oldest. */
 uint32_t server_chosen_session_slot(const struct http_server *server,
 				    const struct connection *connection,
 				    double now, uint32_t *kept_out)
@@ -329,7 +386,8 @@ uint32_t server_chosen_session_slot(const struct http_server *server,
 			return reserved;
 		}
 	}
-	uint32_t chosen = server->description.session_slot_count, best = 0;
+	uint32_t chosen = server->description.session_slot_count, best = 0,
+		 best_kept = 0;
 	bool chosen_protected = true, chosen_affinity = false;
 	for (uint32_t session_slot = 0;
 	     session_slot < server->description.session_slot_count;
@@ -348,6 +406,8 @@ uint32_t server_chosen_session_slot(const struct http_server *server,
 						  connection,
 						  server->exact_prefix_reuse) :
 			       0;
+		const uint32_t counted = kept_counted(server, history, kept);
+		const bool shares = kept != 0, best_shares = best_kept != 0;
 		const bool protected =
 			!same && history->token_count != 0 &&
 			server->session_grace_seconds != 0 &&
@@ -362,21 +422,29 @@ uint32_t server_chosen_session_slot(const struct http_server *server,
 		if (chosen == server->description.session_slot_count ||
 		    (chosen_protected && !protected) ||
 		    (chosen_protected == protected &&
-		     (kept > best ||
-		      (kept == best && affinity && !chosen_affinity) ||
-		      (kept == best && affinity == chosen_affinity &&
-		       is_older)))) {
+		     (counted > best ||
+		      (counted == best && affinity && !chosen_affinity) ||
+		      (counted == best && affinity == chosen_affinity &&
+		       ((shares && !best_shares) ||
+			(shares == best_shares && is_older)))))) {
 			chosen = session_slot;
-			best = kept;
+			best = counted;
+			best_kept = kept;
 			chosen_protected = protected;
 			chosen_affinity = affinity;
 		}
 	}
-	if (best == 0 && server->session_fork != 0) {
+	if (best == 0 && best_kept != 0 && !chosen_affinity) {
+		const uint32_t empty =
+			empty_slot_or(server, connection, chosen);
+		best_kept = empty == chosen ? best_kept : 0u;
+		chosen = empty;
+	}
+	if (best_kept == 0 && server->session_fork != 0) {
 		chosen = server_fork_destination(server, connection, chosen,
 						 now);
 	}
-	*kept_out = best;
+	*kept_out = best_kept;
 	return chosen;
 }
 
@@ -890,19 +958,6 @@ struct server_pool_calls server_pool_calls = { engine_session_room,
 					       engine_session_covered };
 #endif
 
-/* The tokens a head's command reserves: its prompt and its limit, within the context, or under a growing reserve its
- * prompt and a growth step (engine_submit's own reserve). */
-static uint32_t room_tokens_of(const struct http_server *server,
-			       const struct connection *connection)
-{
-	const uint32_t remaining = server->description.context_token_limit -
-				   connection->token_count;
-	return engine_command_room(server->engine, connection->token_count,
-				   connection->request.max_tokens > remaining ?
-					   remaining :
-					   connection->request.max_tokens);
-}
-
 /* Round-robin between per-user FIFO heads; only final TAKEN frees an active slot. */
 /* The elastic pool (front_end_seam.h's engine_session_room) before a head takes session_slot: the room its prompt and
  * limit need (room_tokens). RECLAIM takes back the least recently used idle slots' reserves until they fit: where the
@@ -1180,6 +1235,7 @@ static void next_started(struct http_server *server, double now)
 		       (size_t)connection->token_count * sizeof(uint32_t));
 		server->slot_histories[session_slot] = (struct slot_history){
 			.last_used = ++server->commands_started,
+			.prompt_token_count = connection->token_count,
 			.cold_prompt_count =
 				(server->exact_prefix_reuse !=
 					 SERVER_PREFIX_LEGACY ||

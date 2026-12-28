@@ -3,7 +3,7 @@
  * exl3_layer_widths_test: a layer's width pairs and its experts' places in them (exl3_layer_widths.h) on the host: the
  * list in the order the experts first hold a pair, a full list and an expert past its places refused with nothing
  * changed, the masks, the narrowest widths by their bits, and what makes two lists equal. A list whose widths a job
- * names holds nine pairs, and its narrowest width is the smallest stored one.
+ * names holds every pair of the format's widths, and its narrowest width is the smallest stored one.
  */
 #include <stdbool.h>
 #include <stdint.h>
@@ -18,7 +18,6 @@
 #define WORD_BITS 64u
 #define WIDE_STRIDE 3u /* every third expert holds the first pair */
 #define TWO_PAIRS 2u
-#define KINDS 3u /* the widths of each kind where a job names them */
 #define K2 2u
 #define K3 3u
 #define K2_5 \
@@ -133,37 +132,46 @@ static void equal_check(const struct exl3_layer_widths *widths)
 	expect(!exl3_layer_widths_equal(widths, &other), "one pair less");
 }
 
-/* the expert's pair in a list of three widths of each kind */
+/* the expert's pair in a list of every width of each kind, the widest gate's first */
 static struct exl3_width_pair pair_a_job(uint32_t expert)
 {
 	const uint32_t place = expert % EXL3_LAYER_WIDTH_PAIRS;
-	return (struct exl3_width_pair){ K2_5 - place / KINDS,
-					 K3 + place % KINDS };
+	return (struct exl3_width_pair){
+		EXL3_FITQ2_PLAIN8 - place / EXL3_LAYER_JOB_WIDTHS,
+		EXL3_FITQ2_FQ0P5 + place % EXL3_LAYER_JOB_WIDTHS
+	};
 }
 
 static void width_a_job_check(void)
 {
 	struct exl3_layer_widths widths = { .is_width_a_job = true };
 	bool taken = true;
-	for (uint32_t expert = 0; expert < EXPERTS; expert++)
+	for (uint32_t expert = 0; expert < EXL3_LAYER_MOST_EXPERTS; expert++)
 		taken = exl3_layer_widths_add(&widths, expert,
 					      pair_a_job(expert)) &&
 			taken;
-	for (uint32_t expert = 0; expert < EXPERTS; expert++) {
+	for (uint32_t expert = 0; expert < EXL3_LAYER_MOST_EXPERTS; expert++) {
 		const struct exl3_width_pair *held =
 			&widths.pairs[widths.pair_of[expert]];
 		taken = taken && held->gate_up == pair_a_job(expert).gate_up &&
 			held->down == pair_a_job(expert).down;
 	}
 	expect(taken && widths.pair_count == EXL3_LAYER_WIDTH_PAIRS,
-	       "nine pairs fit a list whose widths a job names");
+	       "every pair fits a list whose widths a job names");
 	const struct exl3_layer_widths before = widths;
-	expect(!exl3_layer_widths_add(&widths, 0, third) &&
+	static const struct exl3_width_pair past = { EXL3_FITQ2_PLAIN8 + 1u,
+						     EXL3_FITQ2_PLAIN8 };
+	expect(!exl3_layer_widths_add(&widths, 0, past) &&
 		       same(&before, &widths),
-	       "a tenth pair is refused, nothing changed");
+	       "a pair past the format's is refused, nothing changed");
 	const struct exl3_width_pair least = exl3_layer_widths_least(&widths);
-	expect(least.gate_up == K2_5 - (KINDS - 1u) && least.down == K3,
+	expect(least.gate_up == EXL3_FITQ2_FQ0P5 &&
+		       least.down == EXL3_FITQ2_FQ0P5,
 	       "the narrowest of each kind is the smallest stored width");
+	struct exl3_layer_widths other = widths;
+	other.pairs[EXL3_LAYER_WIDTH_PAIRS - 1u].down--;
+	expect(!exl3_layer_widths_equal(&widths, &other),
+	       "one other width in the last pair");
 	widths.is_width_a_job = false;
 	expect(!exl3_layer_widths_equal(&before, &widths),
 	       "the same pairs, run by a call each");

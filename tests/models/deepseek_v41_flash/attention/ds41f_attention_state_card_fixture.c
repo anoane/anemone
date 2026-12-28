@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "models/deepseek_v41_flash/attention/ds41f_attention_state_records.h"
+#include "models/deepseek_v41_flash/indexer/ds41f_index_share_records.h"
 #include "ds41f_attention_state_reference.h"
 
 #define RANGES 21u
@@ -61,7 +62,10 @@ static uint64_t range_bytes(const struct ds41f_attention_state_description *laye
 		    entries * sessions,
 	    key * rows,
 	    key,
-	    DS41F_KEY_ENTRY_BYTES(layer->key_records) * entries * sessions,
+	    (uint64_t)DS41F_KEY_ENTRY_BYTES(layer->key_records) *
+		    ds41f_key_entries_held((uint32_t)entries,
+					   layer->key_share) *
+		    sessions,
 	    (layer->pool_ratio == 1 ? state_row : float_row) * rows,
 	    float_row * rows,
 	    DS41F_ATTENTION_SLOTS_SESSION_BYTES * sessions
@@ -108,7 +112,8 @@ bool ds41f_test_attention_layer_set_aside(
 		.has_index = kind.has_index,
 		.pool_ratio = kind.pool_ratio,
 		.pool_records = kind.pool_records,
-		.key_records = kind.key_records
+		.key_records = kind.key_records,
+		.key_share = kind.key_share
 	};
 	const uint32_t range_count =
 		prefixes[kind.pool_ratio != 0 ? 1u + kind.pool_ratio :

@@ -11,7 +11,8 @@
  *   - dropped_prompt_run: the client of a prompt leaves while its front steps run (the chunk after its first ones waits
  *     on card 1 until the cancel is in, so the prompt never reaches its cone's step, which would bring the entries up);
  *     the next request of the slot keeps the tokens read and adds a few, so that its first step, a thin one, needs the
- *     entries put off: its events are a fresh session's over the same tokens. */
+ *     entries put off: its events are a fresh session's over the same tokens.
+ *   - landing_turns_run: without the engine, a step of each queue ended at every landing: they land by turns. */
 #include <inttypes.h>
 #include <poll.h>
 #include <stdatomic.h>
@@ -27,6 +28,7 @@
 #include "engine/program/step_records.h"
 #include "engine/runtime/scheduler/front_end_seam.h"
 #include "engine/runtime/step/step.h"
+#include "engine/runtime/step/step_driver.h"
 #include "support/engine_model_numbers.h"
 #include "support/host_memory_backend.h"
 #include "support/step_model_numbers.h"
@@ -74,6 +76,7 @@
 #define LOGIT_BASE 0x3f800000u
 #define WAIT_NS 1000000000ull
 #define WAIT_MS 5000
+#define LANDINGS 16u /* of both queues' */
 #define REQUIRE(condition)                                             \
 	do {                                                           \
 		if (!(condition)) {                                    \
@@ -332,8 +335,8 @@ static uint32_t kernel_of(struct device_card *card)
 	return kernel;
 }
 
-/* An engine over the cards, with a decode lane of most_beside steps beside a prompt's (0: none). */
-static void open_fixture(struct fixture *fixture, uint32_t most_beside)
+/* The cards' driver, with a decode lane of most_beside steps beside a prompt's (0: none). */
+static void open_drivers(struct fixture *fixture, uint32_t most_beside)
 {
 	uint32_t kernel = 0;
 	memset(fixture, 0, sizeof(*fixture));
@@ -378,6 +381,12 @@ static void open_fixture(struct fixture *fixture, uint32_t most_beside)
 		REQUIRE(step_lane_attach(fixture->driver, lane, most_beside) ==
 			STATUS_OK);
 	}
+}
+
+/* An engine over them. */
+static void open_fixture(struct fixture *fixture, uint32_t most_beside)
+{
+	open_drivers(fixture, most_beside);
 	const struct engine_description_record description = {
 		.session_slot_count = SESSIONS,
 		.context_token_limit = CONTEXT,
@@ -556,6 +565,49 @@ static void dropped_prompt_run(const struct trace *alone, uint32_t most_beside)
 		     most_beside, kept);
 }
 
+/* A step of slot's row at position on its queue, ended on every card at the return. */
+static void step_ended(struct step_driver *driver, uint32_t slot,
+		       uint32_t position)
+{
+	const struct step_row_record row = { .position = (int32_t)position,
+					     .token_id =
+						     (int32_t)prompt[position],
+					     .session_slot = slot,
+					     .flags = STEP_ROW_LOGITS };
+	struct engine_card_stats cards[CARDS] = { 0 };
+	REQUIRE(step_submit(driver, &row, 1u) == STATUS_OK);
+	while (cards[0].steps <= position || cards[1].steps <= position)
+		step_live_cards(driver, cards, CARDS);
+}
+
+static void landing_turns_run(void)
+{
+	struct fixture fixture;
+	uint32_t positions[SESSIONS] = { 0 };
+	open_drivers(&fixture, 1u);
+	struct step_driver *const queues[SESSIONS] = {
+		[PROMPT_SLOT] = fixture.driver,
+		[DECODER_SLOT] = step_lane_of(fixture.driver)
+	};
+	for (uint32_t slot = 0; slot < SESSIONS; slot++)
+		step_ended(queues[slot], slot, 0);
+	for (uint32_t landing = 0; landing < LANDINGS; landing++) {
+		struct step_row_result result;
+		/* the lane's first, then the one that waited behind it */
+		const uint32_t slot = landing % SESSIONS == 0 ? DECODER_SLOT :
+								PROMPT_SLOT;
+		REQUIRE(step_landing_wait(fixture.driver) == queues[slot]);
+		REQUIRE(step_finish(queues[slot], &result) == STATUS_OK);
+		step_ended(queues[slot], slot, ++positions[slot]);
+	}
+	for (uint32_t slot = 0; slot < SESSIONS; slot++) {
+		struct step_row_result result;
+		REQUIRE(step_finish(queues[slot], &result) == STATUS_OK);
+	}
+	close_fixture(&fixture);
+	(void)printf("both queues' steps ended: they land by turns\n");
+}
+
 int main(void)
 {
 	static struct trace alone[SESSIONS];
@@ -569,6 +621,7 @@ int main(void)
 		beside_run(alone, most_beside);
 		dropped_prompt_run(alone, most_beside);
 	}
+	landing_turns_run();
 	(void)printf("decode_lane_mirrors_test: passed\n");
 	return EXIT_SUCCESS;
 }

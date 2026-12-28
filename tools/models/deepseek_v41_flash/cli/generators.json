@@ -7,6 +7,9 @@
     "ds41f_state_dump.c",
     "ds41f_options.c"
   ],
+  "bit_options": {
+    "--fitq2_fast": "options/ds41f_fitq2_fast.h"
+  },
   "renamed_identifiers": {
     "ANEMONE_CHAT_TEMPLATE_HIGHEST_EFFORT": "DS41F_CHAT_TEMPLATE_HIGHEST_EFFORT",
     "ANEMONE_EXL3_TC_ROTATION_LAYERS": "DS41F_EXL3_TC_ROTATION_LAYERS",

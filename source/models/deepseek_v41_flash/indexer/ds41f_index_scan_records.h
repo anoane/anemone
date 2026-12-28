@@ -5,8 +5,9 @@
  *
  * Contract:
  *   - linear_records.h's rules for a kernel and its record hold: offsets into the arena that whoever prepares a launch
- *     has checked, no atomic operation, nothing that depends on timing. The arrays are ds41f_geometry.h's (the step
- *     area of step_records.h, index queries and weights, key tiles, the selection); scores FP16 [row][entry_capacity].
+ *     has checked, no atomic operation but integer counts in a warp's own bins of shared memory (their order does not
+ *     show), nothing that depends on timing. The arrays are ds41f_geometry.h's (the step area of step_records.h, index
+ *     queries and weights, key tiles, the selection); scores FP16 [row][entry_capacity].
  *   - Rows. Block row r serves row r of the step area at step_offset; at or beyond the step's row_count it reads
  *     nothing more and writes nothing. Row r at position p of session s sees e = (p + 1) / ratio entries (REF:561-567)
  *     of the key tiles at keys_offset + s keys_session_stride. The checked modules trap on a row step_records.h
@@ -36,6 +37,9 @@
  *     alone, tile k at scores k * 8 .. k * 8 + 7 of a row of DS41F_CONTEXT_WITHOUT_CANDIDATES, and selects
  *     among the first min(e, 16,384) of them, written as the entries they stand for (block * 8 + k % 8): the
  *     reference's masking of every other entry to -inf, with positions above e still -inf.
+ *   - With a key_share (a layer without candidates whose key tiles the cards hold in turn, ds41f_index_share_records.h)
+ *     the row's entries are those of the card's share alone, a row of scores holds as many as the card keeps, and the
+ *     selection is of places in it.
  *   - Launches (grid[2], block[1] and block[2] are 1; rows: those a launch serves):
  *       kernel                    grid[0]  grid[1]                                     block[0]  dynamic shared
  *       index_scan_entry        rows     ceil(entry_capacity / 8 / SEGMENT_TILES)    128       8,192
@@ -43,7 +47,13 @@
  *          index_scan_records_entry alike)
  *       index_select_entry      rows     1                                           1,024     0
  *       index_candidates  rows     1                                           1,024     0
+ *       index_span_scan         as index_scan_entry's without candidates         128       INDEX_SPAN_SHARED_BYTES
  *     where a layer that reads candidates has an entry_capacity of 16,384.
+ *   - The span forms (--index_span_kernels; class 80 alone, keys in FP16, no candidates read or written): an
+ *     index_span_* kernel takes the record, the grid and the threads of the kernel whose place it takes and writes
+ *     every byte that one writes, at any row count and extent. They are made for the 32 to 64 rows of one session
+ *     that a prompt chunk scans at a time; a group of rows of several sessions, or with a row beyond the step, is
+ *     scored as index_scan_entry scores it. The two cuts have no form of their own.
  */
 #ifndef DS41F_INDEX_SCAN_RECORDS_H
 #define DS41F_INDEX_SCAN_RECORDS_H
@@ -64,7 +74,11 @@
 #define DS41F_KERNEL_INDEX_SPLIT_HISTOGRAM_LOW "index_split_histogram_low"
 #define DS41F_KERNEL_INDEX_SPLIT_CUT_LOW "index_split_cut_low"
 #define DS41F_KERNEL_INDEX_SPLIT_OUTPUT "index_split_output"
-#define DS41F_INDEX_SCAN_ARGUMENT_BYTES 80u
+#define DS41F_KERNEL_INDEX_SPAN_SCAN "index_span_scan"
+#define DS41F_KERNEL_INDEX_SPAN_HISTOGRAM_HIGH "index_span_histogram_high"
+#define DS41F_KERNEL_INDEX_SPAN_HISTOGRAM_LOW "index_span_histogram_low"
+#define DS41F_KERNEL_INDEX_SPAN_OUTPUT "index_span_output"
+#define DS41F_INDEX_SCAN_ARGUMENT_BYTES 88u
 #define DS41F_INDEX_SELECT_ARGUMENT_BYTES 48u
 #define DS41F_INDEX_CANDIDATES_ARGUMENT_BYTES 40u
 #define DS41F_INDEX_SPLIT_ARGUMENT_BYTES 64u
@@ -82,6 +96,12 @@
 	4u /* without candidates: a scan block's rows, a warp each, sharing each key tile */
 #define DS41F_INDEX_SELECT_THREADS_VALUE \
 	1024u /* 32 warps: a lane of warp 0 for each warp */
+#define DS41F_INDEX_SPAN_STAGES \
+	3u /* index_span_scan: of key tiles in shared memory */
+#define DS41F_INDEX_SPAN_TILES 4u /* a stage */
+#define DS41F_INDEX_SPAN_SHARED_BYTES                       \
+	(DS41F_INDEX_SPAN_STAGES * DS41F_INDEX_SPAN_TILES * \
+	 DS41F_TILE_BYTES) /* of ds41f_geometry.h */
 /* A segment's tiles at a whole pool, a shorter row spread over all: 512 keys, fastest of 512, 2,048, 8,192 (i11a) */
 #define DS41F_INDEX_SEGMENT_TILES \
 	16u /* a row in 4 times the blocks of 64: for the PRO's emulation */
@@ -104,6 +124,8 @@ struct ds41f_index_scan_arguments_record {
 	uint32_t session_capacity;
 	uint32_t row_first; /* the step row of the launch's row 0 (every record's alike) */
 	uint32_t row_count; /* the launch's rows: without candidates, a group's warps from here on score none */
+	uint32_t key_share; /* 0, or the card's share of the key tiles + 1 (ds41f_index_share_records.h) */
+	uint32_t reserved_zero;
 };
 
 /* ds41f_index_scan, index_select_entry: each row's selection from its scores. */
@@ -115,7 +137,7 @@ struct ds41f_index_select_arguments_record {
 	uint32_t context_token_limit;
 	uint32_t ratio;
 	uint32_t row_first;
-	uint32_t reserved_zero;
+	uint32_t key_share; /* as the scan's */
 };
 
 /* ds41f_index_scan, index_candidates: each row's kept blocks from the candidate source's scores. */
@@ -136,7 +158,7 @@ struct ds41f_index_candidates_arguments {
  * segments is 1..SPLIT_SEGMENTS. Scratch is disjoint, linear-record aligned, ROW_BYTES per prepared row; its lifetime
  * spans all five launches. Only live rows are accessed. Every pass overwrites the scratch it next consumes.
  * Integer, fixed-order reductions preserve the legacy cut, first tied positions, ascending output and fill.
- * No atomic operation or inter-block wait is used. A segment owns a contiguous run of whole warp turns;
+ * No inter-block wait is used, no atomic operation on the arena. A segment owns a contiguous run of whole warp turns;
  * the final pass uses its prefix before applying the same position-ordered local tie/output prefixes.
  */
 struct ds41f_index_split_arguments {
@@ -150,7 +172,7 @@ struct ds41f_index_split_arguments {
 	uint32_t segments;
 	uint32_t is_block;
 	uint32_t row_first;
-	uint32_t reserved_zero;
+	uint32_t key_share; /* as the scan's; 0 with is_block */
 };
 
 struct ds41f_index_split_segment {

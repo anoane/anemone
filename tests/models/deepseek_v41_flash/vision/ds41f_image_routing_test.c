@@ -19,6 +19,9 @@
 #define IMAGE_KERNEL 11u
 #define IMAGE_WIDE_KERNEL 12u
 #define IMAGE_GATE_KERNEL 13u
+#define IMAGE_OWN_KERNEL 14u
+#define GATE_ROWS 8u
+#define TEST_STREAM 2u
 #define FILL_BYTE 0xa5
 #define TWO_RANGES 2u
 
@@ -60,9 +63,10 @@ static void test_router(void)
 		  TEXT_KERNEL, BACKEND_NO_KERNEL },
 		0
 	};
-	const struct ds41f_image_routing_kernels kernels = {
-		IMAGE_KERNEL, IMAGE_WIDE_KERNEL, IMAGE_GATE_KERNEL
-	};
+	const struct ds41f_image_routing_kernels kernels = { IMAGE_KERNEL,
+							     IMAGE_WIDE_KERNEL,
+							     IMAGE_GATE_KERNEL,
+							     IMAGE_OWN_KERNEL };
 	uint64_t offsets[DS41F_EXPERTS * DS41F_EXPERT_MATRICES] = { 0 };
 	struct ds41f_router_description description = {
 		.experts = &experts,
@@ -133,11 +137,13 @@ static void test_router(void)
 static void test_engram(void)
 {
 	uint64_t cursor = FIRST_OFFSET;
-	const struct ds41f_engram_rows_kernels base = { TEXT_KERNEL,
-							TEXT_KERNEL };
-	const struct ds41f_image_routing_kernels kernels = {
-		IMAGE_KERNEL, IMAGE_WIDE_KERNEL, IMAGE_GATE_KERNEL
+	const struct ds41f_engram_rows_kernels base = {
+		TEXT_KERNEL, TEXT_KERNEL, TEXT_KERNEL, TEXT_KERNEL
 	};
+	const struct ds41f_image_routing_kernels kernels = { IMAGE_KERNEL,
+							     IMAGE_WIDE_KERNEL,
+							     IMAGE_GATE_KERNEL,
+							     IMAGE_OWN_KERNEL };
 	const struct ds41f_engram_rows_description description = {
 		.rows = reserve(&cursor, (uint64_t)TEST_ROWS *
 						 DS41F_ENGRAM_ROWS_ROW_BYTES),
@@ -188,6 +194,50 @@ static void test_engram(void)
 					       &base, &kernels, image) ==
 		       STATUS_INVALID_ARGUMENT,
 	       "Engram step range holds the last row flag");
+	const struct ds41f_engram_split_description split = {
+		.rows = description,
+		.addend = reserve(&cursor,
+				  (uint64_t)TEST_ROWS * DS41F_HIDDEN_ROW_BYTES),
+		.gates = reserve(&cursor, (uint64_t)DS41F_STREAMS * GATE_ROWS *
+						  sizeof(float)),
+		.stream = TEST_STREAM,
+		.gate_rows = GATE_ROWS
+	};
+	struct kernel_launch ranks[DS41F_ENGRAM_SPLIT_LAUNCH_COUNT] = { { 0 } },
+			     image_ranks[DS41F_ENGRAM_SPLIT_LAUNCH_COUNT] = {
+				     { 0 }
+			     };
+	expect(ds41f_engram_split_prepare(&split, cursor, &base, ranks) ==
+			       STATUS_OK &&
+		       ds41f_image_engram_split_prepare(
+			       &split, step, cursor, &base, &kernels,
+			       image_ranks) == STATUS_OK,
+	       "a rank's image-aware Engram prepares valid disjoint buffers");
+	const struct kernel_launch *const own =
+		&image_ranks[DS41F_ENGRAM_SPLIT_OWN_LAUNCH];
+	struct ds41f_image_engram_own_arguments record;
+	memcpy(&record, own->argument, sizeof(record));
+	expect(own->kernel == IMAGE_OWN_KERNEL &&
+		       own->argument_byte_count == sizeof(record) &&
+		       record.step_offset == step.byte_offset &&
+		       memcmp(&record.base,
+			      ranks[DS41F_ENGRAM_SPLIT_OWN_LAUNCH].argument,
+			      sizeof(record.base)) == 0,
+	       "a rank's image gate keeps every base field and reads the step");
+	ranks[DS41F_ENGRAM_SPLIT_OWN_LAUNCH] = *own;
+	expect(memcmp((const unsigned char *)ranks,
+		      (const unsigned char *)image_ranks, sizeof(ranks)) == 0,
+	       "only a rank's own gate selects the image variant");
+	expect(ds41f_image_engram_split_prepare(&split, split.gates, cursor,
+						&base, &kernels, image_ranks) ==
+			       STATUS_INVALID_ARGUMENT &&
+		       ds41f_image_engram_split_prepare(
+			       &split, short_step, cursor, &base, &kernels,
+			       image_ranks) == STATUS_INVALID_ARGUMENT &&
+		       ds41f_image_engram_split_prepare(
+			       NULL, step, cursor, &base, &kernels,
+			       image_ranks) == STATUS_INVALID_ARGUMENT,
+	       "a rank's step flags share no bytes with its gates, hold the last row, and need a description");
 }
 
 int main(void)

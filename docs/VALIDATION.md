@@ -1,6 +1,127 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Validation and evidence boundaries
 
+## v0.0.22-beta
+
+The v0.0.22-beta release executable, built from source `984c5051eb46380176cc81e7497869bda382e274`, has SHA256:
+
+```text
+735177145e32b59a155ef352c27c1a2c6e6555dad395255a91426b1f18839c19
+```
+
+The whole `make check` ran on 28 December 2026 (`env -i`, `HOME` an empty folder, no visible GPU) at that source,
+every program with its own exit code: 251 native host programs in each of the four builds (v0.0.21-beta's 246), 19
+python test programs (18), the lints, 1,194 header compilations (1,173), cppcheck and clang-tidy (0 findings), the
+layering check, the build without models, the second model's build and the audit of 155 CUDA modules (153). Of the
+1,004 runs of the host programs 1,003 passed the first time. One, `engine_pair_test` in the profile build, failed
+while the machine was busy and passed when it ran again alone. The test wants a round with a draft for each of eight
+sessions; one of them writes 7 tokens in all, and it wrote them while a prompt was still being read, where it gets
+none. The answers were equal. This is a fault of the test's timing; the test is unchanged in this release.
+
+The published source differs from the release source in nine files, all under the manuals: BUILD, INSTALL, README,
+RELEASE_NOTES, USAGE, VALIDATION, MODEL_DATA, SERVER_PROFILES and the list of the profiles' commands. A clean `make
+release` of it gave the SHA256 above. The server-profile parser check with the release executable: 9 of 9.
+
+GPU evidence, checkpoint 1214: original weights on PP5, the public 2.9 bpw EXL3 map on TP4_EXL3, Morrowmake's 2.60 bpw
+FITQ 2.0 folder (revision `7909f6e2e8`, "the 2.60 map") and AdrienBrault's 3.25 bpw one (revision `41d8f8f3b3`, "the
+3.25 map") on PP5_FITQ2 and TP4_FITQ2. Not every run was made with the release executable; each is named by the first
+eight digits of its SHA-256.
+
+| Executable | Its 155 kernel modules | What it ran |
+| --- | --- | --- |
+| `73517714`, the release | the release's | the logits against v0.0.21-beta's, the 3.25 map's quality on TP4_FITQ2, the release executable's part of the cut rounds' gate, the speed table, the stability runs |
+| `d7278053`, the release's source, built to write out the logits | all equal | the cut rounds' last gate; JSON answers in shared steps on PP5_FITQ2; TP4_FITQ2's shipped launches against the plain ones with several users |
+| `118ea578` | all equal | the 3.25 map's quality on PP5_FITQ2; the 2.60 map's 28 long prompts on TP4_FITQ2 |
+| `b8bd7f15` | all equal | cut rounds with the mend, the two earlier runs |
+| `1b908204` | all equal | cut rounds with the mend's wait taken out |
+| `11a0cb0d` | all equal | steps of up to four users beside a prompt and alone |
+| `ef9c4c87`, `9ff08450` | all equal | conversations on their kept sessions (3.25 and 2.60 map), answers held to JSON, `--fitq2_fast=111` against 47 |
+| `42fcc0cc` | 4 older | steps of two users beside a prompt |
+| `9633bc67` | 11 older | `--index_span_kernels` |
+
+The executables under the release's row are development builds; the host code of all but `d7278053` is older than the
+release's.
+
+- **The fault of cut rounds on PP5** (v0.0.16-beta to v0.0.21-beta, [release
+  notes](../RELEASE_NOTES.md#fixed-in-v0022-beta)). On the host, `engine_pair_test` holds a cut round's void step back
+  until the session's next step has run on the other queue, or for 300 ms: a session that writes on alone, one that goes
+  to the decode lane, one that comes back from it and one that ends. Each answer is the one of uncut rounds. With either
+  look at the void steps taken out, or with the wait at a command's end, its case fails in six runs of six. On cards,
+  PP5 with the original weights and its default start but for `--step_shell_kernels=0`, development executables of 28
+  December 2026, against the same requests with `--draft_round_steps=1`: four answers of 2,048 tokens one after another
+  (a story and a program, temperature 0 and 1), while one or two other users came with a short prompt after every 24
+  pieces of text. With only the mend's wait taken out, 135 prompts arrived during the four answers; in 60 cases a void
+  step was still in flight when the writer changed its queue, and in at least 19 the writer's next step overtook it.
+  Three of the four answers changed, their first other token the 225th, 416th and 1,273rd; the program at temperature 0
+  stayed the same, and so did all 160 answers of the other users that were compared. With the mend, in two runs with 55
+  and 51 such cases, one of them with the void steps held back: 166 answers and 8,749 tokens a run, 0 other in any of
+  the 32 bits of a token's logit.
+  The release's own source, built to write out those bits, on the default start: 47 such cases, 165 answers, 0 other;
+  with the fault planted again 4 other, the four long ones. The release executable gives the same 165 texts.
+- **Shared steps give each user the bits of a step of its own,** by the 32 bits of every drawn token's logit on
+  PP5_FITQ2, development executables of 28 December 2026: 8 and 12 users beside a cold prompt of 60K tokens in steps of
+  two against a step each, 38,784 tokens, the 3.25 map; steps of up to four users with 12 and 16 users alone and 5, 8,
+  12 and 15 beside such a prompt, stories and code, temperature 0 and 1, 81,792 tokens with the 3.25 map (4,481 steps of
+  three users, 1,135 of four) and 81,352 with the 2.60 map (4,341 and 1,047); conversations of three turns on their kept
+  sessions, 28,032 tokens a form and map; answers held to JSON among free ones, 12,839 and 12,463 tokens. 0 tokens with
+  another logit in all of them. The release's source, built to write out the logits, repeats the JSON answers of the
+  3.25 map: 12,839 tokens, 1,128 shared steps, 0; the release executable gives the same texts.
+- **Kernels of a decode step.** TP4_FITQ2 as shipped against its plain launches (`--fitq2_fast=0 --routed_first=0
+  --tp_ring_live_rows=0 --step_shell_kernels=0`) at 1M of context, `--prefix_reuse=0`, temperature 0, prompts of 2,000
+  to 5,000 tokens, answers of 384, every drawn token's logit in its 32 bits, 28 December 2026: one, two and four users
+  at once on the 2.60 map, 14 answers and 5,376 tokens, at least 257 steps of two users and 179 of four on either side,
+  0 with another logit; one and two users on the 3.25 map, two sessions by the [notes' start
+  line](../RELEASE_NOTES.md#limits-of-v0022-beta), 6 answers and 2,304 tokens, at least 273 steps of two users, 0. With
+  a fault planted in the steps of several users alone, on the 2.60 map, 2 of 4 answers changed with two users and 4 of 8
+  with four, none with one. On PP5_FITQ2 `--fitq2_fast=111` against 47 with one user a step, 178 answers and 56,064
+  tokens a map: 0.
+- **The logits of v0.0.21-beta.** The release executable against captures by v0.0.21-beta's own (`6f8ff656`), every
+  logit's digest a case, 28 December 2026: golden 54, 54 cases and 7,969 positions each, on PP5, on TP4_EXL3 (the 2.9
+  bpw map), on PP5_FITQ2 (the 2.60 map, 32 layers from it) and on TP4_FITQ2 (the 2.60 map; the release with its fast
+  launches, v0.0.21-beta with the plain ones), and 28 long prompts, 3,584 positions, on PP5_FITQ2 with the 2.60 map: 0
+  cases with another logit in each. The 28 long prompts on TP4_FITQ2 with that map: 0 of 28, by `118ea578` against
+  `b66fbc79`, a development engine whose 153 kernel modules are v0.0.21-beta's. A capture runs one session. Not compared
+  with v0.0.21-beta: the long prompts on PP5 and on TP4_EXL3, and golden 435 on any split.
+- **Prompts.** `--index_span_kernels` 1 against 0 on PP5_FITQ2 with the 3.25 map: a cold prompt of 500K tokens, one of
+  60K and 8K more behind 500K kept, every drawn token's logit the same.
+- **Quality of the 3.25 map on PP5_FITQ2** (all 40 layers of routed experts, 16 sessions of 1M; development executable
+  `118ea578`, whose 155 kernel modules are the release's) against the original weights' logits: golden 54, 7,969
+  positions, KL 0.0098 nats a token, the same first choice at 97.64 %, NLL 0.0971 beside the original's 0.0859; 28 long
+  prompts, 3,584 positions, KL 0.0289, 94.31 %, NLL 0.3315 beside 0.2969. With 32 of the 40 layers from the folder
+  0.0090 and 97.88 %, 0.0239 and 95.17 %. The default launches against the plain ones (`--fitq2_fast=0 --routed_first=0
+  --core_row_blocks=2 --index_span_kernels=0`), every bit of every logit: 0 of the 54 golden prompts differ, and 0 of
+  the 10 long ones compared; the other 18 long ones were not compared. Golden 435 there, 66,272 positions: KL 0.0120,
+  97.74 %, NLL 0.0955 beside 0.0836. On TP4_FITQ2, one session of 1M, the release executable's plain start: golden 54 KL
+  0.0095, 97.77 %, NLL 0.0960; the 28 long prompts 0.0272, 95.45 %, 0.3278; its default launches against the plain ones:
+  0 of the 54 golden and 0 of the 28 long prompts differ. Golden 435 was not run there.
+- **Speed:** the release executable against v0.0.21-beta's on 28 December 2026, in turns, two starts each (three on
+  TP4_FITQ2 with the 2.60 map), no other work on the cards, other work on the machine on 4 of its 192 CPU threads on
+  average and 25 at most; README has the table, v0.0.21-beta's figures in brackets. PP5 and TP4_EXL3 did not change:
+  every row within 0.6 %, TP4_EXL3 with four sessions of 524,288 tokens too. Several users gained: 16 on PP5_FITQ2
+  with the 2.60 map 517.0 tok/s (352.0), four on TP4_FITQ2 with it 347.3 (281.7). One row is slower, the first token
+  of a cold 60K prompt beside three users on PP5_FITQ2: 18.17 s (13.32) with the 2.60 map, 17.53 s (13.75) with the
+  3.25 map. Those three get 174.6 tok/s (62.0) and 184.7 (64.4) meanwhile.
+- **Stability runs** of the release executable at 1M of context, 28 December 2026, mixed users as in v0.0.21-beta's:
+  streams and whole answers, three interfaces, tool calls, constrained JSON, prompts of 40 to 200,000 tokens, wrong
+  requests, users who leave, one conversation that grows, sessions put away in a folder and brought back, and the
+  process stopped for 25 s in the middle of an answer. Every compared text at temperature 0 is the one the prompt gets
+  alone. PP5_FITQ2 with the 3.25 map, 16 sessions, 1 to 22 users, images too: 16.4 minutes, 1,618 requests, 1,327 of
+  1,327 texts the same, 26 of 26 codes of the growing conversation right up to 416,650 tokens, 239 constrained answers
+  right, 82 sessions put away and 630 brought back. TP4_FITQ2 with the 2.60 map, four sessions, 1 to 10 users: 17.0
+  minutes, 1,304 requests, 1,091 of 1,091 texts, 30 of 30 codes up to 208,325 tokens, 179 constrained answers, 87
+  sessions put away and 767 brought back. The first run missed one rule of its own: no look, one every ten seconds, saw
+  all 16 sessions busy, 14 at the most, because one user's requests start in order and one whose session is loading
+  holds the later ones back. PP5_FITQ2 therefore ran again with 12 more clients that write long stories: 9.7 minutes,
+  516 requests, all 16 sessions busy in 180 of 268 seconds, 398 of 398 texts the same, 10 of 10 codes up to 166,660
+  tokens. No request failed. Stopped under load the servers left with status 0 after 2.1 to 2.6 seconds, told every open
+  request, and gave back all card memory. Started again on the folders of the first two runs, they went on with 8 of 8
+  and 4 of 4 answers that the stop had cut, and gave 16 of 16 texts again on each, the longest prompt 199,992 tokens.
+- **The answers without their code in v0.0.21-beta's stability run** (5 of 337 at temperature 1) are the model's own
+  draws. Asked again with the same seeds by the release executable, with the default FITQ 2.0 kernels and with the plain
+  ones (`--fitq2_fast=0`), on PP5_FITQ2 and on TP4_FITQ2 with the 2.60 map, all five are equal token for token between
+  the kernels. They were asked for JSON while the prompt's text asked for the five digits first; 48 more such answers
+  and 20 without the format are equal too, and of those 20 none lacks its code.
+
 ## v0.0.21-beta
 
 The v0.0.21-beta release executable, built from source `88897f013605f14318bef3bfb3e0b3e9d75f720a`, has SHA256:

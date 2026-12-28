@@ -69,6 +69,8 @@
 #define SALT_PRIME 0x100000001B3ull
 #define CMP_SALT_TAG \
 	0x434D505F4F524445ull /* separates relaxed CMP placement from the native PRO's salt */
+#define LADDER_HALVES_SALT_TAG \
+	0x48414C5645530000ull /* HALVES: --prefill_ladder_halves' programs */
 #define HOST_EXPERT_SALT_TAG \
 	0x484F53545F455850ull /* HOST_EXP: host-expert layers keep reference expert order */
 static double step_started_seconds; /* when the step that runs now began */
@@ -153,6 +155,9 @@ uint64_t step_forms_salt(uint64_t salt)
 		salt = (salt ^ forms[index]) * SALT_PRIME;
 	for (uint32_t index = 0; index < PROGRAM_BATCH_COSTS; index++)
 		salt = (salt ^ batch_rows[index]) * SALT_PRIME;
+	/* on its own, so that every folder saved before keeps its name */
+	if (prefill_ladder_halves != 0)
+		salt = (salt ^ LADDER_HALVES_SALT_TAG) * SALT_PRIME;
 	return salt;
 }
 
@@ -564,9 +569,23 @@ static bool oracle_fork(enum oracle_kind kind, int argument_count,
 	return child > 0;
 }
 
+/* The word of a serve's run with the savings of the cards' memory (savings_rerun), bound to this process's PID, which
+ * an exec keeps: that run's own reruns are for the same count, so it stays, and a child's PID is another. */
+#define SAVINGS_ENVIRONMENT "ANEMONE_FIT_SAVINGS"
+#define SAVINGS_WORD_BYTES 24u
+static void savings_word(char word[SAVINGS_WORD_BYTES])
+{
+	(void)snprintf(word, SAVINGS_WORD_BYTES, "%ld", (long)getpid());
+}
+
 void batch_oracle_start(int argument_count, char **arguments,
 			const struct axis_arguments_record *thin)
 {
+	/* before the fork: the oracles plan as this run does */
+	char process[SAVINGS_WORD_BYTES];
+	savings_word(process);
+	const char *const word = getenv(SAVINGS_ENVIRONMENT);
+	session_savings = word != NULL && strcmp(word, process) == 0;
 	if (thin == NULL || thin->batch_auto == NULL)
 		return;
 	const bool one_thread = single_threaded();
@@ -787,6 +806,32 @@ static void fit_rung_rerun(const struct axis_arguments_record *axis_arguments,
 		      strerror(errno));
 	free(words);
 	free((void *)values);
+}
+
+/* A given count of sessions that neither thin steps, BATCH nor the fit ladder holds: the command once more, from its
+ * start, with knobs' savings of the cards' memory (savings_open; NULL: none is left). Returns only when no rerun took
+ * place. */
+static void savings_rerun(const struct axis_arguments_record *axis_arguments,
+			  const char *knobs,
+			  const struct program_limits *limits)
+{
+	if (knobs == NULL || axis_arguments == NULL)
+		return;
+	char word[SAVINGS_WORD_BYTES];
+	savings_word(word);
+	if (setenv(SAVINGS_ENVIRONMENT, word, 1) != 0)
+		return;
+	(void)printf(
+		"session slots: %" PRIu32 " session(s) of %" PRIu32
+		" tokens fit the cards in no form of this command: it runs again with what %s"
+		" may save of their memory (the same outputs)\n",
+		limits->session_capacity, limits->context_token_limit, knobs);
+	oracle_stop();
+	(void)fflush(stdout);
+	(void)fflush(stderr);
+	(void)execv(BATCH_AUTO_EXECUTABLE, axis_arguments->explicit_values);
+	(void)fprintf(stderr, "session slots: that run failed (%s)\n",
+		      strerror(errno));
 }
 
 /* Whether the command gives --wide_rows itself: every BATCH fit oracle, and its rerun, then runs those rows */
@@ -1179,10 +1224,7 @@ int run_program(int argument_count, char **arguments,
 	if (argument_count > 1 && strcmp(arguments[1], "replicate") == 0) {
 		return replicate_cli(argument_count, arguments);
 	}
-	if (argument_count == ARGUMENTS_BEFORE_THE_OPTIONS + 1 &&
-	    strcmp(arguments[1], "serve") == 0 &&
-	    strcmp(arguments[ARGUMENTS_BEFORE_THE_OPTIONS],
-		   "--help-scheduling") == 0) {
+	if (scheduling_help_asked(argument_count, arguments)) {
 		scheduling_usage(stdout);
 		return PROGRAM_SUCCEEDED;
 	}
@@ -1714,6 +1756,9 @@ int run_program(int argument_count, char **arguments,
 						 (struct batch_floors){ 0 },
 						 false);
 			}
+			if (!failed && !oracle_is_child)
+				savings_rerun(axis_arguments,
+					      savings_open(planned), &limits);
 			if (best_named)
 				batch_best_report(axis_arguments, session_slots,
 						  fitted_most);
@@ -1758,6 +1803,7 @@ int run_program(int argument_count, char **arguments,
 		}
 		if (!failed) {
 			tp_queue_depth_report();
+			batch_costs_report();
 			pipeline_schedule_report();
 		}
 		if (!failed && is_serving && fit_refusal == STATUS_OK)

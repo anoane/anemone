@@ -40,25 +40,30 @@ static uint32_t widest_half_bytes(uint32_t codes)
 
 struct rows_group {
 	const char *kernel, *digit_kernel; /* the second form: NULL for none */
+	const char *twos_kernel; /* for has_own_steps: NULL for none */
 	uint32_t codes;
 };
 static const struct rows_group rows_gates[ROWS_GROUPS] = {
-	{ "fitq2_rows_gate", "fitq2_rows_digit_gate", FITQ2_ROWS_NARROW_CODES },
-	{ "fitq2_rows_quarter_gate", "fitq2_rows_digit_quarter_gate",
+	{ "fitq2_rows_gate", "fitq2_rows_digit_gate", NULL,
+	  FITQ2_ROWS_NARROW_CODES },
+	{ "fitq2_rows_quarter_gate", "fitq2_rows_digit_quarter_gate", NULL,
 	  FITQ2_ROWS_QUARTER_CODES },
-	{ "fitq2_rows_wide_gate", NULL, FITQ2_ROWS_WIDE_CODES }
+	{ "fitq2_rows_wide_gate", NULL, "fitq2_rows_twos_gate_wide",
+	  FITQ2_ROWS_WIDE_CODES }
 };
 static const struct rows_group rows_downs[ROWS_GROUPS] = {
-	{ "fitq2_rows_down", "fitq2_rows_digit_down", FITQ2_ROWS_NARROW_CODES },
-	{ "fitq2_rows_quarter_down", "fitq2_rows_digit_quarter_down",
+	{ "fitq2_rows_down", "fitq2_rows_digit_down", NULL,
+	  FITQ2_ROWS_NARROW_CODES },
+	{ "fitq2_rows_quarter_down", "fitq2_rows_digit_quarter_down", NULL,
 	  FITQ2_ROWS_QUARTER_CODES },
-	{ "fitq2_rows_wide_down", NULL, FITQ2_ROWS_WIDE_CODES }
+	{ "fitq2_rows_wide_down", NULL, "fitq2_rows_twos_down_wide",
+	  FITQ2_ROWS_WIDE_CODES }
 };
 /* a slice's, with a cell a warp */
 static const struct rows_group rows_short_downs[ROWS_GROUPS] = {
-	{ "fitq2_rows_short_down", "fitq2_rows_digit_short_down",
+	{ "fitq2_rows_short_down", "fitq2_rows_digit_short_down", NULL,
 	  BELOW_FIVE_BITS },
-	{ "fitq2_rows_wide_short_down", NULL, FITQ2_ROWS_WIDE_CODES }
+	{ "fitq2_rows_wide_short_down", NULL, NULL, FITQ2_ROWS_WIDE_CODES }
 };
 
 /* A digit a lane or two digits a lane (kernel_fitq2_rows.cuh): the same bits. A digit a lane where every measured call
@@ -115,9 +120,52 @@ static bool rows_by_digit(const struct fitq2_moe_description *description)
 	return false;
 }
 
+/* The kernels for exactly these codes: on a CMP card, with one to eight live of eight rows and the maps' own picks, no
+ * slice's and no whole matrix's call was slower than with its groups' kernels. The last set, which no layer of the maps
+ * has, is slower only over whole matrices of which no two rows take the same expert */
+struct own_set {
+	const char *gate, *short_down, *down;
+	uint32_t codes, down_warps;
+};
+#define OWN_SET(name, first, warps)                                           \
+	{ "fitq2_rows_twos_gate_" #name, "fitq2_rows_twos_short_down_" #name, \
+	  "fitq2_rows_twos_down_" #name, FITQ2_ROWS_OWN_CODES(first), warps },
+static const struct own_set own_sets[] = { FITQ2_ROWS_OWN_SETS(OWN_SET) };
+/* The set that layers of one of its codes alone take too: over a slice any of them, over a whole matrix fq4p5, the
+ * others being as fast there without */
+#define LONE_SET FITQ2_ROWS_OWN_CODES(FITQ2_FQ3P5)
+#define LONE_WHOLE_CODES CODE_BIT(FITQ2_FQ4P5)
+
 static bool rows_is_slice(uint32_t intermediate)
 {
 	return intermediate / FITQ2_BLOCK <= FITQ2_ROWS_SHORT_WARPS;
+}
+
+static bool rows_have_own_steps(const struct fitq2_moe_description *description)
+{
+	return description->has_own_steps &&
+	       description->arithmetic_class == ARITHMETIC_CLASS_SM_80 &&
+	       description->row_count == FITQ2_ROWS_MOST;
+}
+
+/* The set of a call, or NULL */
+static const struct own_set *
+own_set_of(const struct fitq2_moe_description *description)
+{
+	const uint32_t codes = description->down_codes,
+		       lone = rows_is_slice(description->intermediate) ?
+				      LONE_SET :
+				      LONE_WHOLE_CODES;
+	const bool is_lone = (codes & lone) == codes &&
+			     (codes & (codes - 1u)) == 0;
+	if (!rows_have_own_steps(description) ||
+	    description->gate_up_codes != codes)
+		return NULL;
+	for (size_t index = 0; index < sizeof(own_sets) / sizeof(own_sets[0]);
+	     index++)
+		if (own_sets[index].codes == (is_lone ? LONE_SET : codes))
+			return &own_sets[index];
+	return NULL;
 }
 
 bool fitq2_moe_rows_by_last(const struct fitq2_moe_description *description)
@@ -128,10 +176,11 @@ bool fitq2_moe_rows_by_last(const struct fitq2_moe_description *description)
 	uint32_t count = 0;
 	for (uint32_t index = 0; index < ROWS_GROUPS; index++)
 		count += (description->down_codes & groups[index].codes) != 0;
-	return count == 1u || description->jobs.byte_count == 0;
+	return count == 1u || description->jobs.byte_count == 0 ||
+	       own_set_of(description) != NULL;
 }
 
-/* A pass's launches, one a group of its codes. None for a call of another width or class of card */
+/* A pass's launches, one a group of its codes, or one for a set's. None for a call of another width or class of card */
 MUST_CHECK static result_status
 rows_prepare(const struct fitq2_moe_description *description,
 	     const struct fitq2_moe_geometry *geometry,
@@ -145,6 +194,8 @@ rows_prepare(const struct fitq2_moe_description *description,
 		       inputs = geometry->hidden / FITQ2_BLOCK;
 	const bool is_slice = rows_is_slice(call->intermediate);
 	const bool by_digit = rows_by_digit(description);
+	const struct own_set *const own = own_set_of(description);
+	const bool has_own_steps = rows_have_own_steps(description);
 	if (description->arithmetic_class != ARITHMETIC_CLASS_SM_80 ||
 	    call->row_count > FITQ2_ROWS_MOST ||
 	    inputs % FITQ2_ROWS_SPLITS != 0 ||
@@ -152,29 +203,46 @@ rows_prepare(const struct fitq2_moe_description *description,
 		return STATUS_OK;
 	const struct {
 		const struct rows_group *groups;
+		const char *own; /* in place of the groups' */
 		uint32_t codes, columns, warps, operand_bytes;
+		bool is_over; /* a warp's sums lie over its words, else behind them */
 	} passes[ROWS_PASSES] = {
-		{ rows_gates, description->gate_up_codes,
-		  inner * FITQ2_ROWS_SPLITS, FITQ2_ROWS_GATE_WARPS,
-		  inputs / FITQ2_ROWS_SPLITS * FITQ2_ROWS_OPERAND_BYTES },
+		{ rows_gates, own != NULL ? own->gate : NULL,
+		  description->gate_up_codes, inner * FITQ2_ROWS_SPLITS,
+		  FITQ2_ROWS_GATE_WARPS,
+		  inputs / FITQ2_ROWS_SPLITS * FITQ2_ROWS_OPERAND_BYTES,
+		  false },
 		{ is_slice ? rows_short_downs : rows_downs,
+		  own == NULL ? NULL :
+		  is_slice    ? own->short_down :
+				own->down,
 		  description->down_codes, inputs,
-		  is_slice ? inner : FITQ2_ROWS_DOWN_WARPS, 0 }
+		  is_slice    ? inner :
+		  own != NULL ? own->down_warps :
+				FITQ2_ROWS_DOWN_WARPS,
+		  0, is_slice }
 	};
 	struct fitq2_step_record record = { .call = *call };
 	uint32_t count = 0;
 	for (uint32_t pass = 0; pass < ROWS_PASSES; pass++) {
-		for (uint32_t index = 0; index < ROWS_GROUPS; index++) {
+		for (uint32_t index = 0;
+		     index < (own != NULL ? 1u : ROWS_GROUPS); index++) {
 			const struct rows_group *const group =
 				&passes[pass].groups[index];
-			const uint32_t codes = passes[pass].codes &
-					       group->codes;
+			const uint32_t codes =
+				passes[pass].codes &
+				(own != NULL ? own->codes : group->codes);
 			if (codes == 0)
 				continue;
+			const char *const by_twos =
+				own != NULL   ? passes[pass].own :
+				has_own_steps ? group->twos_kernel :
+						NULL;
 			const char *const name =
+				by_twos != NULL ? by_twos :
 				by_digit && group->digit_kernel != NULL ?
-					group->digit_kernel :
-					group->kernel;
+						  group->digit_kernel :
+						  group->kernel;
 			uint32_t kernel = BACKEND_NO_KERNEL;
 			const result_status status = backend->kernel_prepare(
 				card, geometry->module, name, sizeof(record),
@@ -188,19 +256,23 @@ rows_prepare(const struct fitq2_moe_description *description,
 			record.stage_bytes = (is_wide ? FITQ2_ROWS_WIDE_DEPTH :
 							FITQ2_ROWS_DEPTH) *
 					     widest_half_bytes(codes);
+			const uint32_t sum_bytes =
+				passes[pass].is_over ? 0u :
+				is_wide		     ? FITQ2_BLOCK *
+							       (uint32_t)sizeof(int64_t) :
+						       FITQ2_BLOCK *
+							       (uint32_t)sizeof(uint32_t);
 			prepare_launch_fill(
 				&launches_out[count++], kernel,
 				passes[pass].columns, call->tile_count,
 				passes[pass].warps * FITQ2_RING_LANES,
-				passes[pass].operand_bytes +
+				passes[pass].operand_bytes *
+						(by_twos != NULL ?
+							 FITQ2_ROWS_A_READ :
+							 1u) +
 					passes[pass].warps *
 						(record.stage_bytes +
-						 FITQ2_BLOCK *
-							 (is_wide ?
-								  (uint32_t)sizeof(
-									  int64_t) :
-								  (uint32_t)sizeof(
-									  uint32_t))),
+						 sum_bytes),
 				&record, sizeof(record));
 		}
 	}

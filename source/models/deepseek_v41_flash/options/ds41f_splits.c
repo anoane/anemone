@@ -163,10 +163,50 @@ static const char *const tp4_exl3_memory_keys[] = {
 /* TP4_FITQ2's BATCH: the rotation four ways by layer in place of the set's three ways, beside its draft layers on every
  * card. The ranks' weights are level, so at 1M the four sessions keep chunks of 2,048 rows (167 MiB over the budget at
  * least; the three-way set holds 3 there, and 4 at 1,024 rows with the draft on card 0; host fit, 27 Dec 2026): 60K
- * prompts 5,108 tok/s against 4,742. A card with less room falls to 1,024 rows before a session is lost. */
-#define TP4_FITQ2_ROTATION                                                    \
-	.batch_every_session = true, .axis_word = "--exl3_expert_rotation=3", \
-	.axis_word_here = "--exl3_expert_rotation=4"
+ * prompts 5,108 tok/s against 4,742. A card with less room falls to 1,024 rows before a session is lost.
+ * Its programs: one of 8 rows for four drafting sessions, each session's own token and first draft, in place of the one
+ * of 12 rows for two, whose steps no two sessions missed (DS41F_MENU_FITQ2).
+ * category=prose and structured name their menu's prices themselves (generate: its one program's), so those are
+ * DS41F_MENU_FITQ2's too. */
+static const struct axis_split_word tp4_fitq2_words[] = {
+	{ "--exl3_expert_rotation=3", NULL, NULL, "--exl3_expert_rotation=4" },
+	{ "--batch_rows=8,8,12,12,16,24,32,48", NULL, NULL,
+	  "--batch_rows=8,8,8,12,16,24,32,48" },
+	{ "--batch_verifiers=1,2,2,4,4,4,8,8", NULL, NULL,
+	  "--batch_verifiers=1,2,4,4,4,4,8,8" },
+	{ "--batch_step_us=19500,21500,28600,30000,32000,39000,46000,58000",
+	  NULL, NULL,
+	  "--batch_step_us=14300,18800,19700,26300,30500,37400,44000,55500" },
+	{ "--batch_step_us=19500", NULL, NULL, "--batch_step_us=14300" },
+	{ NULL, NULL, NULL, NULL }
+};
+
+/* PP5_FITQ2's words of its own (3.25 bpw map, 28 Dec 2026).
+ * Its decode lane by --focus, beside its defaults (DS41F_PP5_FITQ2_DECODE_LANE): prefill and ttft have two steps in
+ * flight: a cold 60K's first token after 14.4 to 15.7 s, 3 | 5 | 8 | 12 | 15 users beside it at 129 | 219 | 299 | 249 |
+ * 259 tok/s.
+ * --concurrency=single drafts as plain PP5 does, by the rate objective with cut rounds: one user writes 122.8 tok/s in
+ * place of 105.9 (stories) and 240.3 in place of 227.8 (code). 16 users would lose 2.3 % and 1.1 %, so the other
+ * values keep the split's own draft.
+ * --concurrency=multiple keeps the default's five steps in flight: the rows' eight are of a split whose steps take one
+ * user each, and a step takes several here only while more sessions are ready than steps can still leave
+ * (DS41F_PP5_FITQ2_PAIR_USERS). */
+static const struct axis_split_word pp5_fitq2_words[] = {
+	{ NULL, "prefill", NULL, "--decode_lane=2" },
+	{ NULL, "ttft", NULL, "--decode_lane=2" },
+	{ NULL, NULL, "single", "--rows=8" },
+	{ NULL, NULL, "single", "--draft_block=7" },
+	{ NULL, NULL, "single", "--draft_positions=7" },
+	{ NULL, NULL, "single", "--draft_sampled_block=5" },
+	{ NULL, NULL, "single", "--draft_policy=2" },
+	{ NULL, NULL, "single", "--draft_base_us=14430" },
+	{ NULL, NULL, "single", "--draft_tail_us=1600" },
+	{ NULL, NULL, "single", "--draft_row_us=1450" },
+	{ NULL, NULL, "single", "--draft_round_steps=2" },
+	{ NULL, NULL, "single", "--draft_session_acceptance=0" },
+	{ NULL, NULL, "multiple", "--pipeline_steps=5" },
+	{ NULL, NULL, NULL, NULL }
+};
 
 /* What a FITQ 2.0 split says of itself on the axis rows it takes from another split (gpu_splits.c axes_of): own and
  * rows, both splits' names as a start prints them */
@@ -242,7 +282,8 @@ const struct model_split_support ds41f_splits[GPU_SPLITS] = {
 				 .draft_rate_when_several = true },
 	/* the same on a FITQ map (R&D): lossy, relaxed without --numerics */
 	[GPU_SPLIT_TP4_FITQ] = { TP4_FITQ_SUPPORT },
-	[GPU_SPLIT_TP4_FITQ2] = { TP4_FITQ_SUPPORT, TP4_FITQ2_ROTATION,
+	[GPU_SPLIT_TP4_FITQ2] = { TP4_FITQ_SUPPORT, .batch_every_session = true,
+				  .axis_words = tp4_fitq2_words,
 				  FITQ2_AXIS_TEXTS("TP4_FITQ2", "TP4_FITQ") },
 	/* PP5's pipeline over a hybrid map (the CMPs' routed experts A4NX, the PRO's original): PP5's policy, its
 	 * attention and shared experts PP5's arithmetic */
@@ -261,6 +302,7 @@ const struct model_split_support ds41f_splits[GPU_SPLITS] = {
 				  .engram_step_io_default = true,
 				  .shares_chunks = true,
 				  .fit_spare_word = PP5_SPARE_WORD,
+				  .axis_words = pp5_fitq2_words,
 				  FITQ2_AXIS_TEXTS("PP5_FITQ2", "PP5_A4NX") },
 };
 
@@ -280,13 +322,16 @@ const struct model_prefill_schedule ds41f_prefill_schedule = {
 	.fine_wide_rows = DS41F_TAIL_LONG_WIDE_ROWS
 };
 
-/* Measured TP4 BF16 programs, sorted by rows then verifiers. Other layouts need explicit prices. */
-const uint32_t ds41f_default_batch_rows[PROGRAM_BATCH_COSTS] = {
-	8, 8, 12, 12, 16, 24, 32, 48
-};
-const uint32_t ds41f_default_batch_verifiers[PROGRAM_BATCH_COSTS] = { 1, 2, 2,
-								      4, 4, 4,
-								      8, 8 };
-const uint32_t ds41f_default_batch_step_us[PROGRAM_BATCH_COSTS] = {
-	19500, 21500, 28600, 30000, 32000, 39000, 46000, 58000
+/* DS41F_MENU_FITQ2: 28 Dec 2026, the 2.60 map at 1M with four sessions, chunks of 2,048 rows; the last two programs,
+ * which four sessions never take, by the other menu's proportion to the one of 24 rows. tp4_fitq2_words names the
+ * same programs and costs. */
+const struct ds41f_batch_menu ds41f_batch_menus[DS41F_BATCH_MENUS] = {
+	[DS41F_MENU_MAPS] = { .rows = { 8, 8, 12, 12, 16, 24, 32, 48 },
+			      .verifiers = { 1, 2, 2, 4, 4, 4, 8, 8 },
+			      .step_us = { 19500, 21500, 28600, 30000, 32000,
+					   39000, 46000, 58000 } },
+	[DS41F_MENU_FITQ2] = { .rows = { 8, 8, 8, 12, 16, 24, 32, 48 },
+			       .verifiers = { 1, 2, 4, 4, 4, 4, 8, 8 },
+			       .step_us = { 14300, 18800, 19700, 26300, 30500,
+					    37400, 44000, 55500 } }
 };

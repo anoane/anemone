@@ -1,4 +1,4 @@
-# Anemone v0.0.21-beta
+# Anemone v0.0.22-beta
 
 SPDX-License-Identifier: AGPL-3.0-or-later
 
@@ -66,9 +66,12 @@ recipe is text-only. See the [user manual](docs/USAGE.md) for input and profile 
 - **FITQ 2.0 folders, as they are downloaded.** GPU splits PP5_FITQ2 (`--placement=pp5_fitq2`: PP5's pipeline over the
   four CMP 170HX and the PRO) and TP4_FITQ2 (`--placement=tp4_fitq2`: the four CMPs alone), both R&D, opt-in and lossy,
   read the routed experts from a FITQ 2.0 folder and everything else from the original weights; no map or pack is made.
-  All sixteen codes of the format have kernels, `fq0p5` to `fq6` and `plain8`. Both splits were proven on
-  [Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw](https://huggingface.co/Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw):
-  18 sessions of 1M on PP5_FITQ2 and 4 on TP4_FITQ2 ([USAGE.md](docs/USAGE.md)).
+  All sixteen codes of the format have kernels, `fq0p5` to `fq6` and `plain8`, in any mix. Two folders of checkpoint
+  1214 are served: [Morrowmake's of 2.60 bpw](https://huggingface.co/Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw), 18
+  sessions of 1M on PP5_FITQ2 and 4 on TP4_FITQ2, and
+  [AdrienBrault's of 3.25 bpw](https://huggingface.co/AdrienBrault/DeepSeek-V4.1-Flash-1214-FITQ2-3.25bpw), closer to the
+  original weights, 16 on PP5_FITQ2. On PP5_FITQ2 several users share a step, with a prompt beside them or without
+  ([speeds](#pp5-and-the-map-splits-on-checkpoint-1214-v0022-beta), [USAGE.md](docs/USAGE.md)).
 - **Images from real clients.** The image forms of Chat Completions, Responses and Anthropic Messages are all
   accepted, `cache_control` anywhere and chunked request bodies included; images are decoded by content, HTTP(S) image
   URLs are downloaded by the server (new; `--image_download=0` refuses them), up to 256 images a request at no extra
@@ -112,7 +115,7 @@ recipe is text-only. See the [user manual](docs/USAGE.md) for input and profile 
   - object or dry-run identity outside its intended changes.
   GPU output identity is checked at each release check: v0.0.13-beta's [release check](RELEASE_NOTES.md#release-check)
   on PP5, TP4_PRO, TP4_EXL3, TP4_A4NX, PP5_A4NX and TP4_FITQ (checkpoint 1017); v0.0.14-beta's to
-  v0.0.21-beta's on checkpoint 1214 ([VALIDATION.md](docs/VALIDATION.md)).
+  v0.0.22-beta's on checkpoint 1214 ([VALIDATION.md](docs/VALIDATION.md)).
 - **Small and self-contained.** C11 host code and CUDA kernels, linking only libc, libm and the CUDA driver. Formats,
   hashing, asynchronous I/O and the HTTP server are all implemented in the tree.
 
@@ -134,7 +137,9 @@ fits, the start is refused.
 | A4NX hybrid map, `--placement=pp5_a4nx` (opt-in, lossy) | 11 (22 with the `32-39` map, 6 with `29-39`) |
 | FITQ, `--placement=tp4_fitq`, the published 1214 maps, hybrid and K3 (R&D, opt-in, lossy) | 2 (1,024-row prompt chunks); 1 with `--concurrency=single` (2,048-row chunks) |
 | FITQ 2.0, `--placement=pp5_fitq2`, the 2.60 bpw folder of 1214 (R&D, opt-in, lossy) | 18 (22 with `--fitq2_original_from=40`) |
+| FITQ 2.0, `--placement=pp5_fitq2`, the 3.25 bpw folder of 1214 (R&D, opt-in, lossy) | 16 |
 | FITQ 2.0, `--placement=tp4_fitq2`, the 2.60 bpw folder of 1214 (R&D, opt-in, lossy) | 4 (on BATCH, chosen at startup) |
+| FITQ 2.0, `--placement=tp4_fitq2`, the 3.25 bpw folder of 1214 (R&D, opt-in, lossy) | 1: for several users take PP5_FITQ2 |
 | FITQ, `--placement=tp4_fitq`, the published 1017 model or the v3 map (R&D, opt-in, lossy) | 1 (v0.0.13-beta, at the fit ladder's `--wide_rows=512`) |
 | EXL3, TP4, 2.68 bpw map (opt-in, no quality claim yet) | 2 (memory fit of 16 Nov; 2 x 1M is unmeasured: see the Limits) |
 | Original exact | 1 session of 512 tokens (bounded recipe) |
@@ -147,7 +152,8 @@ on 16 Nov 2026 (v0.0.3-alpha), and on R&D builds of v0.0.11-beta's development l
 PP5_A4NX (the 2.2 bpw checkpoint's maps, [USAGE.md](docs/USAGE.md)); TP4_FITQ on the v3 map and the published model on
 14 Dec 2026 (v0.0.13-beta): at 1M the default 2,048 wide rows leave ranks 1 and 3 short by 2,178 MiB (their expert
 blocks are the intermediate split's larger shares), so the fit ladder ran the serve again at `--wide_rows=512` and
-printed the rung (v0.0.12-beta refused the start, naming the context it does not shrink). Since v0.0.15-beta the ladder
+printed the rung (v0.0.12-beta refused the start, naming the context it does not shrink). The FITQ 2.0 rows are
+v0.0.22-beta's fit of 28 Dec 2026. Since v0.0.15-beta the ladder
 first levels the cards (`--exl3_expert_rotation=3`), which holds 2,048 rows on both 1214 maps (20 Dec 2026); the 1017 maps
 were not started again. Since v0.0.17-beta a map's layer scales are held once a layer, and the plain default start on
 both 1214 maps holds 2 sessions of 1M at 1,024 rows (22 Dec 2026). TP4_PRO's memory holds 2
@@ -258,6 +264,7 @@ The current recipes use these model sources:
 | FITQ routed experts of checkpoint 1214, 3.0 bpw hybrid (TP4_FITQ, R&D, opt-in, lossy; Anemone's own) | [anoane/DeepSeek-V4.1-Flash-1214-fitq-hybrid-3.0bpw](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq-hybrid-3.0bpw) | [main](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq-hybrid-3.0bpw/tree/main) |
 | FITQ routed experts of checkpoint 1214, 3.0 bpw, all 40 MoE layers (TP4_FITQ, R&D; Anemone's own) | [anoane/DeepSeek-V4.1-Flash-1214-fitq-k3-3.0bpw](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq-k3-3.0bpw) | [main](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq-k3-3.0bpw/tree/main) |
 | FITQ 2.0 folder of checkpoint 1214, 2.60 bpw (PP5_FITQ2 and TP4_FITQ2, R&D, opt-in, lossy) | [Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw](https://huggingface.co/Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw) | [7909f6e2e8](https://huggingface.co/Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw/tree/7909f6e2e8aa5b920d9f03551bc8bcfdba15b4d1) |
+| FITQ 2.0 folder of checkpoint 1214, 3.25 bpw (PP5_FITQ2 and TP4_FITQ2, R&D, opt-in, lossy) | [AdrienBrault/DeepSeek-V4.1-Flash-1214-FITQ2-3.25bpw](https://huggingface.co/AdrienBrault/DeepSeek-V4.1-Flash-1214-FITQ2-3.25bpw) | [41d8f8f3b3](https://huggingface.co/AdrienBrault/DeepSeek-V4.1-Flash-1214-FITQ2-3.25bpw/tree/41d8f8f3b323a9cb1ddfce66d60d060d0ed57ff9) |
 | Original weights and shared tensors | [deepseek-ai/DeepSeek-V4.1-Flash-1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017) | [1bae0e1088](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017/tree/1bae0e1088993b9b82de08f59de5be5a34e42170) |
 
 EXL3, A4NX, FITQ and FITQ 2.0 still require the original pack for shared tensors, vision, DSpark and Engram (the EXL3,
@@ -277,7 +284,7 @@ Choose a complete launch command from [SERVER_PROFILES.md](docs/models/deepseek_
 | TP4_A4NX balanced | Four-CMP TP4 over the 2.2 bpw A4NX map, opt-in and lossy (93.89 % top-1 agreement on the golden corpus); 5 sessions of 1M on BATCH. |
 | Original balanced | Original weights over PP5 with native PRO arithmetic. |
 | Original exact | Bounded original PP THIN serial M1: one session, 512 total tokens. |
-| FITQ 2.0, PP5_FITQ2 and TP4_FITQ2 | Checkpoint 1214's original weights with the routed experts of a FITQ 2.0 folder, opt-in and lossy; 18 and 4 sessions of 1M with the 2.60 bpw folder. |
+| FITQ 2.0, PP5_FITQ2 and TP4_FITQ2 | Checkpoint 1214's original weights with the routed experts of a FITQ 2.0 folder, opt-in and lossy; 18 and 4 sessions of 1M with the 2.60 bpw folder, 16 and 1 with the 3.25 bpw one. |
 | 1214 balanced, PP5 and TP4_FITQ | Checkpoint 1214 (since v0.0.14-beta) from its own data folder (`--model_dir`) on each split's all-balanced row; the 1214 quality and both splits' speeds [below](#quality-on-checkpoint-1214). |
 
 The profile guide explains the 169 serve option spellings of the 6 November parser
@@ -314,14 +321,13 @@ Hardware: the PP5 row ran on 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edit
 ### Checkpoint 1214 on the reference machine
 
 Every setup ran on the reference machine: PP5 on 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB at 400 W + 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W; TP4_FITQ and the vLLM sm80 fork on 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W
-(the RTX PRO 6000 not used). **The tables here are v0.0.18-beta's; v0.0.21-beta's own, PP5 and the two FITQ 2.0 splits, are [below](#pp5-and-the-fitq-20-splits-on-checkpoint-1214-v0021-beta).**
+(the RTX PRO 6000 not used). **The tables here are v0.0.18-beta's; v0.0.22-beta's own, PP5, the two FITQ 2.0 splits and TP4_EXL3, are [below](#pp5-and-the-map-splits-on-checkpoint-1214-v0022-beta).**
 v0.0.19-beta and v0.0.20-beta were not benchmarked (single comparisons: [RELEASE_NOTES.md](RELEASE_NOTES.md#changed-defaults)). Anemone v0.0.18-beta's release executable
 served the three 1214 recipes ([DeepSeek-V4.1-Flash-1214-anemone-pp5](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-anemone-pp5), [DeepSeek-V4.1-Flash-1214-fitq-hybrid-3.0bpw](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq-hybrid-3.0bpw), [DeepSeek-V4.1-Flash-1214-fitq-k3-3.0bpw](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq-k3-3.0bpw)). [domrockt/dsv41-sm80-hostkv](https://github.com/domrockt/dsv41-sm80-hostkv) `81c22b9`, a vLLM sm80 fork serving the original 1214 weights, was
 built from source and run with its defaults except: the four CMP cards only, `PRIVILEGED=0`, `--max-logprobs=128` for
 scoring and `--cpu-offload-gb=16`. That repository targets 4 × 80 GB: its weights need 286 GiB without the Engram
-tables, more than 4 × 64 GiB holds, so 16 GiB per card stay in host RAM and are read over PCIe. Its speed below collapses because of that
-offload (not enough VRAM), so it is not meaningful as a speed comparison until the 80 GB mod is done; its quality
-row is unaffected.
+tables, more than 4 × 64 GiB holds, so 16 GiB per card stay in host RAM and are read over PCIe. Only its quality is given here:
+its speed with that offload says nothing about the engine.
 
 A fifth setup, [adrienbrault/deepseek-v4.1-flash-4x-cmp170hx](https://github.com/adrienbrault/deepseek-v4.1-flash-4x-cmp170hx) `54dbfc3` with [AdrienBrault/DeepSeek-V4.1-Flash-1214-FITQ-3.0bpw](https://huggingface.co/AdrienBrault/DeepSeek-V4.1-Flash-1214-FITQ-3.0bpw) `b916952`, was not measured: its serving configuration states `reproduction_complete: false`, the public
 model preparation still assembles the 1017 checkpoint with an A4NX pack, the export of its 1214 mix (10 MXFP4 + 30
@@ -377,36 +383,33 @@ time from the first request to the last token, prefill included.
 which since v0.0.18-beta take a program of six rows beside the one of eight, `--rows=8,6`. A default start holds two
 sessions and runs BATCH from eight rows: the next table)
 
-Hardware: the Anemone PP5 rows ran on 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB at 400 W + 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W; the Anemone TP4_FITQ rows on 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W; the vLLM sm80 fork row on 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W (TP4; the RTX PRO 6000 not used).
+Hardware: the Anemone PP5 rows ran on 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB at 400 W + 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W; the Anemone TP4_FITQ rows on 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W (TP4; the RTX PRO 6000 not used).
 
 | Setup (settings) | Context tokens; sessions served; **parallel streams** | MIA decode tok/s: structured / code / prose | MIA first token (s) | DSpark accepted tokens a step | Fraser decode tok/s | Fraser cold first token (s); prefill tok/s | Fraser warm first token (s); cached tokens | 50K cold prefill tok/s (time) | 128K context: first token, prefill tok/s; decode tok/s |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Anemone PP5 balanced, original weights [1] | 1,048,576; 6 served; 1 | 252.3 / 175.9 / 144.8 (248.3 / 173.3 / 140.9) | 0.01 / 0.02 / 0.02 | 5.33 / 3.64 / 2.05 (5.33 / 3.64 / 2.02) | 201.0 (195.5) | 0.99; 2,691 (1.09; 2,465) | 0.02; 2,676 (0.02; 2,672) | 5,638 (8.87 s) (5,310 (9.42 s)) | 21.9 s, 5,884; 111.5 (23.3 s, 5,530; 100.8) |
 | Anemone TP4_FITQ, FITQ 3.0 bpw hybrid [2] | 1,048,576; 1 served; 1 | 398.9 / 345.3 / 196.5 (384.5 / 332.8 / 189.4) | 0.01 / 0.01 / 0.01 | 4.96 / 4.22 / 1.98 | 293.1 (278.8) | 1.20; 2,223 (1.23; 2,174) | 0.01; 2,676 (0.01; 2,674) | 4,926 (10.16 s) (4,667 (10.72 s)) | 25.2 s, 5,123; 135.6 (26.7 s, 4,837; 129.9) |
 | Anemone TP4_FITQ, FITQ 3.0 bpw K3 [3] | 1,048,576; 1 served; 1 | 415.7 / 359.3 / 219.6 (405.6 / 345.4 / 211.5) | 0.01 / 0.01 / 0.01 | 4.96 / 4.22 / 2.24 | 302.2 (283.3) | 1.19; 2,254 (1.20; 2,234) | 0.01; 2,670 (0.02; 2,674) | 4,943 (10.12 s) (4,674 (10.70 s)) | 25.2 s, 5,126; 134.3 (26.7 s, 4,827; 137.6) |
-| vLLM sm80 fork [domrockt/dsv41-sm80-hostkv](https://github.com/domrockt/dsv41-sm80-hostkv) `81c22b9`, original weights **(speed collapsed: its weights do not fit 4 × 64 GB, so 16 GiB per card are offloaded to host RAM; not meaningful until the 80 GB mod is done)** [9] | 1,048,576; 3.60 (vLLM's KV pool); 1 | 28.0 / 17.8 / 11.0 | 0.82 / 1.04 / 0.87 | 4.97 / 3.73 / 1.75 | 17.0 | 4.10; 652 | not run | not run | not run |
 
 *Maximum parallel streams, 1,048,576-token context* (all the 1M sessions that fit, each stream its own session)
 
-Hardware: the Anemone PP5 rows ran on 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB at 400 W + 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W; the Anemone TP4_FITQ rows on 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W; the vLLM sm80 fork row on 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W (TP4; the RTX PRO 6000 not used).
+Hardware: the Anemone PP5 rows ran on 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB at 400 W + 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W; the Anemone TP4_FITQ rows on 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W (TP4; the RTX PRO 6000 not used).
 
 | Setup (settings) | Context tokens; sessions served; **parallel streams** | MIA aggregate tok/s: structured / code / prose | MIA per stream tok/s | MIA first token (s) | Fraser aggregate tok/s | Fraser per stream decode tok/s | Fraser cold first token median / max (s); aggregate prefill tok/s | Fraser warm first token (s); cached tokens |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Anemone PP5 balanced, original weights [1] | 1,048,576; 6 served; **6** | 945.0 / 563.7 / 486.3 (890.8 / 549.1 / 457.5) | 161.3 / 106.8 / 82.0 (152.2 / 103.1 / 77.1) | 0.05 / 0.06 / 0.05 | 548.0 (540.9) | 113.6 (113.1) | 3.68 / 4.23; 3,806 (3.95 / 4.42; 3,673) | 0.05; 2,676 (0.04; 2,675) |
 | Anemone TP4_FITQ, FITQ 3.0 bpw hybrid [4] | 1,048,576; 2 served; **2** | 508.8 / 395.0 / 280.9 (515.6 / 400.6 / 282.4) | 258.9 / 223.6 / 142.8 (262.3 / 226.2 / 143.5) | 0.02 / 0.02 / 0.02 | 295.9 (292.4) | 184.5 (184.0) | 2.72 / 2.80; 1,917 (2.79 / 2.87; 1,871) | 0.02; 2,671 (0.02; 2,675) |
 | Anemone TP4_FITQ, FITQ 3.0 bpw K3 [5] | 1,048,576; 2 served; **2** | 530.7 / 415.2 / 290.2 (532.3 / 414.1 / 290.9) | 270.2 / 234.5 / 146.9 (271.0 / 234.3 / 146.8) | 0.02 / 0.02 / 0.02 | 297.1 (301.3) | 189.4 (190.2) | 2.67 / 2.75; 1,954 (2.73 / 2.81; 1,910) | 0.02; 2,673 |
-| vLLM sm80 fork [domrockt/dsv41-sm80-hostkv](https://github.com/domrockt/dsv41-sm80-hostkv) `81c22b9`, original weights **(speed collapsed: its weights do not fit 4 × 64 GB, so 16 GiB per card are offloaded to host RAM; not meaningful until the 80 GB mod is done)** [9] | not run | | | | | | | |
 
 *Maximum parallel streams, 65,536-token context* (benchmark setting: all the 64K sessions that fit; v0.0.17-beta held 32 on PP5)
 
-Hardware: the Anemone PP5 rows ran on 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB at 400 W + 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W; the Anemone TP4_FITQ rows on 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W; the vLLM sm80 fork row on 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W (TP4; the RTX PRO 6000 not used).
+Hardware: the Anemone PP5 rows ran on 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB at 400 W + 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W; the Anemone TP4_FITQ rows on 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W (TP4; the RTX PRO 6000 not used).
 
 | Setup (settings) | Context tokens; sessions served; **parallel streams** | MIA aggregate tok/s: structured / code / prose | MIA per stream tok/s | MIA first token (s) | Fraser aggregate tok/s | Fraser per stream decode tok/s | Fraser cold first token median / max (s); aggregate prefill tok/s | Fraser warm first token (s); cached tokens |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Anemone PP5 balanced, original weights [6] | 65,536; 54 served; **54** | 955.2 / 605.1 / 480.9 (897.4 / 585.8 / 452.5) | 17.8 / 11.7 / 9.0 (28.4 / 19.2 / 14.2) | 0.06 / 0.08 / 0.07 (0.05 / 0.08 / 0.07) | 557.2 (548.2) | 12.5 (20.8) | 29.83 / 35.68; 4,056 (17.93 / 21.98; 3,909) | 0.06; 2,674 (0.07; 2,674) |
 | Anemone TP4_FITQ, FITQ 3.0 bpw hybrid [7] | 65,536; 8 served; **8** | 1,047.2 / 836.4 / 568.2 (1,055.5 / 842.3 / 572.9) | 133.1 / 116.5 / 72.7 (134.1 / 117.3 / 73.4) | 0.05 / 0.05 / 0.05 | 466.8 (470.2) | 84.2 (85.5) | 10.12 / 10.45; 2,052 (10.15 / 10.53; 2,044) | 0.05; 2,674 |
 | Anemone TP4_FITQ, FITQ 3.0 bpw K3 [8] | 65,536; 8 served; **8** | 1,086.4 / 869.4 / 676.6 (1,086.0 / 869.3 / 679.1) | 138.1 / 121.6 / 85.3 (138.0 / 121.6 / 85.6) | 0.05 / 0.05 / 0.05 | 485.2 (484.8) | 87.0 (87.7) | 9.78 / 10.14; 2,117 (9.90 / 10.22; 2,099) | 0.05; 2,672 (0.05; 2,674) |
-| vLLM sm80 fork [domrockt/dsv41-sm80-hostkv](https://github.com/domrockt/dsv41-sm80-hostkv) `81c22b9`, original weights **(speed collapsed: its weights do not fit 4 × 64 GB, so 16 GiB per card are offloaded to host RAM; not meaningful until the 80 GB mod is done)** [9] | not run | | | | | | | |
 
 Settings notes:
 
@@ -418,48 +421,61 @@ Settings notes:
 6. Anemone v0.0.18-beta release executable (SHA-256 `bcece987...`), CUDA_DEVICE_ORDER=PCI_BUS_ID, `anemone serve --placement=pp5 --card_order=0,1,3,4,2 --reasoning_effort=75 --context_tokens=65536 --generated_tokens=65536 --session_slots=max --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=1 --top_p=1 DATA/tokenizer.bin DATA/original.anemone`; `DATA` = the 1214 data folder with the files of [anoane/DeepSeek-V4.1-Flash-1214-anemone-pp5](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-anemone-pp5). Axes `gpu_split=pp5 tuple=balanced/balanced/balanced/balanced` (tuple = category / exactness / concurrency / focus); knobs set by the axes: `--rows=8`, `--wide_rows=1024`, `--prefill_cone=1`, `--step_graphs=1`, `--speculative=2`, `--draft_positions=7`, `--layout=vision: card 0; embedding: card 0; layers 0..7: card 0; layers 8..13, 21: card 1; layers 14..20: card 2; layers 22..28: card 3; layers 29..39: card 4; head: card 4; draft head: card 4`, `--draft_block=7`, `--draft_sampled_block=5`, `--draft_policy=2`, `--draft_base_us=14430`, `--draft_tail_us=1600`, `--draft_row_us=1450`, `--draft_round_steps=2`, `--pipeline_order=diagonal`, `--pipeline_arrival=front`, `--prefill_prompt_chunks=1`, `--decode_lane=2`, `--prefix_reuse_tokens=0`. Fit at startup: 54 session(s) of 65,536 tokens; served 54.
 7. Anemone v0.0.18-beta release executable (SHA-256 `bcece987...`), CUDA_DEVICE_ORDER=PCI_BUS_ID, `anemone serve --placement=tp4_fitq --context_tokens=65536 --generated_tokens=65536 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=1 --top_p=1 FRONT_END MAP`; `FRONT_END` = Anemone's front-end tables file (`front_end.tables`, 2,979,103 bytes); `MAP` = the `fitq.exl3map` of [anoane/DeepSeek-V4.1-Flash-1214-fitq-hybrid-3.0bpw](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq-hybrid-3.0bpw). Axes `gpu_split=tp4_fitq tuple=balanced/balanced/multiple/balanced` (tuple = category / exactness / concurrency / focus); knobs set by the axes: `--numerics=relaxed`, `--cmp_order=reference`, `--tp_wire_bf16=1`, `--rows=8`, `--wide_rows=2048`, `--full_steps=1`, `--prefill_cone=1`, `--chunks_in_flight=1`, `--pipeline_steps=1`, `--step_graphs=1`, `--exl3_tc_moe=1`, `--tp_head_mma=1`, `--tp_trunk_mma=1`, `--tp_ordered_wide=1`, `--tp_head_shards=1`, `--tp_head_stream=1`, `--tp_draft_shards=1`, `--exl3_expert_rotation=3`, `--speculative=2`, `--draft_block=5`, `--draft_positions=5`, `--draft_learned_acceptance=1`, `--draft_base_us=13000`, `--draft_tail_us=0`, `--draft_row_us=1200`, `--tp_split_least_rows=512`, `--card_memory_kept_free_mib=0`, `--batch_rows=8,8,12,12,16,24,32,48`, `--batch_verifiers=1,2,2,4,4,4,8,8`, `--batch_wide_head=1`, `--batch_draft_rows=1`, `--draft_session_acceptance=0`, `--batch_plan_ties=0`, `--exl3_tc_product_blocks=0`, `--tp_decode_round_once=0`, `--official_hc_rows=0`, `--tp_draft_layers=1`, `--tp_parallel_launch=2`, `--prefill_first=1`, `--prefill_decode_rows=1024`, `--prefill_decode_rounds=1`, `--prefill_decode_waiters=0`, `--prefill_order=3`. Startup: "concurrency=balanced: 7 session(s) fit with thin steps, which serve them one at a time; BATCH (concurrency=multiple's set, at --wide_rows=2048) steps them together: the command runs again with it, to serve as many as BATCH fits (at least 7; its fit oracle: 8, 8 at --wide_rows=2048; with its fallback knobs 8, 8 at --wide_rows=2048)". Startup: "concurrency=balanced: BATCH serves 8 sessions (its floor 7: the first run's sessions, at least 2)". Fit at startup: 8 session(s) of 65,536 tokens; served 8.
 8. Anemone v0.0.18-beta release executable (SHA-256 `bcece987...`), CUDA_DEVICE_ORDER=PCI_BUS_ID, `anemone serve --placement=tp4_fitq --context_tokens=65536 --generated_tokens=65536 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=1 --top_p=1 FRONT_END MAP`; `FRONT_END` = Anemone's front-end tables file (`front_end.tables`, 2,979,103 bytes); `MAP` = the `fitq.exl3map` of [anoane/DeepSeek-V4.1-Flash-1214-fitq-k3-3.0bpw](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq-k3-3.0bpw). Axes `gpu_split=tp4_fitq tuple=balanced/balanced/multiple/balanced` (tuple = category / exactness / concurrency / focus); knobs set by the axes: `--numerics=relaxed`, `--cmp_order=reference`, `--tp_wire_bf16=1`, `--rows=8`, `--wide_rows=2048`, `--full_steps=1`, `--prefill_cone=1`, `--chunks_in_flight=1`, `--pipeline_steps=1`, `--step_graphs=1`, `--exl3_tc_moe=1`, `--tp_head_mma=1`, `--tp_trunk_mma=1`, `--tp_ordered_wide=1`, `--tp_head_shards=1`, `--tp_head_stream=1`, `--tp_draft_shards=1`, `--exl3_expert_rotation=3`, `--speculative=2`, `--draft_block=5`, `--draft_positions=5`, `--draft_learned_acceptance=1`, `--draft_base_us=13000`, `--draft_tail_us=0`, `--draft_row_us=1200`, `--tp_split_least_rows=512`, `--card_memory_kept_free_mib=0`, `--batch_rows=8,8,12,12,16,24,32,48`, `--batch_verifiers=1,2,2,4,4,4,8,8`, `--batch_wide_head=1`, `--batch_draft_rows=1`, `--draft_session_acceptance=0`, `--batch_plan_ties=0`, `--exl3_tc_product_blocks=0`, `--tp_decode_round_once=0`, `--official_hc_rows=0`, `--tp_draft_layers=1`, `--tp_parallel_launch=2`, `--prefill_first=1`, `--prefill_decode_rows=1024`, `--prefill_decode_rounds=1`, `--prefill_decode_waiters=0`, `--prefill_order=3`. Startup: "concurrency=balanced: 8 session(s) fit with thin steps, which serve them one at a time; BATCH (concurrency=multiple's set, at --wide_rows=2048) steps them together: the command runs again with it, to serve as many as BATCH fits (at least 8; its fit oracle: 8, 8 at --wide_rows=2048; with its fallback knobs 8, 8 at --wide_rows=2048)". Startup: "concurrency=balanced: BATCH serves 8 sessions (its floor 8: the first run's sessions, at least 2)". Fit at startup: 8 session(s) of 65,536 tokens; served 8.
-9. [domrockt/dsv41-sm80-hostkv](https://github.com/domrockt/dsv41-sm80-hostkv) `81c22b9` built from source (base image `ghcr.io/canoziia/vllm-sm80@sha256:048c1bfe...`), its `.env` defaults except: the four CMP cards only (`GPU_DEVICES=0,1,3,4`), `PRIVILEGED=0`, `EXTRA_ARGS=--cpu-offload-gb=16 --max-logprobs=128`; TP4, `MAX_MODEL_LEN=1048576`, `MAX_NUM_SEQS=20`, host KV on (`HOST_KV=1`, `RAM_TIER_GIB=48`), DSpark speculation (5 tokens, adaptive verification), prefix caching on. vLLM's own fit: KV pool of 3,775,779 tokens, 3.60 concurrent requests of 1,048,576 tokens. Run once on 16 December 2026 (before the parallel runs below); not rerun. Its speed is collapsed by that offload (286 GiB of weights do not fit 4 × 64 GB, so every step reads 16 GiB per card over PCIe): the numbers are not meaningful as a speed comparison until the 80 GB mod is done; its quality row is unaffected.
 
-### PP5 and the FITQ 2.0 splits on checkpoint 1214 (v0.0.21-beta)
+### PP5 and the map splits on checkpoint 1214 (v0.0.22-beta)
 
-Measured on the reference machine on 28 December 2026 on the release executable (6f8ff656), each split as it starts by
-itself (`--concurrency=balanced`), T=0. PP5_FITQ2 runs layers 0 to 31 and TP4_FITQ2 all 40 from [Morrowmake's 2.60 bpw
-folder](https://huggingface.co/Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw); both are lossy, their quality is in
-the [release notes](RELEASE_NOTES.md#new-in-v0021-beta). Two starts each, the second time in the reverse order, and a
-third of PP5_FITQ2, whose four users were 4 % apart between the first two (the row has their range); every other
-figure is within 2.4 % between starts. A figure is the median of all readings.
+Measured on the reference machine on 28 December 2026 on the release executable (73517714), v0.0.21-beta's (6f8ff656)
+in brackets: two starts of each a column, three with TP4_FITQ2 and the 2.60 map, in turns. Nothing else ran on the
+cards; other work on the machine used 4 of its 192 CPU threads on average and 25 at most. Every start is the plain
+default of its split at 1M of context with as many sessions as fit; the servers were asked at temperature 0. A figure
+is the mean of the starts, which lie at most 9.8 % apart. Where both releases serve a row, they wrote the same texts,
+but for PP5_FITQ2 with the 3.25 map (below the table).
 
-The prompts are pieces of C source, each read once in a start: 1,925 to 2,089, 7,873 to 8,228 and 60,465 to 61,823
-tokens, and 63,721 beside three users. A prompt's tok/s is its tokens over the time to its first token. Decode counts
-behind the first token: a story with thinking on, a C program and an explanation with it off, 256, 256 and 400 tokens.
-Users beside a prompt or beside each other write stories; the draft helps least there, so compare a row with the same
-text only. During the starts other work ran on the machine and used 21 to 33 of its 192 CPUs in the mean.
+PP5_FITQ2 runs layers 0 to 31 and TP4_FITQ2 all 40 from [Morrowmake's 2.60 bpw
+folder](https://huggingface.co/Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw), both all 40 from [AdrienBrault's 3.25
+bpw folder](https://huggingface.co/AdrienBrault/DeepSeek-V4.1-Flash-1214-FITQ2-3.25bpw); TP4_EXL3 runs [LibertAIDAI's 2.9
+bpw map](https://huggingface.co/LibertAIDAI/DeepSeek-V4.1-Flash-1214-EXL3-2.9bpw). All of these are lossy; the quality of
+the FITQ 2.0 splits is in the release notes ([2.60](RELEASE_NOTES.md#new-in-v0021-beta),
+[3.25](RELEASE_NOTES.md#new-in-v0022-beta)).
 
-Hardware: PP5 and PP5_FITQ2 on 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB at 400 W + 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W; TP4_FITQ2 on the 4 × CMP 170HX alone.
+The prompts are pieces of C source that no server had read before. A prompt's tok/s is its tokens over the time to its
+first token. Decode counts behind the first token: a story of 256 tokens with thinking on, a C program of 256 and an
+explanation of 400 with it off. Users together are counted from the first token of any to the last of all. The draft
+helps least in stories, so compare a row with the same text only. "Not served" means that no session is left for them.
 
-| 1,048,576 tokens of context | PP5, original weights | PP5_FITQ2 | TP4_FITQ2 |
-| --- | ---: | ---: | ---: |
-| Sessions; rows a prompt chunk | 6 sessions, 1,024 rows | 18 sessions, 1,024 rows | 4 sessions, 2,048 rows alone, 1,024 beside users |
-| Cold prompt of 2K, alone: prompt tok/s (first token) | 2,734 (0.73 s) | 3,033 (0.67 s) | 2,284 (0.87 s) |
-| Cold prompt of 8K, alone: prompt tok/s (first token) | 3,907 (2.10 s) | 4,423 (1.85 s) | 3,721 (2.19 s) |
-| Cold prompt of 60K, alone: prompt tok/s (first token) | 5,808 (10.53 s) | 5,750 (10.63 s) | 5,172 (11.82 s) |
-| One user, tok/s: a story / a C program / an explanation in prose | 115.9 / 252.9 / 144.4 | 96.4 / 226.1 / 143.3 | 135.6 / 326.4 / 196.6 |
-| Four users at once, a story each: tok/s together | 312.6 | 276.4 (265.8 to 289.1) | 280.7 |
-| Three users, a story each, beside a cold prompt of 60K: tok/s together; the prompt's | 117.2; 4,200 | 66.1; 4,600 | 46.6; 3,858 |
-| One user, a story, beside a cold prompt of 54K: tok/s; the prompt's | 59.9; 4,738 | 64.5; 4,521 | not measured |
+Hardware: PP5 and PP5_FITQ2 on 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB at 400 W + 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W; TP4_FITQ2 and TP4_EXL3 on the 4 × CMP 170HX alone.
 
-v0.0.21-beta's release executable beside v0.0.20-beta's (99d2c93f, in brackets) in a window of their own: 1M of
-context, two starts each in the order old, new, new, old, the same prompts and texts for both, not those of the table
-above. Every text came out the same. PP5's story and program and four users on both splits show no difference.
+| 1,048,576 tokens of context | PP5, original weights | PP5_FITQ2, 2.60 map | PP5_FITQ2, 3.25 map | TP4_FITQ2, 2.60 map | TP4_FITQ2, 3.25 map | TP4_EXL3, 2.9 bpw map |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Sessions; rows a prompt chunk, alone / beside users | 6; 1,024 | 18; 1,024 | 16; 1,024 (10; 1,024) | 4; 2,048 / 1,024 | 1; 2,048 | 2; 1,024 |
+| Cold prompt of 8K tokens, alone: prompt tok/s | 4,055 (4,040) | 4,490 (4,368) | 4,464 (4,293) | 3,744 (3,732) | 2,980 (2,953) | 2,538 (2,539) |
+| Cold prompt of 60K tokens, alone: prompt tok/s | 5,794 (5,789) | 5,875 (5,737) | 5,886 (5,622) | 5,153 (5,152) | 4,407 (4,402) | 3,692 (3,693) |
+| One user, a story: tok/s | 116.8 (116.8) | 102.9 (97.4) | 102.4 (97.9) | 148.9 (136.0) | 103.6 (103.3) | 115.6 (116.2) |
+| One user, a C program | 253.9 (253.6) | 251.0 (227.2) | 256.0 (211.4) | 366.1 (329.3) | 321.9 (320.8) | 285.2 (286.8) |
+| One user, an explanation in prose | 145.5 (145.2) | 157.0 (144.4) | 153.5 (125.8) | 223.7 (202.8) | 161.2 (160.7) | 163.4 (164.2) |
+| 2 users, a story each: tok/s together | 202.4 (201.5) | 168.5 (158.7) | 181.6 (167.4) | 228.2 (205.5) | not served | 173.5 (173.3) |
+| 3 users, a story each: tok/s together | 258.2 (258.4) | 235.4 (222.2) | 263.6 (243.5) | 300.8 (229.0) | not served | not served |
+| 4 users, a story each: tok/s together | 314.6 (314.9) | 294.6 (273.7) | 290.9 (274.9) | 347.3 (281.7) | not served | not served |
+| 5 users, a story each: tok/s together | 341.2 (341.6) | 337.7 (316.7) | 320.6 (315.9) | not served | not served | not served |
+| 8 users, a story each: tok/s together | not served | 394.2 (332.1) | 396.2 (318.0) | not served | not served | not served |
+| 12 users, a story each: tok/s together | not served | 473.4 (346.0) | 472.8 (not served) | not served | not served | not served |
+| 16 users, a story each: tok/s together | not served | 517.0 (352.0) | 524.6 (not served) | not served | not served | not served |
+| 18 users, a story each: tok/s together | not served | 522.6 (354.4) | not served | not served | not served | not served |
+| 2 users, a program each: tok/s together | not measured | 387.7 (353.2) | 397.6 (327.8) | not measured | not served | not measured |
+| 4 users, a program each | not measured | 683.5 (611.6) | 702.4 (561.7) | 549.0 (482.0) | not served | not served |
+| Three users, a story each, beside a cold prompt of 60K tokens: tok/s together | 118.4 (118.4) | 174.6 (62.0) | 184.7 (64.4) | 64.6 (46.9) | not served | one user: 22.0 (22.1) |
+| That prompt's first token, s | 14.86 (14.88) | 18.17 (13.32) | 17.53 (13.75) | 15.99 (15.97) | not served | one user: 20.66 (20.66) |
 
-| Release executable 6f8ff656 (99d2c93f) | PP5, 6 sessions of 1M | TP4_EXL3 on the public 2.9 bpw map |
-| --- | ---: | ---: |
-| Cold prompt of 2K, first token (s) | 0.739 (0.754) | 1.464 (1.470) |
-| 4K | 1.285 (1.312) | 1.997 (2.016) |
-| 8K | 2.071 (2.204) | 3.170 (3.223) |
-| 60K | 10.500 (10.759) | 16.419 (16.861) |
-| One user, tok/s: a story / a C program / an explanation in prose | 115.3 / 252.1 / 144.6 (115.5 / 252.2 / 143.8) | 115.0 / 285.7 / 163.9 (114.0 / 282.7 / 162.8) |
-| Four users at once, a story each: tok/s together | 311.4 (311.6) | 176.8 (176.1) |
+On PP5_FITQ2 the prompt's later first token beside users is the price of what they gain: up to five of their steps are
+in flight beside a prompt, in v0.0.21-beta one. A start with `anemone serve --placement=pp5_fitq2 --fitq2_dir=FOLDER
+--decode_lane=1 --lane_pair_users_from=0 tokenizer.bin original.anemone` has v0.0.21-beta's form.
+
+TP4_EXL3 serves four sessions at 524,288 tokens of context, half of the table's. There 2, 3 and 4 users with a story
+each write 174.6, 196.1 and 243.6 tok/s together (174.5, 195.3 and 242.6). Three beside a cold prompt of 60K tokens
+write 40.4 (40.5), and that prompt's first token comes after 20.69 s (20.68).
+
+With the 3.25 map v0.0.21-beta took layers 0 to 31 from the folder, v0.0.22-beta takes all 40. The two releases
+therefore write different answers on that map, and its figures for one user or several compare different texts.
 
 ### PP5 on checkpoint 1214 (v0.0.18-beta)
 
@@ -683,25 +699,195 @@ outside the public repository. Generated build outputs belong in `build/`.
 
 ## Credits
 
-Special thanks to:
+Anemone exists because many people publish their work: weight formats, kernels, serving recipes, quantized models,
+measurements and what they found out about the cards. Thank you to all of them.
+
+### People and groups
 
 - **Curtis** ([@BBacktesting](https://x.com/BBacktesting)) — [CurtisAccelerate](https://github.com/CurtisAccelerate).
-- **Morrow** ([@Morrowmake](https://x.com/Morrowmake)) — [CMP 170HX inference work](https://github.com/Morrowmake/vllm-cmp170hx).
+- **Morrow** ([@Morrowmake](https://x.com/Morrowmake)) — [FITQ](https://github.com/Morrowmake/fitq) and [CMP 170HX inference work](https://github.com/Morrowmake/vllm-cmp170hx).
 - **GNmac** ([@GNmac](https://x.com/GNmac)) — [CMP 170HX project](https://github.com/GNmac-lab/deepseek-v41-flash-1017-cmp170hx).
 - **Sean Phan** ([@seanphan](https://x.com/seanphan)) — [PixelML/club-170hx](https://github.com/PixelML/club-170hx).
 - **Turboderp** ([@turboderp_](https://x.com/turboderp_)) — [ExLlamaV3](https://github.com/turboderp-org/exllamav3).
 - **Petri Krohn** ([@PetriKrohn](https://github.com/PetriKrohn)) — [CMP 170HX unlock research](https://github.com/dartraiden/NVIDIA-patcher/issues/73) and the [FACEB13D talk](https://talks.mrmcd.net/2026/talk/ZDRJLV/), with Jon Pry, Cab, Humvee55, BlackSun, duggasco, Amogh Munikote and the others named in the [full credits](docs/CREDITS.md).
-- Members of the private **CMP 170HX Owners** group chat on X.
+- The members of the **CMP 170HX Owners** group on X.
+- The members of the **FITQ Gang** group on X.
 - The [**cmpunlocker Discord channel**](https://discord.gg/CdHSakKSFv).
 
-Thanks also to the authors, maintainers, contributors and PR reviewers behind the
-engines, kernels, quantization tools, recipes and GPU tooling reviewed during Anemone's
-development, including DeepSeek, Turboderp/ExLlamaV3, vLLM, SGLang, llama.cpp,
-Morrowmake, CurtisAccelerate, GNmac-lab, PixelML, FlashInfer, DeepGEMM, FlashMLA,
-TensorFold, Strata, FreeToken, EXLR8 and the CMP 170HX community.
-The [full credits](docs/CREDITS.md) link the reference projects, pinned source revisions,
-consulted PRs and their contributors. Research references and inspiration are credited
-alongside benchmark baselines; their individual licenses and notices remain with their projects.
+### Projects
+
+The tables name the projects Anemone learned from and what it read them for. To be listed means that the source was
+read or measured; where a design in Anemone follows a project, the [release notes](RELEASE_NOTES.md) say so. The
+[full credits](docs/CREDITS.md) give the revisions read, the pull requests consulted and their contributors. Every
+project keeps its own licence.
+
+#### Quantization formats and encoders
+
+| Project | What Anemone read it for |
+| --- | --- |
+| [Morrowmake/fitq](https://github.com/Morrowmake/fitq) | The FITQ 1.0 and FITQ 2.0 weight formats: specification, encoder and test vectors. |
+| [turboderp-org/exllamav3](https://github.com/turboderp-org/exllamav3) | The EXL3 format, its encoder and the cooperative expert kernels. |
+| [AlexBrandes/exllamav3](https://github.com/AlexBrandes/exllamav3) | The A4NX codebook and its format text. |
+| [kindlingai/exlr8](https://github.com/kindlingai/exlr8) | The EXLR8 low-bit format and its kernels. |
+| [IST-DASLab/GSQ](https://github.com/IST-DASLab/GSQ) | Low-bit quantization by Gumbel-softmax sampling, with [RCO](https://github.com/IST-DASLab/RCO) from the same group. |
+| [CaseyMountains/fitq-lowbit-explorer](https://github.com/CaseyMountains/fitq-lowbit-explorer) | Quality, speed and memory of FITQ maps between 2.0 and 3.0 bpw, side by side. |
+| [wjsghk7664/fitq-engram-assembler](https://github.com/wjsghk7664/fitq-engram-assembler) | Engram tables in FITQ 1.0. |
+| [wjsghk7664/fitq-Volta](https://github.com/wjsghk7664/fitq-Volta) | FITQ 2.0 on cards older than Ampere. |
+| [jraw95/r9700-fitq2](https://github.com/jraw95/r9700-fitq2) | FITQ 2.0 with INT8 products on AMD cards, with its [ExLlamaV3 branch](https://github.com/jraw95/exllamav3). |
+| [bahira/xeno](https://github.com/bahira/xeno) | Lossless compression of BF16 weights and products on the compressed form. |
+
+Also read: [abliter8-ai/strata-fitq2-radeon](https://github.com/abliter8-ai/strata-fitq2-radeon), [aktor-lab/Qwen4-TensorFold-FITQ](https://github.com/aktor-lab/Qwen4-TensorFold-FITQ), [falcosfailsafe/nemochonk-ampere-quant](https://github.com/falcosfailsafe/nemochonk-ampere-quant) and [tpurtell/fitq](https://github.com/tpurtell/fitq).
+
+#### DeepSeek-V4.1-Flash on CMP 170HX, A100 and other SM80 cards
+
+| Project | What Anemone read it for |
+| --- | --- |
+| [CurtisAccelerate/DeepSeekv41-Flash-1017-EXL3-CMP170HX](https://github.com/CurtisAccelerate/DeepSeekv41-Flash-1017-EXL3-CMP170HX) | EXL3 serving on SM80, native expert kernels, public benchmark methods; also [EXL3-TC-MoE](https://github.com/CurtisAccelerate/DeepSeekv41-Flash-EXL3-TC-MoE) and [dsv41-epyc-serve](https://github.com/CurtisAccelerate/dsv41-epyc-serve). |
+| [Morrowmake/vllm-cmp170hx](https://github.com/Morrowmake/vllm-cmp170hx) | SM80 attention and expert kernels, sums between cards in two hops, lossless short packets; with the [serving recipe](https://github.com/Morrowmake/dsv41-flash-cmp170hx-recipe). |
+| [GNmac-lab/deepseek-v41-flash-1017-cmp170hx](https://github.com/GNmac-lab/deepseek-v41-flash-1017-cmp170hx) | Serving on CMP 170HX cards, sums between cards, deployment. |
+| [AdrienBrault/deepseek-v4.1-flash-4x-cmp170hx](https://github.com/AdrienBrault/deepseek-v4.1-flash-4x-cmp170hx) | TP4 on four CMP 170HX cards with FITQ maps: uneven shares of an expert, one INT8 plane in prefill, scans shared by the cards. |
+| [mattbelli/r80](https://github.com/mattbelli/r80) | A whole expert step in one launch, and rounds sent ahead when the drafts are copied from the text. A fork of [1CatAI/1CatRT](https://github.com/1CatAI/1CatRT). |
+| [mattbelli/ds41-flash-3x80gb](https://github.com/mattbelli/ds41-flash-3x80gb) | Three cards with one INT8 plane in FITQ prefill, hyper-connection work beside the sums. |
+| [HalfVulpes/Deepinfer-SM80](https://github.com/HalfVulpes/Deepinfer-SM80) | Sums between four cards in four hops, index scans shared by the cards. |
+| [domrockt/dsv41-sm80-hostkv](https://github.com/domrockt/dsv41-sm80-hostkv) | Attention pools of long sessions in host memory. |
+| [canoziia/vllm-sm80](https://github.com/canoziia/vllm-sm80) | Index scan with eight rows on one key read, selection in one launch, prefill split by rows. |
+| [knapcio/ds41-fast](https://github.com/knapcio/ds41-fast) | Lossless pruning of index pages, drafts under sampling, prefill cut between layers. |
+| [CaseyMountains/dsv41-flash-fitq-pp4-recipe](https://github.com/CaseyMountains/dsv41-flash-fitq-pp4-recipe) | FITQ on four cards as PP4 and TP4, an eight-row expert kernel. |
+| [ToyBox456/vllm-dsv41-fitq](https://github.com/ToyBox456/vllm-dsv41-fitq) | FITQ row scales as signs and one unit, experts of two precisions in one layer. |
+| [circuitbreaker77/vllm-fitq-a100](https://github.com/circuitbreaker77/vllm-fitq-a100) | FITQ kernels for unmodified vLLM, and the first public FITQ 2.0 speeds on SM80 we found. |
+| [kaka86mm/dsv41-tp4-nvlink-170hx](https://github.com/kaka86mm/dsv41-tp4-nvlink-170hx) | Attention, hyper-connection and fused sum kernels of a TP4 stack over NVLink; also [PP4](https://github.com/kaka86mm/dsv41-flash-pp4-170hx) and [DGX Spark](https://github.com/kaka86mm/dsv41-tp4-dgx-spark). |
+| [hiddendevj/epyc-4x170hx-deepseek-v41](https://github.com/hiddendevj/epyc-4x170hx-deepseek-v41) | A sum in four hops for small steps, host settings of an EPYC machine. |
+| [darkmaniac7/dsv41-flash-a100-recipe](https://github.com/darkmaniac7/dsv41-flash-a100-recipe) | Wider draft blocks, long copy drafts, low-bit copies of the output head. |
+| [ScottRBK/dsv41-flash-1214-4x170hx](https://github.com/ScottRBK/dsv41-flash-1214-4x170hx) | Sums through host memory, lossless compression of the prefill sums. |
+| [lancelin111/ds-v41-1214-sm80](https://github.com/lancelin111/ds-v41-1214-sm80) | The embedding table in host memory, read by the cards themselves. |
+| [repeaterdroid/dsv41-cmp170hx-serving](https://github.com/repeaterdroid/dsv41-cmp170hx-serving) | A draft width chosen for each request. |
+| [EthanZhangCN/dsv41f-selfq12l-tp4](https://github.com/EthanZhangCN/dsv41f-selfq12l-tp4) | Exact selection of the top 512 entries in two launches. |
+| [pora1245/hdlab-dsv41f-recipe](https://github.com/pora1245/hdlab-dsv41f-recipe) | A source build recipe for the original weights. |
+| [ChinaBoy0618/prefill-lane](https://github.com/ChinaBoy0618/prefill-lane) | Prefill and decode side by side on one card. |
+| [xormal/vllm-sm80](https://github.com/xormal/vllm-sm80) | Sums between cards as a star through host memory. |
+| [yunyinbanfu/deepseek-v4-flash-0731-sm80](https://github.com/yunyinbanfu/deepseek-v4-flash-0731-sm80) | Neighbouring rows that share the keys of their windows, long-session tests. |
+| [keplerzip/deepseek-v4.1-flash-1017-a100-deepinfer](https://github.com/keplerzip/deepseek-v4.1-flash-1017-a100-deepinfer) | Index keys in four bits, image options of a request. |
+| [yeungtuzi/Xiaotu-LLM](https://github.com/yeungtuzi/Xiaotu-LLM) | Several saved points in one conversation. |
+| [fkerwang/kernelBench-dsv4.1](https://github.com/fkerwang/kernelBench-dsv4.1) | Test rules for expert and attention kernels. |
+| [AlexBrandes/cmp170hx-deepseek-v41-flash](https://github.com/AlexBrandes/cmp170hx-deepseek-v41-flash) | A4NX on CMP 170HX cards. |
+
+Also read: [05yuki/dsv41-flash-dual-epyc](https://github.com/05yuki/dsv41-flash-dual-epyc), [andreasgru/ds41-flash-hybrid](https://github.com/andreasgru/ds41-flash-hybrid), [clee/vllm-sm80](https://github.com/clee/vllm-sm80), [guqiong96/Lvllmds4-x](https://github.com/guqiong96/Lvllmds4-x), [leinasi2014/deepseek-v4-vision-cmp170hx](https://github.com/leinasi2014/deepseek-v4-vision-cmp170hx), [liumorrisclaw/dsv41-flash-cmp170hx](https://github.com/liumorrisclaw/dsv41-flash-cmp170hx), [MidasMining/dsv41-1214-rungb](https://github.com/MidasMining/dsv41-1214-rungb), [PixelML/sm80vllm](https://github.com/PixelML/sm80vllm), [Sojun80/sojun-deepseek-v41-flash-1214-cmp170hx](https://github.com/Sojun80/sojun-deepseek-v41-flash-1214-cmp170hx), [Tokha233/deepseek-v4.1-flash-a100-turbo](https://github.com/Tokha233/deepseek-v4.1-flash-a100-turbo), [wgkbfcp/deepseek-v4.1-flash-1017-cmp170hx-recipe](https://github.com/wgkbfcp/deepseek-v4.1-flash-1017-cmp170hx-recipe), [Zanooda/deepseek-v4.1-flash-cmp170hx](https://github.com/Zanooda/deepseek-v4.1-flash-cmp170hx), [Zanooda/deepseek-v4.1-flash-sm80](https://github.com/Zanooda/deepseek-v4.1-flash-sm80) and [zebgop-ops/dsv41reap-pp](https://github.com/zebgop-ops/dsv41reap-pp).
+
+#### DeepSeek-V4.1-Flash on other hardware
+
+| Project | What Anemone read it for |
+| --- | --- |
+| [ashhart/TensorFold](https://github.com/ashhart/TensorFold) | FITQ decode and prefill kernels, two chunks half a layer apart, the one-pass sampler bound; after [Morrowmake/TensorFold](https://github.com/Morrowmake/TensorFold). |
+| [basetenlabs/deepseek-ultrafast](https://github.com/basetenlabs/deepseek-ultrafast) | DeepSeek-V4.1-Flash on Blackwell data-centre cards. |
+| [Stardust-minus/dsv41-flash-h200-single-stream](https://github.com/Stardust-minus/dsv41-flash-h200-single-stream) | One fast stream on Hopper: dependent launches, the draft chain in one launch, FP4 decode by table. |
+| [tpurtell/ds41rt](https://github.com/tpurtell/ds41rt) | A native DeepSeek-V4.1 runtime. |
+| [MiaAI-Lab/DeepSeek-v4.1-Flash-DGX-Sparks](https://github.com/MiaAI-Lab/DeepSeek-v4.1-Flash-DGX-Sparks) | Serving on DGX Spark, also [EXL3 on two](https://github.com/MiaAI-Lab/DeepSeek-v4.1-Flash-EXL3-2x-DGX-Sparks) and [1214 on four](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-4x-DGX-Sparks). |
+| [antirez/ds4](https://github.com/antirez/ds4) | A small native DeepSeek engine. |
+| [Niko1221/Strata](https://github.com/Niko1221/Strata) | DeepSeek kernels and their reviews. |
+| [FlashML-org/FreeToken](https://github.com/FlashML-org/FreeToken) | DeepSeek serving and speculative decoding. |
+
+Also read: [bertholomus/deepseek-v4.1-tensorfold-tp2-2xgb10](https://github.com/bertholomus/deepseek-v4.1-tensorfold-tp2-2xgb10), [bertholomus/deepseek-v4.1-tensorfold-tp4-4xgb10](https://github.com/bertholomus/deepseek-v4.1-tensorfold-tp4-4xgb10), [Elevatormusic/DeepSeek-V4.1-Flash-1017-EXL3-TensorFold-2x-DGX-Spark](https://github.com/Elevatormusic/DeepSeek-V4.1-Flash-1017-EXL3-TensorFold-2x-DGX-Spark), [jayleaton/deepseek-v41-tensorfold-spark](https://github.com/jayleaton/deepseek-v41-tensorfold-spark), [knapcio/DeepSeek-V4.1-Flash-4x-DGX-Spark-TP4](https://github.com/knapcio/DeepSeek-V4.1-Flash-4x-DGX-Spark-TP4), [sfxnz/DeepSeek-V4.1-Flash-EXL3-vLLM-2x-DGX-Spark](https://github.com/sfxnz/DeepSeek-V4.1-Flash-EXL3-vLLM-2x-DGX-Spark), [tonyd2wild/DeepSeek-V4.1-Flash-TP2-and-TP4-DGX-Sparks](https://github.com/tonyd2wild/DeepSeek-V4.1-Flash-TP2-and-TP4-DGX-Sparks), [vcruz305/DeepSeek-V4.1-Flash-EXL3-DGX-Spark-recipe](https://github.com/vcruz305/DeepSeek-V4.1-Flash-EXL3-DGX-Spark-recipe), [vcruz305/DeepSeek-V4.1-Flash-GGUF-DGX-Spark-recipe](https://github.com/vcruz305/DeepSeek-V4.1-Flash-GGUF-DGX-Spark-recipe) and [vcruz305/DSV4.1-Flash-1017-EXL3-Spark-recipe](https://github.com/vcruz305/DSV4.1-Flash-1017-EXL3-Spark-recipe).
+
+#### Engines, kernels and recipes for other models
+
+| Project | What Anemone read it for |
+| --- | --- |
+| [NVIDIA/hyperflare-inference](https://github.com/NVIDIA/hyperflare-inference) | NVIDIA's local inference server, earlier Flare, with its [recipes](https://github.com/local-inference-lab/hyperflare-blackwell-recipes): work placed beside the sums, TP4 prefill by rows. |
+| [local-inference-lab/b12x](https://github.com/local-inference-lab/b12x) | SM120 kernels: attention with shared keys, dependent launches, wide weight loads. |
+| [wjsghk7664/AmpereXceed](https://github.com/wjsghk7664/AmpereXceed) | Index scans with shared key stages, attention with shared keys, FITQ prefill tiles; also [AmpereXceed-Dense](https://github.com/wjsghk7664/AmpereXceed-Dense) and [CUDAXceed](https://github.com/wjsghk7664/CUDAXceed). |
+| [pora1245/hdlab-Lightning](https://github.com/pora1245/hdlab-Lightning) | INT8 and FITQ prefill with an expert's parts side by side, copies that spare the L2 cache. |
+| [pora1245/hdlab-vllm-sm80](https://github.com/pora1245/hdlab-vllm-sm80) | Attention scores through a two-stage ring, launch grids that fill the card. |
+| [leinasi2014/170hx-qwen4](https://github.com/leinasi2014/170hx-qwen4) | A custom C++ engine for one CMP 170HX: unpacked session records, a head screen by bit planes, image encoder speed. |
+| [Albatross-Automata/inkling-cmp-engine](https://github.com/Albatross-Automata/inkling-cmp-engine) | A custom engine for CMP 170HX: attention with one block for a row, FP4 experts. |
+| [sunjeewa/amperegen](https://github.com/sunjeewa/amperegen) | A custom engine with FITQ 2.0: attention rows that share one read of their keys. |
+| [migk153/BasaltFit-Ampere](https://github.com/migk153/BasaltFit-Ampere) | Prefill experts in one block, hyper-connection work on a branch of the graph. |
+| [caffentrager/g4x](https://github.com/caffentrager/g4x) | A FITQ engine for Gemma 4 without dependencies. |
+| [turbo-tan/tqllm](https://github.com/turbo-tan/tqllm) | A screened output head for sampled requests, saved points of a conversation. |
+| [tpurtell/sparkinfer-glmrt](https://github.com/tpurtell/sparkinfer-glmrt) | Kernels for the FITQ 2.0 slot classes, and [CuteAFD](https://github.com/tpurtell/cuteafd) from the same author. |
+| [ToyBox456/vllm-ml5-fitq](https://github.com/ToyBox456/vllm-ml5-fitq) | FITQ prefill whose products store their rotated output themselves. |
+| [Morrowmake/Qwen4-35B-A3B-CMP-170HX-TensorFold](https://github.com/Morrowmake/Qwen4-35B-A3B-CMP-170HX-TensorFold) | Prefill experts that decode a weight once for all its rows; one of Morrowmake's FITQ recipes for [Qwen4](https://github.com/Morrowmake/Qwen4-35B-A3B-RTX-3090-TensorFold), [Qwen3.8](https://github.com/Morrowmake/Qwen3.8-Flash-Next-2x170HX-TensorFold) and [Inkling](https://github.com/Morrowmake/Inkling-2-Mini-CMP-170HX-TensorFold). |
+| [CaseyMountains/glm53-fitq-vllm-mesh](https://github.com/CaseyMountains/glm53-fitq-vllm-mesh) | GLM-5.3 in FITQ over SM80 and SM120 cards together. |
+| [kaka86mm/glm53-tp4-nvlink-170hx](https://github.com/kaka86mm/glm53-tp4-nvlink-170hx) | The attention core in one launch, INT8 products of a prompt chunk. |
+| [darkmaniac7/llm-asm-ga100](https://github.com/darkmaniac7/llm-asm-ga100) | Kernels in hand-written SM80 machine code; also [vllm-ga100-turbo](https://github.com/darkmaniac7/vllm-ga100-turbo) and a [Kimi K3.1 recipe](https://github.com/darkmaniac7/kimi-k31-cmp170hx-recipe). |
+| [g4bwy/qwen3.8-flash-next-cmp-170hx](https://github.com/g4bwy/qwen3.8-flash-next-cmp-170hx) | INT8 weights and activations for wide prefill products. |
+| [inordic/cmp170hx-vllm-qwen4-35b-a3b](https://github.com/inordic/cmp170hx-vllm-qwen4-35b-a3b) | The first rows of a prompt on one run of keys. |
+| [adrienbrault/qwen3.8-flash-next-2x-cmp170hx](https://github.com/adrienbrault/qwen3.8-flash-next-2x-cmp170hx) | Two-card serving with its measuring tools. |
+| [INTERPRETIC/inkling-2-mini-ampere](https://github.com/INTERPRETIC/inkling-2-mini-ampere) | An image encoder and speculative decoding on Ampere. |
+| [HalfVulpes/GLM-5.3-Kernels](https://github.com/HalfVulpes/GLM-5.3-Kernels) | Shape-specific SM80 kernels for GLM-5.3 Flash. |
+| [kacper-daftcode/vLLM-Moet](https://github.com/kacper-daftcode/vLLM-Moet) | MoE serving on vLLM. |
+| [eagle-hq/EAGLE-4](https://github.com/eagle-hq/EAGLE-4) | Speculative decoding, with [DFlash](https://github.com/z-lab/dflash) as a second drafter design. |
+
+Also read: [acce1erated/qwen4-35b-a3b-stack-c-cmp170hx](https://github.com/acce1erated/qwen4-35b-a3b-stack-c-cmp170hx), [adrienbrault/vllm](https://github.com/adrienbrault/vllm), [allover326/vllm-dsa-mtp-sm80](https://github.com/allover326/vllm-dsa-mtp-sm80), [cantkow/ling-33-flash-fitq2-2p5bpw-2x-dgx-sparks](https://github.com/cantkow/ling-33-flash-fitq2-2p5bpw-2x-dgx-sparks), [cglab-public/warpgrid](https://github.com/cglab-public/warpgrid), [Cheblan/faf](https://github.com/Cheblan/faf), [ChinaBoy0618/qwen4-sm80-patches](https://github.com/ChinaBoy0618/qwen4-sm80-patches), [cibernox/glm53-flash-cmp170hx-recipe](https://github.com/cibernox/glm53-flash-cmp170hx-recipe), [fjlmcm/glimmer-apex](https://github.com/fjlmcm/glimmer-apex), [iIIusi0n/qwen3.8-flash-next-cmp170hx](https://github.com/iIIusi0n/qwen3.8-flash-next-cmp170hx), [kaka86mm/gufo-mimo26](https://github.com/kaka86mm/gufo-mimo26), [kaka86mm/vllm-mimo-170hx](https://github.com/kaka86mm/vllm-mimo-170hx), [kindlingai/gr8](https://github.com/kindlingai/gr8), [Kith-Precision-Services/annul](https://github.com/Kith-Precision-Services/annul), [KyaniteLabs/SandRunes](https://github.com/KyaniteLabs/SandRunes), [LimeChain/vllm](https://github.com/LimeChain/vllm), [mahxds/Optimized_vllm_nemochonk_sm80](https://github.com/mahxds/Optimized_vllm_nemochonk_sm80), [MiaAI-Lab/NemoChonk-Engine](https://github.com/MiaAI-Lab/NemoChonk-Engine), [Morrowmake/tensorfold-fitq-images](https://github.com/Morrowmake/tensorfold-fitq-images), [mw00/project-maya](https://github.com/mw00/project-maya), [nguyenthimy2022kg-alt/Qwen-Flash-SM80-170HX](https://github.com/nguyenthimy2022kg-alt/Qwen-Flash-SM80-170HX), [PixelML/luce-megakernel](https://github.com/PixelML/luce-megakernel), [radixark/miles](https://github.com/radixark/miles), [sybil-solutions/exl3xpu](https://github.com/sybil-solutions/exl3xpu), [syv-ai/HyperQwen](https://github.com/syv-ai/HyperQwen), [wanghar/qwen4-fp8-170hx](https://github.com/wanghar/qwen4-fp8-170hx) and [wtdcode/vllm-backport](https://github.com/wtdcode/vllm-backport).
+
+#### Libraries and frameworks
+
+| Project | What Anemone read it for |
+| --- | --- |
+| [vllm-project/vllm](https://github.com/vllm-project/vllm) | The serving engine most recipes above build on, and a baseline of the comparison tables. |
+| [sgl-project/sglang](https://github.com/sgl-project/sglang) | DeepSeek serving and overlapped scheduling. |
+| [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) | Native inference and GGUF. |
+| [deepseek-ai/FlashMLA](https://github.com/deepseek-ai/FlashMLA) | Attention kernels; with [DeepGEMM](https://github.com/deepseek-ai/DeepGEMM), [DeepEP](https://github.com/deepseek-ai/DeepEP), [DeepSelect](https://github.com/deepseek-ai/DeepSelect), [DeepInfer](https://github.com/deepseek-ai/DeepInfer) and the [DeepSeek recipe](https://github.com/deepseek-ai/deepseek-recipe). |
+| [flashinfer-ai/flashinfer](https://github.com/flashinfer-ai/flashinfer) | Attention, sampling and expert kernels. |
+| [kvcache-ai/ktransformers](https://github.com/kvcache-ai/ktransformers) | Experts on the CPU and mixed CPU and GPU serving. |
+| [IST-DASLab/marlin](https://github.com/IST-DASLab/marlin) | Tensor-core products of four-bit weights. |
+| [NervanaSystems/maxas](https://github.com/NervanaSystems/maxas) | The Maxwell assembler and its notes on control codes. |
+| [fla-org/flash-linear-attention](https://github.com/fla-org/flash-linear-attention) | Triton attention kernels. |
+
+Also read: [dphnAI/sonar](https://github.com/dphnAI/sonar), [sgl-project/sgl-nvidia-mega](https://github.com/sgl-project/sgl-nvidia-mega), [vllm-project/flash-attention](https://github.com/vllm-project/flash-attention), [vllm-project/FlashKDA](https://github.com/vllm-project/FlashKDA), [vllm-project/MSA](https://github.com/vllm-project/MSA) and [vllm-project/tml-fa4](https://github.com/vllm-project/tml-fa4).
+
+#### CMP 170HX hardware, drivers and GPU tools
+
+| Project | What Anemone read it for |
+| --- | --- |
+| [amoghmunikote/cmpunlocker](https://github.com/amoghmunikote/cmpunlocker) | The CMP 170HX unlock, its documentation and its community. |
+| [PixelML/club-170hx](https://github.com/PixelML/club-170hx) | Shared experiments and practical findings on the CMP 170HX. |
+| [cachenetics/170tune](https://github.com/cachenetics/170tune) | Tuning of the CMP 170HX. |
+| [liumorrisclaw/cmp170hx-gen2-window-fix](https://github.com/liumorrisclaw/cmp170hx-gen2-window-fix) | PCIe Gen2 links and the BAR window. |
+| [satspace-cpu/cmp170hx-linux-p2p](https://github.com/satspace-cpu/cmp170hx-linux-p2p) | A Linux guide from the unlock to PCIe x16 and peer-to-peer copies. |
+| [NVIDIA/open-gpu-kernel-modules](https://github.com/NVIDIA/open-gpu-kernel-modules) | The open driver, and the peer-to-peer patches of [tinygrad](https://github.com/tinygrad/open-gpu-kernel-modules), [aikitoria](https://github.com/aikitoria/open-gpu-kernel-modules), [QuixiAI](https://github.com/QuixiAI/open-gpu-kernel-modules) and [EKI-INDRADI](https://github.com/EKI-INDRADI/open-gpu-kernel-module-ai-patch). |
+| [NVlabs/NVBit](https://github.com/NVlabs/NVBit) | Instruction traces of a kernel. |
+| [cloudcores/CuAssembler](https://github.com/cloudcores/CuAssembler) | SASS assembling; with [turingas](https://github.com/daadaada/turingas), [envytools](https://github.com/envytools/envytools), [DocumentSASS](https://github.com/0xD0GF00D/DocumentSASS) and [nvsass-disassembler](https://github.com/reoLantern/nvsass-disassembler). |
+| [SemiAnalysisAI/InferenceX](https://github.com/SemiAnalysisAI/InferenceX) | Methods for inference benchmarks. |
+
+Also read: [admunch888/cmpunlocker](https://github.com/admunch888/cmpunlocker), [aiultrayang/cmp170hx-vbios-flash](https://github.com/aiultrayang/cmp170hx-vbios-flash), [asm64-hooligan/cmpunlocker](https://github.com/asm64-hooligan/cmpunlocker), [bayley/cmpunlocker](https://github.com/bayley/cmpunlocker), [cibernox/170tune](https://github.com/cibernox/170tune), [cibernox/cmpunlocker](https://github.com/cibernox/cmpunlocker), [lesj0610/cmpunlocker](https://github.com/lesj0610/cmpunlocker), [luannanxian/cmpunlocker-170hx](https://github.com/luannanxian/cmpunlocker-170hx), [Morrowmake/cmpunlocker](https://github.com/Morrowmake/cmpunlocker), [PixelML/cmpunlocker](https://github.com/PixelML/cmpunlocker) and [rjohny55/cmp170hx-unlocker](https://github.com/rjohny55/cmp170hx-unlocker).
+
+#### Coding agents and chat clients
+
+Anemone's session handling was written against the requests these clients send.
+
+Read: [aaif-goose/goose](https://github.com/aaif-goose/goose), [Aider-AI/aider](https://github.com/Aider-AI/aider), [anomalyco/opencode](https://github.com/anomalyco/opencode), [cline/cline](https://github.com/cline/cline), [continuedev/continue](https://github.com/continuedev/continue), [earendil-works/pi](https://github.com/earendil-works/pi), [Kilo-Org/kilocode](https://github.com/Kilo-Org/kilocode), [LibreChat-AI/LibreChat](https://github.com/LibreChat-AI/LibreChat), [open-webui/open-webui](https://github.com/open-webui/open-webui), [openai/codex](https://github.com/openai/codex), [OpenHands/OpenHands](https://github.com/OpenHands/OpenHands), [OpenHands/software-agent-sdk](https://github.com/OpenHands/software-agent-sdk), [RooCodeInc/Roo-Code](https://github.com/RooCodeInc/Roo-Code) and [zed-industries/zed](https://github.com/zed-industries/zed).
+
+### Quantized models on Hugging Face
+
+The authors whose models Anemone serves, was measured against or read for their format.
+
+| Author | Format and use | Models |
+| --- | --- | --- |
+| [Morrowmake](https://huggingface.co/Morrowmake) | FITQ and FITQ 2.0. The 2.60 bpw DeepSeek map is served by PP5_FITQ2 and TP4_FITQ2. | [DeepSeek-V4.1-Flash-1214 FITQ 2.0 2.60 bpw](https://huggingface.co/Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw), [Qwen4-35B-A3B FITQ 2.0 1.75](https://huggingface.co/Morrowmake/Qwen4-35B-A3B-FITQ2-1.75bpw), [2.75](https://huggingface.co/Morrowmake/Qwen4-35B-A3B-FITQ2-2.75bpw), [3.75](https://huggingface.co/Morrowmake/Qwen4-35B-A3B-FITQ2-3.75bpw), [Qwen4-35B-A3B FITQ 3.20](https://huggingface.co/Morrowmake/Qwen4-35B-A3B-FITQ-3.20bpw-Morrowmake), [5.00](https://huggingface.co/Morrowmake/Qwen4-35B-A3B-FITQ-5.00bpw-Morrowmake), [its DFlash-2 drafter 6.00](https://huggingface.co/Morrowmake/Qwen4-35B-A3B-DFlash2-FITQ-6.00bpw-Morrowmake), [8.00](https://huggingface.co/Morrowmake/Qwen4-35B-A3B-DFlash2-FITQ-8.00bpw-Morrowmake), [Qwen3.8-Flash-Next FITQ 3.90](https://huggingface.co/Morrowmake/Qwen3.8-Flash-Next-FITQ-3.90bpw-Morrowmake), [its drafter 6.00](https://huggingface.co/Morrowmake/Qwen3.8-Flash-Next-DFlash2-FITQ-6.00bpw-Morrowmake), [Inkling-2-Mini FITQ 2.89](https://huggingface.co/Morrowmake/Inkling-2-Mini-FITQ-2.89bpw-Morrowmake), [4.70](https://huggingface.co/Morrowmake/Inkling-2-Mini-FITQ-4.70bpw-Morrowmake), [its drafter 6.00](https://huggingface.co/Morrowmake/Inkling-2-Mini-DFlash2-FITQ-6.00bpw-Morrowmake) |
+| [AdrienBrault](https://huggingface.co/AdrienBrault) | FITQ and FITQ 2.0. The 3.25 bpw map is served by PP5_FITQ2 and TP4_FITQ2. | [DeepSeek-V4.1-Flash-1214 FITQ 2.0 3.25 bpw](https://huggingface.co/AdrienBrault/DeepSeek-V4.1-Flash-1214-FITQ2-3.25bpw), [FITQ 3.0 bpw](https://huggingface.co/AdrienBrault/DeepSeek-V4.1-Flash-1214-FITQ-3.0bpw) |
+| [LibertAIDAI](https://huggingface.co/LibertAIDAI) | EXL3. The 2.9 bpw sets are the expert maps of the EXL3 recipes and the quality reference of our own. | [DeepSeek-V4.1-Flash-1214 2.9 bpw](https://huggingface.co/LibertAIDAI/DeepSeek-V4.1-Flash-1214-EXL3-2.9bpw), [3.5 bpw](https://huggingface.co/LibertAIDAI/DeepSeek-V4.1-Flash-1214-EXL3-3.5bpw), [DeepSeek-V4.1-Flash-1017 2.9 bpw](https://huggingface.co/LibertAIDAI/DeepSeek-V4.1-Flash-1017-EXL3-2.9bpw), [3.5 bpw](https://huggingface.co/LibertAIDAI/DeepSeek-V4.1-Flash-1017-EXL3-3.5bpw) |
+| [veau (earlier Mbelli1)](https://huggingface.co/veau) | A4NX, FITQ and FITQ 2.0. The A4NX map is served by the A4NX recipes, the 1017 FITQ map was a quality reference of our encoder. | [DeepSeek-V4.1-Flash-1017 A4NX 3.0 bpw](https://huggingface.co/veau/DeepSeek-V4.1-Flash-1017-A4NX-3.0bpw-3x80GB), [FITQ 3.0 bpw](https://huggingface.co/veau/DeepSeek-V4.1-Flash-1017-FITQ-3.0bpw), [FITQ 3.0 bpw for 3x 80 GB](https://huggingface.co/veau/DeepSeek-V4.1-Flash-1017-FITQ-3.0bpw-3x80GB), [DeepSeek-V4.1-Flash-1214 FITQ 2.0 3.29 bpw](https://huggingface.co/veau/DeepSeek-V4.1-Flash-1214-FITQ2-3.29bpw), [GLM-5.4 FITQ 2.0 2.82 bpw](https://huggingface.co/veau/GLM-5.4-FITQ2-2.82bpw) |
+| [codebrandes](https://huggingface.co/codebrandes) | A4NX. The 2.2 bpw map is served by TP4_A4NX. | [DeepSeek-V4.1-Flash-1017 2.2 bpw](https://huggingface.co/codebrandes/DeepSeek-V4.1-Flash-1017-A4NX-2.2bpw), [GLM-5.3-Flash 2.6 bpw](https://huggingface.co/codebrandes/GLM-5.3-Flash-A4NX-2.6bpw) |
+| [Turboderp](https://huggingface.co/turboderp) | The reference EXL3 sets of the format's author. | [Qwen3.8-Flash-Next](https://huggingface.co/turboderp/Qwen3.8-Flash-Next-exl3), [GLM-5.3-Flash](https://huggingface.co/turboderp/GLM-5.3-Flash-exl3), [Qwen3.8-27B](https://huggingface.co/turboderp/Qwen3.8-27B-exl3), [Inkling-2-Mini](https://huggingface.co/turboderp/Inkling-2-Mini-exl3) |
+| [karwin7664](https://huggingface.co/karwin7664) | FITQ maps cut for four cards, FITQ Engram tables. | [DeepSeek-V4.1-Flash-1214 2.0](https://huggingface.co/karwin7664/DeepSeek-V4.1-Flash-1214-FITQ-2.0bpw-tp4), [2.5](https://huggingface.co/karwin7664/DeepSeek-V4.1-Flash-1214-FITQ-2.5bpw-tp4), [3.0](https://huggingface.co/karwin7664/DeepSeek-V4.1-Flash-1214-FITQ-3.0bpw-tp4), [3.25](https://huggingface.co/karwin7664/DeepSeek-V4.1-Flash-1214-FITQ-3.25bpw-tp4), [3.5 bpw](https://huggingface.co/karwin7664/DeepSeek-V4.1-Flash-1214-FITQ-3.5bpw-tp4), [Engram tables 4.0 bpw](https://huggingface.co/karwin7664/DeepSeek-V4.1-Flash-1214-Engram-FITQ-4.0bpw) |
+| [NamdaeLAB](https://huggingface.co/NamdaeLAB) | FITQ beside original layers on three cards. | [DeepSeek-V4.1-Flash-1214 hybrid 3.0 bpw](https://huggingface.co/NamdaeLAB/DeepSeek-V4.1-Flash-1214-FITQ-hybrid-3.0bpw) |
+| [mountains11](https://huggingface.co/mountains11) | FITQ. | [DeepSeek-V4.1-Flash-1017 3.05 bpw](https://huggingface.co/mountains11/DeepSeek-V4.1-Flash-1017-FITQ-3.05bpw), [GLM-5.3 3 bpw](https://huggingface.co/mountains11/GLM-5.3-FITQ-3bpw) |
+| [Mia-AiLab](https://huggingface.co/Mia-AiLab) | EXL3 and FITQ 2.0. | [DeepSeek-V4.1-Flash-1214 EXL3 2.9 bpw](https://huggingface.co/Mia-AiLab/DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw), [EXL3 for two RTX PRO 6000](https://huggingface.co/Mia-AiLab/DeepSeek-V4.1-Flash-1214-EXL3-2xRTX-PRO-6000), [NemoChonk-Flash FITQ 2.0 3.5 bpw](https://huggingface.co/Mia-AiLab/NemoChonk-Flash-422B-A24B-Preview-FITQ2-3.5bpw) |
+| [jayleaton](https://huggingface.co/jayleaton) | EXL3. | [DeepSeek-V4.1-Flash 2.8 bpw](https://huggingface.co/jayleaton/DeepSeek-V4.1-Flash-EXL3-2.8bpw), [1017 2.8 bpw](https://huggingface.co/jayleaton/DeepSeek-V4.1-Flash-1017-EXL3-2.8bpw), [1214 2.25 bpw](https://huggingface.co/jayleaton/DeepSeek-V4.1-Flash-1214-EXL3-2.25bpw) |
+| [PixelML](https://huggingface.co/PixelML) | EXL3. | [DeepSeek-V4.1-Flash-1017 3 bpw](https://huggingface.co/PixelML/DeepSeek-V4.1-Flash-1017-EXL3-3bpw), [1214 3 bpw](https://huggingface.co/PixelML/DeepSeek-V4.1-Flash-1214-EXL3-3bpw) |
+| [kindlingai](https://huggingface.co/kindlingai) | EXLR8. | [DeepSeek-V4.1-Flash-1214](https://huggingface.co/kindlingai/deepseek-v4.1-flash-1214-exlr8), [GLM-5.3](https://huggingface.co/kindlingai/glm-5.3-exlr8-k2-k3-k4), [GLM-5.3-Flash](https://huggingface.co/kindlingai/glm-5.3-flash-exlr8-k2-k3-k4) |
+| [0xSero](https://huggingface.co/0xSero) | EXL3, and the 0731 checkpoint for DGX Spark. | [DeepSeek-V4.1-Flash-1017 2.7 bpw](https://huggingface.co/0xSero/DeepSeek-V4.1-Flash-1017-EXL3-2.7bpw), [DeepSeek-V4-Flash-0731](https://huggingface.co/0xSero/deepseek-v4-flash-0731-spark) |
+| [fraserprice](https://huggingface.co/fraserprice) | BRRR. | [DeepSeek-V4.1-Flash-1017](https://huggingface.co/fraserprice/DeepSeek-4.1-Flash-1017-BRRR) |
+| [pfeifferj](https://huggingface.co/pfeifferj) | GSQ and RCO in GGUF. | [DeepSeek-V4.1-Flash](https://huggingface.co/pfeifferj/DeepSeek-V4.1-Flash-GSQ-RCO-GGUF) |
+| [wrldsuksgo2mars](https://huggingface.co/wrldsuksgo2mars) | FITQ 2.0. | [Hy4.1-flash 4 bpw](https://huggingface.co/wrldsuksgo2mars/Hy4.1-flash-FITQ2-4bpw), [K4](https://huggingface.co/wrldsuksgo2mars/Hy4.1-flash-FITQ2-K4), [Hy4-flash 4 bpw](https://huggingface.co/wrldsuksgo2mars/Hy4-flash-FITQ2-4bpw), [GLM-5.4 K3](https://huggingface.co/wrldsuksgo2mars/GLM-5.4-FITQ2-K3), [K4](https://huggingface.co/wrldsuksgo2mars/GLM-5.4-FITQ2-K4), [GLM-5.3-Flash 4 bpw](https://huggingface.co/wrldsuksgo2mars/GLM-5.3-Flash-FITQ2-4bpw-auto), [its second calibration](https://huggingface.co/wrldsuksgo2mars/GLM-5.3-Flash-FITQ2-4bpw-cal-v5), [Qwen4-35B-A3B K3](https://huggingface.co/wrldsuksgo2mars/Qwen4-35B-A3B-FITQ2-K3-cal-v5), [Muse-Glimmer-1.5-30B K6](https://huggingface.co/wrldsuksgo2mars/Muse-Glimmer-1.5-30B-FITQ2-K6), [NemoChonk-Flash 2.75 bpw](https://huggingface.co/wrldsuksgo2mars/NemoChonk-Flash-422B-A24B-Preview-FITQ2-2.75bpw), [Ling-3.3-flash 2 bpw](https://huggingface.co/wrldsuksgo2mars/Ling-3.3-flash-FITQ2-2bpw), [4 bpw](https://huggingface.co/wrldsuksgo2mars/Ling-3.3-flash-FITQ2-4bpw) |
+| [BobClawblaw](https://huggingface.co/BobClawblaw) | FITQ 2.0. | [Qwen4-35B-A3B 4 bpw](https://huggingface.co/BobClawblaw/Qwen4-35B-A3B-FITQ2-4bpw), [3 bpw mixed](https://huggingface.co/BobClawblaw/Qwen4-35B-A3B-FITQ2-3bpw-mixed), [3 bpw iOS](https://huggingface.co/BobClawblaw/Qwen4-35B-A3B-FITQ2-3bpw-iOS), [Ling-3.3-flash 2.5 bpw](https://huggingface.co/BobClawblaw/Ling-3.3-flash-FITQ2-2.5bpw) |
+| [felix86lee](https://huggingface.co/felix86lee) | FITQ 2.0. | [Muse-Glimmer-1.5-30B 3.8 bpw](https://huggingface.co/felix86lee/Muse-Glimmer-1.5-30B-FITQ2-3.8bpw) |
+| [CreeJee](https://huggingface.co/CreeJee) | FITQ 2.0. | [Muse-Glimmer-1.5-30B Unified](https://huggingface.co/CreeJee/Muse-Glimmer-1.5-30B-Unified-FITQ2) |
+| [pora1245](https://huggingface.co/pora1245) | FITQ and FITQ 2.0. | [Muse-Glimmer-1.5-30B FITQ](https://huggingface.co/pora1245/Muse-Glimmer-1.5-30B-FITQ-Lightning), [FITQ 2.0](https://huggingface.co/pora1245/Muse-Glimmer-1.5-30B-FITQ-2.0-t2-Lightning) |
+| [cglab-org](https://huggingface.co/cglab-org) | FITQ 2.0. | [Hy4.1-flash 3.05 bpw](https://huggingface.co/cglab-org/Hy4.1-flash-FITQ2-3.05bpw) |
+| [aktor-lab](https://huggingface.co/aktor-lab) | FITQ. | [Qwen4-35B-A3B 3.00](https://huggingface.co/aktor-lab/Qwen4-35B-A3B-FITQ-3.00bpw), [3.50](https://huggingface.co/aktor-lab/Qwen4-35B-A3B-FITQ-3.50bpw), [4.00](https://huggingface.co/aktor-lab/Qwen4-35B-A3B-FITQ-4.00bpw), [5.00](https://huggingface.co/aktor-lab/Qwen4-35B-A3B-FITQ-5.00bpw), [6.00 bpw](https://huggingface.co/aktor-lab/Qwen4-35B-A3B-FITQ-6.00bpw) |
+| [abliter8-ai](https://huggingface.co/abliter8-ai) | FITQ 2.0. | [Nemochonk-Nano 1.9 bpw](https://huggingface.co/abliter8-ai/Mistral5-Nemochonk-Nano-FITQ2-1.9bpw), [3.15 bpw](https://huggingface.co/abliter8-ai/Mistral5-Nemochonk-Nano-FITQ2-3.15bpw), [Gemma-4-12B 2.5](https://huggingface.co/abliter8-ai/Gemma-4-12B-it-FITQ2-2.5bpw), [3.5](https://huggingface.co/abliter8-ai/Gemma-4-12B-it-FITQ2-3.5bpw), [4.5 bpw](https://huggingface.co/abliter8-ai/Gemma-4-12B-it-FITQ2-4.5bpw) |
+| [DeepSeek](https://huggingface.co/deepseek-ai) | The original weights all of the DeepSeek maps above come from. | [DeepSeek-V4.1-Flash-1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214), [1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017), [DeepSeek-V4.1-Flash](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash), [DeepSeek-V4-Flash-0731](https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash-0731) |
 
 ## License and attribution
 

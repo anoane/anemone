@@ -63,6 +63,12 @@ struct fitq2_moe_description {
 	float activation_limit;
 	float step_floor; /* fitq2_moe_step_floor of the layer's norm */
 	bool is_plain; /* the plain launches alone, the reference of the fast ones */
+	bool has_wide_step; /* a chunk's fast launches with a wide step's products where it takes the call
+				  (fitq2_chunk_records.h) */
+	bool has_own_steps; /* a step's fast launches of eight rows with the kernels of exactly their codes or of those
+				  from five bits on, where there are some (fitq2_step.c) */
+	bool has_job_tiles; /* a step's fast launches of eight rows on the PRO read an expert's matrices once for all
+				  its rows, where that gains (fitq2_chunk.c, is_step_by_jobs) */
 	uint32_t arithmetic_class; /* the card's, or zero to use the common launches */
 };
 

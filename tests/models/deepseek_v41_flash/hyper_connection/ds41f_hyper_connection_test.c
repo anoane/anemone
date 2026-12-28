@@ -499,7 +499,7 @@ static void test_accepted(void)
     /* by codes: int8 rows and a scale a row, exactly; bfloat16 rows' bytes refused */
     context_text = "the embedding by codes";
     struct ds41f_hyper_embed_description codes = embed;
-    codes.embedding_codes = true;
+    codes.embedding_form = DS41F_EMBEDDING_CODES;
     expect(ds41f_hyper_embed_prepare(&codes, ARENA_BYTES, &made_up_kernels,
 				     launches) == STATUS_INVALID_ARGUMENT,
 	   "bfloat16 rows' bytes refused");
@@ -508,7 +508,21 @@ static void test_accepted(void)
 				     launches) == STATUS_OK,
 	   "accepted");
     struct ds41f_hyper_embed_arguments codes_record = embed_record;
-    codes_record.embedding_codes = 1;
+    codes_record.embedding_form = DS41F_EMBEDDING_CODES;
+    expect_launch(launches, made_up_kernels.embed, DS41F_HYPER_PIECES,
+		  DS41F_HYPER_PIECE_THREADS, &codes_record,
+		  sizeof(codes_record), "its launch");
+    /* by an address: the word alone, exactly */
+    context_text = "the embedding by an address";
+    codes.embedding_form = DS41F_EMBEDDING_BY_ADDRESS;
+    expect(ds41f_hyper_embed_prepare(&codes, ARENA_BYTES, &made_up_kernels,
+				     launches) == STATUS_INVALID_ARGUMENT,
+	   "rows' bytes refused");
+    codes.embedding.byte_count = BACKEND_ADDRESS_WORD_BYTES;
+    expect(ds41f_hyper_embed_prepare(&codes, ARENA_BYTES, &made_up_kernels,
+				     launches) == STATUS_OK,
+	   "accepted");
+    codes_record.embedding_form = DS41F_EMBEDDING_BY_ADDRESS;
     expect_launch(launches, made_up_kernels.embed, DS41F_HYPER_PIECES,
 		  DS41F_HYPER_PIECE_THREADS, &codes_record,
 		  sizeof(codes_record), "its launch");

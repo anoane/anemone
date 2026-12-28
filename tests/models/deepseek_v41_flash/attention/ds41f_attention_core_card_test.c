@@ -30,6 +30,11 @@
  *     every case, and in corners in the step of 3 rows, over heads 24 .. 39 and a row alone, the bits of its two
  *     launches.
  *   - ROW FORM: the same with a row's scores and values by one block each (row_blocks): the same bits.
+ *   - SCORES HELD (class 80, launches of 4 rows and more over a pool): the values by the kernel that holds the scores
+ *     (ds41f_attention_core_scores_hold): the same bits; one word changed in the ring shows.
+ *   - SUMS: SOFTMAX ONCE and ROW FORM over the rows of corners, consecutive and window, DRAWS times with queries drawn
+ *     anew. A sum of p in another order moves the denominator by a last bit of float32, which one bfloat16 output of
+ *     tens of thousands shows: one launch a case passed with the order of four sums changed, these do not.
  *   - STEP FORM (class 80, fixed order, the cases with a pool): each rank's 16 heads of a tensor-parallel step by its
  *     two launches (ds41f_attention_core_step_prepare), 1 to 8 rows, and 3 of 8: the bits of the one launch of every
  *     head, no value beyond them written; one word changed in the ring shows.
@@ -122,6 +127,8 @@
 #define STREAM_ROTATION 0x14u
 #define STREAM_SELECTION 0x15u
 #define STREAM_POOL 0x10000u                    /* added to a session's stream for its pool */
+#define STREAM_DRAWS 0x20000u /* and a draw's number: its queries */
+#define DRAWS 32u
 #define PARTIAL_ROWS 3u
 #define ROWS_AHEAD 11u                          /* the step's rows ahead of a span's */
 #define SOME_FIRST_HEAD 24u
@@ -156,6 +163,8 @@
 #define TURN_SINK (-200.0f)                     /* exp(-200 - 0) is no float32: the denominator is 1 */
 #define SQUARE_ROOT_STEPS 64u                   /* Newton's steps: from 1 down to 1e-9 and to the last place */
 #define HALF 0.5
+#define HELD_LEAST_ROWS \
+	4u /* of a launch whose values take blocks of 16 heads */
 #define BLOCK_CONTEXT 8192u                     /* holds the last block, 4,100 + 7 */
 
 enum case_kind { CASE_CORNERS, CASE_CONSECUTIVE, CASE_WINDOW, CASE_TURN, CASE_COUNT };
@@ -463,7 +472,37 @@ static void digest_add(struct test_card *card, const uint16_t *output, uint64_t 
     }
 }
 
-/* SOFTMAX ONCE: the plan with its softmax once a row, the bits of its two launches; ROW FORM: with a block a row. */
+/* SCORES HELD: the plan's values by the kernel that holds the scores, the general one's bits; others with a word of
+ * the ring changed. */
+static void expect_scores_held(struct test_card *card,
+			       const struct ds41f_test_attention_case *data,
+			       const struct ds41f_test_attention_plan *plan,
+			       uint32_t order, const uint16_t *expected,
+			       uint16_t *held)
+{
+	const uint64_t values = (uint64_t)plan->program_rows * ROW_VALUES;
+	struct ds41f_test_attention_plan again = *plan;
+	if (prepared_order(order) != LINEAR_ORDER_REFERENCE ||
+	    card->card.arithmetic_class != ARITHMETIC_CLASS_SM_80 ||
+	    data->pool == NULL || plan->program_rows < HELD_LEAST_ROWS)
+		return;
+	again.scores_held = true;
+	if (ds41f_test_attention_plan_run(&card->card, &card->kernels, data,
+					  &again, LINEAR_ORDER_REFERENCE, held))
+		expect_same_bits(
+			held, expected, values,
+			"SCORES HELD: the bits of the scores read twice");
+	again.largest_word = true;
+	if (!break_word && plan->step_rows != 0 &&
+	    ds41f_test_attention_plan_run(&card->card, &card->kernels, data,
+					  &again, LINEAR_ORDER_REFERENCE, held))
+		(void)test_linear_expect(
+			memcmp(held, expected, values * sizeof(uint16_t)) != 0,
+			"SCORES HELD: a word changed in the ring shows");
+}
+
+/* SOFTMAX ONCE: the plan with its softmax once a row, the bits of its two launches; ROW FORM: with a block a row, and
+ * with the softmax in the values' block. */
 static void expect_softmax_once(struct test_card *card,
 				const struct ds41f_test_attention_case *data,
 				const struct ds41f_test_attention_plan *plan,
@@ -471,6 +510,7 @@ static void expect_softmax_once(struct test_card *card,
 				uint16_t *once)
 {
 	struct ds41f_test_attention_plan again = *plan;
+	expect_scores_held(card, data, plan, order, expected, once);
 	again.softmax_once = true;
 	if (prepared_order(order) == LINEAR_ORDER_REFERENCE &&
 	    ds41f_test_attention_plan_run(&card->card, &card->kernels, data,
@@ -481,14 +521,44 @@ static void expect_softmax_once(struct test_card *card,
 			(uint64_t)plan->program_rows * ROW_VALUES,
 			"SOFTMAX ONCE: the bits of the softmax in every tile's block");
 	}
-	again.row_blocks = true;
-	if (prepared_order(order) == LINEAR_ORDER_REFERENCE &&
-	    ds41f_test_attention_plan_run(&card->card, &card->kernels, data,
-					  &again, LINEAR_ORDER_REFERENCE,
-					  once)) {
-		expect_same_bits(once, expected,
-				 (uint64_t)plan->program_rows * ROW_VALUES,
-				 "ROW FORM: the bits of a tile a block");
+	for (again.row_blocks = 1u;
+	     again.row_blocks <= DS41F_ATTENTION_CORE_ROWS_JOINED;
+	     again.row_blocks++) {
+		if (prepared_order(order) == LINEAR_ORDER_REFERENCE &&
+		    ds41f_test_attention_plan_run(
+			    &card->card, &card->kernels, data, &again,
+			    LINEAR_ORDER_REFERENCE, once)) {
+			expect_same_bits(
+				once, expected,
+				(uint64_t)plan->program_rows * ROW_VALUES,
+				again.row_blocks ==
+						DS41F_ATTENTION_CORE_ROWS_JOINED ?
+					"ROW FORM JOINED: the bits of a tile a block" :
+					"ROW FORM: the bits of a tile a block");
+		}
+	}
+}
+
+/* SUMS: every row again with queries of other draws, which the case keeps: the softmax once a row and the row forms
+ * have the bits of the softmax in every tile's block. */
+static void expect_sums(struct test_card *card,
+			struct ds41f_test_attention_case *data,
+			uint16_t *expected, uint16_t *once)
+{
+	struct ds41f_test_attention_plan plan;
+	plan_rows(&plan, "a draw's every row", 0, ROWS);
+	for (uint32_t draw = 0; draw < DRAWS; draw++) {
+		for (uint32_t index = 0; index < ROWS * ROW_VALUES; index++)
+			data->queries[index] = ds41f_test_attention_half_bits(
+				scaled_hash(STREAM_DRAWS + draw, index,
+					    query_scales[index / DIMS %
+							 QUERY_MAGNITUDES]));
+		if (!ds41f_test_attention_plan_run(
+			    &card->card, &card->kernels, data, &plan,
+			    prepared_order(LINEAR_ORDER_REFERENCE), expected))
+			return;
+		expect_softmax_once(card, data, &plan, LINEAR_ORDER_REFERENCE,
+				    expected, once);
 	}
 }
 
@@ -1270,8 +1340,15 @@ int main(int argument_count, char **arguments)
                     expect_orders_apart(card_index, &data, outputs);
                 }
             }
-        }
-        ds41f_test_attention_case_free(&data);
+	    /* behind every card's launches of the case's own queries */
+	    for (uint32_t card_index = 0; card_index < card_count; card_index++)
+		    if (cards[card_index].is_open && !data.exact &&
+			cards[card_index].card.arithmetic_class ==
+				ARITHMETIC_CLASS_SM_80 &&
+			!break_window && !break_word && !break_order)
+			    expect_sums(&cards[card_index], &data, alone, once);
+	}
+	ds41f_test_attention_case_free(&data);
     }
     (void)test_linear_expect(are_held, "the outputs are held");
     for (uint32_t order = 0; order < ORDERS; order++) {

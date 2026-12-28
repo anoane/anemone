@@ -5,6 +5,7 @@
 #include "support/step_model_numbers.h"
 #include "step_draft_cases.h"
 #include "engine/runtime/step/step_driver.h"
+#include "engine/runtime/step/step_validation.h"
 
 /* Prepared graph replay uses the same target-result and draft-tail boundary as eager runs. The target draw stays
  * intact after the tail, and an ordinary step neither replays that graph nor downloads a stale round. */
@@ -60,6 +61,336 @@ static void test_graph_device_round(void)
 	       "the ordinary graph replay exposes no stale draft record");
 	step_driver_destroy(driver);
 	test_graph_close();
+}
+
+/* The larger program of the fixture with a tail that drafts for both sessions, each round at its slot's place. */
+struct draft_pair_program {
+	struct kernel_launch launches[LAUNCHES_PER_CARD];
+	struct program_card_record program_cards[CARDS];
+	struct execution_program program;
+};
+static void device_pair_build(const struct fixture *fixture, uint32_t kernel,
+			      struct draft_pair_program *pair)
+{
+	const uint32_t larger = PROGRAMS - 1u;
+	const struct fill_record record = {
+		.value = DEVICE_DRAFT_PAIR_OPERATION
+	};
+	pair->program = fixture->programs[larger];
+	memcpy(pair->program_cards, fixture->program_cards[larger],
+	       sizeof(pair->program_cards));
+	memcpy(pair->launches, fixture->launches[larger][LAST_CARD],
+	       sizeof(pair->launches));
+	prepare_launch_fill(
+		&pair->launches[pair->program_cards[LAST_CARD].launch_count -
+				1u],
+		kernel, pair->program.row_count, 1, 1, 0, &record,
+		sizeof(record));
+	pair->program_cards[LAST_CARD].launches = pair->launches;
+	pair->program.cards = pair->program_cards;
+	pair->program.draft_sessions = SESSIONS;
+}
+
+enum pair_mode { PAIR_EAGER, PAIR_PIPELINE, PAIR_GRAPHS, PAIR_MODES };
+#define PAIR_PROGRAMS (PROGRAMS + 1u)
+
+/* A driver of the fixture's programs and one that drafts for both sessions, in one of the three modes. */
+static struct step_driver *pair_driver(const struct fixture *fixture,
+				       const struct draft_pair_program *pair,
+				       enum pair_mode mode)
+{
+	const struct execution_program *const programs[PAIR_PROGRAMS] = {
+		fixture->pointers[0], fixture->pointers[1], &pair->program
+	};
+	/* the checked backend holds its copies back for one thread, a pipeline has several */
+	const struct backend_operations *const backend =
+		mode == PAIR_PIPELINE ? &test_host_memory_backend :
+					&checked_backend;
+	struct step_driver *driver = NULL;
+	expect_status(step_driver_create(
+			      backend, cards, programs, PAIR_PROGRAMS, engram,
+			      &test_step_model_numbers, WAIT_LIMIT, &driver),
+		      STATUS_OK, "a driver with a program of two rounds");
+	if (mode == PAIR_GRAPHS)
+		expect_status(step_graphs_prepare(driver), STATUS_OK,
+			      "and its graphs");
+	if (mode == PAIR_PIPELINE)
+		expect_status(step_pipeline_start(driver, FRONT_DEPTH),
+			      STATUS_OK, "and its pipeline");
+	return driver;
+}
+
+/* The round of a session after a step: its own, of this step, with the draws of its rows and the block it asked for,
+ * the second session's a shorter one. */
+static void pair_round_expected(const struct step_driver *driver,
+				uint32_t session, uint64_t sequence,
+				int32_t last_token)
+{
+	struct step_round round = { 0 };
+	expect_status(step_round_take_for_session(driver, session, &round),
+		      STATUS_OK, "a session's round of a step of two");
+	expect(round.session_slot == session && round.sequence == sequence &&
+		       round.emitted_count == DEVICE_DRAFT_EMITTED &&
+		       round.anchor_position == (int32_t)DEVICE_DRAFT_EMITTED &&
+		       round.anchor_token == last_token &&
+		       round.proposal_count == (session == 0 ?
+							TEST_MODEL_DRAFT_BLOCK :
+							DEVICE_DRAFT_SHORTER),
+	       "it is the session's own");
+}
+
+/* Two sessions draft in one thin step: eagerly, through the pipeline and by graphs. Each gets the draws and the round
+ * that two single steps give; a round broken in one field, or both in each other's places, ends the driver. */
+static void test_pair_rounds(void)
+{
+	static struct fixture fixture; /* launches are aligned to 64 bytes */
+	static struct draft_pair_program pair;
+	static const struct step_row_record rows[ROW_CAPACITY] = {
+		{ 0, 1, 0, STEP_ROW_LOGITS | STEP_ROW_DRAFTS },
+		{ 0, POSITION_THREE, 1,
+		  STEP_ROW_LOGITS | STEP_ROW_DRAFTS |
+			  DEVICE_DRAFT_SHORTER << STEP_ROW_DRAFT_SHIFT },
+		{ 1, 1, 0, STEP_ROW_LOGITS | STEP_ROW_PROPOSED },
+		{ 1, POSITION_TWO, 1, STEP_ROW_LOGITS | STEP_ROW_PROPOSED }
+	};
+	context_text = "two rounds of one step";
+	for (uint32_t mode = 0; mode < PAIR_MODES; mode++) {
+		int32_t tokens[ROW_CAPACITY] = { 0 };
+		for (uint32_t broken = 0; broken <= DEVICE_DRAFT_CORRUPTIONS;
+		     broken++) {
+			test_graph_reset(BACKEND_MAXIMUM_GRAPHS);
+			static struct segment_record segments[PROGRAMS]
+							     [SEGMENTS + 1u];
+			const uint32_t kernel = cards_open();
+			device_fixture_build(&fixture, segments, kernel);
+			device_pair_build(&fixture, kernel, &pair);
+			device_draft_swapped = broken ==
+					       DEVICE_DRAFT_CORRUPTIONS;
+			device_draft_break =
+				(enum device_draft_corruption)broken;
+			expect_status(test_host_memory_backend_set_stand_in(
+					      KERNEL_FILE_FILL,
+					      KERNEL_FILL_WORDS,
+					      device_draft_stand_in, NULL),
+				      STATUS_OK, "the pair's tail stand-in");
+			struct step_driver *const driver = pair_driver(
+				&fixture, &pair, (enum pair_mode)mode);
+			struct step_row_result results[ROW_CAPACITY];
+			if (broken != DEVICE_DRAFT_SOUND) {
+				capture_begin();
+				expect_status(
+					step_run_entry(driver, rows,
+						       ROW_CAPACITY, results),
+					STATUS_DEVICE_ERROR,
+					"a broken or a swapped round is refused");
+				(void)capture_end();
+				step_driver_destroy(driver);
+				test_graph_close();
+				continue;
+			}
+			const uint32_t *graphs = NULL, *single_graphs = NULL;
+			expect(step_program_for_rows(driver, rows, ROW_CAPACITY,
+						     &graphs) ==
+					       &pair.program &&
+				       step_program_for_rows(driver, rows + 1,
+							     1,
+							     &single_graphs) ==
+					       fixture.pointers[0] &&
+				       (graphs != NULL) ==
+					       (mode == PAIR_GRAPHS) &&
+				       (graphs == NULL ||
+					graphs != single_graphs),
+			       "only a step of two rounds takes the pair's program");
+			struct step_row_record wrong[ROW_CAPACITY];
+			memcpy(wrong, rows, sizeof(wrong));
+			wrong[0].flags |= (TEST_MODEL_DRAFT_BLOCK + 1u)
+					  << STEP_ROW_DRAFT_SHIFT;
+			capture_begin();
+			expect_status(step_run_entry(driver, wrong,
+						     ROW_CAPACITY, results),
+				      STATUS_INVALID_ARGUMENT,
+				      "a longer block than the program's");
+			memcpy(wrong, rows, sizeof(wrong));
+			wrong[POSITION_TWO].flags |= STEP_ROW_DRAFTS;
+			expect_status(step_run_entry(driver, wrong,
+						     ROW_CAPACITY, results),
+				      STATUS_INVALID_ARGUMENT,
+				      "two rounds of one session");
+			(void)capture_end();
+			expect_status(step_run_entry(driver, rows, ROW_CAPACITY,
+						     results),
+				      STATUS_OK, "a step of two rounds");
+			pair_round_expected(driver, 0, 1u,
+					    results[POSITION_TWO].token_id);
+			pair_round_expected(driver, 1u, 1u,
+					    results[POSITION_THREE].token_id);
+			for (uint32_t row = 0; row < ROW_CAPACITY; row++)
+				tokens[row] = results[row].token_id;
+			for (uint32_t session = 0; session < SESSIONS;
+			     session++)
+				expect_status(
+					step_history_truncate(
+						driver, session,
+						DEVICE_DRAFT_EMITTED, false),
+					STATUS_OK, "each rolls back alone");
+			const struct step_row_record ordinary = {
+				DEVICE_DRAFT_EMITTED, 1, 1, STEP_ROW_LOGITS
+			};
+			expect_status(step_run_entry(driver, &ordinary, 1,
+						     results),
+				      STATUS_OK, "an ordinary step behind it");
+			struct step_round round;
+			expect_status(
+				step_round_take_for_session(driver, 1, &round),
+				STATUS_INVALID_ARGUMENT,
+				"which leaves no round of the pair behind");
+			step_driver_destroy(driver);
+			test_graph_close();
+		}
+		/* the same rows, a session a step */
+		test_graph_reset(BACKEND_MAXIMUM_GRAPHS);
+		static struct segment_record segments[PROGRAMS][SEGMENTS + 1u];
+		const uint32_t kernel = cards_open();
+		device_fixture_build(&fixture, segments, kernel);
+		device_pair_build(&fixture, kernel, &pair);
+		device_draft_swapped = false;
+		device_draft_break = DEVICE_DRAFT_SOUND;
+		expect_status(test_host_memory_backend_set_stand_in(
+				      KERNEL_FILE_FILL, KERNEL_FILL_WORDS,
+				      device_draft_stand_in, NULL),
+			      STATUS_OK, "the single steps' stand-in");
+		struct step_driver *const driver =
+			pair_driver(&fixture, &pair, (enum pair_mode)mode);
+		for (uint32_t session = 0; session < SESSIONS; session++) {
+			const struct step_row_record own[] = {
+				rows[session], rows[session + SESSIONS]
+			};
+			struct step_row_result results[SESSIONS];
+			expect_status(step_run_entry(driver, own, SESSIONS,
+						     results),
+				      STATUS_OK, "a session's own step");
+			pair_round_expected(driver, session, session + 1u,
+					    results[1].token_id);
+			expect(results[0].token_id == tokens[session] &&
+				       results[1].token_id ==
+					       tokens[session + SESSIONS],
+			       "the draws of the step of two");
+		}
+		step_driver_destroy(driver);
+		test_graph_close();
+	}
+}
+
+/* The programs of two, three and four rounds of one row count share the target's graphs, and a step takes the one for
+ * as many rounds as it has, whatever their order in the driver. */
+#define SHARED_PROGRAMS (SHARED_STEP_MOST_USERS - SHARED_STEP_LEAST_USERS + 1u)
+static void test_more_rounds(void)
+{
+	static struct fixture fixture;
+	static struct segment_record segments[PROGRAMS][SEGMENTS + 1u];
+	static struct draft_pair_program wide[SHARED_PROGRAMS];
+	const struct execution_program *list[PROGRAMS + SHARED_PROGRAMS];
+	context_text = "two, three and four drafts on the same driver";
+	test_graph_reset(BACKEND_MAXIMUM_GRAPHS);
+	const uint32_t kernel = cards_open();
+	device_fixture_build(&fixture, segments, kernel);
+	for (uint32_t i = 0; i < PROGRAMS; i++) {
+		fixture.programs[i].limits.session_capacity =
+			SHARED_STEP_MOST_USERS;
+		list[i] = fixture.pointers[i];
+	}
+	for (uint32_t i = 0; i < SHARED_PROGRAMS; i++) {
+		device_pair_build(&fixture, kernel, &wide[i]);
+		wide[i].program.draft_sessions = SHARED_STEP_LEAST_USERS + i;
+		list[PROGRAMS + SHARED_PROGRAMS - 1u - i] = &wide[i].program;
+	}
+	struct step_driver *driver = NULL;
+	expect_status(step_driver_create(&checked_backend, cards, list,
+					 PROGRAMS + SHARED_PROGRAMS, engram,
+					 &test_step_model_numbers, WAIT_LIMIT,
+					 &driver),
+		      STATUS_OK, "a driver with three verifier counts");
+	if (driver != NULL) {
+		expect_status(step_graphs_prepare(driver), STATUS_OK,
+			      "shared prefix and separate tails");
+		expect(step_drafting_users(driver, ROW_CAPACITY) ==
+			       SHARED_STEP_MOST_USERS,
+		       "all widths prepared");
+		struct step_row_record rows[SHARED_STEP_MOST_USERS] = { 0 };
+		const uint32_t *base = NULL;
+		for (uint32_t i = 0; i < SHARED_STEP_MOST_USERS; i++) {
+			rows[i] = (struct step_row_record){
+				0, 1, i, STEP_ROW_LOGITS | STEP_ROW_DRAFTS
+			};
+			if (i == 0)
+				continue;
+			const uint32_t *graphs = NULL;
+			expect(step_program_for_rows(driver, rows, i + 1,
+						     &graphs) ==
+					       &wide[i - 1].program &&
+				       graphs != NULL && graphs != base,
+			       "each width selects its own tail");
+			base = graphs;
+		}
+		step_driver_destroy(driver);
+	}
+	test_graph_close();
+}
+
+/* What a program of two rounds may not be. */
+static void test_pair_program_refusals(void)
+{
+	static struct fixture fixture; /* launches are aligned to 64 bytes */
+	static struct draft_pair_program pair;
+	enum { PAIR_TWICE, PAIR_TOO_MANY, PAIR_NO_DRAFT, PAIR_REFUSALS };
+	context_text = "programs of two rounds";
+	for (uint32_t wrong = 0; wrong < PAIR_REFUSALS; wrong++) {
+		test_graph_reset(BACKEND_MAXIMUM_GRAPHS);
+		static struct segment_record segments[PROGRAMS][SEGMENTS + 1u];
+		const uint32_t kernel = cards_open();
+		device_fixture_build(&fixture, segments, kernel);
+		device_pair_build(&fixture, kernel, &pair);
+		pair.program.draft_sessions =
+			wrong == PAIR_TOO_MANY ? SESSIONS + 1u : SESSIONS;
+		pair.program.draft_segment_first =
+			wrong == PAIR_NO_DRAFT ?
+				pair.program.segment_count :
+				pair.program.draft_segment_first;
+		const struct execution_program *const programs[] = {
+			fixture.pointers[0], fixture.pointers[1], &pair.program,
+			&pair.program
+		};
+		struct step_driver *driver = NULL;
+		capture_begin();
+		expect_status(
+			step_driver_create(
+				&checked_backend, cards, programs,
+				PAIR_PROGRAMS + (wrong == PAIR_TWICE ? 1u : 0u),
+				engram, &test_step_model_numbers, WAIT_LIMIT,
+				&driver),
+			STATUS_INVALID_ARGUMENT,
+			"two of them, more rounds than sessions, or no draft");
+		(void)capture_end();
+		expect(driver == NULL, "and no driver");
+		step_driver_destroy(driver);
+		test_graph_close();
+	}
+	/* the rounds' mask has a bit a session slot */
+	for (uint32_t more = 0; more <= 1u; more++) {
+		static struct segment_record segments[PROGRAMS][SEGMENTS + 1u];
+		const uint32_t kernel = cards_open();
+		device_fixture_build(&fixture, segments, kernel);
+		device_pair_build(&fixture, kernel, &pair);
+		pair.program.limits.session_capacity =
+			STEP_BATCH_MOST_SLOTS + more;
+		bool is_unsupported = false;
+		const char *const problem =
+			step_program_problem(&pair.program, &pair.program,
+					     cards, engram, &is_unsupported);
+		expect((problem == NULL) == (more == 0),
+		       "as many session slots as the mask has bits, no more");
+		test_graph_close();
+	}
 }
 
 /* step_graph_full_cards names each card whose graphs filled: a capture of it answered BUSY (its table full; the
@@ -689,6 +1020,9 @@ int main(void)
 	test_graph_failures();
 	test_graph_api_failure_cases();
 	test_graph_device_round();
+	test_pair_rounds();
+	test_more_rounds();
+	test_pair_program_refusals();
 	test_shared_flight_graphs();
 	expect(test_host_memory_backend_open_card_count() == 0 &&
 		       test_host_memory_backend_staging_block_count() == 0,

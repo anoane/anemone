@@ -98,6 +98,7 @@
 #define DRAFT_HANDLE 29u
 #define WEIGHT_OF_ONE_IN_FOUR 0x3EC00000u       /* 1 / 4 * 1.5 = 0.375 */
 #define WEIGHT_OF_ONE_IN_TWO 0x3F400000u        /* 1 / 2 * 1.5 = 0.75 */
+#define WEIGHT_OF_ONE_ALONE 0x3FC00000u /* 1 / 1 * 1.5 */
 /* The draft's row by hand: every expert of affinity 1/128 and bias 0 but those named. */
 #define DRAFT_OTHER_AFFINITY 0.0078125f
 #define DRAFT_TOP_EXPERT 100u                   /* affinity 2, bias 0: biased 2 */
@@ -938,18 +939,24 @@ static void test_draft(void)
     bias[DRAFT_STEERED_EXPERT] = -1.0f;
     affinities[DRAFT_NAN_EXPERT] = 0.0f;
     bias[DRAFT_NAN_EXPERT] = NAN;
-    ds41f_test_router_select_draft(affinities, bias, experts, weights);
+    ds41f_test_router_select_draft(affinities, bias, DRAFT_PICKS, experts,
+				   weights);
     expect(experts[0] == DRAFT_NAN_EXPERT && experts[1] == DRAFT_TIED_FIRST && experts[DRAFT_PICKS - 1u] ==
                DRAFT_TIED_SECOND && bits_of(weights[0]) == 0 && bits_of(weights[1]) == WEIGHT_OF_ONE_IN_TWO,
            "a not-a-number first, then the lower two of three tied at 2; weights 0, 3/4, 3/4");
     bias[DRAFT_NAN_EXPERT] = 0.0f;
-    ds41f_test_router_select_draft(affinities, bias, experts, weights);
+    ds41f_test_router_select_draft(affinities, bias, DRAFT_PICKS, experts,
+				   weights);
     bool holds = true;
     for (uint32_t slot = 0; slot < DRAFT_PICKS; slot++) {
         holds = holds && experts[slot] == draft_expected_experts[slot] &&
                 bits_of(weights[slot]) == draft_expected_weight_bits[slot];
     }
     expect(holds, "the bias steers past the larger affinity of 1.5, three tie at 2: weights 1/4, 1/4, 2/4 of 1.5");
+    ds41f_test_router_select_draft(affinities, bias, 1u, experts, weights);
+    expect(experts[0] == DRAFT_TIED_FIRST &&
+		   bits_of(weights[0]) == WEIGHT_OF_ONE_ALONE,
+	   "of one pick: the lowest of the three tied at 2, its weight 1.5");
     struct expert_job_record jobs[MOST_ROWS * DRAFT_PICKS],
 	    expected[MOST_ROWS * DRAFT_PICKS];
     uint64_t offsets[TABLE_ENTRIES];
@@ -977,7 +984,9 @@ static void test_draft(void)
 	    }
     }
     memset(jobs, UNTOUCHED_BYTE, sizeof(jobs));
-    ds41f_test_router_draft_jobs(draft_job_rows, draft_job_weights, DRAFT_JOB_ROWS, MOST_ROWS, offsets, jobs);
+    ds41f_test_router_draft_jobs(&draft_job_rows[0][0],
+				 &draft_job_weights[0][0], DRAFT_PICKS,
+				 DRAFT_JOB_ROWS, MOST_ROWS, offsets, jobs);
     expect(ds41f_test_router_jobs_differ(jobs, expected, MOST_ROWS * DRAFT_PICKS) == 0,
            "the draft's table of two rows of a launch of eight: pairs row * 3 + slot, the rest zero");
 }

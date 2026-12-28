@@ -13,9 +13,10 @@
 
 #define EXL3_LAYER_MOST_EXPERTS 384u
 /* the pairs a layer may hold in this build: a call each (engine/library/moe/moe_groups_records.h MOE_GROUPS); where a
- * job names its matrices' widths and one call runs them all, three widths of each kind */
+ * job names its matrices' widths and one call runs them all, every pair the format has (EXL3_FITQ2_WIDTHS) */
 #define EXL3_LAYER_GROUP_PAIRS 2u
-#define EXL3_LAYER_WIDTH_PAIRS 9u
+#define EXL3_LAYER_JOB_WIDTHS 16u
+#define EXL3_LAYER_WIDTH_PAIRS (EXL3_LAYER_JOB_WIDTHS * EXL3_LAYER_JOB_WIDTHS)
 
 struct exl3_width_pair {
 	uint32_t gate_up, down; /* stored widths (exl3_records.h) */

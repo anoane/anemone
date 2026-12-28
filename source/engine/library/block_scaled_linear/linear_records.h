@@ -120,6 +120,10 @@
  *     (it hands blocks out in the order of their index), so its weights come from memory about once on every card;
  *     or n = 1, a block reading its tile again for each group, from the caches only where the tiles of the blocks a
  *     card holds at once fit its L2.
+ *   - The fixed forms (--step_shell_kernels, class 80 alone): trunk_linear_quantized_<S>_n<N> and
+ *     trunk_linear_bfloat16_4_n16, the thin instance of S slices for 8 rows of 64 S N inputs (N rounds of S loads),
+ *     the last for 8 segments of 1,024 outputs each: its record, block, grid and shared memory, and every output its
+ *     bits. Where the thin instance asks the record these forms know (kernel_ordered_tile.cuh).
  *   - The interleaved instance (KERNEL_TRUNK_LINEAR_QUANTIZED_INTERLEAVED, quantized rows in one slice) takes
  *     the record, block and shared memory of trunk_linear_quantized_1 and the grid of its wide instance with
  *     chunks of LINEAR_INTERLEAVED_ROWS rows (4 groups) in place of groups: n from 1 to the chunks. A block

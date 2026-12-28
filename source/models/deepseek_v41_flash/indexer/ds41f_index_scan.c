@@ -13,6 +13,7 @@
 #include <stddef.h>
 
 #include "common/hooks.h"
+#include "ds41f_index_share_records.h"
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
 #include "engine/program/step_records.h"
 #include "engine/library/prepare_checks.h"
@@ -78,11 +79,15 @@ ds41f_index_scan_kernels_prepare(const struct backend_operations *backend,
 	    .scan = handles[DS41F_INDEX_SCAN_LAUNCH_SCAN],
 	    .select = handles[DS41F_INDEX_SCAN_LAUNCH_SELECT],
 	    .candidates = handles[DS41F_INDEX_SCAN_LAUNCH_CANDIDATES],
-	    .scan_records = BACKEND_NO_KERNEL
+	    .scan_records = BACKEND_NO_KERNEL,
+	    .picks = BACKEND_NO_KERNEL,
+	    .merge = BACKEND_NO_KERNEL,
+	    .span_scan = BACKEND_NO_KERNEL
     };
     for (uint32_t stage = 0; stage < DS41F_INDEX_SPLIT_LAUNCH_COUNT; stage++) {
 	    prepared.split[stage] =
 		    handles[DS41F_INDEX_SCAN_LEGACY_LAUNCH_COUNT + stage];
+	    prepared.span_split[stage] = BACKEND_NO_KERNEL;
     }
     *kernels_out = prepared;
     return STATUS_OK;
@@ -107,6 +112,71 @@ result_status ds41f_index_scan_records_prepare(
 			"the index scan of the keys' records: %s is not prepared: %s",
 			DS41F_KERNEL_INDEX_SCAN_RECORDS, status_text(status));
 	return status;
+}
+
+result_status ds41f_index_span_kernels_prepare(
+	const struct backend_operations *backend, struct device_card *card,
+	uint32_t arithmetic_class, struct ds41f_index_scan_kernels *kernels)
+{
+	/* the stages with a form of their own */
+	static const char *const names[DS41F_INDEX_SPLIT_LAUNCH_COUNT] = {
+		[DS41F_INDEX_SPLIT_HISTOGRAM_HIGH] =
+			DS41F_KERNEL_INDEX_SPAN_HISTOGRAM_HIGH,
+		[DS41F_INDEX_SPLIT_HISTOGRAM_LOW] =
+			DS41F_KERNEL_INDEX_SPAN_HISTOGRAM_LOW,
+		[DS41F_INDEX_SPLIT_OUTPUT] = DS41F_KERNEL_INDEX_SPAN_OUTPUT
+	};
+	if (backend == NULL || backend->kernel_prepare == NULL ||
+	    card == NULL || kernels == NULL ||
+	    arithmetic_class != ARITHMETIC_CLASS_SM_80) {
+		LOG_ERROR(
+			"the index scan's span forms: a missing argument, or a card without them");
+		return STATUS_INVALID_ARGUMENT;
+	}
+	struct ds41f_index_scan_kernels prepared = *kernels;
+	const char *asked = DS41F_KERNEL_INDEX_SPAN_SCAN;
+	result_status status = backend->kernel_prepare(
+		card, scan_module(arithmetic_class), asked,
+		DS41F_INDEX_SCAN_ARGUMENT_BYTES, &prepared.span_scan);
+	for (uint32_t stage = 0;
+	     status == STATUS_OK && stage < DS41F_INDEX_SPLIT_LAUNCH_COUNT;
+	     stage++) {
+		prepared.span_split[stage] = prepared.split[stage];
+		if (names[stage] == NULL)
+			continue;
+		asked = names[stage];
+		status = backend->kernel_prepare(
+			card, scan_module(arithmetic_class), asked,
+			DS41F_INDEX_SPLIT_ARGUMENT_BYTES,
+			&prepared.span_split[stage]);
+	}
+	if (status != STATUS_OK) {
+		LOG_ERROR("the index scan's span forms: %s is not prepared: %s",
+			  asked, status_text(status));
+		return status;
+	}
+	*kernels = prepared;
+	return STATUS_OK;
+}
+
+/* by_span: 0, or 1 with the span forms prepared, for a scan of every entry of keys in FP16; else one line. */
+static bool
+span_is_valid(const char *what,
+	      const struct ds41f_index_scan_description *description,
+	      const struct ds41f_index_scan_kernels *kernels)
+{
+	if (description->by_span > 1u ||
+	    (description->by_span != 0 &&
+	     (description->key_records != 0 ||
+	      description->candidate_role != DS41F_INDEX_CANDIDATES_NONE))) {
+		LOG_ERROR("%s: by_span %" PRIu32
+			  ": 0, or 1 for keys in FP16 and no candidate role",
+			  what, description->by_span);
+		return false;
+	}
+	return description->by_span == 0 ||
+	       prepare_kernel_is_prepared(what, kernels->span_scan,
+					  DS41F_KERNEL_INDEX_SPAN_SCAN);
 }
 
 /* key_records: 0, or 1 with the records' scan prepared; else one line. */
@@ -139,20 +209,23 @@ static bool counts_are_valid(const char *what,
 	context == 0 || context % DS41F_CONTEXT_GRANULE != 0 ||
 	context > DS41F_CONTEXT_MOST || description->session_capacity == 0 ||
 	role > DS41F_INDEX_CANDIDATES_READER ||
-	(role != DS41F_INDEX_CANDIDATES_NONE && ratio != DS41F_DIRECT_RATIO)) {
+	(role != DS41F_INDEX_CANDIDATES_NONE && ratio != DS41F_DIRECT_RATIO) ||
+	description->key_share > DS41F_KEY_SHARES ||
+	(description->key_share != 0 && role != DS41F_INDEX_CANDIDATES_NONE)) {
 	    LOG_ERROR(
 		    "%s: %" PRIu32 " rows from row %" PRIu32
 		    " (split shape %" PRIu32 "), ratio %" PRIu32 ", %" PRIu32
 		    " tokens, %" PRIu32 " sessions, candidate role %" PRIu32
-		    ": 1 to %u rows; ratio"
+		    ", key share %" PRIu32 ": 1 to %u rows; ratio"
 		    " %u or %u; whole granules of %u tokens, at most %u; one session or more; a candidate role"
-		    " of ratio %u; the rows from the first and the split shape within the most",
+		    " of ratio %u and no key share; the rows from the first and the split shape within the most; "
+		    "at most %u shares",
 		    what, description->row_count, description->step_row_first,
 		    description->split_rows, ratio, context,
-		    description->session_capacity, role, STEP_WIDE_MOST_ROWS,
-		    DS41F_DIRECT_RATIO, DS41F_POOLED_RATIO,
+		    description->session_capacity, role, description->key_share,
+		    STEP_WIDE_MOST_ROWS, DS41F_DIRECT_RATIO, DS41F_POOLED_RATIO,
 		    DS41F_CONTEXT_GRANULE, DS41F_CONTEXT_MOST,
-		    DS41F_DIRECT_RATIO);
+		    DS41F_DIRECT_RATIO, DS41F_KEY_SHARES);
 	    return false;
     }
     return true;
@@ -176,11 +249,14 @@ result_status ds41f_index_scan_prepare(
 	!prepare_kernel_is_prepared(what, kernels->candidates,
 				    DS41F_KERNEL_INDEX_CANDIDATES) ||
 	!key_records_are_valid(what, description->key_records, kernels) ||
-	!counts_are_valid(what, description)) {
+	!counts_are_valid(what, description) ||
+	!span_is_valid(what, description, kernels)) {
 	    return STATUS_INVALID_ARGUMENT;
     }
     const uint32_t rows = description->row_count, ratio = description->ratio, role = description->candidate_role;
-    const uint32_t context = description->context_token_limit, entries = context / ratio;
+    const uint32_t context = description->context_token_limit;
+    const uint32_t entries =
+	    ds41f_key_entries_held(context / ratio, description->key_share);
     const uint32_t row_scores = role == DS41F_INDEX_CANDIDATES_READER ?
 					DS41F_CONTEXT_WITHOUT_CANDIDATES :
 					entries;
@@ -227,11 +303,14 @@ result_status ds41f_index_scan_prepare(
 	    description->scores.byte_offset + description->scores.byte_count,
 	    (uint64_t)rows * DS41F_INDEX_SPLIT_ROW_BYTES
     };
+    const bool by_span = description->by_span != 0;
+    const uint32_t *const split_kernels = by_span ? kernels->span_split :
+						    kernels->split;
     if (split) {
 	    for (uint32_t stage = 0; stage < DS41F_INDEX_SPLIT_LAUNCH_COUNT;
 		 stage++) {
 		    if (!prepare_kernel_is_prepared(
-				what, kernels->split[stage],
+				what, split_kernels[stage],
 				kernel_names[DS41F_INDEX_SCAN_LEGACY_LAUNCH_COUNT +
 					     stage]
 					.function_name)) {
@@ -258,7 +337,8 @@ result_status ds41f_index_scan_prepare(
 	    .context_token_limit = context,
 	    .session_capacity = description->session_capacity,
 	    .row_first = first,
-	    .row_count = rows
+	    .row_count = rows,
+	    .key_share = description->key_share
     };
     const struct ds41f_index_select_arguments_record select_record = {
 	    .step_offset = description->step.byte_offset,
@@ -267,7 +347,8 @@ result_status ds41f_index_scan_prepare(
 	    .candidates_offset = candidates,
 	    .context_token_limit = context,
 	    .ratio = ratio,
-	    .row_first = first
+	    .row_first = first,
+	    .key_share = description->key_share
     };
     const struct ds41f_index_candidates_arguments candidates_record = {
 	    .step_offset = description->step.byte_offset,
@@ -291,10 +372,13 @@ result_status ds41f_index_scan_prepare(
     const bool is_capped = candidates == DS41F_INDEX_NO_CANDIDATES &&
 			   most_segments != 0 && most_segments < whole_segments;
     prepare_launch_fill(&launches_out[DS41F_INDEX_SCAN_LAUNCH_SCAN],
+			by_span			      ? kernels->span_scan :
 			description->key_records != 0 ? kernels->scan_records :
 							kernels->scan,
 			scan_blocks, is_capped ? most_segments : whole_segments,
-			DS41F_INDEX_SCAN_THREADS, DS41F_INDEX_QUERIES_ROW_BYTES,
+			DS41F_INDEX_SCAN_THREADS,
+			by_span ? DS41F_INDEX_SPAN_SHARED_BYTES :
+				  DS41F_INDEX_QUERIES_ROW_BYTES,
 			&scan_record, DS41F_INDEX_SCAN_ARGUMENT_BYTES);
     if (split) {
         uint32_t count = 1;
@@ -323,17 +407,18 @@ result_status ds41f_index_scan_prepare(
 			.ratio = ratio,
 			.segments = DS41F_INDEX_SPLIT_SEGMENTS,
 			.is_block = selection,
-			.row_first = first
+			.row_first = first,
+			.key_share = description->key_share
 		};
 		for (uint32_t stage = 0; stage < DS41F_INDEX_SPLIT_LAUNCH_COUNT;
 		     stage++) {
 			const bool cut = stage == DS41F_INDEX_SPLIT_CUT_HIGH ||
 					 stage == DS41F_INDEX_SPLIT_CUT_LOW;
-			prepare_launch_fill(&launches_out[count++],
-					    kernels->split[stage], rows,
-					    cut ? 1u : DS41F_INDEX_SPLIT_SEGMENTS,
-					    DS41F_INDEX_SPLIT_THREADS, 0, &record,
-					    DS41F_INDEX_SPLIT_ARGUMENT_BYTES);
+			prepare_launch_fill(
+				&launches_out[count++], split_kernels[stage],
+				rows, cut ? 1u : DS41F_INDEX_SPLIT_SEGMENTS,
+				DS41F_INDEX_SPLIT_THREADS, 0, &record,
+				DS41F_INDEX_SPLIT_ARGUMENT_BYTES);
 		}
 	}
         *launch_count_out = count;

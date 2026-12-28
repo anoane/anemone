@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 #include "exact_ring_records.h"
+#include "engine/program/step_records.h"
 #include "kernel_cut_through.cuh"
 
 extern "C" __global__ void
@@ -14,8 +15,8 @@ exact_ring(const struct exact_ring_arguments __grid_constant__ arguments,
 	if (arguments.mode > EXACT_RING_BF16_SUM_COLUMNS ||
 	    (columns && (arguments.vectors == 0 ||
 			 arguments.packs_per_owner % arguments.vectors != 0)) ||
-	    arguments.reserved_words[0] != 0 ||
-	    arguments.reserved_words[1] != 0 ||
+	    (!columns && arguments.live_step != 0) ||
+	    arguments.reserved_zero != 0 ||
 	    arguments.rank >= TP_GROUP_MOST_RANKS ||
 	    peers[next_rank].route != ORDERED_COLLECTIVE_DIRECT_ROUTE)
 		asm volatile("trap;");
@@ -42,7 +43,19 @@ exact_ring(const struct exact_ring_arguments __grid_constant__ arguments,
 		ring.first_pack[owner] = owner * arguments.packs_per_owner;
 		ring.pack_count[owner] = arguments.packs_per_owner;
 	}
-	cut_through_execute(ring);
+	/* the live rows' packs alone; the grid, the slots and the generations stay those of the whole sum */
+	uint32_t active_packs = ring.maximum_packs;
+	if (arguments.live_step != 0) {
+		const uint32_t rows =
+			((const struct step_block *)(arena +
+						     arguments.live_step - 1u))
+				->row_count;
+		if (rows > arguments.vectors)
+			asm volatile("trap;");
+		if (rows != 0)
+			active_packs = rows * ring.sum_row_packs;
+	}
+	cut_through_execute(ring, active_packs);
 	__syncthreads();
 	if (*(const volatile uint32_t *)ring.status != 0)
 		asm volatile("trap;");

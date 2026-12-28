@@ -51,6 +51,7 @@
  *       trunk_relaxed_decode_quantized        outputs / 16     1                           32 S        (2)
  *       trunk_relaxed_decode_bfloat16         output_size / 16 1                           32 S        (2)
  *       trunk_relaxed_reduce                  ceil(row_count outputs / 256)  1             256         0
+ *     trunk_ordered_wide_*_64_words: trunk_ordered_wide_*_64's launches, records and outputs, bit for bit.
  *     <R> is the rows of a tile of rows, RELAXED_WIDE_ROWS_SMALL or _LARGE (block of 128 or 256 threads);
  *     outputs is output_size[0] + output_size[1]. (1) RELAXED_WIDE_SHARED_BYTES(R, input_size); (2) 16
  *     bytes a thread. Above 16 tiles of rows a wide block takes its place in chunks of 16 row tiles, each chunk
@@ -81,6 +82,13 @@
 #define KERNEL_RELAXED_WIDE_BFLOAT16_LARGE "trunk_relaxed_wide_bfloat16_128"
 #define KERNEL_ORDERED_WIDE_BFLOAT16_SMALL "trunk_ordered_wide_bfloat16_64"
 #define KERNEL_ORDERED_WIDE_BFLOAT16_LARGE "trunk_ordered_wide_bfloat16_128"
+/* the ordered instances of 64 rows with whole chunks written: the same launches and bits */
+#define KERNEL_ORDERED_WIDE_QUANTIZED_WORDS \
+	"trunk_ordered_wide_quantized_64_words"
+#define KERNEL_ORDERED_WIDE_BFLOAT16_WORDS \
+	"trunk_ordered_wide_bfloat16_64_words"
+/* linear_records.h's activation_quantize_entry in whole words: the same launch and outputs */
+#define KERNEL_ACTIVATION_QUANTIZE_WORDS "activation_quantize_words_entry"
 #define KERNEL_RELAXED_DECODE_QUANTIZED "trunk_relaxed_decode_quantized"
 #define KERNEL_RELAXED_DECODE_BFLOAT16 "trunk_relaxed_decode_bfloat16"
 #define KERNEL_RELAXED_REDUCE "trunk_relaxed_reduce"

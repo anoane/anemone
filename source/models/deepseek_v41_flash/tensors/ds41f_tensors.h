@@ -84,6 +84,7 @@ enum ds41f_layer_tensor {
 	DS41F_TENSOR_ENGRAM,
 	DS41F_TENSOR_ENGRAM_QUERY,
 	DS41F_TENSOR_ENGRAM_KEY,
+	DS41F_TENSOR_ENGRAM_VALUE, /* engram_split (ds41f_plan.h): engram.wkv's rows of the value, apart */
 	DS41F_TENSOR_LAYER_COUNT
 };
 enum ds41f_expert_tensor {
@@ -186,7 +187,8 @@ static inline uint32_t ds41f_site_rows(uint32_t row_capacity)
  * screen leaves (ds41f_head_screen_records.h); DRAFT_TAPS (model layout's draft taps) and what the context makes of
  * them, main_proj's quantized rows (a piece's packed at their width), its output, main_norm's and each stage's wkv
  * product, a chunk's; the step area the draft's launches read, its one-row views, logits, one-row result areas,
- * pre-norm collapse and Markov rows of the block's positions. */
+ * pre-norm collapse and Markov rows of the block's positions. On a TP plan DRAFT_TAP_CODES to DRAFT_MAIN_X lie in
+ * ATTENTION_SCORES (ds41f_card_lay_out_attention). */
 #define DS41F_OFFICIAL_SCRATCH_BYTES (128ull * 1024ull)
 #define DS41F_ARRAYS(X)                                                               \
 	X(FREQUENCIES, 0, sizeof(float[DS41F_THETAS][DS41F_FREQUENCIES]),             \
@@ -341,15 +343,16 @@ enum ds41f_array { DS41F_ARRAYS(DS41F_ENUMERATOR) DS41F_ARRAY_COUNT };
  * with span_core, else a slab's, as each span's or slab's core takes it in turn, and the queries and the index queries
  * are a span's, as the chunk walk writes each span's ahead of its first slab. With core_overlay (--core_row_blocks) all
  * three are a slab's, a thin step's: a chunk's lie in the pair arrays (ds41f_plan.h). pairs_narrow (ds41f_plan.h, a TP
- * stage's alone): the pair arrays are a draft's site's. The plan sizes an array by it and the programs lay a view's
- * rows into the array by it. */
+ * stage's alone): the pair arrays are a draft's site's; heads_narrow the same for wq_b's outputs. The plan sizes an
+ * array by it and the programs lay a view's rows into the array by it. */
 static inline enum ds41f_rows
 ds41f_array_rows(bool chunk_attention_arrays, bool span_core, bool core_overlay,
-		 bool pairs_narrow, enum ds41f_array array,
+		 bool pairs_narrow, bool heads_narrow, enum ds41f_array array,
 		 enum ds41f_rows kind)
 {
-	if (pairs_narrow && array >= DS41F_ARRAY_PAIR_HIDDEN &&
-	    array <= DS41F_ARRAY_PAIR_OUTPUT)
+	if ((pairs_narrow && array >= DS41F_ARRAY_PAIR_HIDDEN &&
+	     array <= DS41F_ARRAY_PAIR_OUTPUT) ||
+	    (heads_narrow && array == DS41F_ARRAY_HEADS))
 		return DS41F_ROWS_SITE;
 	if (chunk_attention_arrays)
 		return kind;

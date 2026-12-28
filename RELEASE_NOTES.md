@@ -1,6 +1,271 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Release notes
 
+## v0.0.22-beta
+
+Anemone v0.0.22-beta is about several users at once on the FITQ 2.0 splits, and about FITQ 2.0 folders of other widths
+than v0.0.21-beta's. It also mends a fault of plain PP5 servers that could put a wrong token into an answer
+([below](#fixed-in-v0022-beta)): if you run PP5 with v0.0.16-beta to v0.0.21-beta, update, or add
+`--draft_round_steps=1`. Packs, maps and folders are unchanged and need no new download. The release executable's speeds
+beside v0.0.21-beta's are in the [README](README.md#pp5-and-the-map-splits-on-checkpoint-1214-v0022-beta).
+
+Two maps of checkpoint 1214 stand behind the figures here: "the 2.60 map" is
+[Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw](https://huggingface.co/Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw),
+"the 3.25 map"
+[AdrienBrault/DeepSeek-V4.1-Flash-1214-FITQ2-3.25bpw](https://huggingface.co/AdrienBrault/DeepSeek-V4.1-Flash-1214-FITQ2-3.25bpw).
+Unless a line says otherwise, a pair of speeds comes from development executables of 28 December 2026: 1M of context, as
+many sessions as fit, temperature 0, two starts an arm, every compared text the same, while other work ran on the
+machine. Compare the two figures of a pair only; the README's are the release's.
+
+### New in v0.0.22-beta
+
+- **The 3.25 map on PP5_FITQ2.** All 40 layers of routed experts come from the folder and 16 sessions of 1M fit. The
+  split chooses this by itself: `--fitq2_original_from`'s default is now 40 with a folder whose matrices hold 3 bits a
+  weight or more, and stays 32 below that; the start names it, and a value given wins. A start needs the manifest and
+  files 4 to 55 of the folder (219.2 GB), with `--fitq2_dense` also files 1 to 3 (226.3 GB in all). TP4_FITQ2 holds one
+  session of 1M with this map: for several users take PP5_FITQ2. Against the original weights' logits, KL in nats a
+  token and the share of positions with the same first choice, the 2.60 map's values of v0.0.21-beta beside them:
+
+  | Weights | Golden 54 (7,969 positions): KL, top-1 | 28 long prompts (3,584 positions): KL, top-1 |
+  |---|---:|---:|
+  | PP5_FITQ2, 3.25 map, all 40 layers | 0.0098, 97.64 % | 0.0289, 94.31 % |
+  | TP4_FITQ2, 3.25 map | 0.0095, 97.77 % | 0.0272, 95.45 % |
+  | PP5_FITQ2, 2.60 map, 32 layers | 0.0145, 97.64 % | 0.0409, 93.28 % |
+  | PP5_FITQ2, 2.60 map, all 40 layers | 0.0161, 97.25 % | 0.0544, 92.69 % |
+- **A folder may hold any pairs of codes in a layer.** v0.0.21-beta refused a layer with more than nine pairs of widths
+  (gate and up, down). Now every pair of the sixteen codes is taken; gate and up of one expert still share theirs.
+- **Several users share a step on PP5_FITQ2.** From 7 users who write answers on, a step of the pipeline takes up to
+  four of them, each with its own proposals (`--pair_users_from=7`, `--pair_max_users=4`, on a serve with room for 7
+  sessions or more). Each answer has the same bits as with a step of its own. The 2.60 map, 18 sessions, tok/s of all
+  users together, counted for seven seconds in the middle of long answers, while all of them write. The [README's
+  table](README.md#pp5-and-the-map-splits-on-checkpoint-1214-v0022-beta) counts other texts, stories of 256 tokens,
+  from the first piece of any user to the last of the slowest one, and is lower for the same number of users:
+
+  | Users | A step for each user | Shared steps |
+  |---|---:|---:|
+  | 8, a story each | 410 | 527 |
+  | 12 | 417 | 667 |
+  | 16 | 411 | 689 |
+  | 8, a program each | 814 | 903 |
+  | 12 | 807 | 977 |
+  | 16 | 804 | 982 |
+
+  The slowest of 8, 12 and 16 users with a story goes from 40.5, 21.6 and 14.4 tok/s to 53.1, 39.1 and 28.5. One to six
+  users keep a step each. `--pair_users_from=0` gives the former steps. For the same reason `--concurrency=multiple`
+  has five steps in flight there in place of eight: users share a step only while more of them wait than steps can
+  leave. That depth was not measured on its own; `--pipeline_steps=8` gives the former one.
+- **Answers on PP5_FITQ2 go on faster while a prompt is read.** Its serve now has up to five of the users' steps in
+  flight beside a prompt (`--decode_lane=5`; 1 in v0.0.21-beta), and from 5 users on three steps of up to four users
+  (`--lane_pair_users_from=5`, `--lane_pair_steps=3`). Same bits. The price is the prompt's first token. The 3.25 map,
+  16 sessions, users with a story each beside one cold prompt of 60K tokens, two leases:
+
+  | Users | `--decode_lane=2`, a step for each user: tok/s together, first token | The default: tok/s together, first token |
+  |---|---:|---:|
+  | 3 | 129, 14.4 s | 179, 16.9 s |
+  | 5 | 133, 14.9 s | 258, 18.1 s |
+  | 8 | 138, 15.9 s | 356, 19.7 s |
+  | 12 | 131, 15.2 s | 387, 19.4 s |
+  | 15 | 132, 15.2 s | 394, 18.6 s |
+
+  v0.0.21-beta's one step was slower still, and its prompt faster: three users beside a cold prompt of 60K tokens, the
+  release executables of both, write 64.4 -> 184.7 tok/s together with the 3.25 map and 62.0 -> 174.6 with the 2.60
+  one, and the prompt's first token comes after 13.75 -> 17.53 s and 13.32 -> 18.17 s. `--decode_lane=1
+  --lane_pair_users_from=0` at the start gives that form back. `--focus=prefill` and `--focus=ttft` keep two steps in
+  flight: 5, 8, 12 and 15 users write 219, 299, 249 and 259 tok/s and the prompt's first token comes after 14.9, 15.7,
+  15.4 and 15.5 s.
+- **TP4_FITQ2 has step programs of its own for several users.** Three or four users can share a step of 8 rows, where
+  the smallest one for them had 12 (`--batch_rows=8,8,8,12,16,24,32,48 --batch_verifiers=1,2,4,4,4,4,8,8`). The 2.60
+  map, four sessions: four users with a story each 269.5 and 271.6 -> 315.3 and 316.5 tok/s together, three beside a
+  cold prompt of 60K tokens 49.4 and 49.8 -> 63.0 and 63.1, one user 176.4 and 176.9 -> 174.7 and 175.4.
+  `--batch_rows=8,8,12,12,16,24,32,48 --batch_verifiers=1,2,2,4,4,4,8,8` is the former menu.
+- **`--concurrency=single` on PP5_FITQ2** drafts as plain PP5 does, for a server with one user. The 3.25 map: one user
+  105.9 -> 122.8 tok/s with stories and 227.8 -> 240.3 with code; 16 users would lose 2.3 and 1.1 %, so it is not the
+  default.
+- **`--prefill_mixed_chunks=2`, off by default,** for prompts of some thousand tokens behind a much longer one, on PP5
+  and PP5_FITQ2: such a prompt takes up to eight chunks a turn while the long one has more than four times its tokens to
+  read, and the long one still takes a chunk between their turns. The 3.25 map, three prompts of 8,000 tokens behind one
+  of 60,000, median first token, 1 -> 2: 6.22 -> 4.16 s without writers, 11.92 -> 7.61 s beside four, 11.58 -> 7.48 s
+  beside eight; no prompt later. It is off because the writers pay for it: eight make 305.1 -> 300.4 tok/s together.
+- **`--spread_prompt_layers=1`, off by default,** on PP5_FITQ2: other cuts of the pipeline, for a server that reads long
+  prompts and has few answers beside them. The 3.25 map: a cold prompt of 60K tokens 5,770 -> 6,447 tok/s, four users
+  254.3 -> 244.3 tok/s together, three beside such a prompt 128.9 -> 79.4.
+- **More sessions on the four-card splits, when you ask for them.** Where the sessions of `--session_slots=N` do not
+  fit, a start of TP4_EXL3, TP4_FITQ, TP4_FITQ2 or TP4_A4NX now plans again with the token embedding in host memory
+  (`--tp_embedding_in_host`, 1,262.5 MiB a card) and then with the index keys of three layers divided among the cards
+  (`--tp_index_key_shares`, 288 MiB a card and session of 1M). By the start's own fit at 1M TP4_FITQ2 so holds 5
+  sessions with the 2.60 map, at 1,024 rows a chunk, and 2 with the 3.25 map and `--wide_rows=512`; TP4_EXL3 holds 3.
+  The answers are the same bits. **The only speed figure so far is the 3.25 map's** ([limits](#limits-of-v0022-beta)),
+  so a start without a number of sessions leaves both out. At 1M it holds what it held in v0.0.21-beta; with shorter
+  contexts four such starts hold one session more, because the cards keep no areas any more that no program used:
+  TP4_FITQ2 26 of 128K with the 2.60 map and 11 of 64K with the 3.25 map, TP4_EXL3 10 of 128K and 15 of 64K.
+- **`--fitq2_dense=2` and `3`** take only a part of the folder's other matrices: 2 every shared expert and of the rest
+  those in fewer bits than the original, 3 only the latter. **`--fitq2_tables=1`** serves a folder's own n-gram
+  tables, for a machine with less host memory: the 2.60 map's take 139.5 GiB in place of 195.3, and the answers are a
+  little farther from the original weights' (28 long prompts on PP5_FITQ2: KL 0.0430 in place of 0.0409). Both are 0
+  by default.
+- **Without a default, a user or a measured gain so far:** `--pair_users_from` on PP5 and PP5_A4NX, `--pair_draft_top1`,
+  `--pipeline_arrival=returns`, `--prefill_ladder_halves`, `--tp_engram_split`, `--tp_index_share=3` and `4`, and the
+  bits of `--step_shell_kernels` other than 1. Same bits as without them, but for `--pair_draft_top1`, which changes
+  proposals only. The [user manual](docs/USAGE.md) says what each does.
+
+### Fixed in v0.0.22-beta
+
+- **A PP5 server could give a wrong token, without an error.** This concerns a plain PP5 serve with two session slots or
+  more, whatever the axes, from v0.0.16-beta to v0.0.21-beta. While one user alone is answered, PP5 cuts a round of its
+  draft into two steps (`--draft_round_steps=2`). When the first step refuses a proposal, the second is void, but it
+  still runs. If another user's prompt arrived at that moment, the answer moved to the cards' second queue
+  (`--decode_lane`), and nothing kept its next step there behind the void one. On a card that came late to it, the void
+  step could write the refused token's state over the right one's. A later token of that answer could then be wrong; the
+  answer ended normally and nothing was logged. The state belongs to that one session, so no other user's answer was
+  touched, but the next turns of the same conversation may have read it again. We found the fault by reading the code
+  and then measured it on the cards, on this version with only the mend taken out: with 135 short prompts arriving
+  during four answers of 2,048 tokens, three of the four answers changed from some token on (the 225th, 416th and
+  1,273rd), without an error. With the mend none changed. Those prompts came far more often than on most servers, and we
+  know no rate for other traffic. Now a session changes its queue only behind its own void steps. **Way out for the
+  earlier releases: `--draft_round_steps=1`.** A server with one session slot or with `--decode_lane=0` does not have
+  the fault, and no other split has it by its defaults.
+- **Short chats without a session identity keep their slots.** A request that only began like an idle chat, with the
+  same template or system prompt, took that chat's slot although others were free, and the chat's next turn read its
+  history again (a limit that v0.0.21-beta's notes name). Such a request now takes an empty slot, and else the oldest
+  one.
+- **`--focus=decode` on TP4_FITQ2 and TP4_FITQ** gave prompts chunks of 2,048 rows beside decoding users where
+  `--wide_rows=2048` was given with BATCH, so the users waited longer, the opposite of what the focus asks for. They get
+  1,024 there, as without the focus.
+- **`--decode_lane_hold` had no effect on the longest work of a prompt on PP5_FITQ2,** the FITQ 2.0 experts' products.
+  The waits stand before those too.
+- **A BATCH menu given by hand whose widest program holds fewer drafts than sessions are open** (`--batch_rows=8,8,8
+  --batch_verifiers=1,2,4` with five users) failed every request. A step now takes as many sessions as that program
+  holds, the others take turns, and the start says so. The menus of the splits never had this.
+- **BATCH steps that were never tried.** On a server whose steps are shorter than the given costs (`--batch_step_us`),
+  the first program that ran became cheap and the others stayed dear, so the plan never took them. A program that has
+  not run yet now keeps its cost's proportion to the one that ran. A part of a split's own menu now has the menu's costs
+  too.
+- **A request whose card failed in a void step** (a step that a refused draft had made worthless) was counted as served,
+  with a normal end beside the error. It ends as failed now.
+- **`anemone serve --help-scheduling` prints its text again** and ends with 0. The command took the split's default
+  options in front of its own check and refused itself, in v0.0.21-beta too.
+- **A prompt's finished chunk** could wait behind several finished steps of the decoders' second queue. It now lands
+  behind one at most.
+
+### Changed in v0.0.22-beta
+
+- **A start with `--fitq2_dense=1` on any other split than PP5_FITQ2 and TP4_FITQ2 is refused by name, with exit 2.**
+  v0.0.21-beta took the option there and served the usual weights without a word. Remove it from such a command: the
+  start then serves what it served before. The new `--fitq2_tables` is refused in the same way, and
+  `--tp_ring_live_rows=1` on the pipelines.
+
+### Faster in v0.0.22-beta
+
+All of these give the same bits as the forms they replace.
+
+- **FITQ 2.0 decode steps** (`--fitq2_fast=111`, 3 in v0.0.21-beta). On PP5_FITQ2 a step runs kernels made for exactly
+  a layer's codes, runs the shared expert beside the routed ones, and lets the PRO read a matrix once for all rows.
+  Three comparisons, one after the other, with the 3.25 map (several users: answers of 512 tokens, a story, a program,
+  prose and an essay in turn, counted only while all of them write, so higher than in the README's table): four users
+  379.0 -> 409.0 tok/s together and one user 25.0 -> 23.7 ms a round; one user 115.5 -> 118.9 tok/s; eight users 580.2
+  -> 600.3 and twelve 601.9 -> 630.5. On TP4_FITQ2 a step of several users has kernels of its own: four users with the
+  2.60 map 383.5 -> 434.4 tok/s together.
+- **FITQ 2.0 folders of other widths.** The kernels that read a matrix once for two rows of a step now exist for every
+  code from `fq3p5` on and for the quarter codes, `fq0p75` to `fq1p75`. The first layers of both maps gain from the
+  latter; the wide codes are for maps to come.
+- **Long prompts on PP5_FITQ2.** Layers 2, 8 and 14 score every second token of the context for each row of a prompt's
+  chunk; on the CMP cards they have kernels of their own there (`--index_span_kernels=1`). The other splits take the
+  same option, but whole prompts are not measured with it, so it is 0 by default. PP5_FITQ2 with the 3.25 map:
+  a cold prompt of 500K tokens 5,221 and 5,228 -> 5,391 and 5,398 tok/s, 8K more behind 500K kept 3,252 and 3,268 ->
+  3,366 and 3,385, a cold 60K 5,706 and 5,715 -> 5,762 and 5,768.
+- **A prompt's chunk on PP5_FITQ2** takes fewer launches in the attention core (`--core_row_blocks=3`). The 3.25 map: a
+  cold 60K 5,753 -> 5,870 tok/s, a cold 8K 4,387 -> 4,463, four of 60K together 5,968 -> 6,099.
+- **One user on TP4_FITQ2:** the ring sums carry only the rows a step has (`--tp_ring_live_rows=1`), 14.89 -> 14.53 ms a
+  round with the 2.60 map, and small products have kernels of their shape (`--step_shell_kernels=1`).
+- **Every start.** The check that a card's empty state is empty takes about a second; with 22 sessions of 1M it took 24
+  to 42 s of a start.
+
+### For developers
+
+- `--fitq2_fast` is a sum of bits with one table in the source (`ds41f_fitq2_fast.h`); the option's range, its texts and
+  the tests follow it. 0 runs the plain launches, the reference of all others.
+- A split that runs another split's axis rows may change words of them, for one `--focus` or `--concurrency` only if
+  need be (`model_split_support.axis_words`).
+- The split programs' tests look at every area of every card's arena: one that no program names is a finding. The
+  four-card splits gave back 234 MiB a card at 1,024 prepared rows and 344 MiB at 2,048 (TP4_FITQ2), and the draft's
+  prompt arrays now lie in the attention core's scratch (66 and 130 MiB).
+- `/v1/anemone/stats` counts the steps by their users (`steps_of_two_users`, `steps_of_three_users`,
+  `steps_of_four_users`) and `proposals_left_out`.
+- The [credits](docs/CREDITS.md) name every project and every quantized model that was read, with the revisions.
+
+### Limits of v0.0.22-beta
+
+- **TP4_FITQ2 with the 3.25 map holds one session of 1M,** and serves its users one after the other. Two fit
+  with `--session_slots=2 --concurrency=multiple --wide_rows=512 --tp_split_overlap=6 --prefill_order=0
+  --prefill_decode_share=22` and share steps: two users 256 tok/s together, one user 158 and 177 with two texts, but a
+  cold prompt of 60K tokens, read in chunks of 512 rows, only 3,725 tok/s. With `--session_slots=2 --wide_rows=512`
+  alone the two take turns.
+- **PP5_FITQ2 and TP4_FITQ2 do not take the pack from `--model_dir`.** With `original.anemone` in that folder a start
+  ends at once with `the step "open the copies" failed: input or output error`. v0.0.21-beta has the same fault, and its
+  server profiles gave this form. Two forms work: with the pack, `--fitq2_dir=FOLDER` and the paths of `tokenizer.bin`
+  and `original.anemone` as the last two arguments; without one, `--model_dir=FOLDER --safetensors_dir=FOLDER
+  --fitq2_dir=FOLDER`. The mend is planned for v0.0.23-beta.
+- **A FITQ 2.0 folder is checked again at every start where the user has no `~/.config` folder,** which takes some 20 s
+  for 219 GB: the receipt of the first check cannot be kept there. `mkdir -p ~/.config` is enough.
+- **TP4_FITQ2 has no exact recipe,** refuses `--decode_lane`, and refuses `--exl3_expert_rotation=1` and `2`.
+- **Two of PP5_FITQ2's new defaults were chosen on the 3.25 map alone** and taken over for the 2.60 map: the shared
+  expert beside the routed ones (`--fitq2_fast=47` or more with `--routed_first=1`) and `--core_row_blocks=3`. Same
+  bits. With the 2.60 map they are measured only together with all other changes, in the README's table.
+- **Shared steps are PP5_FITQ2's alone.** PP5 and PP5_A4NX take the same options, but they are not measured there and
+  stay off.
+- **No shared steps above 32 session slots.** PP5_FITQ2 holds more with short contexts, by the start's own fit 36 of
+  512K and 68 of 256K with the 2.60 map. Every step then takes one user, also beside a prompt. `--session_slots=32`
+  keeps the shared steps.
+- **TP4_FITQ2's costs of its BATCH programs of 32 and 48 rows are estimates.** A step takes these from five sessions on,
+  which a plain start holds only below 1M of context. `--category=code` runs that split's programs without costs, which
+  is not measured.
+- **More users beside a prompt make its first token later** on PP5_FITQ2 (the table above). `--focus=ttft` and
+  `--focus=prefill` choose the prompt.
+- **On long prompts the 2.60 map is farther from the original weights** than the published 3.0-bit FITQ 1.0 maps
+  ([v0.0.21-beta's table](#new-in-v0021-beta)).
+- **Two FITQ 2.0 products of the RTX PRO 6000 (PP5_FITQ2) fail NVIDIA's memory checkers;** no wrong result was found.
+  Where 17 to 64 rows of a prompt's chunk go to one expert, two threads copy the same 16 bytes to the same place in the
+  card's shared memory (racecheck; v0.0.21-beta too). Where one to seven rows go to one, the product's unused columns
+  are multiplied by factors that were never set, and then thrown away (initcheck). In a review's 56 numerical cases, 14
+  of them on that card, every result equals the reference bit for bit, and memcheck found no access outside the memory.
+- **The requests of one user start in order, also where slots are free.** One whose session has to be loaded or saved
+  first holds that user's later requests back until it is done. Without a key file all requests are one user's.
+- **Two places of the built-in help are not exact.** `anemone help axes` lists what PP5_FITQ2 adds to
+  `--concurrency=single` and `multiple` without saying that only `serve` takes these options. The short usage of
+  `--draft_session_acceptance` leaves out that with `--focus=decode` TP4_PRO takes 6, and PP5_A4NX and PP5_FITQ2 also
+  with `--concurrency=multiple`; `anemone help knobs draft_session_acceptance` has it right.
+- **Limits of v0.0.21-beta that stay:** a TP4 server stopped for more than about 2 seconds in the middle of a step can
+  end with a device error; a card that hangs while PP5 reads a prompt of several chunks can leave the open answers
+  without their error; and the limits of earlier releases that v0.0.20-beta's notes keep.
+
+### Release check of v0.0.22-beta
+
+The release executable (SHA-256 `735177145e32b59a155ef352c27c1a2c6e6555dad395255a91426b1f18839c19`, source
+`984c5051eb46380176cc81e7497869bda382e274`, which prints `Anemone v0.0.22-beta`) was built on the reference machine
+(`make -j32 release` in a clean export of that source, `env -i`, no visible GPU).
+
+- **CPU:** the whole `make check` at that source: 251 host programs in each of the release, debug, thread and profile
+  builds, 19 python test programs, the lints, 1,194 header compilations, cppcheck and clang-tidy, the second model's
+  build and the audit of 155 CUDA modules. One run of a host test failed on the busy machine, by a fault of the test's
+  timing, and passed alone ([VALIDATION.md](docs/VALIDATION.md)).
+- **GPU, bits:** the release executable gives every logit of v0.0.21-beta on the 54 golden prompts, one session at a
+  time, on PP5, TP4_EXL3, PP5_FITQ2 and TP4_FITQ2 (the 2.60 map), and on 28 long prompts on PP5_FITQ2. With several
+  users, builds of the release's source that write out each logit give the same bits for PP5's cut rounds, for JSON
+  answers in PP5_FITQ2's shared steps and for TP4_FITQ2's shipped launches against the plain ones; the other
+  comparisons of PP5_FITQ2's shared steps and prompts were made with development executables, some with older kernels.
+  What ran where, and what was not compared, is in [VALIDATION.md](docs/VALIDATION.md).
+- **Speed:** the release executable against v0.0.21-beta's on 28 December 2026, in turns, two starts each (three on
+  TP4_FITQ2 with the 2.60 map), no other work on the cards, other work on the machine on 4 of its 192 CPU threads on
+  average and 25 at most; README has the table, v0.0.21-beta's figures in brackets. PP5 and TP4_EXL3 did not change:
+  every row within 0.6 %, TP4_EXL3 with four sessions of 524,288 tokens too. Several users gained: 16 on PP5_FITQ2
+  with the 2.60 map 517.0 tok/s (352.0), four on TP4_FITQ2 with it 347.3 (281.7). One row is slower, the first token
+  of a cold 60K prompt beside three users on PP5_FITQ2: 18.17 s (13.32) with the 2.60 map, 17.53 s (13.75) with the
+  3.25 map. Those three get 174.6 tok/s (62.0) and 184.7 (64.4) meanwhile.
+- **Stability at 1M, mixed users, the release executable:** PP5_FITQ2 with the 3.25 map, 16 sessions, 16.4 minutes and
+  1,618 requests, and 9.7 minutes and 516 requests with more users, all sessions busy two thirds of the time;
+  TP4_FITQ2 with the 2.60 map, four sessions, 17.0 minutes and 1,304 requests. No request failed, every compared text
+  was the same, and after a stop under load a new start went on with the answers it had cut.
+
 ## v0.0.21-beta
 
 Anemone v0.0.21-beta serves FITQ 2.0 folders as they are downloaded, on two new GPU splits: PP5_FITQ2, the pipeline over
@@ -203,10 +468,10 @@ download.
   (the table above).
 - **PP5_FITQ2 holds more sessions than PP5 and decodes more slowly.** At 1M of context, 18 sessions against 6, one user
   gets 96.4 tok/s in a story, 226.1 in a C program and 143.3 in prose (PP5: 115.9, 252.9 and 144.4), and three users with
-  a story each beside a prompt of 60K tokens 66.1 together (117.2). The
-  [README](README.md#pp5-and-the-fitq-20-splits-on-checkpoint-1214-v0021-beta) has the whole table: PP5, PP5_FITQ2 and
-  TP4_FITQ2 on the release executable. Its other speed tables are v0.0.18-beta's, and the figures above that name no
-  release executable come from development runs, each with its conditions.
+  a story each beside a prompt of 60K tokens 66.1 together (117.2). The README
+  of that release has the whole table; today's
+  [README](README.md#pp5-and-the-map-splits-on-checkpoint-1214-v0022-beta) gives v0.0.21-beta's speeds in brackets. The
+  figures above that name no release executable come from development runs, each with its conditions.
 - **Limits of v0.0.20-beta that stay:** a TP4 server stopped for more than about 2 seconds in the middle of a step can
   end with a device error; a card that hangs while PP5 reads a prompt of several chunks can leave the open answers
   without their error; a slow start is still not explained; and the limits of earlier releases that v0.0.20-beta's

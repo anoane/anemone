@@ -41,11 +41,26 @@ static inline bool step_drafts(const struct step_row_record *rows,
 	return false;
 }
 
-/* Kind is the unchanged round-record ABI discriminator: BATCH owns one record per session slot. */
+/* The rows of a step that draft: each a session's of its own. */
+static inline uint32_t step_draft_count(const struct step_row_record *rows,
+					uint32_t row_count)
+{
+	uint32_t count = 0;
+	for (uint32_t row = 0; row < row_count; row++)
+		count += (rows[row].flags & STEP_ROW_DRAFTS) != 0 ? 1u : 0u;
+	return count;
+}
+
+/* Whether a program keeps its rounds in a table by session slot: BATCH, and a thin one of several drafting sessions. */
+static inline bool step_rounds_by_slot(const struct execution_program *program)
+{
+	return program->kind == PROGRAM_BATCH || program->draft_sessions > 1u;
+}
+
 static inline uint64_t step_round_bytes(const struct execution_program *program)
 {
 	return (uint64_t)STEP_ROUND_BYTES *
-	       (program->kind == PROGRAM_BATCH ?
+	       (step_rounds_by_slot(program) ?
 			program->limits.session_capacity :
 			1u);
 }

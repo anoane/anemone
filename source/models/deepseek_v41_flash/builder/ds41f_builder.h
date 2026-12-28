@@ -74,6 +74,8 @@
 	4u /* PP loses its native shared join; TP adds two gather-adjacent passes. */
 /* a FITQ 2.0 folder's product takes two launches: attention six, shared expert three, n-gram one more */
 #define DS41F_FITQ2_DENSE_EXTRA_LAUNCHES 10u
+/* of a card's chunk: gate and up and then down of each set of codes and each long run (fitq2_chunk.c), rounded up */
+#define DS41F_FITQ2_PRODUCT_KERNELS 64u
 #define DS41F_LAYER_MOST_LAUNCHES                     \
 	(DS41F_LEGACY_LAYER_MOST_LAUNCHES +           \
 	 2u * (DS41F_INDEX_SPLIT_LAUNCH_COUNT - 1u) + \
@@ -128,6 +130,7 @@
 		 DS41F_TP4_OWNER_MOST_HAND_OFFS)
 #define DS41F_SESSION_KINDS \
 	4u /* a layer's session ranges: ring, compressor slots, pool, key tiles */
+#define DS41F_SESSION_KEYS 3u
 /* split_overlap's chunk: halves A (0) and B (1); a half of CHUNK_HALVES is the whole chunk, none selected */
 #define DS41F_CHUNK_HALVES 2u
 /* what an image program adds to a layer at most: its router apart from the FFN front */
@@ -159,6 +162,44 @@ struct ds41f_made_program {
                                                                      then split_overlap's halves */
 	struct visit_lease leases[DS41F_MOST_LEASES];
 	struct kernel_launch launches[];
+};
+
+/* A decode step's launches outside the routed experts by kernels of fixed shapes (ds41f_program_step_shell.c) */
+enum ds41f_step_shell_kernel {
+	DS41F_STEP_SHELL_RUN_4, /* a product of 24 rows: its splits' input groups */
+	DS41F_STEP_SHELL_RUN_5,
+	DS41F_STEP_SHELL_RUN_8,
+	DS41F_STEP_SHELL_RUN_10,
+	DS41F_STEP_SHELL_RUN_16,
+	DS41F_STEP_SHELL_REDUCE_4, /* and its reduce: the splits */
+	DS41F_STEP_SHELL_REDUCE_16,
+	DS41F_STEP_SHELL_VALUES_HELD, /* the attention core's values */
+	DS41F_STEP_SHELL_THIN_WQ_B, /* a product of 8 rows */
+	DS41F_STEP_SHELL_THIN_WO_A,
+	DS41F_STEP_SHELL_THIN_WO_B,
+	DS41F_STEP_SHELL_THIN_PAIR, /* wq_a and wkv */
+	DS41F_STEP_SHELL_TWELVE_R10_S4, /* a product of 12 rows: a split's input groups, the splits */
+	DS41F_STEP_SHELL_TWELVE_R16_S4,
+	DS41F_STEP_SHELL_TWELVE_R8_S16,
+	DS41F_STEP_SHELL_TWELVE_R4_S4,
+	DS41F_STEP_SHELL_TWELVE_R5_S4,
+	DS41F_STEP_SHELL_TWELVE_PAIR,
+	DS41F_STEP_SHELL_SIXTEEN_R10_S4, /* of 16 */
+	DS41F_STEP_SHELL_SIXTEEN_R16_S4,
+	DS41F_STEP_SHELL_SIXTEEN_R8_S16,
+	DS41F_STEP_SHELL_SIXTEEN_R4_S4,
+	DS41F_STEP_SHELL_SIXTEEN_R5_S4,
+	DS41F_STEP_SHELL_SIXTEEN_PAIR,
+	DS41F_STEP_SHELL_DENSE_HIDDEN, /* a dense product of 16 or 24 hidden rows */
+	DS41F_STEP_SHELL_DENSE_HIDDEN_12,
+	DS41F_STEP_SHELL_DRAFT_QKV, /* the draft's, of more than 8 rows: wq_a with wkv */
+	DS41F_STEP_SHELL_DRAFT_WO_B,
+	DS41F_STEP_SHELL_WHOLE_QKV, /* a pipeline's of 8: wq_a with wkv */
+	DS41F_STEP_SHELL_WHOLE_WO_A,
+	DS41F_STEP_SHELL_WHOLE_WO_B, /* with the site's post */
+	DS41F_STEP_SHELL_WHOLE_GATE_UP, /* the shared expert's */
+	DS41F_STEP_SHELL_WHOLE_DOWN,
+	DS41F_STEP_SHELL_KERNELS
 };
 
 /* A program being made; card, arena, the kernels and arrays: of the card whose launches follow, at the rows they take
@@ -223,6 +264,8 @@ struct ds41f_builder {
 					  [TRUNK_MMA_FORMS];
 	/* their pair forms (two products a launch, --tp_launch_trims) of TRUNK_MMA_PAIR_FORM: 8 rows, then 16 .. 48 */
 	uint32_t trunk_mma_pair_kernels[TRUNK_MMA_GROUPED_FORMS + 1u];
+	/* --step_shell_kernels: a decode step's forms of fixed shapes, prepared when first taken */
+	uint32_t step_shell_kernels[DS41F_STEP_SHELL_KERNELS];
 	uint32_t router_mma_kernel,
 		router_mma_reduce_kernel; /* router_mma: the split-K router and its reduce */
 	uint32_t router_mma_wide_kernel; /* router_mma_wide: its form over 64-row blocks of a wide step */
@@ -231,6 +274,7 @@ struct ds41f_builder {
 	uint32_t settings_push_kernel; /* head_shards, the result card: the sampler settings to every rank's copy */
 	uint32_t sampler_call; /* the target sampler shard's use in the step: a BATCH program's slab */
 	uint32_t batch_verifier; /* the verifier of batch_draft's walk */
+	uint32_t draft_sessions; /* a thin program's: execution_program's */
 	uint32_t batch_slabs; /* a BATCH program's target slabs, while its draft walks run as a thin program's */
 	uint32_t tensor_ep_filter_kernel;
 	uint32_t tensor_parallel_kernels[ORDERED_PUSH_PARALLEL_LAUNCHES];
@@ -266,6 +310,9 @@ struct ds41f_builder {
 	struct ds41f_image_routing_kernels image_routing;
 	uint32_t fill, hold; /* hold: lane_hold's, a chunk's */
 	uint32_t visit_segment; /* lane_hold: the first segment of the walk's visit of the card */
+	/* lane_hold: the kernels of the visit's FITQ 2.0 products, each once */
+	uint32_t fitq2_product_count,
+		fitq2_products[DS41F_FITQ2_PRODUCT_KERNELS];
 	struct ds41f_attention_output_kernels output, draft_output;
 	struct ds41f_expert_join_kernels fused, draft_fused;
 
@@ -305,7 +352,9 @@ struct ds41f_builder {
 	bool draft_wide_kernels; /* batch_draft_wide 2 over more than 8 rows: card_select prepares the wide forms
 				  * too */
 	bool ring_column_owners; /* the BF16 ring sums with column owners (ring_column_owners) */
-	bool batch_draft; /* a BATCH program's draft walk of verifier batch_verifier (ds41f_dspark_records.h's flags) */
+	bool ring_live_rows; /* a BATCH step's sums over its rows carry the live ones alone (ring_live_rows) */
+	bool batch_draft; /* a BATCH program's draft walk of verifier batch_verifier (ds41f_dspark_records.h's flags),
+			   * or without batch_stage a thin program's of two sessions */
 	bool tensor_local_stub;
 	bool index_grouped; /* index_span, span_core: scan rows_select's rows from index_row_first on */
 	bool reads_draft_step;
@@ -357,8 +406,12 @@ enum ds41f_layer_step {
 	DS41F_WINDOW_WRITES = 1u
 		<< 19, /* chunk_core: the prepare's window writes alone, over the chunk */
 	DS41F_POOL_CHUNK = 1u
-		<< 20 /* pool_chunk, span_core: STATE_POOL over the selected chunk or half, whose step area
-			 the launches read: no later piece of it (ds41f_steps_over refuses one) */
+		<< 20, /* pool_chunk, span_core: STATE_POOL over the selected chunk or half, whose step area
+			  the launches read: no later piece of it (ds41f_steps_over refuses one) */
+	DS41F_SCAN_PICKS = 1u
+		<< 21, /* key shares: SCAN up to the card's picks, at the rows' places in the chunk */
+	DS41F_SCAN_MERGE = 1u
+		<< 22 /* key shares: the selection from every card's picks there alone */
 };
 #define DS41F_ENGRAM_STEPS \
 	(DS41F_ENGRAM_VALUES | DS41F_ENGRAM_PRODUCT | DS41F_ENGRAM_GATE)
@@ -414,6 +467,7 @@ MUST_CHECK result_status ds41f_dense(struct ds41f_builder *b,
 				     struct linear_range output,
 				     uint32_t output_type, uint32_t flags,
 				     float output_scale);
+bool ds41f_copies_apply(const struct ds41f_builder *b);
 bool ds41f_gathers_apply(const struct ds41f_builder *b);
 MUST_CHECK result_status
 ds41f_rows_gather(struct ds41f_builder *b, uint32_t site, uint32_t phase,
@@ -448,6 +502,7 @@ uint32_t
 ds41f_batch_verifiers(const struct ds41f_tp2_program_description *description,
 		      const struct program_limits *limits, uint32_t rows);
 MUST_CHECK result_status ds41f_draft_walk(struct ds41f_builder *b);
+MUST_CHECK result_status ds41f_pair_drafts_join(struct ds41f_builder *b);
 MUST_CHECK result_status ds41f_batch_draft_rows_walk(struct ds41f_builder *b,
 						     uint32_t verifiers);
 MUST_CHECK result_status ds41f_steps_over(struct ds41f_builder *b,

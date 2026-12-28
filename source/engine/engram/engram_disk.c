@@ -377,6 +377,11 @@ engram_disk_open_until(const struct engram_description *description,
 	    batch_reads > 1 || description->table_count == 0 ||
 	    description->table_count > ENGRAM_MAXIMUM_TABLES)
 		return STATUS_INVALID_ARGUMENT;
+	if (description->row_code != 0) {
+		LOG_ERROR(
+			"n-gram tables on disk hold the original rows: rows in a code are read from RAM");
+		return STATUS_UNSUPPORTED;
+	}
 	struct engram_disk *const disk = FAULT_POINT(engram_disk_memory) ?
 						 NULL :
 						 calloc(1, sizeof(*disk));

@@ -88,10 +88,11 @@
  *     (one more is STATUS_BUSY_VALUE), zero and aligned to BACKEND_EXCHANGE_ALIGNMENT_BYTES; a count of 0
  *     or one that does not round up to it in 64 bits, or no output, is INVALID_ARGUMENT. exchange_free frees it once
  *     every card it was attached to is closed, the caller's duty as with staging. exchange_attach writes into the
- *     card's arena the address under which the card's kernels reach the block, in place for every launch queued after
- *     it returns: a record names exchange memory by that word's offset. A card or block not given, a block that
- *     exchange_allocate did not give, or a word off a multiple of BACKEND_ADDRESS_WORD_BYTES or not wholly
- *     inside the arena: INVALID_ARGUMENT.
+ *     card's arena the address under which the card's kernels reach the block, from the byte of it that exchange
+ *     names on, in place for every launch queued after it returns: a record names exchange memory by that word's
+ *     offset. A card or block not given, an address outside the block that exchange_allocate gave, or a word off a
+ *     multiple of BACKEND_ADDRESS_WORD_BYTES or not wholly inside the arena: INVALID_ARGUMENT. First user: a tensor
+ *     split's token embedding in host memory, written once by its load and only read after.
  *   - Peer slots: peer_attach does the same for the arena of another open card (the owner), which the accessor's
  *     kernels and copies then reach in place, until either card is closed. It allows only an ordered pair that the
  *     peer gate's record at gate_record_path passed under this boot's key (peer_to_peer.md 6: the driver, its module
@@ -116,8 +117,8 @@
  *     or one whose driver fails the call (which then fails it): DEVICE_ERROR. First user: step_pipeline.c's
  *     hand-offs, which pass from card to card without the host waiting in between.
  *   - The table is bound once at load. An entry a backend does not offer yet is NULL, and a caller that needs it
- *     answers STATUS_UNSUPPORTED. CUDA offers prepared kernel graphs; exchange memory, peer slots and
- *     copies remain absent. Still to come in this header: kernel_build_digest in the description.
+ *     answers STATUS_UNSUPPORTED. CUDA offers prepared kernel graphs and exchange memory; peer slots
+ *     remain absent. Still to come in this header: kernel_build_digest in the description.
  * Today's only implementation is CUDA; another backend is another table and its kernels.
  */
 #ifndef BACKEND_SEAM_H

@@ -14,6 +14,12 @@
  * front) each original layer's halves by the ordered wide kernels and each split layer's prefill call by the _dk3 down
  * rows. Without split_overlap, on the owner rings and on the copy-engine rings, a wide program whose router refuses
  * its table (an entry moved off the alignment) is refused: the ring sums behind the router keep its refusal.
+ * --tp_engram_split=1 puts a rank's own gate, one lossless ring and the add in place of each n-gram gate, none of them
+ * while a side run is open.
+ * --tp_index_key_shares=1 (every program's key_shares_check): each row of layers 2, 8 and 14 scanned once over the
+ * card's own keys, its picks sent to every card before their merge writes its selection.
+ * --index_span_kernels at 1M: the scans and selections of layers 2, 8 and 14 of the wide and full programs by the
+ * span forms, on every card, in chunks of 2,048 rows and of 512, whose scans take 32 rows a launch; none in the thin.
  * Every thin, wide and full program made here holds the data flow of its attention (support/ds41f_attention_flow.h):
  * what a launch reads was written behind what it is made from, so in the same layer. */
 #include <inttypes.h>
@@ -26,14 +32,19 @@
 
 #include "models/deepseek_v41_flash/moe/ds41f_exl3_tc_geometry.h"
 #include "models/deepseek_v41_flash/builder/ds41f_builder.h"
+#include "engine/backend/copy_records.h"
 #include "engine/library/block_scaled_linear/expert_relaxed.h"
+#include "engine/library/rings/exact_ring_records.h"
 #include "engine/runtime/scheduler/front_end_seam.h"
 #include "engine/runtime/step/step.h"
 #include "support/step_model_numbers.h"
 #include "engine/program/program_attach.h"
 #include "support/host_memory_backend.h"
+#include "models/deepseek_v41_flash/indexer/ds41f_index_scan_records.h"
+#include "models/deepseek_v41_flash/indexer/ds41f_index_share_records.h"
 #include "models/deepseek_v41_flash/options/ds41f_options.h"
 #include "models/deepseek_v41_flash/support/ds41f_attention_flow.h"
+#include "models/deepseek_v41_flash/support/ds41f_span_names.h"
 #include "models/deepseek_v41_flash/support/ds41f_test_pack.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_model.h"
 
@@ -58,6 +69,8 @@
 #define SPLIT_GRAPH_SPARE_PART \
 	8u /* ds41f_tp_thin_graph_bytes: at most this part above the most measured */
 #define SPLIT_HALVES 2u /* a split slab's two halves, each a view */
+#define SPAN_LAYERS 3u /* layers 2, 8 and 14: the pooled index sources */
+#define SPAN_WRONG UINT32_MAX /* no count: a launch is not as it has to be */
 #define SPLIT_TAIL_ROWS 128u /* --prefill_tail_rows: a full program of two 64-row tail chunks */
 #define SPLIT_LONG_TAIL_ROWS 320u /* --prefill_tail_rows=320: and one of five, unsplit */
 #define SPLIT_WIDEST_TAIL_ROWS 448u /* --prefill_tail_rows=448: and one of seven, unsplit */
@@ -84,6 +97,11 @@ static bool
 static bool
 	exchange_ahead; /* --tp_exchange_priority=1 for the next programs_prepare */
 static bool index_share; /* --tp_index_share=1 for the next programs_prepare */
+static bool engram_split; /* --tp_engram_split=1 for the next programs_prepare */
+static bool
+	embedding_in_host; /* --tp_embedding_in_host=1 for the next programs_prepare */
+static bool
+	index_key_shares; /* --tp_index_key_shares=1 for the next programs_prepare */
 static bool tail_sets; /* --prefill_tail_sets=1 for the next programs_prepare */
 static bool thin_tail; /* --prefill_thin_tail=1 for the next programs_prepare */
 static uint32_t chunk_rows; /* 0, or the full program's rows below the model's wide_rows */
@@ -180,6 +198,358 @@ static uint32_t named_launches(const struct execution_program *program,
 	return count;
 }
 
+/* Every rank's n-gram gate on the card's main run with no side run open: its ring and the add right behind it */
+static bool engram_rings_apart(const struct execution_program *program,
+			       uint32_t card)
+{
+	static const char *const names[] = { "engram_own_gate_entry",
+					     "exact_ring", "engram_add_entry" };
+	const struct kernel_launch *const launches =
+		program->cards[card].launches;
+	const uint32_t count = sizeof(names) / sizeof(names[0]);
+	uint32_t next = 0; /* of names; 0: outside a gate's three */
+	bool open = false, apart = true;
+	for (uint32_t index = 0; index < program->cards[card].launch_count;
+	     index++) {
+		const uint32_t branch = launches[index].branch;
+		struct test_host_memory_backend_kernel kernel = { 0 };
+		(void)test_host_memory_backend_kernel_of(
+			card, launches[index].kernel, &kernel);
+		open = branch == LAUNCH_SIDE || branch == LAUNCH_SIDE_MORE ||
+		       (open && branch != LAUNCH_JOIN);
+		if (next == 0 && strcmp(kernel.function_name, names[0]) != 0)
+			continue;
+		apart = apart && !open &&
+			strncmp(kernel.function_name, names[next],
+				strlen(names[next])) == 0;
+		next = (next + 1u) % count;
+	}
+	return apart && next == 0;
+}
+
+/* The program's embedding launches on card (a step's and the draft's), all of form and of one place; else 0. */
+static uint32_t embeddings_of(const struct execution_program *program,
+			      uint32_t card, enum ds41f_embedding_form form)
+{
+	uint32_t count = 0;
+	uint64_t place = 0;
+	for (uint32_t index = 0; index < program->cards[card].launch_count;
+	     index++) {
+		const struct kernel_launch *const launch =
+			&program->cards[card].launches[index];
+		struct test_host_memory_backend_kernel kernel = { 0 };
+		struct ds41f_hyper_embed_arguments embed = { 0 };
+		(void)test_host_memory_backend_kernel_of(card, launch->kernel,
+							 &kernel);
+		if (strcmp(kernel.function_name, DS41F_KERNEL_HYPER_EMBED) != 0)
+			continue;
+		memcpy(&embed, launch->argument, sizeof(embed));
+		if (embed.embedding_form != (uint32_t)form ||
+		    (count != 0 && embed.embedding_offset != place))
+			return 0;
+		place = embed.embedding_offset;
+		count++;
+	}
+	return count;
+}
+
+static uint32_t
+	context_norms; /* main_norm's launches in the programs made here */
+/* The draft context, whose arrays lie in the attention core's scratch: main_norm's launches of its pieces with no side
+ * run open and no launch of a core between them. */
+static bool draft_context_apart(const struct execution_program *program,
+				uint32_t card)
+{
+	bool open = false, apart = true, core_behind = false;
+	const uint32_t earlier = context_norms;
+	for (uint32_t index = 0; index < program->cards[card].launch_count;
+	     index++) {
+		const struct kernel_launch *const launch =
+			&program->cards[card].launches[index];
+		struct test_host_memory_backend_kernel kernel = { 0 };
+		struct ds41f_hyper_draft_inputs_arguments inputs = { 0 };
+		(void)test_host_memory_backend_kernel_of(card, launch->kernel,
+							 &kernel);
+		open = launch->branch == LAUNCH_SIDE ||
+		       launch->branch == LAUNCH_SIDE_MORE ||
+		       (open && launch->branch != LAUNCH_JOIN);
+		if (strcmp(kernel.function_name,
+			   DS41F_KERNEL_HYPER_DRAFT_INPUTS) == 0)
+			memcpy(&inputs, launch->argument, sizeof(inputs));
+		core_behind = core_behind ||
+			      (context_norms != earlier &&
+			       strncmp(kernel.function_name, "attention_core_",
+				       strlen("attention_core_")) == 0);
+		if (inputs.mode != DS41F_HYPER_ROW_NORM)
+			continue;
+		context_norms++;
+		apart = apart && !open && !core_behind;
+	}
+	return apart;
+}
+
+/* A program's picks of its key shares' rows, and what the walk of a card's launches found */
+enum picks_state { PICKS_NONE, PICKS_WRITTEN, PICKS_SENT };
+struct key_shares_walk {
+	const struct ds41f_tp2_stage_plan *stage;
+	const struct ds41f_card *card;
+	const struct ds41f_tp2_program_description *build;
+	enum picks_state rows[SPLIT_WIDEST_ROWS];
+	uint32_t copies[SPLIT_WIDEST_ROWS]; /* to the peers, since the picks */
+	uint32_t scanned[DS41F_WALK_LAYERS], merged[DS41F_WALK_LAYERS];
+	uint64_t merges, rings, sends; /* launches */
+	bool apart; /* no ring of picks beside a side run */
+	bool ordered; /* written, sent, merged, in this order */
+};
+
+/* The layer whose arrays, one a layer at offsets, hold offset; DS41F_WALK_LAYERS: none */
+static uint32_t layer_of(const uint64_t *offsets, uint64_t bytes,
+			 uint64_t offset)
+{
+	uint32_t layer = 0;
+	while (layer < DS41F_WALK_LAYERS &&
+	       (offsets[layer] == PROGRAM_NOWHERE || offset < offsets[layer] ||
+		offset - offsets[layer] >= bytes))
+		layer++;
+	return layer;
+}
+
+/* The picks' row at offset of share's, shares stride apart; SPLIT_WIDEST_ROWS: none */
+static uint32_t picks_row(const struct key_shares_walk *walk, uint64_t offset,
+			  uint32_t share, uint64_t stride)
+{
+	const uint64_t first =
+		walk->stage->key_picks.byte_offset + share * stride;
+	const uint64_t row =
+		offset < first ? SPLIT_WIDEST_ROWS :
+				 (offset - first) / DS41F_INDEX_PICKS_ROW_BYTES;
+	return row < SPLIT_WIDEST_ROWS &&
+			       offset - first ==
+				       row * DS41F_INDEX_PICKS_ROW_BYTES ?
+		       (uint32_t)row :
+		       SPLIT_WIDEST_ROWS;
+}
+
+/* rows picks from first on go from the state before to after; a merge's or a copy's ends in one of all of them */
+static void picks_move(struct key_shares_walk *walk, uint32_t first,
+		       uint32_t rows, enum picks_state before,
+		       enum picks_state after)
+{
+	walk->ordered = walk->ordered && rows != 0 &&
+			first < SPLIT_WIDEST_ROWS &&
+			rows <= SPLIT_WIDEST_ROWS - first;
+	for (uint32_t row = first; row < first + rows && walk->ordered; row++) {
+		walk->ordered = walk->rows[row] == before;
+		walk->rows[row] = after;
+		walk->copies[row] = 0;
+	}
+}
+
+/* A copy to a peer: of the picks, whole rows to the same rows of the same share there */
+static void picks_copy(struct key_shares_walk *walk,
+		       const struct exchange_copy_arguments *copy)
+{
+	const struct linear_range picks = walk->stage->key_picks;
+	const uint32_t rank = walk->stage->description.rank;
+	const uint64_t stride = ds41f_key_picks_stride(
+		walk->build->canonical->limits.row_capacity);
+	if (picks.byte_count == 0 || copy->source.offset < picks.byte_offset ||
+	    copy->source.offset - picks.byte_offset >= picks.byte_count)
+		return;
+	const uint32_t first =
+		picks_row(walk, copy->source.offset, rank, stride);
+	const uint32_t rows =
+		(uint32_t)(copy->byte_count / DS41F_INDEX_PICKS_ROW_BYTES);
+	uint32_t places = 0; /* the cards whose own picks lie there */
+	for (uint32_t card = 0; card < SPLIT_CARDS; card++)
+		places +=
+			card != rank && copy->destination.offset -
+							walk->build
+								->stages[card]
+								->key_picks
+								.byte_offset ==
+						copy->source.offset -
+							picks.byte_offset ?
+				1u :
+				0u;
+	walk->sends++;
+	walk->ordered = walk->ordered && places != 0 &&
+			first < SPLIT_WIDEST_ROWS &&
+			rows <= SPLIT_WIDEST_ROWS - first &&
+			copy->byte_count ==
+				(uint64_t)rows * DS41F_INDEX_PICKS_ROW_BYTES;
+	for (uint32_t row = first; row < first + rows && walk->ordered; row++) {
+		walk->ordered = walk->rows[row] == PICKS_WRITTEN;
+		walk->copies[row]++;
+		if (walk->copies[row] == SPLIT_CARDS - 1u)
+			walk->rows[row] = PICKS_SENT;
+	}
+}
+
+static void picks_launch(struct key_shares_walk *walk, const char *function,
+			 const struct kernel_launch *launch, bool side_open)
+{
+	const uint32_t rank = walk->stage->description.rank;
+	const uint64_t eight = ds41f_key_picks_stride(LINEAR_MAXIMUM_ROWS);
+	if (strcmp(function, DS41F_KERNEL_INDEX_SCAN) == 0) {
+		struct ds41f_index_scan_arguments_record scan;
+		memcpy(&scan, launch->argument, sizeof(scan));
+		const uint32_t layer = layer_of(walk->card->key_tiles_offset,
+						1u, scan.keys_offset);
+		walk->ordered = walk->ordered && layer < DS41F_WALK_LAYERS &&
+				scan.key_share ==
+					ds41f_key_share_of(walk->card, layer);
+		if (scan.key_share != 0 && walk->ordered)
+			walk->scanned[layer] += scan.row_count;
+	} else if (strcmp(function, DS41F_KERNEL_INDEX_PICKS) == 0) {
+		struct ds41f_index_picks_arguments own;
+		memcpy(&own, launch->argument, sizeof(own));
+		const uint64_t whole = ds41f_key_picks_stride(
+			walk->build->canonical->limits.row_capacity);
+		const uint32_t row =
+			picks_row(walk, own.picks_offset, rank, whole);
+		walk->ordered = walk->ordered && own.key_share == rank + 1u;
+		picks_move(walk,
+			   row < SPLIT_WIDEST_ROWS ?
+				   row :
+				   picks_row(walk, own.picks_offset, rank,
+					     eight),
+			   launch->grid[0], PICKS_NONE, PICKS_WRITTEN);
+	} else if (strcmp(function, KERNEL_EXACT_RING) == 0) {
+		struct exact_ring_arguments ring;
+		memcpy(&ring, launch->argument, sizeof(ring));
+		if (ring.bank_offset != walk->stage->key_picks_bank.byte_offset)
+			return;
+		walk->rings++;
+		walk->apart = walk->apart && !side_open;
+		walk->ordered = walk->ordered &&
+				ring.input_offset ==
+					walk->stage->key_picks.byte_offset &&
+				ring.output_offset == ring.input_offset &&
+				(uint64_t)ring.packs_per_owner *
+						EXACT_RING_PACK_BYTES ==
+					eight;
+		for (uint32_t row = 0; row < LINEAR_MAXIMUM_ROWS; row++)
+			if (walk->rows[row] == PICKS_WRITTEN)
+				picks_move(walk, row, 1u, PICKS_WRITTEN,
+					   PICKS_SENT);
+	} else if (strcmp(function, DS41F_KERNEL_INDEX_MERGE) == 0) {
+		struct ds41f_index_merge_arguments merge;
+		memcpy(&merge, launch->argument, sizeof(merge));
+		const uint32_t layer = layer_of(
+			walk->card->selection_offset,
+			(uint64_t)walk->build->canonical->limits.row_capacity *
+				DS41F_SELECTION_ROW_BYTES,
+			merge.selection_offset);
+		walk->merges++;
+		walk->ordered = walk->ordered && layer < DS41F_WALK_LAYERS;
+		if (walk->ordered)
+			walk->merged[layer] += launch->grid[0];
+		picks_move(walk,
+			   picks_row(walk, merge.picks_offset, 0u,
+				     merge.share_stride),
+			   launch->grid[0], PICKS_SENT, PICKS_NONE);
+	}
+}
+
+/* --index_span_kernels on a card: the program without it but that each launch ds41f_test_takes_span_form names is by
+ * its span form. How many scans are; SPAN_WRONG: another launch differs. */
+static uint32_t span_scans(const struct program_card_record *usual,
+			   const struct program_card_record *spans,
+			   uint32_t card)
+{
+	uint32_t scans = 0;
+	bool is_exact = usual->launch_count == spans->launch_count;
+	for (uint32_t index = 0; index < usual->launch_count && is_exact;
+	     index++) {
+		struct test_host_memory_backend_kernel own, taken;
+		static struct kernel_launch expected; /* not of the frame */
+		expected = usual->launches[index];
+		const struct kernel_launch *const launch =
+			&spans->launches[index];
+		if (test_host_memory_backend_kernel_of(card, expected.kernel,
+						       &own) &&
+		    ds41f_test_takes_span_form(own.function_name, &expected)) {
+			is_exact = test_host_memory_backend_kernel_of(
+					   card, launch->kernel, &taken) &&
+				   strcmp(taken.function_name,
+					  own.function_name) != 0 &&
+				   strcmp(ds41f_test_usual_name(
+						  taken.function_name),
+					  own.function_name) == 0;
+			expected.kernel = launch->kernel;
+			scans += strcmp(own.function_name,
+					DS41F_KERNEL_INDEX_SCAN) == 0 ?
+					 1u :
+					 0u;
+		}
+		is_exact = is_exact &&
+			   memcmp(&expected, launch, sizeof(expected)) == 0;
+	}
+	return is_exact ? scans : SPAN_WRONG;
+}
+
+static uint64_t picks_merges, picks_rings,
+	picks_sends; /* of the programs made here */
+/* --tp_index_key_shares: every scan is of the keys its card holds, and a layer whose keys the cards share takes each
+ * row's selection from every card's picks, written and sent before; its ring runs beside no other exchange. */
+static void key_shares_check(const struct execution_program *program,
+			     const struct ds41f_tp2_program_description *build)
+{
+	const uint32_t rows = program->row_count;
+	for (uint32_t card = 0; card < program->card_count; card++) {
+		struct key_shares_walk walk = {
+			.stage = build->stages[card],
+			.card = &build->views[card]->cards[card],
+			.build = build,
+			.apart = true,
+			.ordered = true
+		};
+		bool open = false;
+		for (uint32_t index = 0;
+		     index < program->cards[card].launch_count; index++) {
+			const struct kernel_launch *const launch =
+				&program->cards[card].launches[index];
+			open = launch->branch == LAUNCH_SIDE ||
+			       launch->branch == LAUNCH_SIDE_MORE ||
+			       (open && launch->branch != LAUNCH_JOIN);
+			struct test_host_memory_backend_kernel kernel = { 0 };
+			if (launch->kernel == BACKEND_COPY) {
+				struct exchange_copy_arguments copy;
+				memcpy(&copy, launch->argument, sizeof(copy));
+				picks_copy(&walk, &copy);
+			} else if (test_host_memory_backend_kernel_of(
+					   card, launch->kernel, &kernel)) {
+				picks_launch(&walk,
+					     ds41f_test_usual_name(
+						     kernel.function_name),
+					     launch, open);
+			}
+		}
+		bool whole = true;
+		for (uint32_t layer = 0; layer < DS41F_WALK_LAYERS; layer++) {
+			const bool shared =
+				ds41f_key_share_of(walk.card, layer) != 0;
+			whole = whole &&
+				walk.merged[layer] == walk.scanned[layer] &&
+				(shared ?
+					 walk.merged[layer] >= rows &&
+						 walk.merged[layer] <
+							 rows + LINEAR_MAXIMUM_ROWS :
+					 walk.merged[layer] == 0);
+		}
+		expect(walk.ordered,
+		       "index_key_shares: picks written, sent to every card, then merged");
+		expect(walk.apart,
+		       "index_key_shares: no ring of picks beside a side run");
+		expect(whole,
+		       "index_key_shares: each row of the layers of shared keys scanned and merged once");
+		picks_merges += walk.merges;
+		picks_rings += walk.rings;
+		picks_sends += walk.sends;
+	}
+}
+
 static struct ds41f_attention_flow_totals flow; /* of every program made here */
 
 /* A program's attention holds on every card as made, and does not in the altered copies. */
@@ -193,6 +563,9 @@ static void flow_check(const struct execution_program *program,
 	expect(ds41f_attention_flow_failures(program, build->views,
 					     build->stages, title, &flow) == 0,
 	       "a program's attention reads what its own layer wrote");
+	for (uint32_t card = 0; card < program->card_count; card++)
+		expect(draft_context_apart(program, card),
+		       "the draft context has the core's scratch to itself");
 }
 
 /* Every array held was read by some program (compact rows stand for the full ones in most, and a balance may leave a
@@ -205,6 +578,7 @@ static void flow_reads_check(void)
 		       "each array of the data flow is read by some program");
 		reads += flow.reads[held];
 	}
+	expect(context_norms != 0, "some program holds the draft context");
 	printf("data flow of the programs: %" PRIu64 " reads; %" PRIu64
 	       " wrong in the altered copies\n",
 	       reads, flow.altered);
@@ -253,6 +627,9 @@ static bool programs_prepare(uint32_t split, uint32_t exchange, bool chunk_core,
 		.compact_scratch = compact_scratch,
 		.exchange_priority = exchange_ahead ? 1u : 0u,
 		.index_share = index_share,
+		.engram_split = engram_split,
+		.embedding_in_host = embedding_in_host,
+		.index_key_shares = index_key_shares,
 		.tail_sets = tail_sets,
 		.thin_tail = thin_tail,
 		.chunk_core = chunk_core,
@@ -380,6 +757,7 @@ static bool programs_prepare(uint32_t split, uint32_t exchange, bool chunk_core,
 			memcpy((void *)(uintptr_t)&programs[index]->cards[card].engram_tables, &none, sizeof(none));
 		}
 		flow_check(programs[index], &build);
+		key_shares_check(programs[index], &build);
 	}
 	if (split != 0) {
 		struct step_driver *driver = NULL;
@@ -395,6 +773,45 @@ static bool programs_prepare(uint32_t split, uint32_t exchange, bool chunk_core,
 	ds41f_tp2_model_destroy(model);
 	pack_close(pack);
 	return true;
+}
+
+/* The programs at 1M with chunks of wide_rows rows, without --index_span_kernels and with it: on every card the
+ * chunks' scans of layers 2, 8 and 14 and their selections by the span forms, the thin program the same. */
+static void span_kernels_check(uint32_t exchange, uint32_t wide_rows)
+{
+	struct execution_program *made[SPLIT_HALVES][SPLIT_PROGRAMS] = { 0 };
+	const uint32_t was_kernels = ds41f_index_span_kernels;
+	bool is_ready = true;
+	index_span = pool_chunk_alone = true;
+	context_tokens = DS41F_CONTEXT_MOST;
+	for (uint32_t with = 0; with < SPLIT_HALVES; with++) {
+		ds41f_index_span_kernels = with;
+		is_ready = programs_prepare(DS41F_SPLIT_JOINT, exchange, true,
+					    wide_rows, made[with]) &&
+			   is_ready;
+	}
+	ds41f_index_span_kernels = was_kernels;
+	context_tokens = DS41F_CONTEXT_WITHOUT_CANDIDATES;
+	index_span = pool_chunk_alone = false;
+	expect(is_ready, "index_span_kernels: the programs at 1M prepare");
+	for (uint32_t index = 0; index < SPLIT_PROGRAMS && is_ready; index++)
+		for (uint32_t card = 0; card < SPLIT_CARDS; card++) {
+			const uint32_t scans =
+				span_scans(&made[0][index]->cards[card],
+					   &made[1][index]->cards[card], card);
+			printf("program %" PRIu32 " card %" PRIu32
+			       " chunks of %" PRIu32 ": %" PRIu32
+			       " scans by the span form\n",
+			       index, card, wide_rows, scans);
+			expect(scans != SPAN_WRONG &&
+				       (scans != 0) == (index != 0) &&
+				       scans % SPAN_LAYERS == 0,
+			       "index_span_kernels: a chunk's spans of layers 2, 8 and 14 alone");
+		}
+	for (uint32_t index = 0; index < SPLIT_PROGRAMS; index++) {
+		free(made[0][index]);
+		free(made[1][index]);
+	}
 }
 
 /* The launches at priority 1 are card's exchange kernels (tp_exchange_*), all of them and no other */
@@ -978,6 +1395,149 @@ int main(void)
 	}
 	thin_only = false;
 	context_tokens = DS41F_CONTEXT_WITHOUT_CANDIDATES;
+	static const uint32_t engram_forms[] = { 0, DS41F_SPLIT_PIPELINE,
+						 DS41F_SPLIT_JOINT,
+						 DS41F_SPLIT_JOINT_DOWN };
+	for (uint32_t at = 0;
+	     at < sizeof(engram_forms) / sizeof(engram_forms[0]); at++) {
+		struct execution_program *held[SPLIT_PROGRAMS] = { 0 },
+					 *ranks[SPLIT_PROGRAMS] = { 0 };
+		const uint32_t engram_rows = engram_forms[at] == 0 ?
+						     SPLIT_WIDE_ROWS :
+						     SPLIT_WIDEST_ROWS;
+		bool engram_ready = programs_prepare(engram_forms[at], rings,
+						     true, engram_rows, held);
+		engram_split = true;
+		engram_ready = engram_ready &&
+			       programs_prepare(engram_forms[at], rings, true,
+						engram_rows, ranks);
+		engram_split = false;
+		expect(engram_ready,
+		       "engram_split: the programs of every split form prepare");
+		for (uint32_t program = 0;
+		     program < SPLIT_PROGRAMS && engram_ready; program++)
+			for (uint32_t card = 0; card < SPLIT_CARDS; card++) {
+				const uint32_t gates =
+					named_launches(held[program], card,
+						       "engram_gate_entry");
+				expect(gates != 0 &&
+					       named_launches(
+						       ranks[program], card,
+						       "engram_own_gate_entry") ==
+						       gates &&
+					       named_launches(
+						       ranks[program], card,
+						       "engram_add_entry") ==
+						       gates &&
+					       named_launches(
+						       ranks[program], card,
+						       "engram_gate_entry") ==
+						       0 &&
+					       named_launches(ranks[program],
+							      card,
+							      "exact_ring") ==
+						       named_launches(
+							       held[program],
+							       card,
+							       "exact_ring") +
+							       gates,
+				       "engram_split: a rank's gate, a ring and an add for each gate");
+				expect(engram_rings_apart(ranks[program], card),
+				       "engram_split: no n-gram ring beside a side run");
+			}
+		for (uint32_t program = 0; program < SPLIT_PROGRAMS;
+		     program++) {
+			free(held[program]);
+			free(ranks[program]);
+		}
+	}
+	/* --tp_embedding_in_host=1: every embedding of a rank, the draft's too, by the card's one address word; as many
+	 * launches as without it */
+	struct execution_program *tables[SPLIT_PROGRAMS] = { 0 },
+				 *words[SPLIT_PROGRAMS] = { 0 };
+	bool host_ready = programs_prepare(DS41F_SPLIT_PIPELINE, rings, true,
+					   SPLIT_WIDEST_ROWS, tables);
+	embedding_in_host = true;
+	host_ready = host_ready &&
+		     programs_prepare(DS41F_SPLIT_PIPELINE, rings, true,
+				      SPLIT_WIDEST_ROWS, words);
+	embedding_in_host = false;
+	expect(host_ready, "embedding_in_host: the programs prepare");
+	for (uint32_t program = 0; program < SPLIT_PROGRAMS; program++) {
+		for (uint32_t card = 0; card < SPLIT_CARDS && host_ready;
+		     card++) {
+			const uint32_t embeds = embeddings_of(
+				tables[program], card, DS41F_EMBEDDING_BF16);
+			expect(embeds != 0 &&
+				       embeddings_of(
+					       words[program], card,
+					       DS41F_EMBEDDING_BY_ADDRESS) ==
+					       embeds &&
+				       tables[program]->cards[card]
+						       .launch_count ==
+					       words[program]
+						       ->cards[card]
+						       .launch_count,
+			       "embedding_in_host: every embedding by the card's address word");
+		}
+		free(tables[program]);
+		free(words[program]);
+	}
+	/* --tp_index_key_shares=1 in every split form, without chunk_core (its picks by the ring), over spans, with
+	 * the candidates' context, with tail programs and on a stage of thin steps alone: key_shares_check */
+	static const struct {
+		uint32_t split, exchange, rows, context, tail;
+		bool chunk_core, spans, thin;
+		bool sends; /* some of its picks go by copies */
+	} key_forms[] = { { 0, DS41F_TP_EXCHANGE_OWNER_SUMS, SPLIT_WIDE_ROWS, 0,
+			    0, false, false, false, false },
+			  { DS41F_SPLIT_OVERLAP, DS41F_TP_EXCHANGE_CE_RINGS,
+			    SPLIT_WIDE_ROWS, 0, 0, true, false, false, false },
+			  { DS41F_SPLIT_PIPELINE, DS41F_TP_EXCHANGE_CE_RINGS,
+			    SPLIT_WIDE_ROWS, 0, 0, true, false, false, true },
+			  { DS41F_SPLIT_PIPELINE, DS41F_TP_EXCHANGE_CE_RINGS,
+			    SPLIT_WIDE_ROWS, 0, 0, false, false, false, false },
+			  { DS41F_SPLIT_PIPELINE, DS41F_TP_EXCHANGE_OWNER_SUMS,
+			    SPLIT_WIDE_ROWS, 0, 0, true, false, false, false },
+			  { DS41F_SPLIT_JOINT, DS41F_TP_EXCHANGE_CE_RINGS,
+			    SPLIT_WIDEST_ROWS, SHARED_INDEX_CONTEXT, 0, true,
+			    true, false, true },
+			  { DS41F_SPLIT_JOINT, DS41F_TP_EXCHANGE_CE_RINGS,
+			    SPLIT_WIDEST_TAIL_ROWS, 0, SPLIT_WIDEST_TAIL_ROWS,
+			    true, false, false, false },
+			  { 0, DS41F_TP_EXCHANGE_CE_RINGS, LINEAR_MAXIMUM_ROWS,
+			    THIN_SHARE_1M, 0, false, false, true, false } };
+	index_key_shares = true;
+	for (uint32_t at = 0; at < sizeof(key_forms) / sizeof(key_forms[0]);
+	     at++) {
+		struct execution_program *shares[SPLIT_PROGRAMS] = { 0 };
+		context_tokens = key_forms[at].context != 0 ?
+					 key_forms[at].context :
+					 DS41F_CONTEXT_WITHOUT_CANDIDATES;
+		tail_rows = key_forms[at].tail;
+		index_span = key_forms[at].spans;
+		thin_only = key_forms[at].thin;
+		picks_merges = picks_rings = picks_sends = 0;
+		const bool is_ready = programs_prepare(
+			key_forms[at].split, key_forms[at].exchange,
+			key_forms[at].chunk_core, key_forms[at].rows, shares);
+		expect(is_ready,
+		       "index_key_shares: the programs of every form prepare");
+		printf("index_key_shares: split %" PRIu32 ", %" PRIu32
+		       " rows, chunk_core %d: %" PRIu64 " merges, %" PRIu64
+		       " rings, %" PRIu64 " copies\n",
+		       key_forms[at].split, key_forms[at].rows,
+		       (int)key_forms[at].chunk_core, picks_merges, picks_rings,
+		       picks_sends);
+		expect(!is_ready || (picks_merges != 0 && picks_rings != 0 &&
+				     (picks_sends != 0) == key_forms[at].sends),
+		       "index_key_shares: copies in the pipeline's halves, the ring elsewhere");
+		for (uint32_t program = 0; program < SPLIT_PROGRAMS; program++)
+			free(shares[program]);
+	}
+	index_key_shares = index_span = thin_only = false;
+	tail_rows = 0;
+	context_tokens = DS41F_CONTEXT_WITHOUT_CANDIDATES;
 	/* --prefill_tail_sets=1: a tail program's trunk products one launch (and one reduce) over its 64-row groups */
 	struct execution_program *sets_widest[SPLIT_PROGRAMS] = { 0 },
 				 *sets_short[SPLIT_PROGRAMS] = { 0 };
@@ -1246,6 +1806,8 @@ int main(void)
 			free(longer[index]);
 		}
 	}
+	span_kernels_check(rings, SPLIT_WIDEST_ROWS);
+	span_kernels_check(rings, SPLIT_WIDE_ROWS / SPLIT_HALVES);
 	/* by the chunk's rows at 1M (a stage's thin program alone): 1,024 rows hold the whole span, 512 half of it */
 	static const struct {
 		uint32_t rows, taken;

@@ -37,6 +37,7 @@
 #include "models/deepseek_v41_flash/hyper_connection/ds41f_hyper_connection.h"
 #include "engine/library/tensor_parallel/peer_row_copy.h"
 #include "models/deepseek_v41_flash/indexer/ds41f_index_scan.h"
+#include "models/deepseek_v41_flash/indexer/ds41f_index_share_records.h"
 #include "models/deepseek_v41_flash/vision/ds41f_image_routing.h"
 #include "models/deepseek_v41_flash/moe/ds41f_router.h"
 #include "engine/library/block_scaled_linear/relaxed_linear.h"
@@ -184,28 +185,30 @@ copies_put(struct ds41f_builder *b,
 	return DS41F_THEN(ds41f_put(b, behind));
 }
 
-/* split_overlap's pipeline's gathers apply to the selected half: copy-engine sums (direct routes, four ranks,
- * BF16) on
- * both sites' channels and whole quarters of slabs. */
-bool ds41f_gathers_apply(const struct ds41f_builder *b)
+/* split_overlap's pipeline sums by copy engines (direct routes, four ranks, BF16) on both sites' channels. */
+bool ds41f_copies_apply(const struct ds41f_builder *b)
 {
 	const struct ds41f_tp2_layer_plan *const tensor = b->tensor_layer;
 	bool apply = tensor != NULL &&
 		     tensor->split_overlap >= DS41F_SPLIT_PIPELINE &&
-		     b->half_view_first != 0 &&
-		     b->chunk_view >= b->half_view_first &&
 		     tensor->shared_channels && !b->tensor_local_stub &&
 		     !tensor->parallel_publish &&
 		     tensor->wide_exchange >= DS41F_TP_EXCHANGE_CE_OWNER_SUMS &&
-		     tensor->rank_count == DS41F_TP4_RANKS &&
-		     b->chunk_rows % (DS41F_TP4_RANKS * LINEAR_MAXIMUM_ROWS) ==
-			     0;
+		     tensor->rank_count == DS41F_TP4_RANKS;
 	for (uint32_t site = 0; site < DS41F_TP2_SITES && apply; site++)
 		apply = tensor->collectives[site].arguments.incoming_host_mask ==
 				0 &&
 			tensor->collectives[site].arguments.payload_format ==
 				ORDERED_PUSH_BF16;
 	return apply;
+}
+
+/* The pipeline's gathers of a quarter a rank apply to the selected half: those copies, and whole quarters of slabs. */
+bool ds41f_gathers_apply(const struct ds41f_builder *b)
+{
+	return b->half_view_first != 0 && b->chunk_view >= b->half_view_first &&
+	       b->chunk_rows % (DS41F_TP4_RANKS * LINEAR_MAXIMUM_ROWS) == 0 &&
+	       ds41f_copies_apply(b);
 }
 
 /* tp_exchange.h's wide form: its launches in their order */
@@ -809,6 +812,122 @@ MUST_CHECK result_status ds41f_tensor_complete_slabs(struct ds41f_builder *b,
 	return status;
 }
 
+/* A product of the n-gram rows' values: the matrix as the pack or a FITQ 2.0 folder holds it */
+MUST_CHECK static result_status
+engram_product(struct ds41f_builder *b, const struct ds41f_tensor *matrix,
+	       struct linear_range output)
+{
+	return ds41f_fitq2_matrix(matrix) ?
+		       ds41f_exl3_trunk_bfloat16(
+			       b, matrix, DS41F_ARRAY(ENGRAM_VALUES), output) :
+		       ds41f_trunk(b, matrix, output, NULL, ds41f_no_range);
+}
+
+/* The ranks' quarters of rows, in place, to every rank by the lossless ring in a bank of their own. The bank's peers by
+ * the stage's channel 0 (such banks follow its ring), not the layer's channel: on a thin stage each later layer's
+ * channels lie behind the banks. */
+MUST_CHECK static result_status share_ring_put(struct ds41f_builder *b,
+					       struct linear_range rows,
+					       uint64_t bank,
+					       uint64_t bank_bytes)
+{
+	const struct ds41f_tp2_layer_plan *const tensor = b->tensor_layer;
+	const struct exact_ring_description ring = {
+		.input = rows,
+		.output = rows,
+		.bank = { bank, bank_bytes },
+		.region_offset = tensor->index_share_region_offset,
+		.peer_table_offset = tensor->index_share_peer_table_offset,
+		.deadline_cycles = DS41F_TP2_DEADLINE_CYCLES,
+		.byte_count = (uint32_t)rows.byte_count,
+		.vectors = 1u,
+		.rank = tensor->rank,
+		.mode = EXACT_RING_GATHER
+	};
+	struct kernel_launch launch;
+	const result_status status = exact_ring_prepare(
+		&ring, b->arena, b->exact_ring_kernel, &launch);
+	return DS41F_THEN(ds41f_put(b, &launch));
+}
+
+/* engram_split: the four ranks' gates of b->rows rows, each rank's in its quarter of gates, to every rank by the
+ * lossless ring in the bank of their form. */
+MUST_CHECK static result_status engram_gates_gather(struct ds41f_builder *b,
+						    struct linear_range gates,
+						    uint32_t form)
+{
+	const struct ds41f_tp2_layer_plan *const tensor = b->tensor_layer;
+	const uint32_t capacity = b->plan->limits.row_capacity;
+	const uint64_t first = ds41f_engram_bank_start(capacity, form),
+		       end = ds41f_engram_bank_start(capacity, form + 1u);
+	return share_ring_put(b, gates, tensor->engram_banks + first,
+			      end - first);
+}
+
+/* engram_split: the n-gram rows' launches of a rank, all steps of them: the rows' values, the key of its stream and
+ * the value, its gates, the ranks' gates, the add. In a chunk no other exchange may be in flight beside the ring:
+ * split_layer puts these launches before a side run. */
+MUST_CHECK static result_status
+engram_split_launches(struct ds41f_builder *b, uint32_t layer, uint32_t steps,
+		      const struct ds41f_engram_rows_description *whole)
+{
+	const struct ds41f_tensor *const weights =
+		b->plan->layer_tensors[layer];
+	const struct ds41f_tp2_layer_plan *const tensor = b->tensor_layer;
+	const uint32_t capacity = b->plan->limits.row_capacity;
+	const uint64_t array =
+		b->plan->cards[b->card]
+			.array_offset[DS41F_ARRAY_ENGRAM_PROJECTION];
+	const uint64_t rows_bytes = (uint64_t)b->rows * DS41F_HIDDEN_ROW_BYTES,
+		       into = (uint64_t)b->first_row * DS41F_HIDDEN_ROW_BYTES;
+	uint32_t form = 0;
+	while (form < DS41F_ENGRAM_GATE_FORMS - 1u &&
+	       ds41f_engram_gate_rows(capacity, form) < b->rows)
+		form++;
+	if ((steps & DS41F_ENGRAM_STEPS) != DS41F_ENGRAM_STEPS ||
+	    tensor == NULL || tensor->engram_banks == 0 ||
+	    tensor->rank >= DS41F_STREAMS || array == PROGRAM_NOWHERE)
+		return STATUS_INVALID_ARGUMENT;
+	struct ds41f_engram_split_description split = {
+		.rows = *whole,
+		.addend = { array + into +
+				    ds41f_engram_area_offset(
+					    capacity, DS41F_ENGRAM_AREA_VALUE),
+			    rows_bytes },
+		.gates = { array + ds41f_engram_area_offset(
+					   capacity, DS41F_ENGRAM_AREA_GATES),
+			   0 },
+		.stream = tensor->rank,
+		.gate_rows = ds41f_engram_gate_rows(capacity, form)
+	};
+	split.rows.projection =
+		(struct linear_range){ array + into, rows_bytes };
+	split.gates.byte_count = ds41f_engram_gate_bytes(split.gate_rows);
+	struct kernel_launch launches[DS41F_ENGRAM_SPLIT_LAUNCH_COUNT];
+	result_status status =
+		b->vision_active ?
+			ds41f_image_engram_split_prepare(
+				&split, DS41F_ARRAY(STEP), b->arena, &b->engram,
+				&b->image_routing, launches) :
+			ds41f_engram_split_prepare(&split, b->arena, &b->engram,
+						   launches);
+	status = DS41F_THEN(
+		ds41f_put(b, &launches[DS41F_ENGRAM_SPLIT_VALUES_LAUNCH]));
+	if (!ds41f_fitq2_matrix(DS41F_WEIGHTS(ENGRAM)))
+		status = DS41F_THEN(ds41f_quantize(
+			b, DS41F_ARRAY(ENGRAM_VALUES),
+			DS41F_WEIGHTS(ENGRAM)->shape.input_size));
+	status = DS41F_THEN(engram_product(b, DS41F_WEIGHTS(ENGRAM),
+					   split.rows.projection));
+	status = DS41F_THEN(
+		engram_product(b, DS41F_WEIGHTS(ENGRAM_VALUE), split.addend));
+	status = DS41F_THEN(
+		ds41f_put(b, &launches[DS41F_ENGRAM_SPLIT_OWN_LAUNCH]));
+	status = DS41F_THEN(engram_gates_gather(b, split.gates, form));
+	return DS41F_THEN(
+		ds41f_put(b, &launches[DS41F_ENGRAM_SPLIT_ADD_LAUNCH]));
+}
+
 /* The n-gram steps of layer, in the card's rows of its table (model_program.h). */
 MUST_CHECK result_status ds41f_engram_launches(struct ds41f_builder *b,
 					       uint32_t layer, uint32_t steps)
@@ -816,7 +935,8 @@ MUST_CHECK result_status ds41f_engram_launches(struct ds41f_builder *b,
 	const struct ds41f_tensor *const weights =
 		b->plan->layer_tensors[layer];
 	const uint64_t token_bytes =
-		(uint64_t)DS41F_ENGRAM_ROWS_PER_TOKEN * ENGRAM_ROW_BYTES;
+		(uint64_t)DS41F_ENGRAM_ROWS_PER_TOKEN *
+		engram_row_bytes_of(b->plan->engram_row_code);
 	const uint32_t table = (uint32_t)__builtin_popcountll(
 		DS41F_ENGRAM_LAYERS & ((1ull << layer) - 1u));
 	const uint64_t below = (uint64_t)__builtin_popcount(
@@ -833,8 +953,12 @@ MUST_CHECK result_status ds41f_engram_launches(struct ds41f_builder *b,
 		DS41F_WEIGHTS(ENGRAM_KEY)->stored,
 		DS41F_ARRAY(STREAMS),
 		DS41F_ENGRAM_ROWS_PER_TOKEN,
-		b->rows
+		b->rows,
+		b->plan->engram_row_code,
+		b->plan->engram_row_unit_bits[table]
 	};
+	if (b->plan->engram_split)
+		return engram_split_launches(b, layer, steps, &description);
 	result_status status =
 		(steps & (DS41F_ENGRAM_VALUES | DS41F_ENGRAM_GATE)) == 0 ?
 			DS41F_OK :
@@ -855,23 +979,32 @@ MUST_CHECK result_status ds41f_engram_launches(struct ds41f_builder *b,
 		status = DS41F_THEN(ds41f_put(
 			b, &launches[DS41F_ENGRAM_ROWS_VALUES_LAUNCH]));
 	}
-	if ((steps & DS41F_ENGRAM_PRODUCT) != 0 &&
-	    ds41f_fitq2_matrix(DS41F_WEIGHTS(ENGRAM))) {
-		status = DS41F_THEN(ds41f_exl3_trunk_bfloat16(
-			b, DS41F_WEIGHTS(ENGRAM), DS41F_ARRAY(ENGRAM_VALUES),
-			DS41F_ARRAY(ENGRAM_PROJECTION)));
-	} else if ((steps & DS41F_ENGRAM_PRODUCT) != 0) {
-		status = DS41F_THEN(ds41f_quantize(
-			b, DS41F_ARRAY(ENGRAM_VALUES),
-			DS41F_WEIGHTS(ENGRAM)->shape.input_size));
-		status = DS41F_THEN(ds41f_trunk(b, DS41F_WEIGHTS(ENGRAM),
-						DS41F_ARRAY(ENGRAM_PROJECTION),
-						NULL, ds41f_no_range));
+	if ((steps & DS41F_ENGRAM_PRODUCT) != 0) {
+		if (!ds41f_fitq2_matrix(DS41F_WEIGHTS(ENGRAM)))
+			status = DS41F_THEN(ds41f_quantize(
+				b, DS41F_ARRAY(ENGRAM_VALUES),
+				DS41F_WEIGHTS(ENGRAM)->shape.input_size));
+		status = DS41F_THEN(
+			engram_product(b, DS41F_WEIGHTS(ENGRAM),
+				       DS41F_ARRAY(ENGRAM_PROJECTION)));
 	}
 	return (steps & DS41F_ENGRAM_GATE) != 0 ?
 		       DS41F_THEN(ds41f_put(
 			       b, &launches[DS41F_ENGRAM_ROWS_GATE_LAUNCH])) :
 		       status;
+}
+
+/* ring_live_rows: whether a sum of `vectors` rows in `bytes` is one over a whole BATCH step of the target, its row r
+ * the step's row r: what lets it carry the live rows alone. Not a slab, a view or the draft's: their rows are counted
+ * elsewhere, and a slab without a live row would send nothing, which a bank's next generations may not follow. */
+static bool sums_step_rows(const struct ds41f_builder *b, uint32_t bytes,
+			   uint32_t vectors)
+{
+	return b->ring_live_rows && !b->reads_draft_step &&
+	       b->made->program.kind == PROGRAM_BATCH && b->view == 0 &&
+	       b->first_row == 0 && vectors == b->rows &&
+	       vectors == b->program_rows &&
+	       bytes == vectors * DS41F_HIDDEN * LINEAR_BFLOAT16_BYTES;
 }
 
 /* One lossless ring gather (or the BF16 recipe's ring sum) through the bank of b->rows rows of the site's
@@ -894,7 +1027,7 @@ MUST_CHECK result_status ds41f_exact_gather_bank(
 		&tensor->collectives[site].arguments;
 	const uint32_t packs =
 		bytes / (DS41F_TP4_RANKS * EXACT_RING_PACK_BYTES);
-	const struct exact_ring_description ring = {
+	struct exact_ring_description ring = {
 		.input = input,
 		.output = output,
 		.bank = { ring_offset + ds41f_ring_bank_start(
@@ -914,6 +1047,11 @@ MUST_CHECK result_status ds41f_exact_gather_bank(
 					     EXACT_RING_BF16_SUM_COLUMNS :
 					     EXACT_RING_BF16_SUM
 	};
+	if (ring.mode == EXACT_RING_BF16_SUM_COLUMNS &&
+	    sums_step_rows(b, bytes, vectors))
+		ring.live_step =
+			(struct linear_range){ DS41F_ARRAY(STEP).byte_offset,
+					       STEP_BLOCK_BYTES_VALUE };
 	struct kernel_launch launch;
 	const result_status status = exact_ring_prepare(
 		&ring, b->arena, b->exact_ring_kernel, &launch);
@@ -922,35 +1060,33 @@ MUST_CHECK result_status ds41f_exact_gather_bank(
 
 /* index_share: the ranks' rows of an index layer's array (SHARE_ROWS of row_bytes each, rank after rank from offset on)
  * to every rank, in place, by the lossless ring in its own bank: always eight rows, whatever the program's, so the bank
- * keeps one geometry. The bank's peers by the stage's channel 0 (the banks follow its ring), not the layer's channel:
- * on a thin stage each later layer's channels lie behind the banks. */
+ * keeps one geometry. */
 MUST_CHECK result_status ds41f_index_share_gather(struct ds41f_builder *b,
 						  uint64_t bank,
 						  uint64_t offset,
 						  uint64_t row_bytes)
 {
-	const struct ds41f_tp2_layer_plan *const tensor = b->tensor_layer;
 	const struct linear_range rows = { offset,
 					   LINEAR_MAXIMUM_ROWS * row_bytes };
 	/* the ring writes whole ranks' rows: the slab's 8 lie in the arrays, whose rows are the plan's */
-	if (b->first_row + LINEAR_MAXIMUM_ROWS > b->plan->limits.row_capacity)
-		return STATUS_INVALID_ARGUMENT;
-	const struct exact_ring_description ring = {
-		.input = rows,
-		.output = rows,
-		.bank = { bank, ds41f_index_share_bank_bytes(row_bytes) },
-		.region_offset = tensor->index_share_region_offset,
-		.peer_table_offset = tensor->index_share_peer_table_offset,
-		.deadline_cycles = DS41F_TP2_DEADLINE_CYCLES,
-		.byte_count = (uint32_t)rows.byte_count,
-		.vectors = 1u,
-		.rank = tensor->rank,
-		.mode = EXACT_RING_GATHER
+	return b->first_row + LINEAR_MAXIMUM_ROWS >
+			       b->plan->limits.row_capacity ?
+		       STATUS_INVALID_ARGUMENT :
+		       share_ring_put(b, rows, bank,
+				      ds41f_index_share_bank_bytes(row_bytes));
+}
+
+/* key shares: the cards' picks of eight rows, card after card a stride apart from the picks' start on, to every card,
+ * in place, by the lossless ring in their own bank: as ds41f_index_share_gather */
+MUST_CHECK result_status ds41f_key_picks_gather(struct ds41f_builder *b)
+{
+	const struct ds41f_tp2_layer_plan *const tensor = b->tensor_layer;
+	const struct linear_range picks = {
+		tensor->key_picks,
+		DS41F_KEY_SHARES * ds41f_key_picks_stride(LINEAR_MAXIMUM_ROWS)
 	};
-	struct kernel_launch launch;
-	const result_status status = exact_ring_prepare(
-		&ring, b->arena, b->exact_ring_kernel, &launch);
-	return DS41F_THEN(ds41f_put(b, &launch));
+	return share_ring_put(b, picks, tensor->key_picks_bank,
+			      ds41f_key_picks_bank_bytes());
 }
 
 /* A gather's part of units (slabs, rows) the rank computes: its first and count. A quarter each; gather_balance: the

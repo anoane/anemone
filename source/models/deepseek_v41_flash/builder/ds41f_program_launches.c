@@ -240,6 +240,18 @@ MUST_CHECK result_status ds41f_slices_of(
 					  slice_count_out);
 }
 
+/* engram_split: a rank's rows of the n-gram kernels' matrix, its stream's key and the value (ds41f_plan.h). */
+static bool is_engram_part(const struct ds41f_builder *b,
+			   const struct ds41f_tensor *tensor)
+{
+	if (b->tensor_layer == NULL || !b->plan->engram_split)
+		return false;
+	const struct ds41f_tensor *const local =
+		b->plan->layer_tensors[b->tensor_layer->layer_index];
+	return tensor == &local[DS41F_TENSOR_ENGRAM] ||
+	       tensor == &local[DS41F_TENSOR_ENGRAM_VALUE];
+}
+
 /* exact_dense (ds41f_tp_stage.h): wq_b, wo_a and wo_b are output-axis shards of a full matrix. */
 static bool is_dense_shard(const struct ds41f_builder *b,
 			   const struct ds41f_tensor *tensor)
@@ -253,18 +265,19 @@ static bool is_dense_shard(const struct ds41f_builder *b,
 	       tensor == &local[DS41F_TENSOR_OUTPUT];
 }
 
-/* A dense shard's slice count: the full shape's measured count times the ranks, at most the stamped maximum and
- * the
- * loads of a row (the class-80 exact profile's ordered slices give every output the reference chain at any count,
- * linear.c); the wide form is the full shape's. */
+/* A dense shard's slice count, or an n-gram part's: the full shape's measured count times the ranks, at most the
+ * stamped maximum and the loads of a row (the class-80 exact profile's ordered slices give every output the reference
+ * chain at any count, linear.c); the wide form is the full shape's. */
 MUST_CHECK static result_status
 dense_shard_matrix(const struct ds41f_builder *b,
-		   enum linear_family_code family,
+		   enum linear_family_code family, bool is_engram,
 		   struct linear_matrix *matrix_out)
 {
 	const struct program_limits *const limits = &b->plan->limits;
 	struct matrix_shape_record full = matrix_out->shape;
-	full.output_size *= b->tensor_layer->rank_count;
+	full.output_size =
+		is_engram ? DS41F_ENGRAM_ROWS_PROJECTION :
+			    full.output_size * b->tensor_layer->rank_count;
 	if (b->rows > LINEAR_MAXIMUM_ROWS)
 		return linear_default_wide_form(limits->linear_profile,
 						limits->linear_order, family,
@@ -302,8 +315,9 @@ MUST_CHECK result_status ds41f_matrix_of(const struct ds41f_builder *b,
 		matrix_out->slice_count = 1; /* its sums are whole numbers */
 		return DS41F_OK;
 	}
-	if (is_dense_shard(b, tensor))
-		return dense_shard_matrix(b, family, matrix_out);
+	const bool is_engram = is_engram_part(b, tensor);
+	if (is_engram || is_dense_shard(b, tensor))
+		return dense_shard_matrix(b, family, is_engram, matrix_out);
 	if (b->tensor_layer != NULL && !b->tensor_layer->exact_output_shards) {
 		const struct ds41f_tensor *const local =
 			b->plan->layer_tensors[b->tensor_layer->layer_index];
@@ -393,6 +407,8 @@ MUST_CHECK result_status ds41f_dense_cone(struct ds41f_builder *b,
 	struct kernel_launch *const launch = ds41f_slots(b, 1);
 	const result_status status =
 		dense_linear_prepare(&description, b->arena, &b->dense, launch);
+	if (status == DS41F_OK)
+		ds41f_step_shell_dense(b, &description, launch);
 	if (status == DS41F_OK &&
 	    DS41F_OFFICIAL_REFERENCE(b->plan->limits) != 0 &&
 	    shape->input_size == DS41F_HIDDEN &&
@@ -512,6 +528,8 @@ MUST_CHECK result_status ds41f_trunk_of(
 			&description, b->arena, &b->linear, &b->relaxed,
 			b->arithmetic_class, b->plan->limits.cmp_order, folds,
 			launch));
+		if (status == DS41F_OK)
+			ds41f_step_shell_draft(b, launch);
 	}
 	return DS41F_THEN(trunk_cone(b, launch));
 }

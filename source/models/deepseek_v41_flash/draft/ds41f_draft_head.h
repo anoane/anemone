@@ -20,6 +20,7 @@
 struct ds41f_draft_head_kernels {
 	uint32_t pack;
 	uint32_t product;
+	uint32_t pair;
 	uint32_t position;
 };
 MUST_CHECK result_status ds41f_draft_head_kernels_prepare(
@@ -72,5 +73,11 @@ ds41f_draft_head_prepare(const struct ds41f_draft_head_description *description,
 			 uint64_t arena_byte_count,
 			 const struct ds41f_draft_head_kernels *kernels,
 			 struct kernel_launch *launches_out);
+/* The products of two to DS41F_DRAFT_GROUP drafts, each as ds41f_draft_head_prepare gave it, in one launch that reads
+ * the codes once. They share nothing they write; launch_out may be one of them. */
+MUST_CHECK result_status ds41f_draft_products_prepare(
+	const struct kernel_launch *const *products, uint32_t count,
+	const struct ds41f_draft_head_kernels *kernels,
+	struct kernel_launch *launch_out);
 
 #endif

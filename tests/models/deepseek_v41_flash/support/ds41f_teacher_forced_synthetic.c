@@ -750,6 +750,7 @@ void ds41f_test_synthetic_program_build(struct ds41f_test_synthetic_program *mad
 			card_launches[card],
 			NULL,
 			0,
+			0,
 			PROGRAM_NOWHERE
 		};
 	}
@@ -834,7 +835,7 @@ bool ds41f_test_synthetic_cards_set(struct device_card **cards,
 		   ds41f_router_kernels_prepare(backend, cards[card],
 						&kernels[card].router) ==
 			   STATUS_OK &&
-		   ds41f_engram_rows_kernels_prepare(backend, cards[card],
+		   ds41f_engram_rows_kernels_prepare(backend, cards[card], 0,
 						     &kernels[card].engram) ==
 			   STATUS_OK &&
 		   ds41f_site_front_kernels_prepare(backend, cards[card],

@@ -91,6 +91,11 @@ void engine_live_step(struct inference_engine *engine,
 	worker->steps[kind]++;
 	worker->steps[STATS_DRAFT_KIND] += step_drafts(rows, row_count) ? 1u :
 									  0u;
+	if (!engine->is_batch) {
+		const uint32_t drafts = step_draft_count(rows, row_count);
+		if (drafts <= SHARED_STEP_MOST_USERS)
+			worker->drafting_steps[drafts]++;
+	}
 	worker->step_samples[worker->step_ring_next] =
 		(struct stats_step_sample){
 			now, submitted_ns != 0 && now >= submitted_ns ?
@@ -138,6 +143,9 @@ void engine_live_publish(struct inference_engine *engine)
 	live->flights = engine->steps.count + engine->lane.count;
 	if (live->steps_landed != worker->steps_landed) {
 		live->steps_landed = worker->steps_landed;
+		memcpy(live->drafting_steps, worker->drafting_steps,
+		       sizeof(live->drafting_steps));
+		live->pair_left_out = worker->pair_left_out;
 		live->prefill_tokens = worker->prefill_tokens;
 		live->step_ring_count = worker->step_ring_count;
 		live->step_ring_next = worker->step_ring_next;

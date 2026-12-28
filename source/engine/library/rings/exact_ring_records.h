@@ -18,7 +18,6 @@
 #define EXACT_RING_SUM_EPOCH_HOPS 12u
 #define EXACT_RING_GRID_GROWTH 2u
 #define EXACT_RING_BLOCKS 16u
-#define EXACT_RING_RESERVED_WORDS 2u
 #define EXACT_RING_METADATA_BYTES 128u
 #define EXACT_RING_GATHER 0u
 #define EXACT_RING_BF16_SUM 1u
@@ -47,7 +46,14 @@ struct exact_ring_arguments {
 	uint32_t vectors;
 	uint32_t rank;
 	uint32_t mode;
-	uint64_t reserved_words[EXACT_RING_RESERVED_WORDS];
+	/* Column sums only: 0, or 1 + the arena offset of the step's struct step_block (step_records.h): the sum
+	 * then carries the step's live rows alone (row_count of them, the first ones), and the output's rows behind
+	 * keep what they held. A step without rows (a drain) carries all of them, so every generation of a bank goes
+	 * round the whole ring; every block of the grid counts its generation, one without a live pack too. All ranks
+	 * read the same count: a rank with more live rows than its neighbour waits for packs that nobody sends, to
+	 * its deadline and trap. */
+	uint64_t live_step;
+	uint64_t reserved_zero;
 };
 
 RECORD_HAS(exact_ring_arguments, EXACT_RING_ARGUMENT_BYTES);

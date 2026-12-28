@@ -87,6 +87,16 @@ enum model_state_dump {
 	MODEL_DUMP_SAMPLER_COUNTS /* DIAG_SAMPLER_NUCLEUS: how the vocabulary shards' samplers found their nuclei */
 };
 
+/* From how many sessions that write answers on a step takes two of them (0: never): a pipeline's, and the decode
+ * lane's beside a prompt, with that many of the lane's steps in flight at most meanwhile (0: as many as with fewer
+ * sessions) */
+struct pair_step_choice {
+	uint32_t users_from, lane_users_from, lane_steps;
+	uint32_t sessions; /* given: how many the program drafts for (0: two) */
+	uint32_t max_users; /* the most that may share a step: a program for each number from two on */
+	struct shared_step_prices prices;
+};
+
 struct model_program_operations {
 	MUST_CHECK result_status (*describe)(
 		const struct pack_record *pack,
@@ -181,6 +191,16 @@ struct model_program_operations {
 		const struct card_description_record *descriptions,
 		enum program_kind kind, uint32_t row_count, bool has_images,
 		struct execution_program **program_out);
+	/* Optional (NULL: the model has none). The thin program of row_count rows that drafts for choice_out->sessions
+	 * sessions in one step (execution_program.draft_sessions); the choice says when the engine takes it.
+	 * *program_out NULL: the plan was made without one. */
+	MUST_CHECK result_status (*pair_program_prepare)(
+		const struct model_plan *plan,
+		const struct backend_operations *backend,
+		struct device_card *const *cards,
+		const struct card_description_record *descriptions,
+		uint32_t row_count, struct execution_program **program_out,
+		struct pair_step_choice *choice_out);
 };
 
 #endif

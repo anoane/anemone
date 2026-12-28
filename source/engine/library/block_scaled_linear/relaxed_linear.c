@@ -64,6 +64,23 @@ _Static_assert(COUNT_OF(relaxed_kernels) == KERNEL_COUNT &&
 static const uint32_t decode_slice_counts[] = { LINEAR_EVERY_SLICE_COUNT };
 #undef LINEAR_SLICE_STAMP
 
+/* One kernel of the module into handle_out, or its status behind the error line that names it. */
+MUST_CHECK static result_status
+relaxed_kernel_prepare(const struct backend_operations *backend,
+		       struct device_card *card, const char *module,
+		       const struct relaxed_kernel *kernel,
+		       uint32_t *handle_out)
+{
+	*handle_out = BACKEND_NO_KERNEL;
+	const result_status status = backend->kernel_prepare(
+		card, module, kernel->function_name,
+		kernel->argument_byte_count, handle_out);
+	if (status != STATUS_OK)
+		LOG_ERROR("the relaxed kernels: %s is not prepared: %s",
+			  kernel->function_name, status_text(status));
+	return status;
+}
+
 result_status relaxed_linear_kernels_prepare(
 	const struct backend_operations *backend, struct device_card *card,
 	const char *module, uint32_t arithmetic_class,
@@ -82,21 +99,42 @@ result_status relaxed_linear_kernels_prepare(
 		return STATUS_UNSUPPORTED;
 	}
 	for (uint32_t index = 0; index < KERNEL_COUNT; index++) {
-		handles[index] = BACKEND_NO_KERNEL;
-		const result_status status = backend->kernel_prepare(
-			card, module,
-			relaxed_kernels[index].function_name,
-			relaxed_kernels[index].argument_byte_count,
+		const result_status status = relaxed_kernel_prepare(
+			backend, card, module, &relaxed_kernels[index],
 			&handles[index]);
-		if (status != STATUS_OK) {
-			LOG_ERROR("the relaxed kernels: %s is not prepared: %s",
-				  relaxed_kernels[index].function_name,
-				  status_text(status));
+		if (status != STATUS_OK)
 			return status;
-		}
 	}
 	memcpy(kernels_out, handles, sizeof(*kernels_out));
 	return STATUS_OK;
+}
+
+result_status
+relaxed_linear_words_prepare(const struct backend_operations *backend,
+			     struct device_card *card, const char *module,
+			     struct relaxed_linear_kernels *kernels)
+{
+	static const struct relaxed_kernel quantized = {
+		KERNEL_ORDERED_WIDE_QUANTIZED_WORDS,
+		TRUNK_RELAXED_QUANTIZED_ARGUMENT_BYTES
+	};
+	static const struct relaxed_kernel bfloat16 = {
+		KERNEL_ORDERED_WIDE_BFLOAT16_WORDS,
+		TRUNK_RELAXED_BFLOAT16_ARGUMENT_BYTES
+	};
+	if (backend == NULL || backend->kernel_prepare == NULL ||
+	    card == NULL || module == NULL || kernels == NULL) {
+		LOG_ERROR("the relaxed kernels in words: a missing argument");
+		return STATUS_INVALID_ARGUMENT;
+	}
+	const result_status status = relaxed_kernel_prepare(
+		backend, card, module, &quantized,
+		&kernels->ordered_wide_quantized[RELAXED_TILE_SMALL]);
+	return status != STATUS_OK ?
+		       status :
+		       relaxed_kernel_prepare(backend, card, module, &bfloat16,
+					      &kernels->ordered_wide_bfloat16
+						       [RELAXED_TILE_SMALL]);
 }
 
 result_status relaxed_fold_check(enum relaxed_rows_code rows,

@@ -38,7 +38,35 @@
 	(((1u << (FITQ2_CODES + 1u)) - 1u) & ~((1u << FITQ2_FQ5) - 1u))
 /* those with a second form that keeps a digit a lane: fq1p5 to fq3p5 */
 #define FITQ2_ROWS_DIGIT_CODES ((1u << FITQ2_FQ4) - (1u << FITQ2_FQ1P5))
+/* The sets of three neighbours with kernels of their own for calls of FITQ2_ROWS_MOST rows, a digit a lane, where two
+ * rows of a job share a read (`by_twos`): a launch a pass takes the whole set, quarter codes too. SET(name, the first
+ * code, the warps of a whole matrix's down): three of six cells, a multiprocessor's blocks twice as many, where no
+ * count of live rows was measured slower than with six of three */
+#define FITQ2_ROWS_OWN_THREE 7u /* the bits of three neighbours */
+#define FITQ2_ROWS_OWN_CODES(first) (FITQ2_ROWS_OWN_THREE << (first))
+#define FITQ2_ROWS_FEW_DOWN_WARPS 3u
+#define FITQ2_ROWS_OWN_SETS(SET)                                    \
+	SET(fq0p75_fq1p25, FITQ2_FQ0P75, FITQ2_ROWS_FEW_DOWN_WARPS) \
+	SET(fq1_fq1p5, FITQ2_FQ1, FITQ2_ROWS_FEW_DOWN_WARPS)        \
+	SET(fq1p25_fq1p75, FITQ2_FQ1P25, FITQ2_ROWS_FEW_DOWN_WARPS) \
+	SET(fq1p5_fq2, FITQ2_FQ1P5, FITQ2_ROWS_FEW_DOWN_WARPS)      \
+	SET(fq1p75_fq2p5, FITQ2_FQ1P75, FITQ2_ROWS_DOWN_WARPS)      \
+	SET(fq2_fq3, FITQ2_FQ2, FITQ2_ROWS_DOWN_WARPS)              \
+	SET(fq2p5_fq3p5, FITQ2_FQ2P5, FITQ2_ROWS_DOWN_WARPS)        \
+	SET(fq3_fq4, FITQ2_FQ3, FITQ2_ROWS_DOWN_WARPS)              \
+	SET(fq3p5_fq4p5, FITQ2_FQ3P5, FITQ2_ROWS_DOWN_WARPS)
+#define FITQ2_ROWS_A_READ 2u /* rows of a job that share a read there */
 #define FITQ2_ROWS_OPERAND_BYTES (FITQ2_BLOCK + FITQ2_RING_LANE_BYTES)
+
+/* What the blocks of a tile's gate and up, 128 inner outputs of a place, leave for the last of them in the scratch
+ * (fitq2_moe_records.h): four sums a lane, projection and split, of 32 bits or, of the wide codes, of 64. A tile has
+ * the room of the widest whatever its code, and a launch's sums lie close from its first byte on: launches of other
+ * codes share no byte, one behind the other or side by side. */
+#define FITQ2_ROWS_LANE_SUM_WORDS 8u
+struct fitq2_rows_parts {
+	uint32_t words[FITQ2_ROWS_SPLITS * FITQ2_MOE_PROJECTIONS *
+		       FITQ2_RING_LANES * FITQ2_ROWS_LANE_SUM_WORDS];
+};
 
 #define FITQ2_STEP_RECORD_BYTES 112u
 struct fitq2_step_record {
