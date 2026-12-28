@@ -12,7 +12,9 @@
  * every rank an odd one takes the rank pair's other (the alternation), its chunks again on four distinct ranks; no
  * rotation, the rank's own. The three-way rotation by layer: no record rotated, every expert and either format of a
  * target layer at one chunk a rank, rank 0's its own, the four chunks on four ranks, and each of ranks 1-3 narrow in a
- * third of the target layers; a draft layer at the rank's own.
+ * third of the target layers; a draft layer at the rank's own. The four-way rotation by layer: the same with chunk
+ * (rank + layer) % 4 on every rank, each narrow in half of the target layers, a draft layer too where every rank holds
+ * the draft (draft_layers), else at the rank's own.
  */
 #include <stdbool.h>
 #include <stdint.h>
@@ -233,6 +235,51 @@ static void layer_rotation(void)
 		       mode, rank, DS41F_LAYERS, narrow_layers[rank]);
 }
 
+/* the four-way rotation by layer: chunk (rank + layer) % 4 for a layer's every expert, the ranks level */
+static void layer_rotation_four_way(void)
+{
+	const uint32_t mode = DS41F_EXL3_TC_ROTATION_LAYERS_FOUR_WAY;
+	uint32_t narrow_layers[RANKS] = { 0 };
+	for (uint32_t layer = 0; layer < LAYERS; layer++) {
+		const bool target = layer < DS41F_LAYERS;
+		uint32_t held = 0, held_alone = 0;
+		for (uint32_t rank = 0; rank < RANKS; rank++) {
+			expect(!ds41f_exl3_tc_layer_rotated(mode, RANKS, layer,
+							    TARGET_BITS) &&
+				       ds41f_exl3_tc_layer_rotation(
+					       mode, rank, RANKS, layer,
+					       TARGET_BITS) == 0,
+			       "four ways by layer: no record is rotated", mode,
+			       rank, layer, 0);
+			for (uint32_t expert = 0; expert < EXPERTS; expert++)
+				expect(ds41f_exl3_tc_expert_chunk(
+					       mode, true, rank, layer, false,
+					       expert) ==
+					       (rank + layer) % RANKS,
+				       "four ways by layer: every expert at the layer's chunk",
+				       mode, rank, layer, expert);
+			const uint32_t alone = ds41f_exl3_tc_expert_chunk(
+				mode, false, rank, layer, false, 0);
+			expect(alone ==
+				       (target ? (rank + layer) % RANKS : rank),
+			       "four ways by layer: a draft on one rank keeps its own",
+			       mode, rank, layer, 0);
+			held |= 1u << (rank + layer) % RANKS;
+			held_alone |= 1u << alone;
+			narrow_layers[rank] +=
+				target && chunk_width(alone) == NARROW ? 1u :
+									 0u;
+		}
+		expect(held == (1u << RANKS) - 1u && held_alone == held,
+		       "four ways by layer: a layer's chunks on four distinct ranks",
+		       mode, RANKS, layer, 0);
+	}
+	for (uint32_t rank = 0; rank < RANKS; rank++)
+		expect(narrow_layers[rank] == DS41F_LAYERS / FOUR_WAY_WIDTHS,
+		       "four ways by layer: every rank narrow in half of the layers",
+		       mode, rank, DS41F_LAYERS, narrow_layers[rank]);
+}
+
 int main(void)
 {
 	static const uint32_t modes[] = { DS41F_EXL3_TC_ROTATION_FOUR_WAY,
@@ -299,6 +346,7 @@ int main(void)
 	narrow_masks();
 	loader_chunks();
 	layer_rotation();
+	layer_rotation_four_way();
 	printf("exl3_rotation_test %s\n", failures == 0 ? "passed" : "failed");
 	return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

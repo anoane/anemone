@@ -195,6 +195,10 @@ class VirtualPackTest(unittest.TestCase):
             fields = dict(re.findall(r'\.(\w+)\s*=\s*([^,\s]+)', entry))
             if 'map_word' not in fields:
                 continue
+            if name == 'WEIGHT_FORMAT_FITQ2':  # no codebook of this tool: the engine reads such a folder as it lies
+                self.assertEqual((fields['map_word'], fields['codebook']), ('"fitq2"', 'EXL3_CODEBOOK_FITQ2'))
+                self.assertNotIn('fitq2', [word for _, word, _ in make_virtual_pack.CODEBOOKS.values()])
+                continue
             word, codebook = fields['map_word'].strip('"'), fields['codebook']
             widths = codebook.replace('CODEBOOK_MUL1', 'WIDTHS').replace('CODEBOOK_', '') + (
                 '_WIDTHS' if codebook != 'EXL3_CODEBOOK_MUL1' else '')

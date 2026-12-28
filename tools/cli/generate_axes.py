@@ -727,6 +727,12 @@ def split_ladders(split):
     text = SPLITS_SOURCE.read_text()
     macros = {name: body.replace("\\\n", " ") for name, body in
               re.findall(r"^#define (\w+)[ \t]+((?:.*\\\n)*.*)$", text, re.M)}
+
+    def expanded(code):
+        for _ in range(len(macros)):  # each pass expands one level
+            code = re.sub(r"\b(\w+)\b", lambda word: macros.get(word.group(1), word.group(1)), code)
+        return code
+
     start = re.search(rf"\[GPU_SPLIT_{split.upper()}\]\s*=\s*\{{", text)
     if start is None:
         return [], None
@@ -734,7 +740,7 @@ def split_ladders(split):
     while depth:
         depth += {"{": 1, "}": -1}.get(text[end], 0)
         end += 1
-    body = text[start.end():end - 1]
+    body = expanded(text[start.end():end - 1])  # several splits' common fields are a macro
     order_key = re.search(r"\.fit_rung_order_key\s*=\s*\"([^\"]*)\"", body)
     ladders = []
     for field, label in LADDERS:
@@ -744,9 +750,7 @@ def split_ladders(split):
         array = re.search(rf"static const char \*const {named.group(1)}\[\] = \{{(.*?)\}};", text, re.S)
         if array is None:
             raise ValueError(f"{split}: {field} {named.group(1)} has no array in {SPLITS_SOURCE.name}")
-        items = array.group(1)
-        for _ in range(len(macros)):  # each pass expands one level
-            items = re.sub(r"\b(\w+)\b", lambda word: macros.get(word.group(1), word.group(1)), items)
+        items = expanded(array.group(1))
         rungs = []
         for item in re.split(r",", re.sub(r"/\*.*?\*/", "", items, flags=re.S)):
             literals = re.findall(r'"((?:[^"\\]|\\.)*)"', item)

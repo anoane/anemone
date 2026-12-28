@@ -230,6 +230,14 @@ struct model_split_support {
 	 * that holds the most sessions, among equals the wide rows' (cli_fit.c batch_oracle_most); false: the first
 	 * that holds the thin fit's */
 	bool batch_most_sessions;
+	/* with it: every session counts, also those above a full step, before the wide rows do */
+	bool batch_every_session;
+	/* on another split's axis rows (gpu_splits.h axes_of): a word of their sets and the word this split takes in
+	 * its place, both or neither */
+	const char *axis_word, *axis_word_here;
+	/* there too: the class a start prints and the refusal of exactness=exact in this split's own words, for the
+	 * rows name the other split and its map's figures; NULL on a split with rows of its own */
+	const char *axis_class, *axis_exact_refusal;
 	bool engram_step_io_default; /* Engram step I/O by default (measured there), --engram_step_io unset */
 	/* --tp_parallel_launch unset: TP_PARALLEL_LAUNCH_FRONT_STEPS (a front step's groups from a launcher a card);
 	 * false: 0 */
@@ -404,6 +412,11 @@ struct model_options_operations {
 	bool (*map_layout)(const struct pack_record *pack, bool focus_prefill,
 			   uint32_t *tail_out, const char **layout_out,
 			   const char **name_out);
+	/* optional (NULL: none does): on a split of a FITQ 2.0 folder, the first of the layers whose routed experts
+	 * keep the original weights, to the last one; the count of layers where none does */
+	uint32_t (*fitq2_original_from)(void);
+	/* optional (NULL: none are): there too, whether the matrices beside the routed experts come from the folder */
+	bool (*fitq2_dense)(void);
 };
 
 #endif

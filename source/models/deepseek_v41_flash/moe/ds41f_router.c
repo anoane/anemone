@@ -40,6 +40,7 @@ static const struct kernel_name kernel_names[] = {
 	{ KERNEL_ROUTER_WIDE_PLACE, ROUTER_WIDE_ARGUMENT_BYTES },
 	{ KERNEL_ROUTER_WIDE_JOBS, ROUTER_WIDE_ARGUMENT_BYTES },
 	{ KERNEL_ROUTER_WIDE_SMALL, ROUTER_WIDE_ARGUMENT_BYTES },
+	{ KERNEL_ROUTER_WIDE_CONE, ROUTER_WIDE_CONE_ARGUMENT_BYTES },
 };
 _Static_assert(
 	sizeof(struct ds41f_router_kernels_record) ==

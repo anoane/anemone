@@ -146,7 +146,7 @@ Native families retain `model_name`, `engine` and their original meanings:
 | Family | Type / extra label keys |
 | --- | --- |
 | `anemone_requests_admitted_total` | Counter; none. |
-| `anemone_requests_finished_total` | Counter; `finished_reason`: stop, length, tool_calls, error, cancelled. |
+| `anemone_requests_finished_total` | Counter; `finished_reason`: stop, length, tool_calls, error, cancelled (the client left, or the server stopped, before the answer was whole; an answer ended by a stop string or a finished tool call counts as stop or tool_calls). |
 | `anemone_request_refusals_total` | Counter; `status_class`: 4xx, 5xx. A refused admitted waiter can also have a terminal error; do not add these counters. |
 | `anemone_prefill_tokens_total` | Counter of actual new prompt computation; none. |
 | `anemone_prefix_lost_requests_total`, `anemone_prefix_lost_tokens_total` | Counters of prompts that began cold though an idle slot of their cache namespace had run more than 3,968 of their first tokens, and of those tokens: the slot's session went on too far behind them for its attention window to be kept, and no prompt-end checkpoint stood there; 0 under `--prefill_prefix_stable` and `--prefix_reuse_exact`, which read a prompt cold for its bits' sake; none. |

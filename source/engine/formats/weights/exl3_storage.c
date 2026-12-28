@@ -11,15 +11,26 @@
 #include "common/status.h"
 #include "weight_format_seam.h"
 
-static uint64_t exl3_matrix_bytes(uint32_t inputs, uint32_t outputs,
-				  uint32_t bits_x2)
+/* A matrix's bytes in its source: tiles, suh, svh, row scales */
+static uint64_t matrix_bytes(uint64_t inputs, uint64_t outputs,
+			     uint32_t codebook, uint32_t stored_width)
 {
-	return exl3_code_bytes(inputs, outputs, bits_x2) +
-	       ((uint64_t)inputs + outputs) * EXL3_HALF_BYTES;
+	return exl3_tiles_bytes(inputs, outputs,
+				exl3_tile_words(codebook, stored_width)) +
+	       (inputs + outputs) * EXL3_HALF_BYTES +
+	       exl3_row_scale_bytes(codebook, outputs);
 }
 
 result_status exl3_matrix_slice_prepare(const struct exl3_matrix_slice *slice,
 					struct exl3_slice_sizes *sizes_out)
+{
+	return exl3_codebook_slice_prepare(slice, EXL3_CODEBOOK_MUL1,
+					   sizes_out);
+}
+
+result_status exl3_codebook_slice_prepare(const struct exl3_matrix_slice *slice,
+					  uint32_t codebook,
+					  struct exl3_slice_sizes *sizes_out)
 {
 	if (slice == NULL || sizes_out == NULL || slice->reserved_zero != 0 ||
 	    slice->input_count == 0 || slice->output_count == 0 ||
@@ -33,15 +44,16 @@ result_status exl3_matrix_slice_prepare(const struct exl3_matrix_slice *slice,
 	    slice->input_count > slice->input_size - slice->input_begin ||
 	    slice->output_begin > slice->output_size ||
 	    slice->output_count > slice->output_size - slice->output_begin ||
-	    !exl3_width_supported(slice->bits_per_weight)) {
+	    !exl3_codebook_width_supported(codebook, slice->bits_per_weight)) {
 		return STATUS_INVALID_ARGUMENT;
 	}
-	const uint32_t bits_x2 = exl3_bits_x2(slice->bits_per_weight);
 	const struct exl3_slice_sizes sizes = {
-		.source_bytes = exl3_matrix_bytes(slice->input_size,
-						  slice->output_size, bits_x2),
-		.packed_bytes = exl3_matrix_bytes(slice->input_count,
-						  slice->output_count, bits_x2)
+		.source_bytes = matrix_bytes(slice->input_size,
+					     slice->output_size, codebook,
+					     slice->bits_per_weight),
+		.packed_bytes = matrix_bytes(slice->input_count,
+					     slice->output_count, codebook,
+					     slice->bits_per_weight)
 	};
 	*sizes_out = sizes;
 	return STATUS_OK;
@@ -59,23 +71,42 @@ static bool spans_apart(const void *source, size_t source_bytes,
 		destination_address >= source_address + source_bytes);
 }
 
-/* The slice's tiles of the source's trellis, a row of tiles at a time */
-static void trellis_copy(const struct exl3_matrix_slice *slice,
-			 uint32_t bits_x2, const unsigned char *source,
-			 unsigned char *destination)
+/* The slice's tiles of the source's, a row of tiles at a time; FITQ2's, whose cells of 128 x 128 lie by rows of
+ * outputs, a row of cells */
+static void tiles_copy(const struct exl3_matrix_slice *slice, uint32_t codebook,
+		       uint32_t tile_words, const unsigned char *source,
+		       unsigned char *destination)
 {
+	if (codebook == EXL3_CODEBOOK_FITQ2) {
+		const uint64_t source_row = exl3_tiles_bytes(slice->input_size,
+							     EXL3_TRANSFORM,
+							     tile_words),
+			       copied_row = exl3_tiles_bytes(slice->input_count,
+							     EXL3_TRANSFORM,
+							     tile_words),
+			       first = exl3_tiles_bytes(slice->input_begin,
+							EXL3_TRANSFORM,
+							tile_words);
+		for (uint32_t row = 0;
+		     row < slice->output_count / EXL3_TRANSFORM; row++)
+			memcpy(destination + row * copied_row,
+			       source + first +
+				       (slice->output_begin / EXL3_TRANSFORM +
+					row) * source_row,
+			       (size_t)copied_row);
+		return;
+	}
 	const uint64_t source_row_bytes =
-		exl3_code_bytes(EXL3_TILE, slice->output_size, bits_x2);
+		exl3_tiles_bytes(EXL3_TILE, slice->output_size, tile_words);
 	const uint64_t copied_row_bytes =
-		exl3_code_bytes(EXL3_TILE, slice->output_count, bits_x2);
-	const uint64_t first_code_byte =
+		exl3_tiles_bytes(EXL3_TILE, slice->output_count, tile_words);
+	const uint64_t first_byte =
 		(uint64_t)(slice->input_begin / EXL3_TILE) * source_row_bytes +
-		exl3_code_bytes(EXL3_TILE, slice->output_begin, bits_x2);
-	const uint32_t code_rows = slice->input_count / EXL3_TILE;
-	for (uint32_t row = 0; row < code_rows; row++)
+		exl3_tiles_bytes(EXL3_TILE, slice->output_begin, tile_words);
+	const uint32_t rows = slice->input_count / EXL3_TILE;
+	for (uint32_t row = 0; row < rows; row++)
 		memcpy(destination + (uint64_t)row * copied_row_bytes,
-		       source + first_code_byte +
-			       (uint64_t)row * source_row_bytes,
+		       source + first_byte + (uint64_t)row * source_row_bytes,
 		       (size_t)copied_row_bytes);
 }
 
@@ -84,60 +115,9 @@ result_status exl3_matrix_slice_copy(const struct exl3_matrix_slice *slice,
 				     void *destination,
 				     size_t destination_bytes)
 {
-	if (slice == NULL) {
-		return STATUS_INVALID_ARGUMENT;
-	}
-	/* Snapshot metadata before touching a destination that may contain it. */
-	const struct exl3_matrix_slice description = *slice;
-	slice = &description;
-	struct exl3_slice_sizes sizes;
-	if (source == NULL || destination == NULL ||
-	    exl3_matrix_slice_prepare(slice, &sizes) != STATUS_OK ||
-	    sizes.source_bytes > source_bytes ||
-	    sizes.packed_bytes > destination_bytes) {
-		return STATUS_INVALID_ARGUMENT;
-	}
-	if (!spans_apart(source, source_bytes, destination, destination_bytes))
-		return STATUS_INVALID_ARGUMENT;
-	const unsigned char *const source_values = source;
-	unsigned char *const destination_values = destination;
-	const uint32_t bits_x2 = exl3_bits_x2(slice->bits_per_weight);
-	trellis_copy(slice, bits_x2, source_values, destination_values);
-	const uint64_t source_codes =
-		exl3_code_bytes(slice->input_size, slice->output_size, bits_x2);
-	const uint64_t destination_codes = exl3_code_bytes(
-		slice->input_count, slice->output_count, bits_x2);
-	const size_t input_scale_bytes =
-		(size_t)slice->input_count * EXL3_HALF_BYTES;
-	const size_t output_scale_bytes =
-		(size_t)slice->output_count * EXL3_HALF_BYTES;
-	memcpy(destination_values + destination_codes,
-	       source_values + source_codes +
-		       (uint64_t)slice->input_begin * EXL3_HALF_BYTES,
-	       input_scale_bytes);
-	memcpy(destination_values + destination_codes + input_scale_bytes,
-	       source_values + source_codes +
-		       ((uint64_t)slice->input_size + slice->output_begin) *
-			       EXL3_HALF_BYTES,
-	       output_scale_bytes);
-	return STATUS_OK;
-}
-
-result_status exl3_codebook_slice_prepare(const struct exl3_matrix_slice *slice,
-					  uint32_t codebook,
-					  struct exl3_slice_sizes *sizes_out)
-{
-	struct exl3_slice_sizes sizes;
-	if (sizes_out == NULL || codebook >= EXL3_CODEBOOKS ||
-	    exl3_matrix_slice_prepare(slice, &sizes) != STATUS_OK ||
-	    !exl3_codebook_width_supported(codebook, slice->bits_per_weight))
-		return STATUS_INVALID_ARGUMENT;
-	sizes.source_bytes +=
-		exl3_row_scale_bytes(codebook, slice->output_size);
-	sizes.packed_bytes +=
-		exl3_row_scale_bytes(codebook, slice->output_count);
-	*sizes_out = sizes;
-	return STATUS_OK;
+	return exl3_codebook_slice_copy(slice, EXL3_CODEBOOK_MUL1, source,
+					source_bytes, destination,
+					destination_bytes);
 }
 
 result_status exl3_codebook_slice_copy(const struct exl3_matrix_slice *slice,
@@ -145,33 +125,10 @@ result_status exl3_codebook_slice_copy(const struct exl3_matrix_slice *slice,
 				       size_t source_bytes, void *destination,
 				       size_t destination_bytes)
 {
-	if (slice == NULL)
-		return STATUS_INVALID_ARGUMENT;
-	const struct exl3_matrix_slice description = *slice;
-	struct exl3_slice_sizes sizes;
-	if (exl3_codebook_slice_prepare(&description, codebook, &sizes) !=
-		    STATUS_OK ||
-	    sizes.source_bytes > source_bytes ||
-	    sizes.packed_bytes > destination_bytes)
-		return STATUS_INVALID_ARGUMENT;
-	const result_status status =
-		exl3_matrix_slice_copy(&description, source, source_bytes,
-				       destination, destination_bytes);
-	const uint64_t row_scales =
-		exl3_row_scale_bytes(codebook, description.output_count);
-	if (status != STATUS_OK || row_scales == 0)
-		return status;
-	/* the row scales follow svh in both: the source's whole, the slice's outputs */
-	const uint32_t bits_x2 = exl3_bits_x2(description.bits_per_weight);
-	memcpy((unsigned char *)destination +
-		       exl3_matrix_bytes(description.input_count,
-					 description.output_count, bits_x2),
-	       (const unsigned char *)source +
-		       exl3_matrix_bytes(description.input_size,
-					 description.output_size, bits_x2) +
-		       exl3_row_scale_bytes(codebook, description.output_begin),
-	       (size_t)row_scales);
-	return STATUS_OK;
+	return exl3_placed_slice_copy(slice, codebook,
+				      EXL3_INPUT_SCALES_IN_PLACE, NULL, source,
+				      source_bytes, destination,
+				      destination_bytes);
 }
 
 result_status exl3_placed_slice_prepare(const struct exl3_matrix_slice *slice,
@@ -193,6 +150,14 @@ result_status exl3_placed_slice_prepare(const struct exl3_matrix_slice *slice,
 	return STATUS_OK;
 }
 
+/* A part of the source behind the parts copied before it */
+static unsigned char *part_copy(unsigned char *next, const unsigned char *part,
+				uint64_t bytes)
+{
+	memcpy(next, part, (size_t)bytes);
+	return next + bytes;
+}
+
 result_status
 exl3_placed_slice_copy(const struct exl3_matrix_slice *slice, uint32_t codebook,
 		       enum exl3_input_scales place, const void *input_scales,
@@ -201,13 +166,12 @@ exl3_placed_slice_copy(const struct exl3_matrix_slice *slice, uint32_t codebook,
 {
 	if (slice == NULL)
 		return STATUS_INVALID_ARGUMENT;
+	/* Snapshot metadata before touching a destination that may contain it. */
 	const struct exl3_matrix_slice description = *slice;
-	if (place == EXL3_INPUT_SCALES_IN_PLACE)
-		return exl3_codebook_slice_copy(&description, codebook, source,
-						source_bytes, destination,
-						destination_bytes);
+	const bool in_place = place == EXL3_INPUT_SCALES_IN_PLACE &&
+			      codebook != EXL3_CODEBOOK_FITQ2;
 	struct exl3_slice_sizes sizes;
-	if ((input_scales == NULL && place != EXL3_INPUT_SCALES_LAST) ||
+	if ((input_scales == NULL && place == EXL3_INPUT_SCALES_LEFT_OUT) ||
 	    source == NULL || destination == NULL ||
 	    exl3_placed_slice_prepare(&description, codebook, place, &sizes) !=
 		    STATUS_OK ||
@@ -215,105 +179,123 @@ exl3_placed_slice_copy(const struct exl3_matrix_slice *slice, uint32_t codebook,
 	    sizes.packed_bytes > destination_bytes ||
 	    !spans_apart(source, source_bytes, destination, destination_bytes))
 		return STATUS_INVALID_ARGUMENT;
-	const uint32_t bits_x2 = exl3_bits_x2(description.bits_per_weight);
-	const unsigned char *const vectors =
-		(const unsigned char *)source +
-		exl3_code_bytes(description.input_size, description.output_size,
-				bits_x2);
+	const uint32_t tile_words =
+		exl3_tile_words(codebook, description.bits_per_weight);
+	/* the source's vectors: suh, svh, row scales; FITQ2's in a card's order: row scales, svh, suh */
+	const uint64_t
+		suh_at =
+			exl3_stored_suh_offset(codebook, description.input_size,
+					       description.output_size,
+					       description.bits_per_weight),
+		row_scales_at =
+			codebook == EXL3_CODEBOOK_FITQ2 ?
+				exl3_tiles_bytes(description.input_size,
+						 description.output_size,
+						 tile_words) :
+				suh_at + ((uint64_t)description.input_size +
+					  description.output_size) *
+						 EXL3_HALF_BYTES,
+		svh_at = codebook == EXL3_CODEBOOK_FITQ2 ?
+				 row_scales_at +
+					 exl3_row_scale_bytes(
+						 codebook,
+						 description.output_size) :
+				 suh_at + (uint64_t)description.input_size *
+						  EXL3_HALF_BYTES;
+	const unsigned char *const bytes = source;
 	const unsigned char *const suh =
-		vectors + (uint64_t)description.input_begin * EXL3_HALF_BYTES;
-	const size_t suh_bytes =
-		(size_t)description.input_count * EXL3_HALF_BYTES;
-	if (input_scales != NULL && memcmp(suh, input_scales, suh_bytes) != 0)
+		bytes + suh_at +
+		(uint64_t)description.input_begin * EXL3_HALF_BYTES;
+	const unsigned char *const svh =
+		bytes + svh_at +
+		(uint64_t)description.output_begin * EXL3_HALF_BYTES;
+	const unsigned char *const row_scales =
+		bytes + row_scales_at +
+		exl3_row_scale_bytes(codebook, description.output_begin);
+	const uint64_t suh_bytes = (uint64_t)description.input_count *
+				   EXL3_HALF_BYTES,
+		       svh_bytes = (uint64_t)description.output_count *
+				   EXL3_HALF_BYTES,
+		       row_scale_bytes = exl3_row_scale_bytes(
+			       codebook, description.output_count);
+	if (!in_place && input_scales != NULL &&
+	    memcmp(suh, input_scales, (size_t)suh_bytes) != 0)
 		return STATUS_UNSUPPORTED;
-	trellis_copy(&description, bits_x2, source, destination);
+	tiles_copy(&description, codebook, tile_words, source, destination);
 	unsigned char *next = (unsigned char *)destination +
-			      exl3_code_bytes(description.input_count,
-					      description.output_count,
-					      bits_x2);
-	const size_t row_scales = (size_t)exl3_row_scale_bytes(
-		codebook, description.output_count);
-	memcpy(next,
-	       (const unsigned char *)source +
-		       exl3_matrix_bytes(description.input_size,
-					 description.output_size, bits_x2) +
-		       exl3_row_scale_bytes(codebook, description.output_begin),
-	       row_scales);
-	next += row_scales;
-	const size_t svh_bytes =
-		(size_t)description.output_count * EXL3_HALF_BYTES;
-	memcpy(next,
-	       vectors + ((uint64_t)description.input_size +
-			  description.output_begin) *
-				 EXL3_HALF_BYTES,
-	       svh_bytes);
-	if (place == EXL3_INPUT_SCALES_LAST)
-		memcpy(next + svh_bytes, suh, suh_bytes);
+			      exl3_tiles_bytes(description.input_count,
+					       description.output_count,
+					       tile_words);
+	if (in_place) {
+		next = part_copy(next, suh, suh_bytes);
+		next = part_copy(next, svh, svh_bytes);
+		(void)part_copy(next, row_scales, row_scale_bytes);
+		return STATUS_OK;
+	}
+	next = part_copy(next, row_scales, row_scale_bytes);
+	next = part_copy(next, svh, svh_bytes);
+	if (place != EXL3_INPUT_SCALES_LEFT_OUT)
+		(void)part_copy(next, suh, suh_bytes);
 	return STATUS_OK;
 }
 
-MUST_CHECK result_status exl3_stored_byte_count(
-	const struct matrix_shape_record *shape, uint64_t *byte_count_out)
+/* A codebook's matrix in a pack. A shape or a width the format does not define is STATUS_INVALID_ARGUMENT (a pack's
+ * corrupt record), a width this build does not decode STATUS_UNSUPPORTED. */
+MUST_CHECK static result_status
+codebook_byte_count(const struct matrix_shape_record *shape, uint32_t codebook,
+		    uint64_t *byte_count_out)
 {
 	if (shape == NULL || byte_count_out == NULL ||
 	    shape->reserved_must_be_zero != 0 || shape->input_size == 0 ||
 	    shape->output_size == 0 ||
 	    shape->input_size % EXL3_TRANSFORM != 0 ||
 	    shape->output_size % EXL3_TRANSFORM != 0 ||
-	    exl3_bits_x2(shape->bits_per_weight) == 0) {
+	    exl3_tile_words(codebook, shape->bits_per_weight) == 0) {
 		return STATUS_INVALID_ARGUMENT;
 	}
-	if (!exl3_width_supported(shape->bits_per_weight)) {
+	if (!exl3_codebook_width_supported(codebook, shape->bits_per_weight)) {
 		return STATUS_UNSUPPORTED;
 	}
-	/* Divide before multiplying: even the largest uint32 shapes cannot overflow. */
-	const uint64_t codes =
-		exl3_code_bytes(shape->input_size, shape->output_size,
-				exl3_bits_x2(shape->bits_per_weight));
+	/* The tiles are counted before they are multiplied: at a byte a weight the largest uint32 shape still fits. */
+	const uint64_t tiles = exl3_tiles_bytes(
+		shape->input_size, shape->output_size,
+		exl3_tile_words(codebook, shape->bits_per_weight));
 	const uint64_t vectors =
 		((uint64_t)shape->input_size + shape->output_size) *
-		EXL3_HALF_BYTES;
-	if (codes > UINT64_MAX - vectors) {
+			EXL3_HALF_BYTES +
+		exl3_row_scale_bytes(codebook, shape->output_size);
+	if (tiles > UINT64_MAX - vectors) {
 		return STATUS_INVALID_ARGUMENT;
 	}
-	*byte_count_out = codes + vectors;
+	*byte_count_out = tiles + vectors;
 	return STATUS_OK;
 }
 
-MUST_CHECK result_status exl3_a4nx_stored_byte_count(
-	const struct matrix_shape_record *shape, uint64_t *byte_count_out)
+result_status exl3_stored_byte_count(const struct matrix_shape_record *shape,
+				     uint64_t *byte_count_out)
 {
-	/* mul1's rules first (a shape it refuses is invalid at any width: a pack's corrupt record), then the width */
-	uint64_t byte_count = 0;
-	const result_status status =
-		byte_count_out == NULL ?
-			STATUS_INVALID_ARGUMENT :
-			exl3_stored_byte_count(shape, &byte_count);
-	if (status != STATUS_OK)
-		return status;
-	if (!exl3_codebook_width_supported(EXL3_CODEBOOK_A4NX,
-					   shape->bits_per_weight))
-		return STATUS_UNSUPPORTED;
-	*byte_count_out = byte_count;
-	return STATUS_OK;
+	return codebook_byte_count(shape, EXL3_CODEBOOK_MUL1, byte_count_out);
 }
 
-MUST_CHECK result_status exl3_fitq_stored_byte_count(
-	const struct matrix_shape_record *shape, uint64_t *byte_count_out)
+result_status
+exl3_a4nx_stored_byte_count(const struct matrix_shape_record *shape,
+			    uint64_t *byte_count_out)
 {
-	uint64_t byte_count = 0;
-	const result_status status =
-		byte_count_out == NULL ?
-			STATUS_INVALID_ARGUMENT :
-			exl3_stored_byte_count(shape, &byte_count);
-	if (status != STATUS_OK)
-		return status;
-	if (!exl3_codebook_width_supported(EXL3_CODEBOOK_FITQ,
-					   shape->bits_per_weight))
-		return STATUS_UNSUPPORTED;
-	*byte_count_out = byte_count + exl3_row_scale_bytes(EXL3_CODEBOOK_FITQ,
-							    shape->output_size);
-	return STATUS_OK;
+	return codebook_byte_count(shape, EXL3_CODEBOOK_A4NX, byte_count_out);
+}
+
+result_status
+exl3_fitq_stored_byte_count(const struct matrix_shape_record *shape,
+			    uint64_t *byte_count_out)
+{
+	return codebook_byte_count(shape, EXL3_CODEBOOK_FITQ, byte_count_out);
+}
+
+result_status
+exl3_fitq2_stored_byte_count(const struct matrix_shape_record *shape,
+			     uint64_t *byte_count_out)
+{
+	return codebook_byte_count(shape, EXL3_CODEBOOK_FITQ2, byte_count_out);
 }
 
 uint32_t exl3_codebook_of_format(enum weight_format_code format)
@@ -337,13 +319,23 @@ uint32_t exl3_rotation_of_format(enum weight_format_code format)
 
 uint64_t exl3_card_suh_offset(struct exl3_card_order order, uint32_t codebook,
 			      uint64_t inputs, uint64_t outputs,
-			      uint32_t bits_x2)
+			      uint32_t stored_width)
 {
-	const uint64_t code = exl3_code_bytes(inputs, outputs, bits_x2);
+	const uint64_t tiles = exl3_tiles_bytes(
+		inputs, outputs, exl3_tile_words(codebook, stored_width));
 	return order.suh_last == 0u ?
-		       code :
-		       code + outputs * EXL3_HALF_BYTES +
+		       tiles :
+		       tiles + outputs * EXL3_HALF_BYTES +
 			       exl3_row_scale_bytes(codebook, outputs);
+}
+
+uint64_t exl3_stored_suh_offset(uint32_t codebook, uint64_t inputs,
+				uint64_t outputs, uint32_t stored_width)
+{
+	return exl3_card_suh_offset(
+		(struct exl3_card_order){
+			.suh_last = codebook == EXL3_CODEBOOK_FITQ2 ? 1u : 0u },
+		codebook, inputs, outputs, stored_width);
 }
 
 enum weight_format_code exl3_format_of_rotation(uint32_t codebook,

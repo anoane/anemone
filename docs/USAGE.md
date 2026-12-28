@@ -243,6 +243,49 @@ Two options name the model instead of the positional files; omitting both keeps 
   anemone serve --placement=pp5_a4nx "$DATA/tokenizer.bin" "$DATA/pp5_a4nx_29.exl3map"               # quality: R5
   ```
 
+- `--placement=pp5_fitq2` and `--placement=tp4_fitq2` (R&D, opt-in, lossy) are GPU splits PP5_FITQ2 and TP4_FITQ2: PP5's
+  pipeline and TP4_EXL3's four tensor-parallel cards over a FITQ 2.0 folder, both from the same one. Nothing is
+  converted: the routed experts are read from the folder as it was downloaded, everything else (attention, shared
+  experts, embedding, head, draft, n-gram tables) from the original pack or, with `--safetensors_dir`, the original
+  folder. The start says which layers come from which.
+  - `--fitq2_dir=FOLDER[,FOLDER...]` names the folder (default: `fitq2/` in `--model_dir`). The first holds
+    `fitq_manifest.json` and every shard that is needed; a further one, on another disk, may hold some of them, and the
+    load then reads from both. Every shard is checked against the manifest's sha256 at the first start; a later start
+    knows it by size, time and inode (`~/.config/anemone/fitq2-checked.txt`).
+  - `--fitq2_dense=1` (default 0) takes the matrices beside the routed experts from the folder too: attention, shared
+    experts, n-gram projections, index keys, embedding and head. Norms, routers, draft and n-gram tables stay the
+    original's, so its pack or folder is needed with either value. A start line counts what came from the folder.
+    PP5_FITQ2 with the 2.60 bpw map holds 19 sessions of 1M with it and `--decode_lane=0`, 18 with the default lane.
+  - `--fitq2_fast=0..7` (default 3) is a sum of bits: 1 runs a step's FITQ 2.0 experts by their fast launches, 2 a
+    prompt chunk's, 4 runs the shared expert of a PP5_FITQ2 step beside the routed ones instead of behind them. The
+    matrices of `--fitq2_dense=1` run their fast launches with every value but 0. The outputs are the same bit for bit:
+    0, the plain launches, is for finding a fault.
+  - Every code of the format is read: `fq0p5` to `fq6` and `plain8`, another one a matrix if the folder has it so. The
+    order of the bits that the kernels want is made while a shard is read, in the same bytes.
+  - `--fitq2_original_from=N` keeps the original weights for the routed experts of layers N to 39. PP5_FITQ2's
+    default is 32, so that the PRO runs original layers; 40 takes every layer from the folder. The pipeline's layout
+    follows it, `vision: card 0; embedding: card 0; ` + the layers + `; head: card 4; draft head: card 4`:
+
+  | Name | `--fitq2_original_from` | Layers (cards 0, 1, 2, 3; the PRO, card 4) |
+  |---|---|---|
+  | F32 | 32 | `layers 0..8: card 0; layers 9..17: card 1; layers 18..23: card 2; layers 24..31: card 3; layers 32..39: card 4` |
+  | F40 | 40 | `layers 0..8: card 0; layers 9..16: card 1; layers 17..21: card 2; layers 22..27: card 3; layers 28..39: card 4` |
+
+  Refused, with the reason: a folder of another model or of other activation blocks than 128 inputs, a missing or
+  changed shard, two input sign vectors in one layer's gate and up records, `--fitq2_dir` on another split, either split
+  without a folder, and an EXL3 map beside it. Sessions of 1M that fit with the 2.60 bpw map (162.9 GiB of routed
+  experts), by the serve's own fit on the reference machine: PP5_FITQ2 18 (F32) and 22 (F40), TP4_FITQ2 4; with
+  `--wide_rows=2048` 18, 21 and 4. TP4_FITQ2 reads a prompt in chunks of 2,048 rows where its cards hold as many
+  sessions so as at 1,024, else in chunks of 1,024: 4 of 1M at 2,048 rows, at 1,024 where a card has some 170 to 1,380
+  MiB less free. The start's line says which it took and what the other holds; `--session_slots=4` is tried at both
+  before it is refused, a given `--wide_rows` at that alone. Beside decoding users a chunk has at most 1,024 rows
+  either way (`--prefill_decode_rows=1024`, part of the BATCH set).
+
+  ```sh
+  anemone serve --placement=pp5_fitq2 --card_order=0,1,3,4,2 --fitq2_dir="$FITQ2" "$DATA/tokenizer.bin" "$DATA/original.anemone"
+  anemone serve --placement=tp4_fitq2 --fitq2_dir="$FITQ2" "$DATA/tokenizer.bin" "$DATA/original.anemone"
+  ```
+
 - `--weights=original|exl3` names the weight family. Without `--placement` it selects the family's default GPU split
   (original: PP5; EXL3: TP4_EXL3). Without an axis flag startup prints `weights exl3 -> GPU split TP4_EXL3 (default
   for the family)`; with one, the selected row sets `--placement` and the `axes gpu_split=tp4_exl3 tuple=…` line names
@@ -342,7 +385,7 @@ The default listener is numeric address `127.0.0.1`, port **8321**. Serve is HTT
 | `GET /v1/models` | Canonical model and configured alias information. |
 | `POST /v1/chat/completions` | Full Chat request, JSON or SSE response. |
 | `POST /v1/responses` | Stateless plaintext Responses adapter over the same rendering/decoder. |
-| `GET /v1/anemone/stats` | Live counters, subject to authentication and stats-user policy. |
+| `GET /v1/anemone/stats` | Live counters, subject to authentication and stats-user policy. In its global part `served_requests` counts answers given whole, `failed_requests` errors and `cancelled_requests` answers cut short because the client left or the server stopped. |
 | `GET /metrics` | Prometheus 0.0.4 text when [`--metrics=1`](#knob-metrics); same stats authentication/ACL, anonymous without a key file. Disabled requests follow unknown-path behavior. See [metrics](METRICS.md). |
 
 A POST needs one `Content-Length` or HTTP/1.1 `Transfer-Encoding: chunked` (not both; chunk extensions and trailers are read and ignored); curl supplies a length for the fixed inline JSON examples. Other transfer codings are refused (501). The maximum request body, counted as decoded bytes for a chunked body, is 67,092,480 bytes (64 MiB less the head), header bytes 16,384, header fields 64, and message count 4,096. Output/request rendering buffers are bounded at 64 MiB. A prompt must leave room for at least one generated token within the slot context. Queue exhaustion returns 503 with `Retry-After`, not a silent fallback to a smaller model. See `source/engine/server/server.h`, `source/engine/server/api/chat_completions.h`.
@@ -1095,7 +1138,7 @@ Source: `source/engine/backend/cuda/backend_cuda.c` (`kernel_stack_release`), `s
 
 **Mechanics.** Prepare a wide prefill program of this many rows; zero disables it.
 
-**Use and interactions.** Nonzero requires prefill_cone and >=64 rows. TP preparation permits at most2048 rows with split_overlap enabled, otherwise1024. Overall row capacity must fit the model geometry. Admission: G0.
+**Use and interactions.** Nonzero requires prefill_cone and >=64 rows. TP preparation permits at most2048 rows with split_overlap enabled, otherwise1024. Overall row capacity must fit the model geometry. A start takes its split's rows from the axis row: 1,024 on PP5, PP5_A4NX and PP5_FITQ2; on TP4_FITQ2 2,048 for one user and, for several, 2,048 on the default start where the cards hold as many sessions so as at 1,024, else 1,024 (`--concurrency=multiple` by hand: 1,024). Admission: G0.
 
 **Precision class:** same bits on TP4_EXL3 at chunks above 64 rows; TP4_FITQ: the chunk's rows move prefill bits. **Four-axis mapping:** Category: orthogonal to content. Exactness: preserve the selected recipe subject to the stated cache/layout/diagnostic gates. Concurrency: resource/namespace policy, not an automatic single/multiple choice. Focus: operational startup, capacity, cache or observation as described. Shipped resolver writes: `batch_fixed`: `1024` (all/generate); `batch_adaptive`: `1024` (all/generate); `batch_session`: `1024` (all/generate); `thin_fixed`: `2048` (all/generate); `batch_compromise`: `2048` (all/generate); `original_tp_serial2`: `1024` (all/generate); `original_pp_depth8`: `1024` (all/generate); `original_pp_depth5`: `1024` (all/generate); `thin_full_layers`: `2048` (all/generate). The `original_reference_serial_m1` exact strategy additionally inserts `0` for generate and serve, within the one-session capacity-512 profile in section 9.7.
 
@@ -1142,9 +1185,9 @@ Use this within the named subsystem and retain a startup/result receipt when cha
 
 **Type/range:** text/enum; <=4096-byte statements joined by semicolon+space: <units>: card <c> or experts kept: <units>: <n>. **Default:** automatic fill **Commands:** load, generate, serve. **Placement:** all placements/recipes.
 
-**Mechanics.** Override the pipeline splits' (PP5, PP5_A4NX) unit placement.
+**Mechanics.** Override the pipeline splits' (PP5, PP5_A4NX, PP5_FITQ2) unit placement.
 
-**Use and interactions.** PP5 and PP5_A4NX only. Units are embedding/vision/head/draft head or layers a..b, c (up to16 ranges/statement); exact spaces required. Each stage must be assigned once, ranges must exist in order, card indices and kept counts must fit, and card budgets may not be exceeded (placement.h:16..35). Admission: G0.
+**Use and interactions.** PP5, PP5_A4NX and PP5_FITQ2 only. Units are embedding/vision/head/draft head or layers a..b, c (up to16 ranges/statement); exact spaces required. Each stage must be assigned once, ranges must exist in order, card indices and kept counts must fit, and card budgets may not be exceeded (placement.h:16..35). Admission: G0.
 
 **Precision class:** order-changing. **Four-axis mapping:** Category: orthogonal to content. Exactness: preserve the selected recipe subject to the stated cache/layout/diagnostic gates. Concurrency: resource/namespace policy, not an automatic single/multiple choice. Focus: operational startup, capacity, cache or observation as described. Shipped resolver writes: `original_pp_depth8`: `vision: card 0; embedding: card 0; layers 0..7: card 0; layers 8..14: card 1; layers 15..21: card 2; layers 22..28: card 3; layers 29..39: card 4; head: card 4; draft head: card 4` (all/generate); `original_pp_depth5`: `vision: card 0; embedding: card 0; layers 0..7: card 0; layers 8..14: card 1; layers 15..21: card 2; layers 22..28: card 3; layers 29..39: card 4; head: card 4; draft head: card 4` (all/generate). The `original_reference_serial_m1` exact strategy additionally inserts the pinned card layout in section 9.7 for generate and serve, within the one-session capacity-512 profile in section 9.7.
 
@@ -1246,11 +1289,11 @@ Native help describes the selected path as: `--prefill_chunk_rows=0|256..2048 (w
 
 #### `--prefill_cone_skip`
 
-**Type/range:** unsigned32 decimal scalar; parser 0..3; semantic values: 0 none;1 dead rows of the decoder's attention cores, of a CMP card's wide trunks and of a map's tensor-core MoE;2 last-row cone;3 mode1 with every trunk. **Default:** 1. **Commands:** generate, serve. **Placement:** all placements/recipes.
+**Type/range:** unsigned32 decimal scalar; parser 0..3; semantic values: 0 none;1 dead rows of the decoder's attention cores, of a CMP card's wide trunks and of the routed experts;2 last-row cone;3 mode1 with every trunk. **Default:** 1. **Commands:** generate, serve. **Placement:** all placements/recipes.
 
-**Mechanics.** Skip dead cone work; modes two/three extend the retained optimization. The routed experts skip only where they are an EXL3, A4NX or FITQ map's on tensor cores (TP4_EXL3, TP4_A4NX and TP4_FITQ with `--exl3_tc_moe=1`, PP5_A4NX): PP5's original experts take every row, and so do its PRO card's trunks.
+**Mechanics.** Skip dead cone work; modes two/three extend the retained optimization. The routed experts skip on every placement but the tensor splits of the original weights (TP4_PRO and both TP2 splits), whose shards take every row: an EXL3, A4NX or FITQ map's (on the four-card splits with `--exl3_tc_moe=1`), a FITQ 2.0 folder's, and the original ones of PP5, PP5_A4NX and PP5_FITQ2. A PRO card's trunks take every row.
 
-Native help describes the selected path as: `--prefill_cone_skip=0..3 (default 1: a full step's rows past the cone skip the decoder layers' attention cores, the wide trunks of CMP cards and the routed experts of an EXL3, A4NX or FITQ map on tensor cores (pp5's original experts take every row), the same bits; a later prompt keeping --prefill_margin tokens fewer or more runs no cone again; 2: the last row's cone, one fewer; 3: 1 with every trunk; 0: none skip)] --chunks_in_flight=1..8 (default 1, the exact plan; 2 the reference plan)`. Evaluated defaults/ranges above take precedence where this prose is build-dependent.
+Native help describes the selected path as: `--prefill_cone_skip=0..3 (default 1: a full step's rows past the cone skip the decoder layers' attention cores, the wide trunks of CMP cards and the routed experts (not tp4_pro's and tp2's), the same bits; a later prompt keeping --prefill_margin tokens fewer or more runs no cone again; 2: the last row's cone, one fewer; 3: 1 with every trunk; 0: none skip)] --chunks_in_flight=1..8 (default 1, the exact plan; 2 the reference plan)`. Evaluated defaults/ranges above take precedence where this prose is build-dependent.
 
 **Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0.
 
@@ -1265,17 +1308,17 @@ Use this when changing the planned chunk/tail path; compare cold-prefill and TTF
 
 #### `--prefill_tail_rows`
 
-**Type/range:** unsigned32 decimal scalar; parser 0..448; semantic values: 0,128,320,448. **Default:** 0 when ineligible;128 with eligible wide1024 or BATCH;448 with eligible wide2048+ THIN. BATCH retains128. **Commands:** generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+**Type/range:** unsigned32 decimal scalar; parser 0..448; semantic values: 0,128,320,448. **Default:** 0 when ineligible;128 with eligible wide1024 or BATCH;448 with eligible wide2048+ THIN and with TP4_FITQ2 BATCH. Other BATCH retains128. **Commands:** generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
 
 **Mechanics.** Prepare 128/320/448-row full tail programs; zero disables them.
 
-Native help describes the selected path as: `--prefill_tail_rows=0|128|320|448 (default 128, 448 with --wide_rows=2048 and no BATCH, where it applies: tp4_exl3, --chunks_in_flight=1, --wide_rows of 1024 or more, --exl3_tc_moe=1, --tp_trunk_mma=1: the exact plan's 64-row tail chunks two (320: five, 448: seven or five, else two) a step, each in the 64-row chunk's forms; 0 one a step)`. Evaluated defaults/ranges above take precedence where this prose is build-dependent.
+Native help describes the selected path as: `--prefill_tail_rows=0|128|320|448 (default 128, 448 with --wide_rows=2048 and no BATCH and on tp4_fitq2's BATCH, where it applies: tp4_exl3, --chunks_in_flight=1, --wide_rows of 1024 or more, --exl3_tc_moe=1, --tp_trunk_mma=1: the exact plan's 64-row tail chunks two (320: five, 448: seven or five, else two) a step, each in the 64-row chunk's forms; 0 one a step)`. Evaluated defaults/ranges above take precedence where this prose is build-dependent.
 
 **Use and interactions.** Nonzero only128/320/448; requires TP4_EXL3, chunks_in_flight1, fast_plan0, full_steps1, wide_rows>=1024, TC MoE and trunk MMA. Admission: G0; T; F.
 
 **Precision class:** same bits. **Four-axis mapping:** Category: content independent within supported text/vision gates. Exactness: use the entry's same-bits/order qualification. Concurrency: prepared THIN or BATCH geometry. Focus: prefill and TTFT; memory/decoder pauses interact. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
 
-**Measured effect.** gsk01 448 versus320 THIN: 2K1696 ->1722 tok/s, cold3798 ->3818; same bits. BATCH defaults128 for memory (R&D log, 4 Nov 2026). Source: `source/engine/cli/cli_options.c` and shipped knob catalog.
+**Measured effect.** gsk01 448 versus320 THIN: 2K1696 ->1722 tok/s, cold3798 ->3818; same bits. BATCH defaults128 for memory (R&D log, 4 Nov 2026), but on TP4_FITQ2: 4 sessions of 1M at 2,048 rows, prompts of 471 to 59,189 tokens and next turns of 613 to 8,029: 54 to 180 ms sooner where their last chunks change, the same where they do not (27 Dec 2026); 80 MiB more a card, the host fit holds as many sessions at 64K, 128K, 256K, 512K, 768K and 1M. Source: `source/engine/cli/cli_options.c` and shipped knob catalog.
 
 
 <a id="knob-prefill_ladder_1024"></a>
@@ -1529,13 +1572,13 @@ Source: `source/engine/runtime/scheduler/scheduler_flights.c` (`chunk_turn_after
 
 #### `--prefill_shared_chunks`
 
-**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 1 a chunk holds several prompts' rows; 0 one prompt's. **Default:** 1 for a serve on PP5 with the reference CMP order, the exact plan and its chunks in turns; else 0. **Commands:** generate, serve. **Placement:** PP5.
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 1 a chunk holds several prompts' rows; 0 one prompt's. **Default:** 1 for a serve on PP5 or PP5_FITQ2 with the reference CMP order, the exact plan and its chunks in turns; else 0. **Commands:** generate, serve. **Placement:** PP5, PP5_FITQ2.
 
 **Mechanics.** A wide or full step has room for up to `--wide_rows` rows. With 0 it takes the next rows of one prompt, in the sizes of the exact plan: whole chunks, then 256 rows, then 64, then steps of 8 rows, so short prompts that arrive together go through the cards one small step after another. With 1 the prompt whose turn it is gives its next rows and the other prompts fill the step behind them. A chunk takes at most a pipeline depth's part of the rows all prompts still have, at least 64, so every card has work until the last row. The prompts' last rows, which draw their first tokens, still go together in steps of 8.
 
 **Use and interactions.** For prompts that arrive together, and for a prompt alone (measured from 500 to 54,000 tokens). In a crowd that arrives at once the first prompt may wait a little longer; the mean and the last first token come sooner. Where prompts keep arriving, the mean comes sooner too, but the longest wait of one prompt can grow (36 prompts of 1,000 tokens below). A session that decodes meanwhile is a little behind for the first two seconds and ahead from the sixth: the prompts leave the cards sooner. Refused with `--prefill_order`, `--prefill_chunk_rows`, `--prefill_decode_rows`, `--prefill_fast_plan=1`, `--prefill_prefix_stable=1`, `--chunks_in_flight` above 1, BATCH, `--prefill_prompt_chunks=0` with several slots, and the relaxed CMP order (`--cmp_order=relaxed`, or `--numerics=relaxed` or `fast` without `--cmp_order=reference`); a serve that gives one of these without this option keeps 0. Admission: G0.
 
-**Precision class:** same bits. On PP5 with the reference CMP order a row's arithmetic follows neither its launch's row count nor the rows beside it; with the relaxed order it follows the row count, so another user's prompt would change an answer: that is why the two are refused together. The kept state differs only in bytes that no later row reads: compressor slots already pooled, and ring rows older than the attention window. **Four-axis mapping:** none; the default holds on every row of PP5 with the reference CMP order. A given value wins.
+**Precision class:** same bits. On both splits with the reference CMP order, which `--numerics=exact` (the default) gives them, a row's arithmetic follows neither its launch's row count nor the rows beside it; with the relaxed order it follows the row count, so another user's prompt would change an answer: that is why the two are refused together. The kept state differs only in bytes that no later row reads: compressor slots already pooled, and ring rows older than the attention window. **Four-axis mapping:** none; the default holds on every row of PP5 with the reference CMP order, and on PP5_FITQ2, which takes PP5_A4NX's axis rows. A given value wins.
 
 **Measured effect.** PP5 R5, six sessions of 1M, cold prompts sent at once, one output token each, 22 December 2026, mean of two runs; 613 of 613 answers the same:
 
@@ -1578,13 +1621,13 @@ Source: `source/engine/runtime/scheduler/scheduler_flights.c` (`shared_flight_ta
 
 #### `--prefill_mixed_chunks`
 
-**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 1 a short prompt's chunk takes a long prompt's next rows too; 0 a chunk holds rows of one kind. **Default:** the value of `--prefill_shared_chunks`: 1 for a serve on PP5 with the reference CMP order. **Commands:** serve. **Placement:** PP5.
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 1 a short prompt's chunk takes a long prompt's next rows too; 0 a chunk holds rows of one kind. **Default:** the value of `--prefill_shared_chunks`: 1 for a serve on PP5 or PP5_FITQ2 with the reference CMP order. **Commands:** serve. **Placement:** PP5, PP5_FITQ2.
 
 **Mechanics.** The decoder's layers read only a prompt's last 2,541 tokens (`--prefill_margin` with the cone), so a chunk of tokens before them leaves those layers out and never reaches the PRO; a chunk within them runs every layer. With 0 a chunk holds tokens of one of the two kinds. A prompt of 1,000 tokens beside one of 50,000 is all of the second kind and the long prompt almost all of the first, so the short one goes alone, in chunks of 256 and 64 rows and steps of 8, and behind each of them the long prompt takes a whole chunk. With 1 the short prompt's chunk is filled with the long prompt's next tokens: one large chunk that carries both, in which the decoder's layers skip the long prompt's rows. The short prompt's last tokens, 16 at most, go right behind it. Where the tokens before a prompt's last 2,541 end in less than a whole chunk, they join the chunks behind them when that makes fewer steps, while another prompt is read beside it. A prompt that is read alone keeps the chunks it has with 0.
 
 **Use and interactions.** For a server where a short prompt, a follow-up or a picture arrives while a long prompt is read. No prompt is held back: every one takes a chunk each turn as before. The price is the long prompt's: read beside others it can end 1 to 4 % later, for its rows in a short prompt's chunk come in smaller portions and make a few steps more. `--focus=prefill` or a given 0 avoids that. 1 needs `--prefill_shared_chunks=1` and is refused without it. Admission: G0.
 
-**Precision class:** same bits, for the reason `--prefill_shared_chunks` gives. **Four-axis mapping:** PP5's `--focus=prefill` gives a serve 0; balanced, ttft and decode follow `--prefill_shared_chunks`: 1. A given value wins.
+**Precision class:** same bits, for the reason `--prefill_shared_chunks` gives. **Four-axis mapping:** PP5's `--focus=prefill` gives a serve 0; balanced, ttft and decode follow `--prefill_shared_chunks`: 1. PP5_FITQ2 takes PP5_A4NX's axis rows, none of which sets it: 1 with every focus. A given value wins.
 
 **Measured effect.** PP5 R5, six sessions of 1M, T=0, cold prompts, 22 December 2026, 0 -> 1, means of four runs, two for the picture and the conversation's turns; every text the same.
 
@@ -1659,7 +1702,7 @@ Native help describes the selected path as: `--prefill_decode_rounds=1..64 (ordi
 
 #### `--prefill_decode_share`
 
-**Type/range:** unsigned32 decimal scalar; parser 0..100 (percent). **Default:** 20 with qualified BATCH serve and with a TP4_EXL3, TP4_A4NX or TP4_FITQ THIN serve of several sessions (1M fits run thin steps), 0 otherwise. **Commands:** serve. **Placement:** where `--prefill_decode_rows` applies: exact one-flight prefill.
+**Type/range:** unsigned32 decimal scalar; parser 0..100 (percent). **Default:** 20 with qualified BATCH serve, but 22 on TP4_FITQ2's, and with a TP4_EXL3, TP4_A4NX, TP4_FITQ or TP4_FITQ2 THIN serve of several sessions (1M fits run thin steps), 0 otherwise. **Commands:** serve. **Placement:** where `--prefill_decode_rows` applies: exact one-flight prefill.
 
 **Mechanics.** On a split whose cards all work on each step, a decoding session can only run between a prompt's chunks. After each chunk the engine runs as many ordinary decode rounds as keep decoding within this share of the time (the chunk's measured time and the rounds' together, by the mean time of the last rounds), and at least `--prefill_decode_rounds`; the part of a round that does not fit is kept for the next chunk. The count follows the prompt's chunk size, the split and the number of decoding sessions by itself.
 
@@ -1667,18 +1710,18 @@ Native help describes the selected path as: `--prefill_decode_rounds=1..64 (ordi
 
 **Precision class:** same bits: only the turns follow the clock; every step's programs and rows are those of one round. **Four-axis mapping:** Category: orthogonal to content. Exactness: the same bits at every value. Concurrency: any serve of several sessions on a TP split takes it, whatever the axis value. Focus: no value sets it; 0 reads a prompt fastest.
 
-**Measured effect.** TP4_FITQ, 1214, four sessions at 1M, 20 Dec 2026, T=0, beside a cold 54K prompt, 0 -> 20. K3 map, thin steps, 2,048-row chunks, expert rotation 2: one decoder 3.7 to 3.8 -> 23.1 to 23.8 tok/s, the prompt 3,507 to 3,534 -> 2,955 to 2,976 tok/s; two decoders 3.3 to 3.7 and 1.3 to 1.4 -> 21.9 and 10.6 to 10.7, the prompt 3,488 to 3,513 -> 2,950 to 2,958. Hybrid map, BATCH with 1,024-row chunks, the rest of a round not yet carried over to the next chunk: one decoder 7.4 to 7.7 -> 25.1 to 25.3, the prompt 3,096 to 3,102 -> 2,693 to 2,698; three together 27.9 -> 52.6, the prompt 2,953 -> 2,737; four streams without a prompt 221.3 to 222.1 -> 222.0 to 222.2. Every text the same as with 0. Source: `source/engine/runtime/scheduler/scheduler_flights.c` (`engine_burst_rounds`).
+**Measured effect.** TP4_FITQ, 1214, four sessions at 1M, 20 Dec 2026, T=0, beside a cold 54K prompt, 0 -> 20. K3 map, thin steps, 2,048-row chunks, expert rotation 2: one decoder 3.7 to 3.8 -> 23.1 to 23.8 tok/s, the prompt 3,507 to 3,534 -> 2,955 to 2,976 tok/s; two decoders 3.3 to 3.7 and 1.3 to 1.4 -> 21.9 and 10.6 to 10.7, the prompt 3,488 to 3,513 -> 2,950 to 2,958. Hybrid map, BATCH with 1,024-row chunks, the rest of a round not yet carried over to the next chunk: one decoder 7.4 to 7.7 -> 25.1 to 25.3, the prompt 3,096 to 3,102 -> 2,693 to 2,698; three together 27.9 -> 52.6, the prompt 2,953 -> 2,737; four streams without a prompt 221.3 to 222.1 -> 222.0 to 222.2. Every text the same as with 0. TP4_FITQ2, 1214, BATCH, four sessions at 1M, 1,024-row chunks beside users, 27 Dec 2026 (f2share1, open window, two starts each), three users, a story each, beside a cold 60K prompt, 20 -> 22: 42.8 -> 46.8 tok/s together, the prompt 3,898 -> 3,803 tok/s, the longest gap 389 -> 390 ms; beside an 8K prompt 50.6 -> 54.3 and 2,578 -> 2,511. `--exl3_expert_rotation=3 --tp_draft_layers=0 --engram_ahead=0 --tp_split_overlap=7` with 20 (`--wide_rows=1024` by its fit): 44.9 and 3,531 tok/s, 431 ms; 46.4 and 2,325. 23: 49.0 and 3,753; 26: 55.5 and 3,609. Measured with `--prefill_tail_rows=128` and `--routed_first=0`. Source: `source/engine/runtime/scheduler/scheduler_flights.c` (`engine_burst_rounds`).
 
 
 <a id="knob-prefill_decode_rows"></a>
 
 #### `--prefill_decode_rows`
 
-**Type/range:** unsigned32 decimal scalar; parser 0..4096; semantic values: parser0..4096; nonzero multiple256 and <=wide_rows; measured scope<=2048. **Default:** Serve qualified BATCH1024:1024; a TP4_EXL3, TP4_A4NX or TP4_FITQ THIN serve of several sessions: `--wide_rows` (no chunk is cut; `--prefill_decode_share`'s rounds run between them); generate/other:0. Explicit0 opts out. **Commands:** serve. **Placement:** all placements with exact one-flight prefill; automatic dynamic policy only qualified BATCH1024.
+**Type/range:** unsigned32 decimal scalar; parser 0..4096; semantic values: parser0..4096; nonzero multiple256 and <=wide_rows; measured scope<=2048. **Default:** Serve qualified BATCH at 1,024 or 2,048 wide rows:1024 (TP4_FITQ2's chunks of 2,048 rows are so for a prompt alone); a TP4_EXL3, TP4_A4NX, TP4_FITQ or TP4_FITQ2 THIN serve of several sessions: `--wide_rows` (no chunk is cut; `--prefill_decode_share`'s rounds run between them); generate/other:0. Explicit0 opts out. **Commands:** serve. **Placement:** all placements with exact one-flight prefill; automatic dynamic policy only qualified BATCH at 1,024 or 2,048 wide rows.
 
 **Mechanics.** Cap prefill chunks while decoders are active.
 
-**Use and interactions.** Automatic selection requires EXL3 BF16 BATCH, wide_rows1024, TC MoE/trunk MMA, prefill_first1, column owners, batch_thin_bits and exact one-flight plan. Positive cap enables fair decode cursor even when nonbinding. Nonzero cap refused with exact prefix reuse. Admission: G0.
+**Use and interactions.** Automatic selection requires EXL3 BF16 BATCH, wide_rows1024 or 2048, TC MoE/trunk MMA, prefill_first1, column owners, batch_thin_bits and exact one-flight plan. Positive cap enables fair decode cursor even when nonbinding. Nonzero cap refused with exact prefix reuse. Admission: G0.
 
 **Precision class:** same bits. **Four-axis mapping:** Category: workload mix dependent. Exactness: cold-plan/row-form invariance required for a same-bits claim. Concurrency: single or multiple as admitted. Focus: decode, TTFT and prefill tradeoff. Shipped resolver writes: `batch_fixed`: `1024` (serve); `batch_adaptive`: `1024` (serve); `batch_session`: `1024` (serve); `batch_compromise`: `1024` (serve).
 
@@ -1986,7 +2029,7 @@ Use this in a controlled proposal/verification experiment; retain a fixed-policy
 
 #### `--draft_sampled_block`
 
-**Type/range:** unsigned32 decimal scalar; 0, or 5 to `--draft_block`. **Default:** 5 on PP5 (its axis base); 0 otherwise. **Commands:** generate, serve. **Placement:** PP5 and PP5_A4NX, thin steps with the device draft (`--speculative=2` or `3`); the TP splits and BATCH refuse it.
+**Type/range:** unsigned32 decimal scalar; 0, or 5 to `--draft_block`. **Default:** 5 on PP5 (its axis base); 0 otherwise. **Commands:** generate, serve. **Placement:** PP5, PP5_A4NX and PP5_FITQ2, thin steps with the device draft (`--speculative=2` or `3`); the TP splits and BATCH refuse it.
 
 **Mechanics.** The draft proposes a block of positions behind each round. With `--draft_block=7` a greedy request accepts enough of the last two to pay for them; a request with a temperature above 0 accepts fewer, and each position costs time on the card that also computes the target's head. With a value here, the requests that sample draft a block of so many positions, and every other request keeps `--draft_block`. Both run in the same programs: the round's verification writes the draft's rows, and the kernels behind it stop at their count.
 
@@ -2143,11 +2186,23 @@ EXL3 weight decode, TC products, expert partition and transport are distinct cho
 
 Transport chooses where partials are copied and summed; overlap chooses when independent work can run. Copy-engine exchange can preserve a named sum order, whereas changing FP32 wire to BF16 adds rounding. Graph partitions, side branches, slab/piece rings and two-half schedules must share valid program dependencies and memory ownership. An extra pipeline step can merely queue another complete flight. Only the separately gated original TP4_PRO overlap path creates distinct CMP-prefix/PRO-tail workers.
 
+<a id="knob-engram_ahead"></a>
+
+#### `--engram_ahead`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1. **Default:** 1. **Commands:** serve. **Placement:** TP placements at `--pipeline_steps=1`, with the Engram tables in host memory.
+
+**Mechanics.** A prompt chunk of 2,048 rows needs about 26 MB of n-gram rows, which the host gathers from the tables. With 1 it gathers those of the prompt's next chunk while the chunk before runs, into the same staging block, once that chunk's own rows are on every card. The next step compares the rows it has with those gathered and gathers again where they differ, so a prompt that arrives or is cancelled, another chunk size or a decode step in between costs only the rows that changed.
+
+**Use and interactions.** A deeper pipeline gathers at the submit, behind the step in flight, and needs none of it; tables read by step I/O are not gathered ahead. About 0.9 MB of host memory. Admission: G0; T.
+
+**Precision class:** same bits. No automatic axis mapping.
+
 <a id="knob-tp_parallel_launch"></a>
 
 #### `--tp_parallel_launch`
 
-**Type/range:** unsigned32 decimal scalar; parser 0..2; semantic values: 0..2. **Default:** 2 on TP4_FITQ and TP4_EXL3, else 0. **Commands:** load, generate, serve. **Placement:** all TP placements; PP ignores this tensor control.
+**Type/range:** unsigned32 decimal scalar; parser 0..2; semantic values: 0..2. **Default:** 2 on TP4_FITQ, TP4_FITQ2 and TP4_EXL3, else 0. **Commands:** load, generate, serve. **Placement:** all TP placements; PP ignores this tensor control.
 
 **Mechanics.** Launch each TP card's graph groups from a separate host thread; 2 does so for a front (prefill)
 step's groups only and launches other graph steps' groups in turn from the step's thread, as 0 does. On TP4_FITQ
@@ -2309,7 +2364,8 @@ reserve that cannot move on first takes back idle sessions, the least recently u
 is a `--session_directory`. Only when that is not enough, and a session's next step would pass its reserve, the
 youngest running session is paused: its pages go to host memory (an anonymous memory file, at most the bytes its tokens
 hold on the cards) and come back, oldest first, when the room is there. Nothing is computed again, so its text is the
-one it would have had. New requests wait while a running one waits. The oldest running session always finishes: the
+one it would have had. A new request waits as long as its prompt and N tokens do not fit beside what the running ones
+reserve, though a slot is free, and also while a running one waits. The oldest running session always finishes: the
 pool backs one whole context and no older session is paused for a younger one. A request whose prompt and limit do not
 fit the pool even alone still gets 503. If the host has no memory for a paused session's pages, that request fails.
 
@@ -2491,7 +2547,7 @@ Use this to compare a specific numerical form against a pinned control. A matchi
 
 **Mechanics.** Choose admitted startup numerical policy.
 
-**Use and interactions.** Explicit exact refuses relaxed CMP order; relaxed/fast default to relaxed CMP order only for PP5. TP placements retain reference CMP order and refuse explicit relaxed. Exact is admitted only for PP5, PP5_A4NX, TP4_PRO and TP4_EXL3; TP4_A4NX and TP4_FITQ default to relaxed. Admission: G0.
+**Use and interactions.** Explicit exact refuses relaxed CMP order; relaxed/fast default to relaxed CMP order only for PP5, PP5_A4NX and PP5_FITQ2. TP placements retain reference CMP order and refuse explicit relaxed. Exact is admitted only for PP5, PP5_A4NX, PP5_FITQ2, TP4_PRO and TP4_EXL3; TP4_A4NX, TP4_FITQ and TP4_FITQ2 default to relaxed. Admission: G0.
 
 **Precision class:** order-changing. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. Shipped resolver writes: `batch_fixed`: `relaxed` (all/generate); `batch_adaptive`: `relaxed` (all/generate); `batch_session`: `relaxed` (all/generate); `thin_fixed`: `relaxed` (all/generate); `batch_compromise`: `relaxed` (all/generate); `original_tp_serial2`: `exact` (all/generate); `original_pp_depth8`: `exact` (all/generate); `original_pp_depth5`: `exact` (all/generate); `thin_full_layers`: `relaxed` (all/generate). The `original_reference_serial_m1` exact strategy additionally inserts `exact` for generate and serve, within the one-session capacity-512 profile in section 9.7.
 
@@ -2502,11 +2558,11 @@ Use this to compare a specific numerical form against a pinned control. A matchi
 
 #### `--placement`
 
-**Type/range:** text/enum; pp5 / tp4_pro / tp4_exl3 / tp4_a4nx / tp4_fitq / pp5_a4nx / tp2_pp2_pro / tp2_single_single_pro. **Default:** pp5 **Commands:** load, generate, serve. **Placement:** all placements/recipes.
+**Type/range:** text/enum; pp5 / tp4_pro / tp4_exl3 / tp4_a4nx / tp4_fitq / pp5_a4nx / tp4_fitq2 / pp5_fitq2 / tp2_pp2_pro / tp2_single_single_pro. **Default:** pp5 **Commands:** load, generate, serve. **Placement:** all placements/recipes.
 
 **Mechanics.** Choose prepared weight/state placement.
 
-**Use and interactions.** tp5 parses in policy helper but is refused by admission. PP5 and PP5_A4NX permit layout; TP layouts refuse it. Native PRO output depends on its layers. `tp4_a4nx` runs TP4_EXL3's engine on an A4NX map alone (section 3.4): lossy against the 2.9 bpw map, `--exl3_tc_form=1` and relaxed numerics its defaults, no exact recipe. `tp4_fitq` (R&D) does the same on a FITQ map alone, with `--exl3_tc_moe=1`. `pp5_a4nx` runs PP5's pipeline over a hybrid A4NX map (section 3.4): lossy, `--exl3_tc_form=1` its default. Admission: G0.
+**Use and interactions.** tp5 parses in policy helper but is refused by admission. PP5, PP5_A4NX and PP5_FITQ2 permit layout; TP layouts refuse it. Native PRO output depends on its layers. `tp4_a4nx` runs TP4_EXL3's engine on an A4NX map alone (section 3.4): lossy against the 2.9 bpw map, `--exl3_tc_form=1` and relaxed numerics its defaults, no exact recipe. `tp4_fitq` (R&D) does the same on a FITQ map alone, with `--exl3_tc_moe=1`. `pp5_a4nx` runs PP5's pipeline over a hybrid A4NX map (section 3.4): lossy, `--exl3_tc_form=1` its default. `tp4_fitq2` and `pp5_fitq2` (R&D) run TP4_EXL3's engine and PP5's pipeline over a FITQ 2.0 folder (`--fitq2_dir`) beside the original weights: lossy. Admission: G0.
 
 **Precision class:** order-changing. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. Shipped resolver writes: `batch_fixed`: `tp4_exl3` (all/generate); `batch_adaptive`: `tp4_exl3` (all/generate); `batch_session`: `tp4_exl3` (all/generate); `thin_fixed`: `tp4_exl3` (all/generate); `batch_compromise`: `tp4_exl3` (all/generate); `original_tp_serial2`: `tp4_pro` (all/generate); `original_pp_depth8`: `pp5` (all/generate); `original_pp_depth5`: `pp5` (all/generate); `thin_full_layers`: `tp4_exl3` (all/generate). The `original_reference_serial_m1` exact strategy additionally inserts `pp5` for generate and serve, within the one-session capacity-512 profile in section 9.7.
 
@@ -2541,7 +2597,7 @@ The default namespace policy is scope0 and prefix reuse is enabled, with exact-r
 
 **Mechanics.** Reuse eligible cached prompt prefixes instead of prefilling cold.
 
-**Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0. A prefix-cache hit of N tokens starts the prompt's prefill at N, which shifts a long prompt's chunk plan, so the same 1M prompt can give a different T=0 text after even a short hit (TP4_A4NX, 14 Dec 2026: a 1,046,556-token prompt after two short requests reused 2 cached tokens and gave a different T=0 text; with `--prefix_reuse=0` it gave the text of the same prompt with no cache hit). Compare long fills on a fresh server or with `--prefix_reuse=0`. On TP4_FITQ a request that goes on from kept tokens may word its answer differently than a cold one at T=0, also where the kept ones are a prompt that another client left half read: the wording follows how the prompt is cut into steps, and the same cuts gave the same text. The kept tokens follow the steps that read them too: a prompt of up to 64 tokens is read in thin steps and a longer one in a chunk, and a prompt that went on from the first two tokens of another had one text behind the first kind and another behind the second. The words of the earlier prompt changed no bit (the K3 map of checkpoint 1214, 18 earlier prompts of 7 to 100 tokens, two with other words at each length, 20 Dec 2026). A kept prefix shorter than `--prefix_reuse_tokens` (default 64 on the TP splits; 0 on PP5 and PP5_A4NX) is read again with the prompt, except on TP4_FITQ where a short prompt's kept tokens hold its cold read's bits (see there), so on a TP split such a hit of 2 tokens before a long prompt now reads cold. Whoever needs the cold text at T=0 on TP4_FITQ behind a longer shared beginning sets `--prefix_reuse=0`: the same question behind a longer one with the same beginning then kept its text. On PP5 the texts were equal in this test (20 Dec 2026, `tools/serving/session_isolation_check.py --parts=l`).
+**Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0. A prefix-cache hit of N tokens starts the prompt's prefill at N, which shifts a long prompt's chunk plan, so the same 1M prompt can give a different T=0 text after even a short hit (TP4_A4NX, 14 Dec 2026: a 1,046,556-token prompt after two short requests reused 2 cached tokens and gave a different T=0 text; with `--prefix_reuse=0` it gave the text of the same prompt with no cache hit). Compare long fills on a fresh server or with `--prefix_reuse=0`. On TP4_FITQ a request that goes on from kept tokens may word its answer differently than a cold one at T=0, also where the kept ones are a prompt that another client left half read: the wording follows how the prompt is cut into steps, and the same cuts gave the same text. The kept tokens follow the steps that read them too: a prompt of up to 64 tokens is read in thin steps and a longer one in a chunk, and a prompt that went on from the first two tokens of another had one text behind the first kind and another behind the second. The words of the earlier prompt changed no bit (the K3 map of checkpoint 1214, 18 earlier prompts of 7 to 100 tokens, two with other words at each length, 20 Dec 2026). A kept prefix shorter than `--prefix_reuse_tokens` (default 64 on the TP splits; 0 on PP5, PP5_A4NX and PP5_FITQ2) is read again with the prompt, except on TP4_FITQ where a short prompt's kept tokens hold its cold read's bits (see there), so on a TP split such a hit of 2 tokens before a long prompt now reads cold. Whoever needs the cold text at T=0 on TP4_FITQ behind a longer shared beginning sets `--prefix_reuse=0`: the same question behind a longer one with the same beginning then kept its text. On PP5 the texts were equal in this test (20 Dec 2026, `tools/serving/session_isolation_check.py --parts=l`).
 
 Use this within the named subsystem and retain a startup/result receipt when changing it.
 
@@ -2554,7 +2610,7 @@ Use this within the named subsystem and retain a startup/result receipt when cha
 
 #### `--prefix_reuse_tokens`
 
-**Type/range:** 0..the model's context. **Default:** 0 on PP5 and PP5_A4NX (their axis bases on serve, every PP5 row
+**Type/range:** 0..the model's context. **Default:** 0 on PP5, PP5_A4NX and PP5_FITQ2 (their axis bases on serve, every PP5 row
 but the exact reference); 64 (the least wide step's rows) on the TP splits and with `--axes=off`. **Commands:** serve.
 **Placement:** all placements/recipes.
 
@@ -2593,7 +2649,7 @@ repeated prompts: except on TP4_FITQ and TP4_EXL3, one whose kept prefix is unde
 token went from 0.015-0.018 s to 0.042-0.055 s (reuse1) and code at six streams from 489.9 to 351.2 tok/s. Behind a
 long prompt it is the few kept tokens read again: about 0.04 s of a 17 s first token on 58,715 tokens (TP4_FITQ, queue5).
 
-**Precision class:** sum order (cross-plan risk; see P). **Four-axis mapping:** PP5's and PP5_A4NX's axis bases give 0
+**Precision class:** sum order (cross-plan risk; see P). **Four-axis mapping:** PP5's and PP5_A4NX's axis bases, and with the latter PP5_FITQ2, give 0
 on serve; no axis value sets it.
 
 **Measured effect.** TP4_FITQ K3 (layout_k3 36127962), one session slot, T=0 (21 Dec 2026): a 58,715-token prompt behind
@@ -2701,7 +2757,7 @@ Native help describes the selected path as: `--session_grace_seconds=0..3600 (de
 
 #### `--image_encoder_by_fit`
 
-**Type/range:** unsigned32 decimal scalar; parser 0..1. **Default:** 1. **Commands:** serve. **Placement:** serve on PP5 and PP5_A4NX; a TP4 split's plan puts its encoder on the CMP with the most room itself.
+**Type/range:** unsigned32 decimal scalar; parser 0..1. **Default:** 1. **Commands:** serve. **Placement:** serve on PP5, PP5_A4NX and PP5_FITQ2; a TP4 split's plan puts its encoder on the CMP with the most room itself.
 
 **Mechanics.** The image encoder takes 1.2 GiB beside the text layers of one card, and PP5's layouts give it card 0, the card that also holds every session's image rows ([`--image_session_rows`](#knob-image_session_rows)) and the embedding. With 1, a serve that asks for more sessions than fit so ([`--session_slots`](#knob-session_slots), `max` included) tries the encoder on every other card of the same kind and takes the one with which the most sessions fit, of equal ones the one with the most room left; the line `images: N session(s) of C tokens fit with the encoder on card K and R image rows a session` at the start names it, with the count without the choice. An encoded image's rows then go through host memory to card 0, whose embedding reads them as before. 0 leaves the encoder on the layout's card.
 
@@ -2731,7 +2787,7 @@ Native help describes the selected path as: `--session_grace_seconds=0..3600 (de
 
 #### `--image_queue`
 
-**Type/range:** unsigned32 decimal scalar; parser 0..1. **Default:** 1. **Commands:** serve. **Placement:** serve on PP5 and PP5_A4NX; a TP4 split's steps take every card at once, so its images keep their turns.
+**Type/range:** unsigned32 decimal scalar; parser 0..1. **Default:** 1. **Commands:** serve. **Placement:** serve on PP5, PP5_A4NX and PP5_FITQ2; a TP4 split's steps take every card at once, so its images keep their turns.
 
 **Mechanics.** An image is 32 layers of the encoder on one card, about 0.2 s of work. With 1 that card gets a queue of its own for images: an image's patches, its layers and the way of its rows to card 0 are queued as one chain, and the server goes on with the steps of other prompts and of decoders and looks now and then whether the chain has ended. Then the prompt's record on card 0 is written, and its own rows are read as before. Images of several prompts are encoded one at a time, the prompts in turn. The queue goes ahead of a prompt's chunks on the encoder's card and behind a decoder's steps. With 0 each layer is a turn between the steps, and each turn first waits until every step in flight has landed: beside a prompt that is read an image then waits 32 times for a whole pipeline.
 
@@ -4151,6 +4207,7 @@ do not establish full agent, tool, reasoning or stored-response compatibility.
 | [`--draft`](#knob-draft) | main CLI | main |
 | [`--dump_draft_ring`](#knob-dump_draft_ring) | main CLI | main |
 | [`--engram_shared`](#knob-engram_shared) | main CLI | main |
+| [`--engram_ahead`](#knob-engram_ahead) | main CLI | main |
 | [`--exactness`](#knob-exactness) | main CLI | main |
 | [`--expert_scale_bits`](models/deepseek_v41_flash/SERVING.md#knob-expert_scale_bits) | main CLI | main |
 | [`--exl3_expert_parts`](models/deepseek_v41_flash/SERVING.md#knob-exl3_expert_parts) | main CLI | main |

@@ -106,6 +106,10 @@ void ds41f_tp2_program_tensor_fill(
 	tensor->exl3_tc_workspace = stage->exl3_tc_workspace;
 	tensor->exl3_tcp_workspace = stage->exl3_tcp_workspace;
 	tensor->exl3_tail_workspace = stage->exl3_tail_workspace;
+	tensor->fitq2_workspace = stage->fitq2_workspace;
+	tensor->fitq2_step_workspace = stage->fitq2_step_workspace;
+	tensor->fitq2_scratch = stage->fitq2_scratch;
+	tensor->fitq2_counters = stage->fitq2_counters;
 	memcpy(tensor->exl3_group_jobs, stage->exl3_group_jobs,
 	       sizeof(tensor->exl3_group_jobs));
 	memcpy(tensor->exl3_group_picks, stage->exl3_group_picks,

@@ -53,6 +53,11 @@
 #include "ds41f_builder.h"
 #include "ds41f_program_internal.h"
 
+/* The segments of a step's scan of a whole pool on a CMP card, at most: the launch follows the pool's capacity, and
+ * every block past the session's entries starts for nothing. A lone row's blocks take four times the keys */
+#define STEP_INDEX_LONE_SEGMENTS 256u
+#define STEP_INDEX_SEGMENTS 1024u
+
 /* index_share: the scan of a rank's two rows of a thin step or of a BATCH step's slab, its scores and split annex from
  * the arrays' start; a rank past the step's or the slab's rows has none (row_count 0) */
 static struct ds41f_index_scan_description
@@ -116,6 +121,36 @@ MUST_CHECK static result_status key_products(struct ds41f_builder *b,
 	return status;
 }
 
+/* A queries launch of the layer over the selected rows was put: it joins the ones right before it */
+static void queries_note(struct ds41f_builder *b, uint32_t layer)
+{
+	if (b->queries_layer != layer || b->queries_end != b->first_row)
+		b->queries_first = b->first_row;
+	b->queries_layer = layer;
+	b->queries_end = b->first_row + b->rows;
+}
+
+/* Where a FITQ 2.0 wo_a lays its operands: a rank's groups in the quantized rows' array; one card's, wider than that
+ * array's rows, a chunk's in the experts' workspace (ds41f_site_workspace), a step's in the heads' array. Rule: the
+ * launch that writes them comes behind the last reader of those rows of the heads, the layer's queries launch, in the
+ * card's one chain of launches (the core reads the queries, wo_a the core's output). A step whose queries launch was
+ * not put for all its rows gets no range, which the prepare refuses, as it does a range smaller than the operands
+ * (fitq2_dense.c, for every range of every dense launch). */
+static struct linear_range groups_workspace(const struct ds41f_builder *b,
+					    uint32_t layer)
+{
+	const bool heads_are_read = b->queries_layer == layer &&
+				    b->queries_first <= b->first_row &&
+				    b->first_row + b->rows <= b->queries_end;
+	return b->tensor_layer != NULL ?
+		       ds41f_scratch_range(b, DS41F_ARRAY_ROW_OPERANDS) :
+		       ds41f_site_workspace(
+			       b, heads_are_read ?
+					  ds41f_scratch_range(
+						  b, DS41F_ARRAY_HEADS) :
+					  ds41f_no_range);
+}
+
 /* The attention steps of layer with the pool of source, the latest source at or before the layer, and the selection
  * of group, the latest index layer (0 for none: layer 0 is neither). The selections are of the rows the launches
  * take. The site's and the state's launches are prepared again for each call that puts one of them. */
@@ -131,9 +166,12 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 	const bool is_draft = layer >= DS41F_DRAFT_FIRST_LAYER;
 	const bool is_thin = b->slab_count == 1u;
 	/* an EXL3 tensor layer's BF16 recipe (a hybrid map's original layer on TP4_EXL3 too: ds41f_bf16_rows_layer);
-	 * PP5_A4NX's layers keep the original attention (only their routed experts are EXL3: DS41F_PP_EXL3_TC) */
-	const bool is_exl3 = ds41f_bf16_rows_layer(b->plan, layer) &&
-			     DS41F_PP_EXL3_TC(b->plan->limits) == 0;
+	 * PP5_A4NX's layers keep the original attention (only their routed experts are EXL3: DS41F_PP_EXL3_TC); a
+	 * FITQ 2.0 folder's attention on every split (--fitq2_dense) */
+	const bool is_fitq2 = ds41f_fitq2_matrix(DS41F_WEIGHTS(QUERY_DOWN));
+	const bool is_exl3 = is_fitq2 ||
+			     (ds41f_bf16_rows_layer(b->plan, layer) &&
+			      DS41F_PP_EXL3_TC(b->plan->limits) == 0);
 	/* draft_bf16_rows: a draft layer's wq_a, wkv, wq_b and wo_b of its BF16 rows, as an EXL3 layer's
 	 * (drafts
 	 * only) */
@@ -271,6 +309,11 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 		b->arithmetic_class == ARITHMETIC_CLASS_SM_80 &&
 				b->rows >= DS41F_INDEX_CUT_LEAST_ROWS ?
 			plan->index_scan_segments :
+		is_thin && !is_draft && plan->key_records == 0 &&
+				b->arithmetic_class == ARITHMETIC_CLASS_SM_80 &&
+				b->rows <= LINEAR_MAXIMUM_ROWS ?
+			(b->rows == 1u ? STEP_INDEX_LONE_SEGMENTS :
+					 STEP_INDEX_SEGMENTS) :
 			0u,
 		has_index ? plan->key_records : 0u
 	};
@@ -375,8 +418,9 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 		/* an EXL3 layer's wq_a and wkv (exl3_trunk_bfloat16) read the hidden BF16 rows: no
 		 * quantization of them
          * in a chunked or BATCH step (an n-gram layer quantizes its own values; launches_untrimmed: as before) */
-		const bool unread = is_exl3 && b->tensor_layer != NULL &&
-				    !b->tensor_layer->launches_untrimmed;
+		const bool unread = is_fitq2 ||
+				    (is_exl3 && b->tensor_layer != NULL &&
+				     !b->tensor_layer->launches_untrimmed);
 		status = (is_thin &&
 			  DS41F_OFFICIAL_HC_ROWS(b->plan->limits) == 0) ||
 					 unread ?
@@ -661,6 +705,7 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 			status = DS41F_THEN(ds41f_attention_queries_prepare(
 				&read, b->arena, &b->state, ds41f_slots(b, 1)));
 		}
+		queries_note(b, layer);
 	}
 	if ((steps & (DS41F_CORE | DS41F_SCAN | DS41F_CORE_ALONE)) !=
 	    0) { /* the scan, the core (chunk_core: either alone) */
@@ -758,6 +803,10 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 				b->arena, b->official.attention,
 				&core_launches[0]));
 			core_launch_count = 1;
+		} else if (is_thin && !is_draft && (steps & DS41F_SCAN) == 0) {
+			status = DS41F_THEN(ds41f_attention_core_step_prepare(
+				&written, b->arena, &b->core, core_launches,
+				&core_launch_count));
 		} else {
 			status =
 				(steps & DS41F_SCAN) != 0 ?
@@ -819,7 +868,7 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 			groups.output = wide ? ds41f_dense_own(b, group_width) :
 					       ds41f_dense_slot(b, group_width);
 			status = DS41F_THEN(ds41f_groups_product(
-				b, &groups,
+				b, &groups, groups_workspace(b, layer),
 				DS41F_WEIGHTS(OUTPUT_GROUPS)->fold_reference));
 			status = DS41F_THEN(
 				wide ? ds41f_dense_gather_slabs(
@@ -851,7 +900,7 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 					       b, 1, owned,
 					       DS41F_ARRAY(SUBLAYER_OUTPUT)));
 		} else if (DS41F_OFFICIAL_REFERENCE(b->plan->limits) == 0 &&
-			   is_thin &&
+			   is_thin && !is_fitq2 &&
 			   b->arithmetic_class ==
 				   ARITHMETIC_CLASS_SM_120_NATIVE) {
 			const struct ds41f_attention_groups_description
@@ -868,15 +917,16 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 				ds41f_slots(b, 1)));
 		} else {
 			status = DS41F_THEN(ds41f_groups_product(
-				b, &groups,
+				b, &groups, groups_workspace(b, layer),
 				DS41F_WEIGHTS(OUTPUT_GROUPS)->fold_reference));
 			/* an EXL3 layer's wo_b (exl3_trunk_bfloat16 below) reads the groups' BF16
 			 * rows: no quantization of
              * them (launches_untrimmed: as before) */
 			const bool unread =
-				bf16_rows && !fused_projection &&
-				b->tensor_layer != NULL &&
-				!b->tensor_layer->launches_untrimmed;
+				is_fitq2 ||
+				(bf16_rows && !fused_projection &&
+				 b->tensor_layer != NULL &&
+				 !b->tensor_layer->launches_untrimmed);
 			status = unread ? status :
 					  DS41F_THEN(ds41f_quantize(
 						  b, DS41F_ARRAY(GROUPS),
@@ -936,6 +986,7 @@ MUST_CHECK result_status ds41f_layer_steps(struct ds41f_builder *b,
 					   uint32_t group, uint32_t steps)
 {
 	const bool has_engram = (DS41F_ENGRAM_LAYERS >> layer & 1u) != 0;
+	b->launch_layer = layer + 1u;
 	result_status status = has_engram && (steps & DS41F_ENGRAM_STEPS) != 0 ?
 				       ds41f_engram_launches(b, layer, steps) :
 				       DS41F_OK;

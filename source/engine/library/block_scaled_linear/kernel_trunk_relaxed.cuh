@@ -497,6 +497,81 @@ relaxed_wide_block(const struct relaxed_wide_plan *plan,
 			}
 		}
 	}
+
+#if !defined(__CUDA_ARCH_FEAT_SM120_ALL)
+	/* The reference order's quantized rows: a warp owns 64 rows of 32 outputs, a lane two columns of both halves of
+	 * each tile. The results are grouped by row over the stages, which nothing reads any more, and leave as whole
+	 * chunks. Each pair of rows turns its four chunks, so that the lanes of a group write to different banks. The
+	 * addition to +0 stays: it makes a negative zero positive, as the other form does. */
+	if constexpr (order == REFERENCE_ORDER && rows == QUANTIZED_ROWS &&
+		      warps_along_rows == WARPS_ALONG_ROWS_SMALL) {
+		constexpr uint32_t warp_outputs = WARP_TILES * OUTPUTS_PER_TILE;
+		constexpr uint32_t warp_height = warp_row_groups * GROUP_ROWS;
+		constexpr uint32_t chunk_values =
+			CHUNK_BYTES / LINEAR_BFLOAT16_BYTES;
+		constexpr uint32_t chunks = warp_outputs / chunk_values;
+		static_assert(
+			chunks == LANES_PER_LANE_GROUP &&
+				chunks * GROUP_ROWS == THREADS_PER_WARP &&
+				row_tile * RELAXED_WIDE_OUTPUTS *
+						LINEAR_BFLOAT16_BYTES <=
+					stage_bytes * RELAXED_WIDE_STAGES,
+			"a warp writes a whole group in one pass and stages over consumed inputs");
+		__syncthreads();
+		uint16_t *const held = (uint16_t *)relaxed_shared +
+				       warp * warp_height * warp_outputs;
+		LINEAR_DEVICE_CHECK((uintptr_t)plan->output % CHUNK_BYTES ==
+					    0 &&
+				    plan->output_size % chunk_values == 0);
+		const uint32_t place = lane_index % LANES_PER_LANE_GROUP;
+		const uint32_t column = lane_index / LANES_PER_LANE_GROUP;
+#pragma unroll
+		for (uint32_t tile = 0; tile < WARP_TILES; tile++) {
+#pragma unroll
+			for (uint32_t group = 0; group < warp_row_groups;
+			     group++) {
+#pragma unroll
+				for (uint32_t element = 0;
+				     element < ELEMENTS_PER_LANE; element++) {
+					const uint32_t row =
+						group * GROUP_ROWS +
+						place * COLUMNS_PER_LANE +
+						element % COLUMNS_PER_LANE;
+					const uint32_t output =
+						tile * OUTPUTS_PER_TILE +
+						column +
+						element / COLUMNS_PER_LANE *
+							OUTPUTS_PER_HALF_TILE;
+					held[row * warp_outputs +
+					     (output ^ (place * chunk_values))] =
+						(uint16_t)linear_bfloat16_bits(
+							0.0f + sums[tile][group]
+								   [element]);
+				}
+			}
+		}
+		__syncwarp();
+#pragma unroll
+		for (uint32_t group = 0; group < warp_row_groups; group++) {
+			const uint32_t row = group * GROUP_ROWS + column;
+			const uint32_t output_row =
+				first_row + warp_rows * warp_height + row;
+			if (output_row < plan->row_count) {
+				const uint32_t chunk =
+					place ^ (column / COLUMNS_PER_LANE);
+				*(uint4 *)(plan->output +
+					   (size_t)output_row *
+						   plan->output_size +
+					   (plan->matrix_tile + warp_tiles) *
+						   OUTPUTS_PER_TILE +
+					   place * chunk_values) =
+					*(const uint4 *)(held +
+							 row * warp_outputs +
+							 chunk * chunk_values);
+			}
+		}
+	} else
+#endif
 	/* the results: lane 4 g + t holds outputs g and g + 8 of each tile for rows 2 t and 2 t + 1 of each group */
 #pragma unroll
 	for (uint32_t tile = 0; tile < WARP_TILES; tile++) {

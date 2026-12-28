@@ -130,6 +130,14 @@ struct ds41f_card {
 	/* PP5_A4NX (DS41F_PP_EXL3_TC): the tensor-core MoE's workspaces at the full intermediate, a thin step's
 	 * (exl3_tc.h) and a chunk's prefill form's; zero ranges elsewhere */
 	struct linear_range exl3_tc_workspace, exl3_tcp_workspace;
+	/* PP5_FITQ2, a card of FITQ2 layers: their routed experts' workspace for a call of the card's rows
+	 * (fitq2_moe.h), over the pair arrays and some bytes behind them (PAIR_HIDDEN to PAIR_OUTPUT: a FITQ2 layer's
+	 * experts use none of them, and its shared expert either runs behind them or keeps out of the arrays:
+	 * shared_is_beside of ds41f_program_experts.c), a chunk's dense products of the folder too
+	 * (ds41f_site_workspace), and the step launch's scratch (ds41f_fitq2_scratch_take); a card of ds41f_fitq2_ffn's
+	 * layers: the counters of a shared expert's gate and up in one launch (ds41f_fitq2_counters_take); zero ranges
+	 * elsewhere */
+	struct linear_range fitq2_workspace, fitq2_scratch, fitq2_counters;
 	uint64_t producer_arrivals_offset; /* behind front scratch; zero after every producer */
 	uint64_t sampler_counts_offset; /* DIAG_SAMPLER_NUCLEUS: uint32 [SAMPLER_SHARD_COUNTS]; 0: none */
 	uint64_t lane_sampler_counts_offset; /* the same of a TP stage's decode lane */
@@ -178,6 +186,16 @@ static inline uint64_t ds41f_moe_rows_region(const struct ds41f_card *card,
 		       0;
 }
 
+/* --fitq2_fast: the bits of the programs whose FITQ 2.0 experts run their fast launches, and of a pipeline card's step
+ * whose shared expert runs beside them; with any bit so do the folder's dense matrices. Without, the same outputs bit
+ * for bit */
+enum ds41f_fitq2_fast_programs {
+	DS41F_FITQ2_FAST_STEP = 1,
+	DS41F_FITQ2_FAST_CHUNK = 2,
+	DS41F_FITQ2_FAST_BESIDE = 4,
+	DS41F_FITQ2_FAST_ALL = 7
+};
+
 /* Per walk layer: a draft stage's members are those of a layer that has no source, index or n-gram table. */
 struct ds41f_plan {
 	struct program_limits limits;
@@ -220,6 +238,11 @@ struct ds41f_plan {
 	 * (layer_scales_offset), false until it passes; the decode and prefill TC MoE's
 	 * shared operand rows */
 	bool exl3_shared_suh[DS41F_WALK_LAYERS];
+	/* a layer of ds41f_fitq2_ffn: the least step of its experts' activations (fitq2_moe.h fitq2_moe_step_floor),
+	 * from its ffn norm read back behind the load (ds41f_arena_initialise); 0 before it and for every other one */
+	float fitq2_step_floor[DS41F_WALK_LAYERS];
+	uint32_t fitq2_fast; /* enum ds41f_fitq2_fast_programs (--fitq2_fast) */
+	uint32_t routed_first; /* 1: the routed experts' launches in front of a shared expert's beside them */
 	uint64_t pool_session_bytes[DS41F_WALK_LAYERS]; /* of a source; else 0 */
 	uint64_t key_session_bytes[DS41F_WALK_LAYERS];
 	uint32_t layer_card
@@ -282,6 +305,28 @@ static inline bool ds41f_exl3_layer(const struct ds41f_plan *plan,
 	return plan->exl3_widths[layer].pair_count != 0;
 }
 
+static inline bool ds41f_fitq2_layer(const struct ds41f_plan *plan,
+				     uint32_t layer)
+{
+	return ds41f_exl3_layer(plan, layer) &&
+	       plan->exl3_codebook[layer] == EXL3_CODEBOOK_FITQ2;
+}
+
+/* A dense matrix of a FITQ 2.0 folder: its product reads BF16 rows (ds41f_fitq2_product) */
+static inline bool ds41f_fitq2_matrix(const struct ds41f_tensor *tensor)
+{
+	return tensor->weight_format == WEIGHT_FORMAT_FITQ2;
+}
+
+/* A layer whose routed experts or whose shared one are a FITQ 2.0 map's: it has a least step (fitq2_step_floor) */
+static inline bool ds41f_fitq2_ffn(const struct ds41f_plan *plan,
+				   uint32_t layer)
+{
+	return ds41f_fitq2_layer(plan, layer) ||
+	       ds41f_fitq2_matrix(
+		       &plan->layer_tensors[layer][DS41F_TENSOR_SHARED_GATE]);
+}
+
 /* The layer's trunk products read BF16 rows (the BF16 recipe of an EXL3 tensor layer): an EXL3 layer, or a hybrid map's
  * original layer on TP4_EXL3 (original_bf16) */
 static inline bool ds41f_bf16_rows_layer(const struct ds41f_plan *plan,
@@ -309,11 +354,17 @@ static inline uint32_t ds41f_exl3_matrix_bits(const struct ds41f_plan *plan,
 		plan, layer, plan->exl3_widths[layer].pair_of[expert], matrix);
 }
 
-/* A mixed-width layer: its experts hold more than one width pair */
+/* The layer's expert table as its card's router and products read it, DS41F_EXPERT_OFFSETS_BYTES at table_out: the
+ * plan's offsets, a FITQ2 matrix's with its code in the low bits (expert_scale_form.h EXPERT_SCALE_CODED) */
+void ds41f_expert_table_write(const struct ds41f_plan *plan, uint32_t layer,
+			      void *table_out);
+
+/* A mixed-width layer: its experts hold more than one width pair, a call each */
 static inline bool ds41f_exl3_layer_mixed(const struct ds41f_plan *plan,
 					  uint32_t layer)
 {
 	return layer < DS41F_WALK_LAYERS &&
+	       !plan->exl3_widths[layer].is_width_a_job &&
 	       plan->exl3_widths[layer].pair_count > 1u;
 }
 
@@ -341,6 +392,11 @@ MUST_CHECK result_status ds41f_plan_lane_create(const struct ds41f_plan *plan,
 MUST_CHECK result_status ds41f_arena_byte_count(const struct ds41f_plan *plan,
 						uint32_t card_index,
 						uint64_t *byte_count_out);
+/* Whether ds41f_arena_initialise can set the plan's arenas and read back what it checks of the weights, by the plan
+ * alone, and the staging memory it takes, but for the draft's copy of embed.weight. ds41f_plan_create refuses a plan
+ * that is not, before a byte is loaded. */
+bool ds41f_arena_is_planned(const struct ds41f_plan *plan,
+			    uint64_t *staging_bytes_out);
 MUST_CHECK result_status ds41f_arena_initialise(
 	struct ds41f_plan *plan, const struct backend_operations *backend,
 	struct device_card *const *cards, uint64_t wait_limit_nanoseconds);
@@ -399,6 +455,13 @@ static inline uint64_t ds41f_take(uint64_t *next, uint64_t byte_count)
 {
 	return arena_take(next, byte_count, DS41F_ARRAY_ALIGNMENT_BYTES);
 }
+/* The routed experts of FITQ2 layers (engine/library/fitq2/fitq2_moe_records.h): the workspace of a call of rows at the
+ * card's slice inner of the experts' width, and the step launch's scratch, a place of its own that nothing else writes:
+ * the arena's fill at load clears it and every step leaves it zero. */
+uint64_t ds41f_fitq2_workspace_bytes(uint64_t rows, uint64_t inner);
+struct linear_range ds41f_fitq2_scratch_take(uint64_t *next);
+/* The counters of fitq2_dense.h's gate and up, zero at load and behind every launch as the scratch is */
+struct linear_range ds41f_fitq2_counters_take(uint64_t *next);
 bool ds41f_card_lay_out_attention(struct ds41f_plan *plan,
 				  struct ds41f_card *card,
 				  uint64_t attention_layers);
@@ -415,6 +478,8 @@ void ds41f_layer_prefix_of(uint32_t layer,
  * (expert 0's w1 no EXL3 trellis: a hybrid map's original_layers, PP5_A4NX's PRO), DS41F_LAYERS where the last's
  * are EXL3 */
 uint32_t ds41f_original_tail(const struct pack_record *pack);
+/* The codebook of a map's first layer (enum exl3_codebook), a hybrid map's too; EXL3_CODEBOOKS: the original weights */
+uint32_t ds41f_map_codebook(const struct pack_record *pack);
 
 /* The model's limit words (program_limits.model_words), image_rows aside: the pinned reference HC rows (0: the existing
  * HC; 1, 3, 4 or 8), the original serial M1 reference arithmetic (0 or 1), and a pipeline plan's EXL3 routed

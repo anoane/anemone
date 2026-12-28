@@ -24,6 +24,9 @@
  *   - The outputs of every pair are held as products of down with the card's own hidden codes: each within the
  *     tolerance of linear_reference.h, 99.9% of a card's bit-equal to the double result rounded once.
  *   - The sum of a row is the float32 sum of the card's own pair outputs in slot order: bit for bit.
+ *   - The sums of a layer of the prefill cone (the description's cone) over the same pair outputs: +0 in every output
+ *     of a row whose flags leave it alone from that layer on; the bits of the plain sums in a row whose cone reaches
+ *     one layer further and in one without a cone.
  *   - ROW EXACTNESS: every row is launched again alone, as a batch of one row with a job table of its own experts
  *     (one row to a job, in column 0) and arrays of its own: its codes, hidden values, hidden codes and exponents,
  *     pair outputs and row sum must be the bits it has in company.
@@ -104,6 +107,8 @@
 #define GATE_CHANGED_SET (ROWS + 1u)            /* the sets of a case: of all rows, of each row alone, */
 #define DOWN_CHANGED_SET (ROWS + 2u)            /* and after each changed weight */
 #define SET_COUNT (ROWS + 3u)
+#define CONE_LAYER \
+	7u /* of the cone's row sums, counted from the decoder's first layer */
 
 struct expert_shape {
     const char *name;
@@ -116,6 +121,8 @@ struct expert_shape {
 };
 
 enum shape_index { SHAPE_SMALL, SHAPE_UNEVEN, SHAPE_MODEL };
+/* of the rows: left alone, read one layer longer, without a cone; the first two count from CONE_LAYER */
+enum cone_kind { CONE_LEFT_ALONE, CONE_READ_LONGER, CONE_NONE, CONE_KINDS };
 
 static const struct expert_shape stamped_shapes[] = {
     [SHAPE_SMALL] = {"1024 to 128 and back, 6 experts to a row, 16 and 2 slices", 1024, 128, 16, 2, 6, 120},
@@ -171,6 +178,7 @@ enum set_range {
 struct expert_set {
 	struct linear_range jobs;
 	struct linear_range ranges[SET_RANGE_COUNT];
+	struct linear_routed_experts_description experts;
 	struct kernel_launch launches[SET_LAUNCH_COUNT];
 	uint32_t first_row;
 	uint32_t row_count;
@@ -408,6 +416,7 @@ static bool set_prepare(struct test_linear_card *card,
 	    .down_slice_count = shape->down_slice_count,
 	    .activation_limit = ACTIVATION_LIMIT
     };
+    set->experts = experts;
     return is_ready &&
 	   test_linear_expect_status(
 		   linear_quantize_prepare(&quantize, card->arena_byte_count,
@@ -814,13 +823,88 @@ static void show_changed_weights(struct test_linear_card *card, const struct exp
                  inside_count, list.count, must_change_count, shown_failing_count, outside_count);
 }
 
+/* ---- the prefill cone's row sums ---- */
+
+/* The step area and the sums of a chain's rows once more, as a layer of the cone takes them */
+struct cone_sums {
+	struct linear_range step, sums;
+	struct kernel_launch launch;
+};
+
+static uint32_t cone_flags(uint32_t row)
+{
+	const uint32_t kind = row % CONE_KINDS;
+	return kind == CONE_NONE ?
+		       0u :
+		       STEP_ROW_CONE | (CONE_LAYER + kind)
+					       << STEP_ROW_CONE_SHIFT;
+}
+
+static bool cone_sums_prepare(struct test_linear_card *card,
+			      const struct expert_set *set,
+			      struct cone_sums *out)
+{
+	struct kernel_launch launches[LINEAR_ROUTED_EXPERTS_LAUNCH_COUNT];
+	const struct step_block block = { .row_count = set->row_count };
+	struct step_row_record rows[ROWS] = { 0 };
+	struct linear_routed_experts_description experts = set->experts;
+	for (uint32_t row = 0; row < set->row_count; row++)
+		rows[row].flags = cone_flags(row);
+	out->step = test_linear_card_work(
+		card,
+		STEP_BLOCK_BYTES_VALUE + set->row_count * sizeof(rows[0]));
+	out->sums = test_linear_card_work(
+		card, set->ranges[SET_ROW_OUTPUT].byte_count);
+	const struct linear_cone cone = { .step = out->step,
+					  .decoder_layer = CONE_LAYER };
+	experts.row_output = out->sums;
+	experts.cone = &cone;
+	if (!test_linear_card_has_room(card) ||
+	    !test_linear_card_put(card, out->step, 0, &block, sizeof(block)) ||
+	    !test_linear_card_put(card, out->step, STEP_BLOCK_BYTES_VALUE, rows,
+				  set->row_count * sizeof(rows[0])) ||
+	    !test_linear_expect_status(
+		    linear_routed_experts_prepare(&experts,
+						  card->arena_byte_count,
+						  &card->kernels, launches),
+		    STATUS_OK, "the routed experts of a cone are prepared"))
+		return false;
+	out->launch = launches[LINEAR_ROUTED_EXPERTS_ROW_SUM];
+	return true;
+}
+
+static void cone_sums_check(struct test_linear_card *card,
+			    const struct expert_set *set,
+			    const struct cone_sums *made)
+{
+	static const float no_sums[MAXIMUM_HIDDEN_SIZE];
+	const uint64_t row_bytes = made->sums.byte_count / set->row_count;
+	bool is_same = true;
+	for (uint32_t row = 0; is_same && row < set->row_count; row++)
+		is_same =
+			STEP_ROW_CONE_SKIPS(cone_flags(row), CONE_LAYER) ?
+				test_linear_card_expect_bytes(
+					card, made->sums, row * row_bytes,
+					(const uint8_t *)no_sums, row_bytes,
+					"the sums of a row that the cone leaves alone, +0") :
+				test_linear_card_expect_same(
+					card, made->sums, row * row_bytes,
+					set->ranges[SET_ROW_OUTPUT],
+					row * row_bytes, row_bytes,
+					"the sums of a row that the cone reads are the plain ones");
+	(void)test_linear_card_expect_untouched(card, made->step,
+						"the step's rows");
+}
+
 /* ---- a case ---- */
 
 static void test_expert_case(struct test_linear_card *card, const struct expert_case *expert_case,
                              struct card_totals *totals)
 {
     static struct expert_set sets[SET_COUNT];
-    static struct kernel_launch launches[(ROWS + 1) * SET_LAUNCH_COUNT];
+    static struct kernel_launch launches[(ROWS + 1) * SET_LAUNCH_COUNT +
+					 1u]; /* and the cone's row sums */
+    struct cone_sums cone = { 0 };
     const struct expert_shape *const shape = &shapes[expert_case->shape];
     const uint32_t row_count = expert_case->row_count;
     const uint32_t expert_count = expert_count_of(expert_case);
@@ -865,7 +949,9 @@ static void test_expert_case(struct test_linear_card *card, const struct expert_
 					row_values[row], row_value_bytes);
     }
     is_ready = is_ready &&
-               set_prepare(card, expert_case, EXPERT_STREAM, expert_elsewhere, values, 0, row_count, &sets[0]);
+	       set_prepare(card, expert_case, EXPERT_STREAM, expert_elsewhere,
+			   values, 0, row_count, &sets[0]) &&
+	       cone_sums_prepare(card, &sets[0], &cone);
     for (uint32_t row = 0; is_ready && row < alone_count; row++) {
         is_ready = set_prepare(card, expert_case, EXPERT_STREAM, expert_elsewhere,
                                part_of(values, row * row_value_bytes, row_value_bytes), row, 1, &sets[1 + row]);
@@ -882,6 +968,7 @@ static void test_expert_case(struct test_linear_card *card, const struct expert_
         memcpy(&launches[launch_count], sets[set].launches, sizeof(sets[set].launches));
         launch_count += SET_LAUNCH_COUNT;
     }
+    launches[launch_count++] = cone.launch;
     if (!test_linear_card_load(card) || !test_linear_card_run(card, launches, launch_count) ||
         !test_linear_card_fetch(card)) {
         return;
@@ -903,6 +990,7 @@ static void test_expert_case(struct test_linear_card *card, const struct expert_
     (void)test_linear_card_expect_untouched(card, sets[0].jobs, "the job table");
     (void)test_linear_card_expect_weights_untouched(card);
     check_set(card, expert_case, &sets[0], expert_elsewhere, "the rows in company", totals);
+    cone_sums_check(card, &sets[0], &cone);
     if (expert_case->is_shown_failing) {
         show_changed_weights(card, expert_case, &sets[0], gate_changed, down_changed);
         (void)test_linear_card_expect_weights_untouched(card);

@@ -426,10 +426,15 @@ MUST_CHECK static result_status split_layer(struct ds41f_builder *b,
 		{ 1, 0, DS41F_FFN_SUM | DS41F_FFN_POST, LAUNCH_CHAIN }
 	};
 	/* the joint modes' one routed-expert call over the chunk is the EXL3 TC MoE's: a hybrid map's original layer
-	 * (original_bf16) takes the halves' parts, its routed experts a half at a time */
-	const bool exl3 = ds41f_exl3_layer(b->plan, layer);
-	const bool joint = mode == DS41F_SPLIT_JOINT && exl3,
-		   joint_down = mode == DS41F_SPLIT_JOINT_DOWN && exl3;
+	 * (original_bf16) takes the halves' parts, its routed experts a half at a time. FITQ 2.0's launches run a call
+	 * whole: mode 6 in place of 7 */
+	const bool exl3 = ds41f_exl3_layer(b->plan, layer),
+		   whole_calls = ds41f_fitq2_layer(b->plan, layer);
+	const bool joint_down = mode == DS41F_SPLIT_JOINT_DOWN && exl3 &&
+				!whole_calls,
+		   joint = exl3 && !joint_down &&
+			   (mode == DS41F_SPLIT_JOINT ||
+			    mode == DS41F_SPLIT_JOINT_DOWN);
 	const struct split_step *const parts = joint_down ? joint_down_parts :
 					       joint	  ? joint_parts :
 							    halves_parts;

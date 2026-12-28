@@ -26,9 +26,13 @@ int main(void)
 						       "tp4_exl3",
 						       "tp4_a4nx",
 						       "tp4_fitq",
-						       "pp5_a4nx" };
+						       "pp5_a4nx",
+						       "tp4_fitq2",
+						       "pp5_fitq2" };
 	for (uint32_t split = 0; split < GPU_SPLITS; split++) {
 		const struct gpu_split *const row = &gpu_splits[split];
+		const bool is_fitq2 = split == GPU_SPLIT_TP4_FITQ2 ||
+				      split == GPU_SPLIT_PP5_FITQ2;
 		expect(row->name != NULL &&
 			       strcmp(row->name, names[split]) == 0 &&
 			       gpu_split_named(names[split]) == row,
@@ -43,42 +47,56 @@ int main(void)
 				 row->group_ranks == GPU_SPLIT_TP4_RANKS)),
 		       "only a tensor split has rank groups, of two or four ranks");
 		expect(row->weights_family ==
-			       (gpu_split_tp4_exl3_engine(
+			       (is_fitq2 ? WEIGHTS_FITQ2 :
+				gpu_split_tp4_exl3_engine(
 					(enum gpu_split_code)split) ||
 						split == GPU_SPLIT_PP5_A4NX ?
-					WEIGHTS_EXL3 :
-					WEIGHTS_ORIGINAL),
-		       "TP4_EXL3, TP4_A4NX, TP4_FITQ and PP5_A4NX alone serve the EXL3 maps");
+					   WEIGHTS_EXL3 :
+					   WEIGHTS_ORIGINAL),
+		       "TP4_EXL3, TP4_A4NX, TP4_FITQ and PP5_A4NX alone serve the EXL3 maps, TP4_FITQ2 and PP5_FITQ2 a "
+		       "FITQ 2.0 folder");
 		const enum weight_format_code map_format =
 			split == GPU_SPLIT_TP4_EXL3 ? WEIGHT_FORMAT_EXL3 :
 			split == GPU_SPLIT_TP4_FITQ ? WEIGHT_FORMAT_EXL3_FITQ :
+			is_fitq2		    ? WEIGHT_FORMAT_FITQ2 :
 			split == GPU_SPLIT_TP4_A4NX ||
 					split == GPU_SPLIT_PP5_A4NX ?
-						      WEIGHT_FORMAT_EXL3_A4NX :
-						      WEIGHT_FORMAT_NONE;
+				   WEIGHT_FORMAT_EXL3_A4NX :
+				   WEIGHT_FORMAT_NONE;
 		expect(row->map_format == map_format,
-		       "TP4_EXL3 serves mul1 maps, TP4_A4NX and PP5_A4NX A4NX maps, TP4_FITQ FITQ maps, no other any");
+		       "TP4_EXL3 serves mul1 maps, TP4_A4NX and PP5_A4NX A4NX maps, TP4_FITQ FITQ maps, the FITQ2 "
+		       "splits FITQ 2.0 folders, no other any");
 		expect((row->map_format != WEIGHT_FORMAT_NONE) ==
-			       (row->weights_family == WEIGHTS_EXL3),
-		       "the splits of the EXL3 family alone serve a map's format");
+			       (row->weights_family != WEIGHTS_ORIGINAL),
+		       "the splits of the original weights alone serve no map's format");
 		const struct weight_format_operations *const format =
 			weight_format_operations_of(row->map_format);
-		expect(map_format == WEIGHT_FORMAT_NONE ||
+		expect(map_format == WEIGHT_FORMAT_NONE || is_fitq2 ||
 			       (format != NULL && format->map_word != NULL &&
 				format->map_title != NULL &&
 				format->input_rotation == 0),
 		       "a split's map format is one a descriptor names, its codebook's own");
 		const bool opts_in = map_format != WEIGHT_FORMAT_NONE &&
-				     map_format != WEIGHT_FORMAT_EXL3;
+				     map_format != WEIGHT_FORMAT_EXL3 &&
+				     !is_fitq2;
 		expect(row->map_is_opt_in == opts_in &&
 			       (row->map_name != NULL) == opts_in,
 		       "the A4NX and FITQ splits' choice is their maps' opt-in, each with a map name of its own");
 		expect(row->original_layers ==
-			       (split == GPU_SPLIT_PP5_A4NX ?
+			       (split == GPU_SPLIT_PP5_A4NX ||
+						split == GPU_SPLIT_PP5_FITQ2 ?
 					ORIGINAL_LAYERS_NEEDED :
-				opts_in ? ORIGINAL_LAYERS_ADMITTED :
-					  ORIGINAL_LAYERS_REFUSED),
-		       "those splits take hybrid maps, PP5_A4NX no other");
+				opts_in || is_fitq2 ? ORIGINAL_LAYERS_ADMITTED :
+						      ORIGINAL_LAYERS_REFUSED),
+		       "those splits take layers of the original weights, PP5_A4NX and PP5_FITQ2 need them");
+		const struct gpu_split *const axes =
+			row->axes_of != NULL ? gpu_split_named(row->axes_of) :
+					       row;
+		expect(is_fitq2 == (row->axes_of != NULL) && axes != NULL &&
+			       axes->axes_of == NULL &&
+			       axes->shape == row->shape &&
+			       axes->card_count == row->card_count,
+		       "a split that takes another's axis rows takes those of one of its own shape, which has rows");
 		expect(!row->tail_on_pro ||
 			       (row->shape == GPU_SPLIT_TENSOR &&
 				row->card_count == MACHINE_MOST_CARDS),

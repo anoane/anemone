@@ -345,6 +345,7 @@ front_mix(const struct ds41f_site_front_arguments *arguments, unsigned char *are
 	  struct ds41f_site_front_scratch *scratch, uint32_t mix_block,
 	  uint32_t arrivals)
 {
+    static_assert(row_capacity == 1u || row_capacity % mix_parts == 0, "the blocks of a mix hold every row");
     constexpr uint32_t block_warps = DENSE_WARPS / mix_parts;
     constexpr uint32_t warp_rows = row_capacity >= mix_parts ? row_capacity / mix_parts : 1u;
     constexpr int chunks_unrolled = warp_rows == 1u ? (int)CHAIN_CHUNKS : MIX_CHUNKS_AHEAD;  /* a pragma's count */
@@ -424,6 +425,13 @@ front_quantize_share(const struct ds41f_site_front_arguments *arguments,
     }
 }
 
+/* One array for all row counts (front_by_rows): a block runs one of them, and an array each would not fit */
+__device__ static __forceinline__ float *front_affinity_buffer(void)
+{
+	__shared__ float values[MOST_ROWS * DS41F_ROUTER_EXPERTS];
+	return values;
+}
+
 /* Score block score_block of the FFN front: its experts' scores of every row and affinities of the live rows; the last
  * one's select. Of one row it forms the row's input itself, as the row block does (arriving once the carried pre is
  * read, so that the finish's overwrite follows its read); of several it waits until every row's input is stored. */
@@ -435,12 +443,12 @@ front_scores(const struct ds41f_site_front_arguments *arguments, unsigned char *
 {
     constexpr bool is_own_input = row_capacity == 1u;
     __shared__ float warp_sums[DENSE_WARPS][SCORE_EXPERTS * row_capacity];
-    __shared__ float affinities[MOST_ROWS * DS41F_ROUTER_EXPERTS],
+    float *const affinities = front_affinity_buffer();
+    __shared__ float
 	    pair_weights[DS41F_ROUTER_MOST_PAIRS], bias[DS41F_ROUTER_EXPERTS];
     __shared__ float pre[DS41F_HYPER_STREAMS], row_sums[ROW_WARPS];
     __shared__ uint4 inputs[is_own_input ? STREAM_CHUNKS : 1u];
-    __shared__ uint32_t pair_experts[DS41F_ROUTER_MOST_PAIRS],
-	    pair_is_first[DS41F_ROUTER_MOST_PAIRS], is_last;
+    __shared__ uint32_t pair_experts[DS41F_ROUTER_MOST_PAIRS], is_last;
     const struct ds41f_router_select_arguments *const select = &arguments->select;
     const uint32_t thread = threadIdx.x, lane = thread % THREADS_PER_WARP, row_count = select->row_count;
     const uint32_t step_rows =
@@ -635,6 +643,35 @@ site_front(struct ds41f_site_front_arguments arguments, unsigned char *arena)
     }
 }
 
+/* A step of two to six rows in the launch of eight takes the smallest even capacity that holds it: the same warps and
+ * the same sums, without those of the rows that are not there. Even, because the site front halves the rows. */
+#define FRONT_TWO_ROWS 2u
+#define FRONT_FOUR_ROWS 4u
+#define FRONT_SIX_ROWS 6u
+
+template <uint32_t capacity, uint32_t kind>
+__device__ static __forceinline__ void
+front_by_rows(struct ds41f_site_front_arguments arguments, unsigned char *arena)
+{
+	if constexpr (capacity == MOST_ROWS &&
+		      (kind == DS41F_SITE_FRONT_KIND_SITE ||
+		       kind == DS41F_SITE_FRONT_KIND_FFN)) {
+		if (arguments.select.row_count <= FRONT_TWO_ROWS) {
+			site_front<FRONT_TWO_ROWS, kind>(arguments, arena);
+			return;
+		}
+		if (arguments.select.row_count <= FRONT_FOUR_ROWS) {
+			site_front<FRONT_FOUR_ROWS, kind>(arguments, arena);
+			return;
+		}
+		if (arguments.select.row_count <= FRONT_SIX_ROWS) {
+			site_front<FRONT_SIX_ROWS, kind>(arguments, arena);
+			return;
+		}
+	}
+	site_front<capacity, kind>(arguments, arena);
+}
+
 /* Two blocks a multiprocessor (as the dense product's): the FFN front's blocks are all resident on a CMP at once; a
  * build that would not fit the registers that leaves spills and fails. */
 #define FRONT_BLOCKS_PER_MULTIPROCESSOR 2u
@@ -644,7 +681,7 @@ site_front(struct ds41f_site_front_arguments arguments, unsigned char *arena)
 		name##_front_##rows(struct ds41f_site_front_arguments arguments, \
 				    unsigned char *arena)                  \
 	{                                                                  \
-		site_front<rows, kind>(arguments, arena);                  \
+		front_by_rows<rows, kind>(arguments, arena);               \
 	}
 DS41F_SITE_FRONT_EVERY_INSTANCE
 #undef SITE_FRONT_STAMP

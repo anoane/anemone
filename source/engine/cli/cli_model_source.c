@@ -207,7 +207,9 @@ MUST_CHECK result_status snapshot_source_learn(
 /* Once loaded: the digests the folder's converted pack would state, which name the checkpoint. */
 void snapshot_source_loaded(struct pack_record *opened_pack)
 {
-	if (snapshot_source == NULL ||
+	const char *const source = fitq2_source_is_open() ? "fitq2" :
+							    "safetensors";
+	if ((snapshot_source == NULL && !fitq2_source_is_open()) ||
 	    pack_extents_to_learn(opened_pack) == NULL)
 		return;
 	const bool is_whole = pack_digests_seal(opened_pack);
@@ -217,16 +219,18 @@ void snapshot_source_loaded(struct pack_record *opened_pack)
 					  header->file_byte_count);
 	if (is_whole)
 		(void)fprintf(stderr,
-			      "safetensors: every extent read; as a pack %s, "
+			      "%s: every extent read; as a pack %s, "
 			      "header digest %016" PRIx64
 			      ", tables digest %016" PRIx64 "\n",
+			      source,
 			      checkpoint != NULL ? checkpoint->display_name :
 						   header->model_name,
 			      header->header_digest, header->tables_digest);
 	else
 		(void)fprintf(stderr,
-			      "safetensors: not every extent was read: the "
-			      "pack's digests stay unknown\n");
+			      "%s: not every extent was read: the "
+			      "pack's digests stay unknown\n",
+			      source);
 }
 
 bool snapshot_source_is_open(void)
@@ -304,7 +308,8 @@ pack_family_status(const struct pack_record *opened_pack)
 {
 	const struct pack_header *const header = pack_header_of(opened_pack);
 	const bool holds_exl3 = pack_holds_exl3(opened_pack);
-	if (holds_exl3 == (weights_family == WEIGHTS_EXL3))
+	if (holds_exl3 ==
+	    (weights_family == WEIGHTS_EXL3 || fitq2_source_is_open()))
 		return STATUS_OK;
 	(void)fprintf(stderr, "--weights=%s, but the pack %s holds %s\n",
 		      weights_family == WEIGHTS_EXL3 ? "exl3" : "original",

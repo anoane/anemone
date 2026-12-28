@@ -16,6 +16,8 @@
 
 #include "engine/formats/digest/pack_digest.h"
 #include "engine/storage/storage_seam.h"
+#include "engine/formats/exl3/exl3_layer_widths.h"
+#include "engine/formats/weights/exl3_storage.h"
 #include "engine/formats/weights/weight_format_seam.h"
 #include "support/memory_storage.h"
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
@@ -737,6 +739,30 @@ static uint32_t mixed_bits(uint32_t defect, uint32_t layer, uint32_t expert,
 	return second && !down ? TEST_EXL3_K2_5_BITS : TEST_EXL3_K3_BITS;
 }
 
+/* A FITQ 2.0 map's stored width of a layer's expert matrix, by its name in a layer's expert and by its whole one */
+static uint32_t fitq2_bits(const struct ds41f_test_model_v41_change *change,
+			   uint32_t expert, const char *name, const char *whole)
+{
+	const bool down = strcmp(name, TEST_HYBRID_DOWN_NAME) == 0;
+	const uint32_t width =
+		change->value & (DS41F_TEST_FITQ2_ORIGINAL_FROM(1u) - 1u) &
+		~(DS41F_TEST_FITQ2_DENSE | DS41F_TEST_FITQ2_NARROW_DOWN |
+		  DS41F_TEST_FITQ2_MANY_DOWNS);
+	const bool takes_value = change->name == NULL ?
+					 width != 0 && !down :
+					 strcmp(change->name, whole) == 0;
+	if (takes_value)
+		return width;
+	if (!down)
+		return EXL3_FITQ2_FQ2P5;
+	if ((change->value & DS41F_TEST_FITQ2_MANY_DOWNS) != 0)
+		return EXL3_FITQ2_FQ0P5 +
+		       expert % (EXL3_LAYER_WIDTH_PAIRS + 1u);
+	return (change->value & DS41F_TEST_FITQ2_NARROW_DOWN) != 0 ?
+		       EXL3_FITQ2_FQ1 :
+		       EXL3_FITQ2_FQ3;
+}
+
 /* The image encoder's tensors, in the second draft stage's unit (an extent the TP load reads whole holds 2 GiB at most,
  * which the embedding's with them does not keep), into tensors; their count */
 static uint32_t tower_list(struct built_tensor *tensors)
@@ -767,6 +793,16 @@ static uint32_t tower_list(struct built_tensor *tensors)
 				own->spec.name);
 	}
 	return count;
+}
+
+/* The code of a dense matrix of the original weights in DS41F_TEST_FITQ2_DENSE's map, by the name behind its layer's */
+static uint32_t dense_code(const char *name)
+{
+	return strncmp(name, "engram.", sizeof("engram.") - 1u) == 0 ?
+		       EXL3_FITQ2_PLAIN8 :
+	       strncmp(name, "ffn.", sizeof("ffn.") - 1u) == 0 ?
+		       EXL3_FITQ2_FQ4 :
+		       EXL3_FITQ2_FQ6;
 }
 
 /* Every tensor of the model (with has_draft its draft head's too, with has_tower the image encoder's) with the change,
@@ -808,6 +844,15 @@ static uint32_t tensors_list(struct ds41f_test_model_v41_change change,
 				    .spec = *spec,
 				    .unit = DS41F_TEST_MODEL_V41_LAYER_UNIT(layer)
 			    };
+			    if (change.kind ==
+					DS41F_TEST_MODEL_V41_CHANGE_FITQ2 &&
+				(change.value & DS41F_TEST_FITQ2_DENSE) != 0 &&
+				spec->weight_format == E4M3) {
+				    tensors[count].spec.weight_format =
+					    WEIGHT_FORMAT_FITQ2;
+				    tensors[count].spec.bits_per_weight =
+					    dense_code(spec->name);
+			    }
 			    (void)snprintf(tensors[count].name, NAME_CAPACITY,
 					   "layers.%" PRIu32 ".%s", layer,
 					   spec->name);
@@ -824,6 +869,10 @@ static uint32_t tensors_list(struct ds41f_test_model_v41_change change,
 				    .unit = DS41F_TEST_MODEL_V41_EXPERT_UNIT(layer,
 								       expert)
 			    };
+			    (void)snprintf(tensors[count].name, NAME_CAPACITY,
+					   "layers.%" PRIu32
+					   ".ffn.experts.%" PRIu32 ".%s",
+					   layer, expert, spec->name);
 			    /* only a hybrid change's value is a layer: other kinds' may pass the shift's 63 */
 			    const bool pipeline =
 				    change.kind ==
@@ -867,6 +916,19 @@ static uint32_t tensors_list(struct ds41f_test_model_v41_change change,
 						    TEST_EXL3_K2_BITS :
 						    TEST_EXL3_K3_BITS;
 			    }
+			    const uint32_t original_from =
+				    change.value >>
+				    DS41F_TEST_FITQ2_LAYER_SHIFT;
+			    if (change.kind ==
+					DS41F_TEST_MODEL_V41_CHANGE_FITQ2 &&
+				(original_from == 0 || layer < original_from)) {
+				    tensors[count].spec.weight_format =
+					    WEIGHT_FORMAT_FITQ2;
+				    tensors[count].spec.bits_per_weight =
+					    fitq2_bits(&change, expert,
+						       spec->name,
+						       tensors[count].name);
+			    }
 			    const bool fitq_hybrid = change.value ==
 						     DS41F_TEST_MIXED_HYBRID;
 			    if (change.kind ==
@@ -883,10 +945,6 @@ static uint32_t tensors_list(struct ds41f_test_model_v41_change change,
 					    split ? TEST_EXL3_K2_5_BITS :
 						    TEST_EXL3_K3_BITS;
 			    }
-			    (void)snprintf(tensors[count].name, NAME_CAPACITY,
-					   "layers.%" PRIu32
-					   ".ffn.experts.%" PRIu32 ".%s",
-					   layer, expert, spec->name);
 			    count++;
 		    }
 	    }

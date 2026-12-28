@@ -19,7 +19,7 @@
  *     ladder's rung serve's rerun takes (or none).
  *   - "MOST": the most sessions with no serving cap (unbounded sessions, U0), from the parts: the arena is linear in
  *     the sessions (checked), so a card holds (budget - fixed) / growth, a BATCH serve at most its split's
- *     (split_batch_sessions_most; its budget also less its step graphs, DS41F_TP_BATCH_GRAPH_BYTES of its rows;
+ *     (split_batch_sessions_most; its budget also less its step graphs, ds41f_tp_batch_graph_bytes of its rows;
  *     TP4_FITQ's thin ones by ds41f_tp_reserved_bytes). tensor_plan_fit from one more, on the
  *     cards' budgets, must resolve to it. A knob --context_tokens=N gives the fit at that context;
  *     --concurrency=multiple the split's BATCH set's.
@@ -36,7 +36,9 @@
  *     rung's or BATCH's (route_cases); and TP4_FITQ's sessions over the cards' free memory, on the elastic and the
  *     static pool, which fall as it grows only where BATCH then fills its step at the wide rows (sweep_cases); a start
  *     that runs again with its rung (TP4_EXL3's and TP4_FITQ's), followed through that rerun: its line, its sessions
- *     and its session folder (rerun_cases); a count tried after the run's plan is made, which releases that plan
+ *     and its session folder (rerun_cases); TP4_FITQ2's rerun with BATCH on cards with less room than its first run
+ *     found, which narrows a prompt's chunks before a session goes (floor_starts); a count tried after the run's plan
+ *     is made, which releases that plan
  *     (plan_released_case); and --rows' second program, which costs no session where the command does not give it
  *     (second_cases). PP5 drops its screened head's default, and only the default, where the cards then hold the
  *     sessions (spare_case).
@@ -122,7 +124,8 @@ static uint64_t fit_reserved_bytes(void)
 	return ds41f_tp_reserved_bytes(
 		BACKEND_CUDA_MEMORY_RESERVED_BYTES,
 		batch && ds41f_original_batch == 0 ?
-			DS41F_TP_BATCH_GRAPH_BYTES(effective_row_capacity()) :
+			ds41f_tp_batch_graph_bytes(effective_row_capacity(),
+						   prefill_tail_rows) :
 			0u,
 		!batch && step_graphs != 0 &&
 				(session_pool != 0 ||
@@ -244,6 +247,8 @@ static struct card_parts card_parts_of(uint32_t card)
 		{ "dense_input", stage->dense_input },
 		{ "exl3_tc_workspace", stage->exl3_tc_workspace },
 		{ "exl3_tcp_workspace", stage->exl3_tcp_workspace },
+		{ "fitq2_workspace", stage->fitq2_workspace },
+		{ "fitq2_scratch", stage->fitq2_scratch },
 		{ "trunk_mma_partials", stage->trunk_mma_partials },
 		{ "router_partials", stage->router_partials },
 		{ "batch_results", stage->batch_results },
@@ -1223,7 +1228,8 @@ static bool route_cases(void)
 		const uint32_t taken = batch_oracle_over_rung(
 			cases[index].held, cases[index].rung_sessions,
 			cases[index].is_narrower, FIT_MOST_SESSIONS,
-			cases[index].weighs_more, cases[index].most_sessions);
+			cases[index].weighs_more,
+			cases[index].most_sessions ? FIT_MOST_SESSIONS : 0u);
 		if (taken != cases[index].taken) {
 			(void)printf("ROUTE %s: oracle %" PRIu32
 				     ", not %" PRIu32 "\n",
@@ -1243,6 +1249,25 @@ struct most_case {
 	int64_t held[ORACLES];
 	uint32_t floor, taken;
 };
+
+static bool most_taken(const struct most_case *cases, size_t count,
+		       uint32_t search_end)
+{
+	bool passed = true;
+	for (size_t index = 0; index < count; index++) {
+		const uint32_t taken = batch_oracle_most(cases[index].held,
+							 cases[index].floor,
+							 search_end, false);
+		if (taken != cases[index].taken) {
+			(void)printf("MOST %s: oracle %" PRIu32 ", not %" PRIu32
+				     "\n",
+				     cases[index].name, taken,
+				     cases[index].taken);
+			passed = false;
+		}
+	}
+	return passed;
+}
 
 static bool most_cases(void)
 {
@@ -1265,21 +1290,23 @@ static bool most_cases(void)
 		{ "64K, more than any", { 11, 14, 17, 20 }, 21u, ORACLES },
 		{ "no answers", { -1, -1, -1, -1 }, 2u, ORACLE_SET },
 	};
-	bool passed = true;
-	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
-	     index++) {
-		const uint32_t taken =
-			batch_oracle_most(cases[index].held, cases[index].floor,
-					  FIT_MOST_SESSIONS, false);
-		if (taken != cases[index].taken) {
-			(void)printf("MOST %s: oracle %" PRIu32 ", not %" PRIu32
-				     "\n",
-				     cases[index].name, taken,
-				     cases[index].taken);
-			passed = false;
-		}
-	}
-	return passed;
+	/* batch_every_session (TP4_FITQ2, rotation 4, 27 Dec 2026): the most sessions at every context, among equals
+	 * the wide rows'; a card with 200 MiB less keeps 1M's four at the set's rows */
+	static const struct most_case every_cases[] = {
+		{ "FITQ2 64K", { 32, 32, 21, 25 }, 3u, ORACLE_WIDE },
+		{ "FITQ2 128K", { 23, 25, 14, 16 }, 3u, ORACLE_SET },
+		{ "FITQ2 256K", { 14, 15, 8, 9 }, 3u, ORACLE_SET },
+		{ "FITQ2 512K", { 7, 8, 4, 5 }, 3u, ORACLE_SET },
+		{ "FITQ2 768K", { 5, 5, 3, 3 }, 3u, ORACLE_WIDE },
+		{ "FITQ2 1M", { 4, 4, 2, 2 }, 3u, ORACLE_WIDE },
+		{ "FITQ2 1M, less room", { 3, 4, 2, 2 }, 3u, ORACLE_SET },
+	};
+	const bool passed = most_taken(cases, sizeof(cases) / sizeof(cases[0]),
+				       FIT_MOST_SESSIONS);
+	return most_taken(every_cases,
+			  sizeof(every_cases) / sizeof(every_cases[0]),
+			  UINT32_MAX) &&
+	       passed;
 }
 
 /* What a concurrency=balanced BATCH must hold to be taken over thin steps that hold sessions (cli_fit.c
@@ -1648,7 +1675,7 @@ static bool start_case_passed(const struct start_case *start)
 	    batch_oracle_over_rung(batch_held, rung_sessions,
 				   fit_rung_yields_tie(rung),
 				   batch_full_step(batch), batch_weighs_more(),
-				   true) != ORACLES)
+				   batch_full_step(batch)) != ORACLES)
 		rung = NULL;
 	const bool batch_next =
 		batch != NULL &&
@@ -1733,10 +1760,9 @@ static struct start_end start_end_of(uint32_t *homes, uint64_t kept,
 				     bool rung_rerun)
 {
 	const struct axis_arguments_record *const given = served_arguments;
-	const bool balanced = given->batch_auto != NULL,
-		   most_sessions = model_options()
-					   ->splits[execution_placement]
-					   .batch_most_sessions;
+	const bool balanced = given->batch_auto != NULL;
+	const uint32_t search_end =
+		balanced ? batch_search_end(given->batch_auto) : 0u;
 	/* a start of its own: the one before may have left --rows' default second program out */
 	if (second_rows_left_out != 0)
 		step_rows[1] = second_rows_left_out;
@@ -1755,8 +1781,7 @@ static struct start_end start_end_of(uint32_t *homes, uint64_t kept,
 	if (balanced && batch_weighed_unheld(planned, rung, spared_from)) {
 		kind = batch_oracle_over_rung(batch, rung_sessions,
 					      fit_rung_yields_tie(rung), full,
-					      batch_weighs_more(),
-					      most_sessions);
+					      batch_weighs_more(), search_end);
 	} else if (rung == NULL && planned == STATUS_OK) {
 		const uint32_t context = limits.context_token_limit;
 		rung = rung_rerun ?
@@ -1767,16 +1792,17 @@ static struct start_end start_end_of(uint32_t *homes, uint64_t kept,
 			kind = batch_oracle_over_rung(batch, rung_sessions,
 						      fit_rung_yields_tie(rung),
 						      full, batch_weighs_more(),
-						      most_sessions);
+						      search_end);
 		const uint32_t floor =
 			balanced ? batch_least_over_thin(given, context,
 							 rung_rerun, fitted) :
 				   0u;
 		if (rung == NULL && balanced &&
 		    floor <= given->batch_auto->serve_slots_most)
-			kind = most_sessions ? batch_oracle_most(batch, floor,
-								 full, false) :
-					       batch_oracle_taken(batch, floor);
+			kind = search_end != 0u ?
+				       batch_oracle_most(batch, floor,
+							 search_end, false) :
+				       batch_oracle_taken(batch, floor);
 	}
 	plan_release();
 	return (struct start_end){ .sessions = kind != ORACLES ?
@@ -2557,6 +2583,317 @@ static bool unheld_cases(void)
 	return passed;
 }
 
+/* TP4_FITQ2's start at 1M on cards that just hold its FLOOR_SESSIONS sessions with BATCH at the wide rows, whose rerun
+ * finds FLOOR_LESS_MIB less on each (cli_fit.c batch_floors_of, batch_next_of): it goes on to the set's own rows, where
+ * all of them stay, at --session_slots=max as at that count given. The floor before 27 Dec 2026, thin steps' sessions
+ * and no way back, serves fewer at the wide rows, or leaves BATCH where the count is given. Each run in a process of
+ * its own, the first run's oracles before it. */
+#define FLOOR_SESSIONS 4u
+#define FLOOR_LESS_MIB 200u
+enum floor_run {
+	FLOOR_RUN_FIRST = ORACLES,
+	FLOOR_RUN_WIDE,
+	FLOOR_RUN_BEFORE,
+	FLOOR_RUN_SET_ROWS,
+	FLOOR_RUNS
+};
+struct floor_record {
+	uint32_t step; /* the first run's memory */
+	int64_t held[ORACLES];
+	struct batch_floors floors; /* its rerun's */
+};
+
+/* The run's word in its environment; none for an oracle and the first run */
+static bool floor_word_set(uint32_t run, const struct floor_record *record)
+{
+	const bool is_set_rows = run == FLOOR_RUN_SET_ROWS;
+	const struct batch_floors floors = {
+		run == FLOOR_RUN_WIDE ? record->floors.floor :
+					record->floors.back,
+		run == FLOOR_RUN_WIDE ? record->floors.back : 0u
+	};
+	char word[BATCH_AUTO_WORD_BYTES];
+	batch_rerun_word(word,
+			 is_set_rows ? AXIS_BATCH_AUTO_BATCH :
+				       AXIS_BATCH_AUTO_BATCH_WIDE,
+			 floors, false);
+	return run <= FLOOR_RUN_FIRST ||
+	       setenv(AXIS_BATCH_AUTO_ENVIRONMENT, word, 1) == 0;
+}
+
+/* The first run, whose thin steps hold sessions: its rerun's oracle is the wide rows', with the floors kept */
+static bool floor_first_passed(uint32_t thin, struct floor_record *record)
+{
+	const struct axis_choice *const batch = served_arguments->batch_auto;
+	if (batch == NULL)
+		return false;
+	const uint32_t
+		least = session_slots_max ?
+				batch_least_over_thin(
+					served_arguments,
+					options_limits().context_token_limit,
+					false, thin) :
+				FLOOR_SESSIONS,
+		taken = batch_oracle_most(record->held, least,
+					  batch_search_end(batch), false);
+	record->floors =
+		batch_floors_of(served_arguments, record->held, taken, least);
+	(void)printf("FLOOR held %" PRId64 " %" PRId64 " %" PRId64 " %" PRId64
+		     ", thin %" PRIu32 ": oracle %" PRIu32 ", floor %" PRIu32
+		     ", back %" PRIu32 "\n",
+		     record->held[ORACLE_WIDE], record->held[ORACLE_SET],
+		     record->held[ORACLE_FALLBACK_WIDE],
+		     record->held[ORACLE_FALLBACK], thin, taken,
+		     record->floors.floor, record->floors.back);
+	return taken == ORACLE_WIDE && record->floors.floor == FLOOR_SESSIONS &&
+	       record->floors.back == least;
+}
+
+static bool floor_run_passed(const char *slots, uint32_t run,
+			     struct floor_record *record)
+{
+	const char *const knobs[] = { slots, "--fitq2_dir=folder", NULL };
+	const bool is_oracle = run < (uint32_t)ORACLES;
+	if (is_oracle)
+		axis_batch_oracle(
+			run == ORACLE_WIDE || run == ORACLE_FALLBACK_WIDE,
+			run == ORACLE_FALLBACK || run == ORACLE_FALLBACK_WIDE);
+	uint32_t *const homes =
+		floor_word_set(run, record) &&
+				tables_open("--placement=tp4_fitq2", knobs,
+					    DS41F_TP4_RANKS, false,
+					    DS41F_TEST_MODEL_V41_CHANGE_FITQ2) ?
+			calloc(pack_header_of(pack)->unit_count,
+			       sizeof(*homes)) :
+			NULL;
+	if (homes == NULL)
+		return false;
+	const uint64_t kept =
+		(uint64_t)card_memory_kept_free_mib * BYTES_PER_MIB;
+	if (run == ORACLE_WIDE)
+		record->step = sweep_edge(homes, kept, FLOOR_SESSIONS);
+	sweep_cards(record->step);
+	for (uint32_t card = 0; run > FLOOR_RUN_FIRST && card < card_count;
+	     card++)
+		free_bytes_of_card[card] -=
+			(uint64_t)FLOOR_LESS_MIB * BYTES_PER_MIB;
+	cards_describe(free_bytes_of_card);
+	struct program_limits limits = options_limits();
+	const result_status planned = tensor_plan_fit(
+		&limits, kept, homes, tensor_served_sessions(&limits));
+	/* a count given that they do not hold: the most they do */
+	const struct slot_fit fit = { NULL, kept, homes, false };
+	result_status refusal = STATUS_OK;
+	const uint32_t sessions = planned == STATUS_OK ?
+					  limits.session_capacity :
+					  slots_most(&fit, &limits, &refusal);
+	plan_release();
+	free(homes);
+	if (is_oracle) {
+		record->held[run] = (int64_t)sessions;
+		return true;
+	}
+	if (run == FLOOR_RUN_FIRST)
+		return floor_first_passed(sessions, record);
+	const enum batch_next next =
+		batch_next_of(served_arguments, planned, sessions);
+	(void)printf("FLOOR %s, run %" PRIu32 ": %" PRIu32
+		     " sessions at %" PRIu32 " rows, floor %u, next %d\n",
+		     slots, run, sessions, wide_rows,
+		     served_arguments->batch_floor, (int)next);
+	switch (run) {
+	case FLOOR_RUN_WIDE:
+		return sessions < FLOOR_SESSIONS && next == BATCH_NEXT_SET_ROWS;
+	case FLOOR_RUN_BEFORE:
+		return sessions < FLOOR_SESSIONS &&
+		       next == (session_slots_max ? BATCH_NEXT_SERVES :
+						    BATCH_NEXT_THIN);
+	default:
+		return sessions == FLOOR_SESSIONS && next == BATCH_NEXT_SERVES;
+	}
+}
+
+static bool floor_starts(void)
+{
+	static const char *const slots[] = { "--session_slots=max",
+					     "--session_slots=4" };
+	struct floor_record *const record =
+		mmap(NULL, sizeof(*record), PROT_READ | PROT_WRITE,
+		     MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	if (record == MAP_FAILED)
+		return false;
+	bool passed = true;
+	for (size_t index = 0; index < sizeof(slots) / sizeof(slots[0]);
+	     index++)
+		for (uint32_t run = 0; run < FLOOR_RUNS; run++) {
+			(void)fflush(stdout);
+			const pid_t child = fork();
+			if (child == 0) {
+				const bool taken = floor_run_passed(
+					slots[index], run, record);
+				(void)fflush(stdout);
+				_exit(taken ? 0 : 1);
+			}
+			if (!child_passed(child)) {
+				(void)printf("FLOOR %s, run %" PRIu32
+					     " FAILED\n",
+					     slots[index], run);
+				passed = false;
+			}
+		}
+	(void)munmap(record, sizeof(*record));
+	return passed;
+}
+
+/* The floors of a BATCH rerun from the oracles' answers alone (cli_fit.c batch_floors_of) */
+struct floor_case {
+	const char *name;
+	enum gpu_split_code split;
+	const char *settings,
+		*word; /* the set's, and the command's: NULL for none */
+	int64_t held[ORACLES];
+	uint32_t taken, least;
+	struct batch_floors floors;
+};
+
+/* taken's line of the rows (cli_fit.c wide_rows_report), empty where the oracle gave no answer */
+static bool floor_line_passed(const struct axis_arguments_record *given,
+			      const struct floor_case *tried)
+{
+	char *line = NULL;
+	size_t bytes = 0;
+	FILE *const stream = open_memstream(&line, &bytes);
+	if (stream == NULL)
+		return false;
+	wide_rows_report(stream, given, tried->held, tried->taken,
+			 FIT_CONTEXT_1M);
+	const bool closed = fclose(stream) == 0,
+		   is_told = tried->held[tried->taken] >= 0 &&
+			     tried->floors.back != 0u;
+	const bool passed = closed && strstr(line, "-1") == NULL &&
+			    (!is_told || bytes != 0u) &&
+			    (tried->held[tried->taken] >= 0 || bytes == 0u);
+	if (!passed)
+		(void)printf("FLOOR %s, its line: %s\n", tried->name, line);
+	free(line);
+	return passed;
+}
+
+static bool floor_cases(void)
+{
+	static const char narrow[] = "--batch_rows=8\n--wide_rows=1024",
+			  wide[] = "--batch_rows=8\n--wide_rows=2048";
+	static const struct floor_case cases[] = {
+		{ "FITQ2 1M",
+		  GPU_SPLIT_TP4_FITQ2,
+		  narrow,
+		  NULL,
+		  { 4, 4, 2, 2 },
+		  ORACLE_WIDE,
+		  3u,
+		  { 4u, 3u } },
+		{ "FITQ2 64K, 40 held",
+		  GPU_SPLIT_TP4_FITQ2,
+		  narrow,
+		  NULL,
+		  { 40, 40, 21, 25 },
+		  ORACLE_WIDE,
+		  3u,
+		  { STEP_BATCH_MOST_SLOTS, 3u } },
+		{ "FITQ2, the set's rows",
+		  GPU_SPLIT_TP4_FITQ2,
+		  narrow,
+		  NULL,
+		  { 3, 4, 2, 2 },
+		  ORACLE_SET,
+		  3u,
+		  { 3u, 0u } },
+		{ "FITQ2, the rows given",
+		  GPU_SPLIT_TP4_FITQ2,
+		  narrow,
+		  "--wide_rows=2048",
+		  { 4, 4, 2, 2 },
+		  ORACLE_WIDE,
+		  3u,
+		  { 3u, 0u } },
+		{ "a set of wide rows",
+		  GPU_SPLIT_TP4_FITQ2,
+		  wide,
+		  NULL,
+		  { 4, 4, 2, 2 },
+		  ORACLE_WIDE,
+		  3u,
+		  { 3u, 0u } },
+		/* the search ends at a full step: the wide rows were taken for that many */
+		{ "FITQ 128K",
+		  GPU_SPLIT_TP4_FITQ,
+		  narrow,
+		  NULL,
+		  { 11, 14, 9, 12 },
+		  ORACLE_WIDE,
+		  5u,
+		  { FIT_MOST_SESSIONS, 5u } },
+		{ "FITQ 128K, 9 thin",
+		  GPU_SPLIT_TP4_FITQ,
+		  narrow,
+		  NULL,
+		  { 11, 14, 9, 12 },
+		  ORACLE_WIDE,
+		  9u,
+		  { 9u, 9u } },
+		{ "FITQ 768K, its fallback knobs",
+		  GPU_SPLIT_TP4_FITQ,
+		  narrow,
+		  NULL,
+		  { 1, 2, 3, 3 },
+		  ORACLE_FALLBACK_WIDE,
+		  2u,
+		  { 3u, 2u } },
+		{ "no answer but the first",
+		  GPU_SPLIT_TP4_FITQ2,
+		  narrow,
+		  NULL,
+		  { 2, -1, -1, -1 },
+		  ORACLE_SET,
+		  3u,
+		  { 3u, 0u } },
+	};
+	const uint32_t placement = execution_placement;
+	bool passed = true;
+	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
+	     index++) {
+		const struct floor_case *const tried = &cases[index];
+		char program[] = "anemone", serve[] = "serve",
+		     word[FIT_OPTION_BYTES] = "";
+		if (tried->word != NULL)
+			(void)snprintf(word, sizeof(word), "%s", tried->word);
+		char *values[] = { program, serve, word };
+		const struct axis_choice batch = {
+			.settings = tried->settings,
+			.serve_slots_most = STEP_BATCH_MOST_SLOTS
+		};
+		const struct axis_arguments_record given = {
+			.batch_auto = &batch,
+			.explicit_count =
+				(int)(sizeof(values) / sizeof(values[0])) -
+				(tried->word == NULL ? 1 : 0),
+			.explicit_values = values
+		};
+		execution_placement = tried->split;
+		const struct batch_floors floors = batch_floors_of(
+			&given, tried->held, tried->taken, tried->least);
+		const bool held = floors.floor == tried->floors.floor &&
+				  floors.back == tried->floors.back;
+		if (!held)
+			(void)printf("FLOOR %s: %" PRIu32 ", back %" PRIu32
+				     "\n",
+				     tried->name, floors.floor, floors.back);
+		passed = held && floor_line_passed(&given, tried) && passed;
+	}
+	execution_placement = placement;
+	return passed;
+}
+
 /* --rows' second program never costs a session where it is a default (TP4_EXL3, thin steps, the elastic pool, whose fit
  * keeps its step graphs' room): on the least memory that holds SECOND_SESSIONS with --rows=8 the default start holds as
  * many and leaves the program out, and it keeps it where its room is there too; a start that gives --rows=8,6 counts
@@ -3076,7 +3413,8 @@ int main(int argument_count, char **arguments)
 			most_cases() && narrower_cases() && thin_cases() &&
 			weighed_cases() && start_cases() && given_cases() &&
 			rerun_cases() && few_cases() && kept_cases() &&
-			unheld_cases() && sweep_cases();
+			unheld_cases() && floor_cases() && floor_starts() &&
+			sweep_cases();
 		(void)printf("ds41f_tp_session_fit_test %s\n",
 			     passed ? "passed" : "FAILED");
 		return passed ? EXIT_SUCCESS : EXIT_FAILURE;

@@ -2,6 +2,7 @@
 #include "ds41f_tp_model.h"
 #include "ds41f_tp_vision.h"
 
+#include <inttypes.h>
 #include <pthread.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -9,6 +10,7 @@
 #include <sys/mman.h>
 
 #include "common/hooks.h"
+#include "common/refusal.h"
 #include "models/deepseek_v41_flash/builder/ds41f_builder.h"
 #include "engine/formats/weights/exl3_storage.h"
 #include "engine/library/exl3/exl3_tc.h"
@@ -92,6 +94,46 @@ static uint32_t primary_card(const struct ds41f_tp2_model *model,
 	return TP2_MODEL_CARDS;
 }
 
+/* The limits a tensor split takes, or false with the one it does not */
+static bool limits_fit(const struct ds41f_tp2_model_description *description)
+{
+	const struct program_limits *const limits = &description->limits;
+	const uint32_t rows = limits->row_capacity,
+		       most_rows = description->split_overlap != 0 ?
+					   DS41F_TP_SPLIT_MOST_ROWS :
+					   LINEAR_WIDE_MOST_ROWS;
+	const struct {
+		const char *what;
+		uint32_t value, least, most;
+	} limit_of[] = {
+		{ "tokens of a context", limits->context_token_limit,
+		  DS41F_CONTEXT_WITHOUT_CANDIDATES, UINT32_MAX },
+		{ "for the state's width", limits->state_width, STATE_WIDTH_16,
+		  STATE_WIDTH_16 },
+		{ "for the order of the sums", limits->cmp_order,
+		  CMP_ORDER_REFERENCE, CMP_ORDER_REFERENCE },
+		{ "draft positions", limits->draft_positions,
+		  TP2_MODEL_MINIMUM_DRAFT, TP2_MODEL_MAXIMUM_DRAFT },
+		{ description->split_overlap != 0 ?
+			  "rows of a chunk in halves (--tp_split_overlap)" :
+			  "rows of a chunk without --tp_split_overlap",
+		  rows,
+		  rows > LINEAR_MAXIMUM_ROWS ? STEP_WIDE_LEAST_ROWS :
+					       limits->draft_positions,
+		  most_rows }
+	};
+	for (size_t at = 0; at < sizeof(limit_of) / sizeof(limit_of[0]); at++)
+		if (limit_of[at].value < limit_of[at].least ||
+		    limit_of[at].value > limit_of[at].most) {
+			REFUSED("a tensor split takes %" PRIu32 " to %" PRIu32
+				" %s, not %" PRIu32,
+				limit_of[at].least, limit_of[at].most,
+				limit_of[at].what, limit_of[at].value);
+			return false;
+		}
+	return true;
+}
+
 static bool
 description_fits(const struct ds41f_tp2_model_description *description)
 {
@@ -158,18 +200,17 @@ description_fits(const struct ds41f_tp2_model_description *description)
 	    (description->images &&
 	     (!description->replicated_embedding || description->batch ||
 	      description->exact_output_shards || description->decode_lane ||
-	      description->image_card >= DS41F_TP4_RANKS)) ||
-	    limits->context_token_limit < DS41F_CONTEXT_WITHOUT_CANDIDATES ||
-	    limits->state_width != STATE_WIDTH_16 ||
-	    limits->cmp_order != CMP_ORDER_REFERENCE ||
-	    limits->draft_positions < TP2_MODEL_MINIMUM_DRAFT ||
-	    limits->draft_positions > TP2_MODEL_MAXIMUM_DRAFT ||
-	    limits->row_capacity < limits->draft_positions ||
-	    limits->row_capacity > (description->split_overlap != 0 ?
-					    DS41F_TP_SPLIT_MOST_ROWS :
-					    LINEAR_WIDE_MOST_ROWS) ||
-	    (limits->row_capacity > LINEAR_MAXIMUM_ROWS &&
-	     limits->row_capacity < STEP_WIDE_LEAST_ROWS))
+	      description->image_card >= DS41F_TP4_RANKS))) {
+		REFUSED("a tensor split: options that do not go together (layout %" PRIu32
+			", wire format %" PRIu32 ", wide exchange %" PRIu32
+			", batch %d, images %d)",
+			(uint32_t)description->tensor_layout,
+			(uint32_t)description->wire_format,
+			(uint32_t)description->wide_exchange,
+			description->batch, description->images);
+		return false;
+	}
+	if (!limits_fit(description))
 		return false;
 	for (uint32_t card = 0; card < model_card_count(description); card++) {
 		if (description->cards[card].arithmetic_class !=
@@ -384,8 +425,9 @@ MUST_CHECK static result_status stages_create(const struct pack_record *pack,
 			reported->memory_reserved_bytes,
 			model->description.batch &&
 					!model->description.original_batch ?
-				DS41F_TP_BATCH_GRAPH_BYTES(
-					model->description.limits.row_capacity) :
+				ds41f_tp_batch_graph_bytes(
+					model->description.limits.row_capacity,
+					model->description.tail_rows) :
 				0u,
 			model->description.thin_graphs ||
 					model->description.image_graphs ?
@@ -825,6 +867,14 @@ canonical_initialise(struct ds41f_tp2_model *model,
 	free(ranges);
 	if (status == STATUS_OK && (workspace.borrowed || workspace.bad_free))
 		status = STATUS_DEVICE_ERROR;
+	/* the canonical plan's finding (ds41f_plan.fitq2_step_floor) for every card's builder */
+	const float *const floors = model->canonical->fitq2_step_floor;
+	const size_t bytes = sizeof(model->canonical->fitq2_step_floor);
+	for (uint32_t card = 0; card < model->canonical->card_count; card++) {
+		memcpy(model->views[card]->fitq2_step_floor, floors, bytes);
+		memcpy(model->stages[card]->model->fitq2_step_floor, floors,
+		       bytes);
+	}
 	return status;
 }
 
@@ -1157,8 +1207,8 @@ shared_suh_compare(struct ds41f_tp2_model *model,
 					DS41F_HIDDEN,
 					routed_inner_of(model, card, layer,
 							expert),
-					exl3_bits_x2(ds41f_exl3_matrix_bits(
-						view, layer, expert, matrix)));
+					ds41f_exl3_matrix_bits(view, layer,
+							       expert, matrix));
 		}
 		const struct exl3_tc_load_site site =
 			load_site_of(model, request, card, staging);

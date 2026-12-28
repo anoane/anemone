@@ -57,7 +57,7 @@ static void test_router(void)
 	const struct ds41f_router_kernels_record base = {
 		TEXT_KERNEL,
 		{ TEXT_KERNEL, TEXT_KERNEL, TEXT_KERNEL, TEXT_KERNEL,
-		  TEXT_KERNEL },
+		  TEXT_KERNEL, BACKEND_NO_KERNEL },
 		0
 	};
 	const struct ds41f_image_routing_kernels kernels = {

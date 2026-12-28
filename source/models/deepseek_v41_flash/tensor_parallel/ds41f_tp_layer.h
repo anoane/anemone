@@ -64,6 +64,9 @@ struct ds41f_tp2_layer_plan {
 	struct linear_range exl3_tc_workspace, exl3_tcp_workspace;
 	struct linear_range
 		exl3_tail_workspace; /* ds41f_tp_stage.h tail_overlay: tail programs' TC MoE */
+	struct linear_range fitq2_workspace, fitq2_step_workspace,
+		fitq2_scratch,
+		fitq2_counters; /* ds41f_tp_stage.h: a FITQ2 map's */
 	/* ds41f_tp_stage.h: a mixed-width layer's expert groups' job tables, picks and second row sums */
 	struct linear_range exl3_group_jobs[MOE_GROUPS],
 		exl3_group_picks[MOE_GROUPS];

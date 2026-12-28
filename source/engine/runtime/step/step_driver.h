@@ -97,6 +97,12 @@ struct step_driver {
 	uint64_t *pause_staging; /* [pause]: its jobs in the block; then where its experts' */
 	uint64_t *pause_copies; /* copies begin in expert_copies; then row_ids */
 	uint64_t *row_ids; /* [row][table][row of a token] */
+	/* step_ahead.c: the ids of the n-gram rows the staging holds now, as row_ids; the rows of a step and those
+	 * expected behind it (expected_count); NULL: every step gathers all of its own */
+	uint64_t *staged_ids;
+	struct step_row_record *ahead_rows;
+	uint64_t engram_ticket
+		[BACKEND_MAXIMUM_CARDS]; /* the last upload of a card's n-gram rows */
 	uint64_t *session_sequences; /* [session]: the last step that carried a row of it */
 	unsigned char *expert_copies; /* page-locked; NULL until attached */
 	unsigned char *
@@ -137,6 +143,7 @@ struct step_driver {
 	bool takes_beside; /* step_beside_programs_take: the next steps take beside_programs' entries */
 	/* those that ride on the next step submitted (step_checkpoint_ride) */
 	struct step_checkpoint riding[STEP_CHECKPOINTS_RIDING];
+	uint32_t expected_count; /* step_ahead.c: the rows expected behind the next step; 0: none */
 	uint32_t riding_count;
 	bool engram_shared; /* TP only: identical table masks upload the first card's gathered bytes */
 	bool borrows_sessions; /* a lane's: its histories are its driver's */
@@ -320,11 +327,21 @@ MUST_CHECK result_status
 step_hand_off_copies(struct step_driver *driver, unsigned char *block,
 		     uint32_t index, const struct step_row_record *rows,
 		     uint32_t row_count, bool is_download);
-/* n-gram row ids of the rows from committed history and the step's earlier rows: table_count * rows_per_token a row */
+/* n-gram row ids of row_count rows from rows[first_row] on, from committed history and the rows in front of each in
+ * rows: table_count * rows_per_token a row */
 MUST_CHECK result_status step_row_ids(const struct step_driver *driver,
 				      const struct step_row_record *rows,
-				      uint32_t row_count,
+				      uint32_t first_row, uint32_t row_count,
 				      uint64_t *row_ids_out);
+/* step_ahead.c, both nothing without step_engram_ahead. A step's rows, or the expected ones, are what the driver's
+ * staging holds from here on. */
+void step_rows_staged(struct step_driver *driver, const uint64_t *row_ids,
+		      uint32_t row_count);
+/* Behind the launches of the step of rows, before its wait: the expected chunk's n-gram rows into the driver's
+ * staging, once the step's own are on every card. */
+MUST_CHECK result_status step_ahead_gather(struct step_driver *driver,
+					   const struct step_row_record *rows,
+					   uint32_t row_count);
 /* A card's n-gram rows gathered from row_ids into its staging in block (the TP coordinator's steps: at submit, behind
  * the step in flight). */
 MUST_CHECK result_status step_card_gather(struct step_driver *driver,

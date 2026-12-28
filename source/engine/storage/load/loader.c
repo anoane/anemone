@@ -274,6 +274,12 @@ static struct slot *take_piece(struct loader *loader, struct slot *host_piece)
 		const uint64_t extent_bytes_left =
 			loader->extents[extent_index].byte_count -
 			lane->next_byte_offset_in_extent;
+		if (loader->request->whole_extents != 0 &&
+		    piece->byte_count != 0 &&
+		    extent_bytes_left > byte_limit - piece->byte_count &&
+		    extent_bytes_left <= loader->piece_bytes) {
+			break; /* it begins the next piece */
+		}
 		const uint64_t byte_count = smaller_of(
 			extent_bytes_left, byte_limit - piece->byte_count);
 		piece->byte_count += byte_count;
@@ -564,7 +570,7 @@ result_status load_run_entry(const struct load_request *request,
 		    LOADER_MAXIMUM_READER_THREADS_PER_COPY ||
 	    request->piece_bytes % PACK_BLOCK_BYTES != 0 ||
 	    request->piece_bytes > LOADER_PIECE_BYTES_MOST ||
-	    request->reserved_zero != 0 ||
+	    request->whole_extents > 1 ||
 	    request->stall_limit_nanoseconds == 0) {
 		return STATUS_INVALID_ARGUMENT;
 	}

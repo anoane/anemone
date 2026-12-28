@@ -80,15 +80,26 @@ enum snapshot_segment_kind {
 	SNAPSHOT_E2M1_CODES, /* these three by tiles: checkpoint_layout.h */
 	SNAPSHOT_E2M1_SCALES,
 	SNAPSHOT_E4M3_CODES,
-	SNAPSHOT_TABLE_ROWS /* file_index: the table's */
+	SNAPSHOT_TABLE_ROWS, /* file_index: the table's */
+	SNAPSHOT_FITQ2_TILES, /* a matrix's, in the cards' order: fitq2_order.h */
+	/* FP16 +-1 from a bit each, 1 for minus, a word's lowest first */
+	SNAPSHOT_SIGN_BITS,
+	SNAPSHOT_SCALED_FLOATS, /* FP32, each times factor */
+	SNAPSHOT_BYTE_ROWS /* rows of bfloat16 from bytes: fitq2_rows.h */
 };
 struct snapshot_segment {
 	uint64_t byte_offset, byte_count; /* in the pack */
 	uint64_t file_offset;
+	/* SNAPSHOT_BYTE_ROWS': in snapshot_pack.memory float32 [rows], their scales, then, where the rows are turned
+	 * back, float32 [input_size], their input signs */
+	uint64_t memory_offset;
 	uint32_t file_index;
-	uint32_t input_size; /* of a matrix kept by tiles */
+	uint32_t input_size; /* of a matrix kept by tiles or cells */
 	enum snapshot_segment_kind kind;
 	uint32_t extent_index;
+	uint32_t stored_width, row_bytes; /* SNAPSHOT_FITQ2_TILES' */
+	float factor; /* SNAPSHOT_SCALED_FLOATS' */
+	bool is_turned;
 };
 struct snapshot_table {
 	uint64_t row_count;
@@ -96,8 +107,16 @@ struct snapshot_table {
 	uint32_t values_file, scales_file;
 	uint32_t value_bytes, scale_bytes; /* of a row */
 };
+/* Where a further copy of the pack finds a file (snapshot_pack_locate, overlay_pack.h); path NULL: at copy 0's place */
+struct snapshot_location {
+	char *path;
+	uint64_t device, inode;
+};
 struct snapshot_pack {
 	struct safetensors_folder folder;
+	/* further copies: [copy - 1][file], copy_count - 1 of them in use; NULL and 0 for none */
+	struct snapshot_location *locations;
+	uint32_t copy_count;
 	unsigned char *memory; /* block 0, the tables, then the derived extents */
 	uint64_t memory_byte_count;
 	uint64_t byte_count; /* of the pack */

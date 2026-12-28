@@ -399,14 +399,15 @@ static void card_order_check(void)
 						STATUS_INVALID_ARGUMENT),
 			       "the lane stream's k order and the repacked words go together");
 		}
-	/* the order a load gives: FITQ's alone is another than the source's */
+	/* the order a load gives: FITQ's and FITQ2's another than the source's, the lane stream FITQ's alone */
 	for (uint32_t codebook = 0; codebook < EXL3_CODEBOOKS; codebook++) {
 		const bool fitq = codebook == EXL3_CODEBOOK_FITQ;
 		const struct exl3_card_order stored = exl3_card_order_of(
 						     codebook, false),
 					     repacked = exl3_card_order_of(
 						     codebook, true);
-		expect((stored.suh_last != 0u) == fitq &&
+		expect((stored.suh_last !=
+			0u) == (fitq || codebook == EXL3_CODEBOOK_FITQ2) &&
 			       stored.lane_stream == 0u &&
 			       repacked.suh_last == stored.suh_last &&
 			       (repacked.lane_stream != 0u) == fitq,
@@ -416,7 +417,7 @@ static void card_order_check(void)
 
 /* A codebook's kernels know one place of a matrix's suh: FITQ's behind the row scales and svh, the others' behind the
  * trellis. A call over matrices of the other place would read other bytes: refused, a step's, a prompt's and its
- * statistics', and so are entries of no codebook */
+ * statistics', and so are entries of no codebook, and at its own place FITQ2's as long as it has no kernels */
 static void suh_place_check(void)
 {
 	struct kernel_launch launches[EXL3_TC_LAUNCHES] = { { 0 } };
@@ -427,13 +428,18 @@ static void suh_place_check(void)
 				.form = EXL3_TC_FORM_F16,
 				.order = { .suh_last = last }
 			};
-			const result_status wanted =
+			const bool at_its_place =
 				codebook < EXL3_CODEBOOKS &&
-						last == (codebook == EXL3_CODEBOOK_FITQ ?
-								 1u :
-								 0u) ?
-					STATUS_OK :
-					STATUS_INVALID_ARGUMENT;
+				last == (codebook == EXL3_CODEBOOK_FITQ ||
+							 codebook ==
+								 EXL3_CODEBOOK_FITQ2 ?
+						 1u :
+						 0u);
+			const result_status wanted =
+				!at_its_place ? STATUS_INVALID_ARGUMENT :
+				codebook == EXL3_CODEBOOK_FITQ2 ?
+						STATUS_UNSUPPORTED :
+						STATUS_OK;
 			expect(one_row_prepare(entries, launches) == wanted,
 			       "a step reads the suh where the codebook's kernels do, or is refused");
 			expect(one_chunk_prepare(entries) == wanted,
@@ -447,7 +453,8 @@ static void suh_place_check(void)
 		}
 }
 
-/* Every form asked of every codebook: the one it has in its place, and entries its prepare admits */
+/* Every form asked of every codebook: the one it has in its place, and entries its prepare admits; FITQ2 has none
+ * yet */
 static void forms_check(void)
 {
 	static const uint32_t taken[EXL3_CODEBOOKS][EXL3_TC_FORMS] = {
@@ -457,7 +464,9 @@ static void forms_check(void)
 					 EXL3_TC_FORM_I8,
 					 EXL3_TC_FORM_I8_SPLIT },
 		[EXL3_CODEBOOK_FITQ] = { EXL3_TC_FORM_F16, EXL3_TC_FORM_I8X2,
-					 EXL3_TC_FORM_I8, EXL3_TC_FORM_I8 }
+					 EXL3_TC_FORM_I8, EXL3_TC_FORM_I8 },
+		[EXL3_CODEBOOK_FITQ2] = { EXL3_TC_FORM_F16, EXL3_TC_FORM_F16,
+					  EXL3_TC_FORM_F16, EXL3_TC_FORM_F16 }
 	};
 	for (uint32_t codebook = 0; codebook < EXL3_CODEBOOKS; codebook++)
 		for (uint32_t form = 0; form < EXL3_TC_FORMS; form++) {
@@ -473,7 +482,9 @@ static void forms_check(void)
 			struct kernel_launch launches[EXL3_TC_LAUNCHES];
 			expect(entries.form == taken[codebook][form] &&
 				       one_row_prepare(entries, launches) ==
-					       STATUS_OK,
+					       (codebook == EXL3_CODEBOOK_FITQ2 ?
+							STATUS_UNSUPPORTED :
+							STATUS_OK),
 			       "a form a codebook has, prepared");
 		}
 }

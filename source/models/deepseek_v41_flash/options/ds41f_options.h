@@ -69,6 +69,10 @@ extern uint32_t ds41f_exl3_wide_entry;
 extern uint32_t ds41f_exl3_tc_moe;
 extern uint32_t ds41f_exl3_tc_product_blocks;
 extern uint32_t ds41f_exl3_expert_rotation;
+extern uint32_t ds41f_fitq2_original_from;
+extern uint32_t ds41f_fitq2_dense;
+extern uint32_t ds41f_fitq2_fast;
+extern uint32_t ds41f_routed_first;
 extern uint32_t ds41f_tp_head_mma;
 extern uint32_t ds41f_tp_trunk_mma;
 extern uint32_t ds41f_tp_trunk_mma_fused;
@@ -160,7 +164,7 @@ extern uint32_t ds41f_prefill_tail_sets;
 #define DS41F_PREFILL_SCHEDULING_WIDE_ROWS_MOST 2048u
 #define DS41F_TAIL_LEAST_WIDE_ROWS \
 	1024u /* the tail programs' least wide rows */
-#define DS41F_NUMBER_OPTIONS 107u /* its rows of the cli's number options */
+#define DS41F_NUMBER_OPTIONS 111u /* its rows of the cli's number options */
 extern const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS];
 #define DS41F_CORE_HEADS_STEP \
 	8u /* the attention core's tile of heads (ds41f_attention_core_records.h) */

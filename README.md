@@ -1,13 +1,13 @@
-# Anemone v0.0.20-beta
+# Anemone v0.0.21-beta
 
 SPDX-License-Identifier: AGPL-3.0-or-later
 
 Anemone is a native C11/CUDA inference engine for DeepSeek-V4.1-Flash: checkpoint 1214 (since v0.0.14-beta, on PP5 and
-TP4_FITQ) and checkpoint 1017. The measurements on this page are checkpoint 1017's unless they name 1214: 1214's
-[quality](#quality-on-checkpoint-1214) and [speeds](#checkpoint-1214-on-the-reference-machine) are below. TP4_PRO,
-TP4_EXL3, TP4_A4NX and PP5_A4NX are unqualified on 1214: TP4_PRO would load the 1214 pack (PP5's two files) but has no
-1214 gate or measurement, no A4NX map of 1214 exists, and TP4_EXL3 runs a public EXL3 map of 1214 with
-`--exl3_unrated_map=1` ([MODEL_DATA.md](docs/models/deepseek_v41_flash/MODEL_DATA.md)).
+TP4_FITQ; since v0.0.21-beta also with a FITQ 2.0 folder, on PP5_FITQ2 and TP4_FITQ2) and checkpoint 1017. The
+measurements on this page are checkpoint 1017's unless they name 1214: 1214's [quality](#quality-on-checkpoint-1214) and
+[speeds](#checkpoint-1214-on-the-reference-machine) are below. TP4_PRO, TP4_EXL3, TP4_A4NX and
+PP5_A4NX are unqualified on 1214: TP4_PRO would load the 1214 pack (PP5's two files) but has no 1214 gate or
+measurement, no A4NX map of 1214 exists, and TP4_EXL3 runs a public EXL3 map of 1214 with `--exl3_unrated_map=1` ([MODEL_DATA.md](docs/models/deepseek_v41_flash/MODEL_DATA.md)).
 Copyright (C) 2026 Fabiano Anemone <fabiano.anemone@gmail.com>.
 
 **Beta software:** This project is experimental and may still contain bugs.
@@ -63,6 +63,12 @@ recipe is text-only. See the [user manual](docs/USAGE.md) for input and profile 
   forward (0.033447 against 0.044179), and the higher KL on the engine's dev set (0.05750 against 0.05579); its decode
   kernels against TensorFold are in
   [FITQ_STATUS.md](docs/models/deepseek_v41_flash/results/FITQ_STATUS.md).
+- **FITQ 2.0 folders, as they are downloaded.** GPU splits PP5_FITQ2 (`--placement=pp5_fitq2`: PP5's pipeline over the
+  four CMP 170HX and the PRO) and TP4_FITQ2 (`--placement=tp4_fitq2`: the four CMPs alone), both R&D, opt-in and lossy,
+  read the routed experts from a FITQ 2.0 folder and everything else from the original weights; no map or pack is made.
+  All sixteen codes of the format have kernels, `fq0p5` to `fq6` and `plain8`. Both splits were proven on
+  [Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw](https://huggingface.co/Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw):
+  18 sessions of 1M on PP5_FITQ2 and 4 on TP4_FITQ2 ([USAGE.md](docs/USAGE.md)).
 - **Images from real clients.** The image forms of Chat Completions, Responses and Anthropic Messages are all
   accepted, `cache_control` anywhere and chunked request bodies included; images are decoded by content, HTTP(S) image
   URLs are downloaded by the server (new; `--image_download=0` refuses them), up to 256 images a request at no extra
@@ -106,7 +112,7 @@ recipe is text-only. See the [user manual](docs/USAGE.md) for input and profile 
   - object or dry-run identity outside its intended changes.
   GPU output identity is checked at each release check: v0.0.13-beta's [release check](RELEASE_NOTES.md#release-check)
   on PP5, TP4_PRO, TP4_EXL3, TP4_A4NX, PP5_A4NX and TP4_FITQ (checkpoint 1017); v0.0.14-beta's to
-  v0.0.20-beta's on checkpoint 1214 ([VALIDATION.md](docs/VALIDATION.md)).
+  v0.0.21-beta's on checkpoint 1214 ([VALIDATION.md](docs/VALIDATION.md)).
 - **Small and self-contained.** C11 host code and CUDA kernels, linking only libc, libm and the CUDA driver. Formats,
   hashing, asynchronous I/O and the HTTP server are all implemented in the tree.
 
@@ -127,6 +133,8 @@ fits, the start is refused.
 | A4NX, `--placement=tp4_a4nx`, 3.0 bpw hybrid map (opt-in, lossy) | 1 (only with `--wide_rows=1024`) |
 | A4NX hybrid map, `--placement=pp5_a4nx` (opt-in, lossy) | 11 (22 with the `32-39` map, 6 with `29-39`) |
 | FITQ, `--placement=tp4_fitq`, the published 1214 maps, hybrid and K3 (R&D, opt-in, lossy) | 2 (1,024-row prompt chunks); 1 with `--concurrency=single` (2,048-row chunks) |
+| FITQ 2.0, `--placement=pp5_fitq2`, the 2.60 bpw folder of 1214 (R&D, opt-in, lossy) | 18 (22 with `--fitq2_original_from=40`) |
+| FITQ 2.0, `--placement=tp4_fitq2`, the 2.60 bpw folder of 1214 (R&D, opt-in, lossy) | 4 (on BATCH, chosen at startup) |
 | FITQ, `--placement=tp4_fitq`, the published 1017 model or the v3 map (R&D, opt-in, lossy) | 1 (v0.0.13-beta, at the fit ladder's `--wide_rows=512`) |
 | EXL3, TP4, 2.68 bpw map (opt-in, no quality claim yet) | 2 (memory fit of 16 Nov; 2 x 1M is unmeasured: see the Limits) |
 | Original exact | 1 session of 512 tokens (bounded recipe) |
@@ -209,11 +217,11 @@ Run this once per machine, and again after adding or replacing a drive.
 
 | Weight format | Target GPU configuration |
 | --- | --- |
-| EXL3 (and A4NX, TP4_A4NX) | **4 × NVIDIA CMP 170HX** |
-| Original FP8/FP4 weights | **4 × NVIDIA CMP 170HX + 1 × NVIDIA RTX PRO 6000 Blackwell** |
+| EXL3, A4NX (TP4_A4NX), FITQ (TP4_FITQ) and FITQ 2.0 (TP4_FITQ2) | **4 × NVIDIA CMP 170HX** |
+| Original FP8/FP4 weights, alone or under an A4NX map (PP5_A4NX) or a FITQ 2.0 folder (PP5_FITQ2) | **4 × NVIDIA CMP 170HX + 1 × NVIDIA RTX PRO 6000 Blackwell** |
 
-The reference build targets Linux x86-64 and an AMD Zen 4 CPU. Both weight
-families also use the original pack for shared tensors and Engram; runtime
+The reference build targets Linux x86-64 and an AMD Zen 4 CPU. Every weight
+family also uses the original pack for shared tensors and Engram; runtime
 Engram alone needs about 188.8 GiB of host RAM before other allocations.
 Original balanced inference uses native PRO arithmetic, so results depend on
 which layers the PRO owns. Hardware targets do not imply that every context,
@@ -249,11 +257,13 @@ The current recipes use these model sources:
 | Checkpoint 1214's PP5 pack, ready to serve (PP5; Anemone's own, each file's SHA-256 in its `SHA256SUMS`) | [anoane/DeepSeek-V4.1-Flash-1214-anemone-pp5](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-anemone-pp5) | [main](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-anemone-pp5/tree/main) |
 | FITQ routed experts of checkpoint 1214, 3.0 bpw hybrid (TP4_FITQ, R&D, opt-in, lossy; Anemone's own) | [anoane/DeepSeek-V4.1-Flash-1214-fitq-hybrid-3.0bpw](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq-hybrid-3.0bpw) | [main](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq-hybrid-3.0bpw/tree/main) |
 | FITQ routed experts of checkpoint 1214, 3.0 bpw, all 40 MoE layers (TP4_FITQ, R&D; Anemone's own) | [anoane/DeepSeek-V4.1-Flash-1214-fitq-k3-3.0bpw](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq-k3-3.0bpw) | [main](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq-k3-3.0bpw/tree/main) |
+| FITQ 2.0 folder of checkpoint 1214, 2.60 bpw (PP5_FITQ2 and TP4_FITQ2, R&D, opt-in, lossy) | [Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw](https://huggingface.co/Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw) | [7909f6e2e8](https://huggingface.co/Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw/tree/7909f6e2e8aa5b920d9f03551bc8bcfdba15b4d1) |
 | Original weights and shared tensors | [deepseek-ai/DeepSeek-V4.1-Flash-1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017) | [1bae0e1088](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017/tree/1bae0e1088993b9b82de08f59de5be5a34e42170) |
 
-EXL3, A4NX and FITQ still require the original pack for shared tensors, vision, DSpark and Engram (the EXL3, A4NX maps
-and the first FITQ map above are checkpoint 1017's; the anoane 1214 FITQ maps are encoded from the 1214 pack). The FITQ
-model's card gives its map commands (`make_hybrid.py`, then `make_virtual_pack.py --original-layers 9,24-26,28,29`).
+EXL3, A4NX, FITQ and FITQ 2.0 still require the original pack for shared tensors, vision, DSpark and Engram (the EXL3,
+A4NX maps and the first FITQ map above are checkpoint 1017's; the anoane 1214 FITQ maps are encoded from the 1214
+pack). The FITQ model's card gives its map commands (`make_hybrid.py`, then `make_virtual_pack.py --original-layers
+9,24-26,28,29`).
 
 [MODEL_DATA.md](docs/models/deepseek_v41_flash/MODEL_DATA.md) gives the public Hugging Face repositories,
 exact revisions, source manifests and tokenizer/pack/EXL3-map commands.
@@ -267,6 +277,7 @@ Choose a complete launch command from [SERVER_PROFILES.md](docs/models/deepseek_
 | TP4_A4NX balanced | Four-CMP TP4 over the 2.2 bpw A4NX map, opt-in and lossy (93.89 % top-1 agreement on the golden corpus); 5 sessions of 1M on BATCH. |
 | Original balanced | Original weights over PP5 with native PRO arithmetic. |
 | Original exact | Bounded original PP THIN serial M1: one session, 512 total tokens. |
+| FITQ 2.0, PP5_FITQ2 and TP4_FITQ2 | Checkpoint 1214's original weights with the routed experts of a FITQ 2.0 folder, opt-in and lossy; 18 and 4 sessions of 1M with the 2.60 bpw folder. |
 | 1214 balanced, PP5 and TP4_FITQ | Checkpoint 1214 (since v0.0.14-beta) from its own data folder (`--model_dir`) on each split's all-balanced row; the 1214 quality and both splits' speeds [below](#quality-on-checkpoint-1214). |
 
 The profile guide explains the 169 serve option spellings of the 6 November parser
@@ -303,8 +314,8 @@ Hardware: the PP5 row ran on 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edit
 ### Checkpoint 1214 on the reference machine
 
 Every setup ran on the reference machine: PP5 on 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB at 400 W + 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W; TP4_FITQ and the vLLM sm80 fork on 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W
-(the RTX PRO 6000 not used). **The speed tables are v0.0.18-beta's: v0.0.19-beta and v0.0.20-beta were not benchmarked** (what changed since, from
-single comparisons: [RELEASE_NOTES.md](RELEASE_NOTES.md#changed-defaults)). Anemone v0.0.18-beta's release executable
+(the RTX PRO 6000 not used). **The tables here are v0.0.18-beta's; v0.0.21-beta's own, PP5 and the two FITQ 2.0 splits, are [below](#pp5-and-the-fitq-20-splits-on-checkpoint-1214-v0021-beta).**
+v0.0.19-beta and v0.0.20-beta were not benchmarked (single comparisons: [RELEASE_NOTES.md](RELEASE_NOTES.md#changed-defaults)). Anemone v0.0.18-beta's release executable
 served the three 1214 recipes ([DeepSeek-V4.1-Flash-1214-anemone-pp5](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-anemone-pp5), [DeepSeek-V4.1-Flash-1214-fitq-hybrid-3.0bpw](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq-hybrid-3.0bpw), [DeepSeek-V4.1-Flash-1214-fitq-k3-3.0bpw](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq-k3-3.0bpw)). [domrockt/dsv41-sm80-hostkv](https://github.com/domrockt/dsv41-sm80-hostkv) `81c22b9`, a vLLM sm80 fork serving the original 1214 weights, was
 built from source and run with its defaults except: the four CMP cards only, `PRIVILEGED=0`, `--max-logprobs=128` for
 scoring and `--cpu-offload-gb=16`. That repository targets 4 × 80 GB: its weights need 286 GiB without the Engram
@@ -408,6 +419,47 @@ Settings notes:
 7. Anemone v0.0.18-beta release executable (SHA-256 `bcece987...`), CUDA_DEVICE_ORDER=PCI_BUS_ID, `anemone serve --placement=tp4_fitq --context_tokens=65536 --generated_tokens=65536 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=1 --top_p=1 FRONT_END MAP`; `FRONT_END` = Anemone's front-end tables file (`front_end.tables`, 2,979,103 bytes); `MAP` = the `fitq.exl3map` of [anoane/DeepSeek-V4.1-Flash-1214-fitq-hybrid-3.0bpw](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq-hybrid-3.0bpw). Axes `gpu_split=tp4_fitq tuple=balanced/balanced/multiple/balanced` (tuple = category / exactness / concurrency / focus); knobs set by the axes: `--numerics=relaxed`, `--cmp_order=reference`, `--tp_wire_bf16=1`, `--rows=8`, `--wide_rows=2048`, `--full_steps=1`, `--prefill_cone=1`, `--chunks_in_flight=1`, `--pipeline_steps=1`, `--step_graphs=1`, `--exl3_tc_moe=1`, `--tp_head_mma=1`, `--tp_trunk_mma=1`, `--tp_ordered_wide=1`, `--tp_head_shards=1`, `--tp_head_stream=1`, `--tp_draft_shards=1`, `--exl3_expert_rotation=3`, `--speculative=2`, `--draft_block=5`, `--draft_positions=5`, `--draft_learned_acceptance=1`, `--draft_base_us=13000`, `--draft_tail_us=0`, `--draft_row_us=1200`, `--tp_split_least_rows=512`, `--card_memory_kept_free_mib=0`, `--batch_rows=8,8,12,12,16,24,32,48`, `--batch_verifiers=1,2,2,4,4,4,8,8`, `--batch_wide_head=1`, `--batch_draft_rows=1`, `--draft_session_acceptance=0`, `--batch_plan_ties=0`, `--exl3_tc_product_blocks=0`, `--tp_decode_round_once=0`, `--official_hc_rows=0`, `--tp_draft_layers=1`, `--tp_parallel_launch=2`, `--prefill_first=1`, `--prefill_decode_rows=1024`, `--prefill_decode_rounds=1`, `--prefill_decode_waiters=0`, `--prefill_order=3`. Startup: "concurrency=balanced: 7 session(s) fit with thin steps, which serve them one at a time; BATCH (concurrency=multiple's set, at --wide_rows=2048) steps them together: the command runs again with it, to serve as many as BATCH fits (at least 7; its fit oracle: 8, 8 at --wide_rows=2048; with its fallback knobs 8, 8 at --wide_rows=2048)". Startup: "concurrency=balanced: BATCH serves 8 sessions (its floor 7: the first run's sessions, at least 2)". Fit at startup: 8 session(s) of 65,536 tokens; served 8.
 8. Anemone v0.0.18-beta release executable (SHA-256 `bcece987...`), CUDA_DEVICE_ORDER=PCI_BUS_ID, `anemone serve --placement=tp4_fitq --context_tokens=65536 --generated_tokens=65536 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=1 --top_p=1 FRONT_END MAP`; `FRONT_END` = Anemone's front-end tables file (`front_end.tables`, 2,979,103 bytes); `MAP` = the `fitq.exl3map` of [anoane/DeepSeek-V4.1-Flash-1214-fitq-k3-3.0bpw](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq-k3-3.0bpw). Axes `gpu_split=tp4_fitq tuple=balanced/balanced/multiple/balanced` (tuple = category / exactness / concurrency / focus); knobs set by the axes: `--numerics=relaxed`, `--cmp_order=reference`, `--tp_wire_bf16=1`, `--rows=8`, `--wide_rows=2048`, `--full_steps=1`, `--prefill_cone=1`, `--chunks_in_flight=1`, `--pipeline_steps=1`, `--step_graphs=1`, `--exl3_tc_moe=1`, `--tp_head_mma=1`, `--tp_trunk_mma=1`, `--tp_ordered_wide=1`, `--tp_head_shards=1`, `--tp_head_stream=1`, `--tp_draft_shards=1`, `--exl3_expert_rotation=3`, `--speculative=2`, `--draft_block=5`, `--draft_positions=5`, `--draft_learned_acceptance=1`, `--draft_base_us=13000`, `--draft_tail_us=0`, `--draft_row_us=1200`, `--tp_split_least_rows=512`, `--card_memory_kept_free_mib=0`, `--batch_rows=8,8,12,12,16,24,32,48`, `--batch_verifiers=1,2,2,4,4,4,8,8`, `--batch_wide_head=1`, `--batch_draft_rows=1`, `--draft_session_acceptance=0`, `--batch_plan_ties=0`, `--exl3_tc_product_blocks=0`, `--tp_decode_round_once=0`, `--official_hc_rows=0`, `--tp_draft_layers=1`, `--tp_parallel_launch=2`, `--prefill_first=1`, `--prefill_decode_rows=1024`, `--prefill_decode_rounds=1`, `--prefill_decode_waiters=0`, `--prefill_order=3`. Startup: "concurrency=balanced: 8 session(s) fit with thin steps, which serve them one at a time; BATCH (concurrency=multiple's set, at --wide_rows=2048) steps them together: the command runs again with it, to serve as many as BATCH fits (at least 8; its fit oracle: 8, 8 at --wide_rows=2048; with its fallback knobs 8, 8 at --wide_rows=2048)". Startup: "concurrency=balanced: BATCH serves 8 sessions (its floor 8: the first run's sessions, at least 2)". Fit at startup: 8 session(s) of 65,536 tokens; served 8.
 9. [domrockt/dsv41-sm80-hostkv](https://github.com/domrockt/dsv41-sm80-hostkv) `81c22b9` built from source (base image `ghcr.io/canoziia/vllm-sm80@sha256:048c1bfe...`), its `.env` defaults except: the four CMP cards only (`GPU_DEVICES=0,1,3,4`), `PRIVILEGED=0`, `EXTRA_ARGS=--cpu-offload-gb=16 --max-logprobs=128`; TP4, `MAX_MODEL_LEN=1048576`, `MAX_NUM_SEQS=20`, host KV on (`HOST_KV=1`, `RAM_TIER_GIB=48`), DSpark speculation (5 tokens, adaptive verification), prefix caching on. vLLM's own fit: KV pool of 3,775,779 tokens, 3.60 concurrent requests of 1,048,576 tokens. Run once on 16 December 2026 (before the parallel runs below); not rerun. Its speed is collapsed by that offload (286 GiB of weights do not fit 4 × 64 GB, so every step reads 16 GiB per card over PCIe): the numbers are not meaningful as a speed comparison until the 80 GB mod is done; its quality row is unaffected.
+
+### PP5 and the FITQ 2.0 splits on checkpoint 1214 (v0.0.21-beta)
+
+Measured on the reference machine on 28 December 2026 on the release executable (6f8ff656), each split as it starts by
+itself (`--concurrency=balanced`), T=0. PP5_FITQ2 runs layers 0 to 31 and TP4_FITQ2 all 40 from [Morrowmake's 2.60 bpw
+folder](https://huggingface.co/Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw); both are lossy, their quality is in
+the [release notes](RELEASE_NOTES.md#new-in-v0021-beta). Two starts each, the second time in the reverse order, and a
+third of PP5_FITQ2, whose four users were 4 % apart between the first two (the row has their range); every other
+figure is within 2.4 % between starts. A figure is the median of all readings.
+
+The prompts are pieces of C source, each read once in a start: 1,925 to 2,089, 7,873 to 8,228 and 60,465 to 61,823
+tokens, and 63,721 beside three users. A prompt's tok/s is its tokens over the time to its first token. Decode counts
+behind the first token: a story with thinking on, a C program and an explanation with it off, 256, 256 and 400 tokens.
+Users beside a prompt or beside each other write stories; the draft helps least there, so compare a row with the same
+text only. During the starts other work ran on the machine and used 21 to 33 of its 192 CPUs in the mean.
+
+Hardware: PP5 and PP5_FITQ2 on 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB at 400 W + 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W; TP4_FITQ2 on the 4 × CMP 170HX alone.
+
+| 1,048,576 tokens of context | PP5, original weights | PP5_FITQ2 | TP4_FITQ2 |
+| --- | ---: | ---: | ---: |
+| Sessions; rows a prompt chunk | 6 sessions, 1,024 rows | 18 sessions, 1,024 rows | 4 sessions, 2,048 rows alone, 1,024 beside users |
+| Cold prompt of 2K, alone: prompt tok/s (first token) | 2,734 (0.73 s) | 3,033 (0.67 s) | 2,284 (0.87 s) |
+| Cold prompt of 8K, alone: prompt tok/s (first token) | 3,907 (2.10 s) | 4,423 (1.85 s) | 3,721 (2.19 s) |
+| Cold prompt of 60K, alone: prompt tok/s (first token) | 5,808 (10.53 s) | 5,750 (10.63 s) | 5,172 (11.82 s) |
+| One user, tok/s: a story / a C program / an explanation in prose | 115.9 / 252.9 / 144.4 | 96.4 / 226.1 / 143.3 | 135.6 / 326.4 / 196.6 |
+| Four users at once, a story each: tok/s together | 312.6 | 276.4 (265.8 to 289.1) | 280.7 |
+| Three users, a story each, beside a cold prompt of 60K: tok/s together; the prompt's | 117.2; 4,200 | 66.1; 4,600 | 46.6; 3,858 |
+| One user, a story, beside a cold prompt of 54K: tok/s; the prompt's | 59.9; 4,738 | 64.5; 4,521 | not measured |
+
+v0.0.21-beta's release executable beside v0.0.20-beta's (99d2c93f, in brackets) in a window of their own: 1M of
+context, two starts each in the order old, new, new, old, the same prompts and texts for both, not those of the table
+above. Every text came out the same. PP5's story and program and four users on both splits show no difference.
+
+| Release executable 6f8ff656 (99d2c93f) | PP5, 6 sessions of 1M | TP4_EXL3 on the public 2.9 bpw map |
+| --- | ---: | ---: |
+| Cold prompt of 2K, first token (s) | 0.739 (0.754) | 1.464 (1.470) |
+| 4K | 1.285 (1.312) | 1.997 (2.016) |
+| 8K | 2.071 (2.204) | 3.170 (3.223) |
+| 60K | 10.500 (10.759) | 16.419 (16.861) |
+| One user, tok/s: a story / a C program / an explanation in prose | 115.3 / 252.1 / 144.6 (115.5 / 252.2 / 143.8) | 115.0 / 285.7 / 163.9 (114.0 / 282.7 / 162.8) |
+| Four users at once, a story each: tok/s together | 311.4 (311.6) | 176.8 (176.1) |
 
 ### PP5 on checkpoint 1214 (v0.0.18-beta)
 

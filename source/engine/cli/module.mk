@@ -5,6 +5,7 @@
 # and register-checked instances, which the root Makefile gathers.
 engine/cli_REQUIRES := common engine/formats/weights engine/formats/digest engine/backend engine/backend/cuda \
     engine/topology engine/program engine/storage engine/formats/pack engine/formats/exl3 engine/formats/snapshot \
+    engine/formats/fitq \
     engine/library \
     engine/library/block_scaled_linear engine/library/bf16_linear engine/library/exl3 engine/library/moe \
     engine/library/collectives engine/library/rings engine/library/wire_codecs engine/library/tensor_parallel \

@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-# Install and serve Anemone v0.0.20-beta
+# Install and serve Anemone v0.0.21-beta
 
 The owner recommends running `anemone autotune` once before serving, and again
 after hardware changes. Engine-native preparation copies replicas, tunes load
@@ -13,7 +13,7 @@ and configuration example on this page is not run in the snapshot test.**
 That test compiles and runs host tests only; it does not load model weights,
 start a model-serving endpoint, install a service or run the HTTP examples below.
 In the v0.0.2-alpha snapshot test, host tests exercised synthetic HTTP fixtures
-inside an isolated network namespace; the v0.0.20-beta reference build runs the
+inside an isolated network namespace; the v0.0.21-beta reference build runs the
 [BUILD.md](BUILD.md) commands directly on the host, where they use loopback.
 The listed serving recipes were checked through the real axis resolver/parser;
 that check does not start a model, allocate its memory or install a service.
@@ -25,9 +25,9 @@ depend on assigned layers. The serve-only prompt-chunk identity result is
 separate from the measured solo golden baseline and has no independent golden
 quality score. The [snapshot record](docs/VALIDATION.md) identifies current packaging
 and the versioned build/source identities; previous measurements retain their dates.
-The v0.0.20-beta release executable is built from source
-`c6df07ba2dd181ff215233eb3ffb5bf7bed940c0`; [BUILD.md](BUILD.md) records its expected
-SHA256. The v0.0.19-beta executable (source `d8aaf4c`), the v0.0.18-beta executable (source `3654aee`), the v0.0.17-beta executable (source `e9852cb`), the v0.0.16-beta executable (source `e982ee3`), the v0.0.15-beta executable (source `9806971`), the v0.0.14-beta executable (source `a424cee`), the v0.0.13-beta executable (source `519227b`), the v0.0.12-beta executable (source `8b4d8a7`), the v0.0.11-beta executable (source `8c2ea29`), the v0.0.10-beta executable (source `f4d79d1`), the v0.0.9-beta executable (source `587896d`), the v0.0.8-alpha executable (source `e4cd84e`), the v0.0.7-alpha executable (source `440bba1`), the v0.0.6-alpha executable (source `5047a71`), the v0.0.5-alpha executable (source `d208e01`), the v0.0.4-alpha executable (source `6ecf1bb`), the v0.0.3-alpha executable (source `f57d813`), the v0.0.2-alpha `spdx_04`
+The v0.0.21-beta release executable is built from source
+`88897f013605f14318bef3bfb3e0b3e9d75f720a`; [BUILD.md](BUILD.md) records its expected
+SHA256. The v0.0.20-beta executable (source `c6df07b`), the v0.0.19-beta executable (source `d8aaf4c`), the v0.0.18-beta executable (source `3654aee`), the v0.0.17-beta executable (source `e9852cb`), the v0.0.16-beta executable (source `e982ee3`), the v0.0.15-beta executable (source `9806971`), the v0.0.14-beta executable (source `a424cee`), the v0.0.13-beta executable (source `519227b`), the v0.0.12-beta executable (source `8b4d8a7`), the v0.0.11-beta executable (source `8c2ea29`), the v0.0.10-beta executable (source `f4d79d1`), the v0.0.9-beta executable (source `587896d`), the v0.0.8-alpha executable (source `e4cd84e`), the v0.0.7-alpha executable (source `440bba1`), the v0.0.6-alpha executable (source `5047a71`), the v0.0.5-alpha executable (source `d208e01`), the v0.0.4-alpha executable (source `6ecf1bb`), the v0.0.3-alpha executable (source `f57d813`), the v0.0.2-alpha `spdx_04`
 executable (engine/help source `1b0731a36b7482477b96d7a28b27c93e4dd49e3f`) and the
 earlier parser and benchmark receipts retain their own epochs.
 
@@ -56,7 +56,9 @@ selects the EXL3 reader by that suffix.
 
 Checkpoint 1214 (since v0.0.14-beta, PP5 and TP4_FITQ) takes its official snapshot alone and writes `tokenizer.bin` and
 `original.anemone` into a new folder, which serve's `--model_dir` names: it stops after the pack's check, with no
-hybrid index and no map (this script builds no EXL3 map of 1214), and needs about 1.03 TB for sources plus outputs:
+hybrid index and no map (this script builds no EXL3 map of 1214), and needs about 1.03 TB for sources plus outputs. A
+FITQ 2.0 folder of 1214 (PP5_FITQ2 and TP4_FITQ2) is used as downloaded, beside these two files, 181 GB for the 2.60 bpw
+one ([MODEL_DATA.md](docs/models/deepseek_v41_flash/MODEL_DATA.md#a-fitq-20-folder)):
 
 ```sh
 PYTHON=/path/to/model-data-venv/bin/python JOBS=2 \
@@ -107,6 +109,8 @@ ordering on a different machine.
 | TP4_EXL3 | prepared EXL3 K3/K2 (2.9-bpw checkpoint) | four class-80 CMPs, automatically selected when order omitted |
 | TP4_PRO | original FP8/FP4 | CMP TP4 plus native PRO; measured order 0,1,3,4,2 |
 | PP5 | original FP8/FP4 | measured order 0,1,3,4,2; PRO last |
+| PP5_FITQ2 | original FP8/FP4, the CMPs' routed experts from a FITQ 2.0 folder | PP5's order: 0,1,3,4,2; PRO last |
+| TP4_FITQ2 | original FP8/FP4, the routed experts from a FITQ 2.0 folder | four class-80 CMPs, automatically selected when order omitted |
 
 For the explicit PP5 layout below, logical cards 0–4 own layers 0–7, 8–14,
 15–21, 22–28, 29–39. The PRO also owns the head and DSpark. Native PRO arithmetic

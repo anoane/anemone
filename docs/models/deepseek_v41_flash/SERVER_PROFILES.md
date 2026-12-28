@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-# Server profiles for Anemone v0.0.20-beta
+# Server profiles for Anemone v0.0.21-beta
 
 The default-off [Messages adapter](../../ANTHROPIC_MESSAGES.md) and shared HTTP
 `top_k` extension are newer than the `6b9e276` option-map snapshots and functional
@@ -9,8 +9,8 @@ enables nor exercises them.
 
 Use this page for the four release launch recipes: original exact, original
 balanced, EXL3 balanced and TP4_A4NX balanced (new in v0.0.10-beta). Each complete command below is checked with the
-real axis resolver and argument parser at source `c6df07ba2dd181ff215233eb3ffb5bf7bed940c0` (v0.0.20-beta):
-7 of 7 passed (the five arrays without data paths, and the two 1214 arrays of their section with the folder missing;
+real axis resolver and argument parser at source `88897f013605f14318bef3bfb3e0b3e9d75f720a` (v0.0.21-beta):
+9 of 9 passed (the five arrays without data paths, and the four 1214 arrays of their sections with the folder missing;
 the runs over prepared 1017 maps are not repeated); at source `519227b876b268abc206d9ac9838c420af19131d` (v0.0.13-beta)
 8 of 8 passed; at source `8b4d8a74aff8d86ab59c7e03980b33a5f31f5a52` (v0.0.12-beta) 8 of 8 passed; at source `8c2ea295124957f6f73c74ac45b0e001a61a1a95` (v0.0.11-beta) 8 of 8 passed; at source `f4d79d13d47e49d1c5f685193c662a03a7f47648` (v0.0.10-beta) each passed. Four separate functional
 smokes, at source `6b9e276fe4da6750be46c874e5fb5c0ee2a46871` and with that source's
@@ -39,7 +39,7 @@ numerical controls when comparing a measurement.
 
 1. Follow [BUILD.md](../../../BUILD.md) from a fresh release export on Linux x86-64.
    The tested CUDA 13.5 V13.5.37 and GCC 14.2.0 release build needs neither Git nor Python nor
-   GPU devices. Check `./build/release/anemone --version` for `v0.0.20-beta`.
+   GPU devices. Check `./build/release/anemone --version` for `v0.0.21-beta`.
 2. Follow [MODEL_DATA.md](MODEL_DATA.md) for the separate CPU Python
    environment, all 112 pinned input files, SHA256 verification and every
    producer command. The official source is
@@ -373,6 +373,42 @@ CUDA_DEVICE_ORDER=PCI_BUS_ID ./build/release/anemone serve \
   --model_dir=/opt/anemone/data_1214
 ```
 
+### Checkpoint 1214 with a FITQ 2.0 folder: PP5_FITQ2 and TP4_FITQ2 (new in v0.0.21-beta)
+
+Both take the routed experts from a FITQ 2.0 folder and everything else from checkpoint 1214's `original.anemone`: R&D,
+opt-in and lossy. `--model_dir` names the 1214 folder, in which the FITQ 2.0 folder lies as `fitq2/`; anywhere else
+`--fitq2_dir` names it ([MODEL_DATA.md](MODEL_DATA.md#a-fitq-20-folder)). PP5_FITQ2 needs the four CMP cards and the PRO,
+TP4_FITQ2 the four CMP cards alone. The commands give no recipe knob: 1,048,576 tokens of context and as many sessions as
+fit, 18 on PP5_FITQ2 and 4 on TP4_FITQ2 with the 2.60 bpw folder of revision `7909f6e2`, the one both were proven on. The
+arrays are `fitq2_1214_pp5` and `fitq2_1214_tp4` (optional) in
+[SERVER_PROFILE_COMMANDS.json](SERVER_PROFILE_COMMANDS.json).
+
+```sh
+CUDA_DEVICE_ORDER=PCI_BUS_ID ./build/release/anemone serve \
+  --placement=pp5_fitq2 \
+  --concurrency=balanced \
+  --reasoning_effort=0 \
+  --model_alias=DeepSeek-V4.1-Flash-1214 \
+  --bind_address=127.0.0.1 \
+  --port=8321 \
+  --temperature=1 \
+  --top_p=1 \
+  --model_dir=/opt/anemone/data_1214
+```
+
+```sh
+CUDA_DEVICE_ORDER=PCI_BUS_ID ./build/release/anemone serve \
+  --placement=tp4_fitq2 \
+  --concurrency=balanced \
+  --reasoning_effort=0 \
+  --model_alias=DeepSeek-V4.1-Flash-1214 \
+  --bind_address=127.0.0.1 \
+  --port=8321 \
+  --temperature=1 \
+  --top_p=1 \
+  --model_dir=/opt/anemone/data_1214
+```
+
 ### Separate EXL3 prompt-chunk guard
 
 The optional `exl3_guard` array in the command JSON is the EXL3 balanced command
@@ -603,7 +639,7 @@ serve takes `--session_slots=max` and 1M context when they are omitted.
 | [--wide_rows](../../USAGE.md#knob-wide_rows): 0..4096. Prepare a wide prefill program of this many rows; zero disables it. | 0 | 0 | 1024 | 1024 |
 | [--rows](../../USAGE.md#knob-rows): 1..8. Set ordinary THIN step row capacity (and proposal capacity minus one). | 1 | 1 | 8 | 8 |
 | [--context_tokens](../../USAGE.md#knob-context_tokens) `C`: 1..1048576, a multiple of 16. Allocate the maximum prompt-plus-generation context per slot. | 1048576 | 512 | 65536 | 65536 |
-| [--layout](../../USAGE.md#knob-layout): &lt;=4096-byte statements joined by semicolon+space: &lt;units&gt;: card &lt;c&gt; or experts kept: &lt;units&gt;: &lt;n&gt;. Override the pipeline splits' (PP5, PP5_A4NX) unit placement. | unset | PP5 map | PP5 map | unset (I) |
+| [--layout](../../USAGE.md#knob-layout): &lt;=4096-byte statements joined by semicolon+space: &lt;units&gt;: card &lt;c&gt; or experts kept: &lt;units&gt;: &lt;n&gt;. Override the pipeline splits' (PP5, PP5_A4NX, PP5_FITQ2) unit placement. | unset | PP5 map | PP5 map | unset (I) |
 
 ### Original weights and PRO arithmetic
 
@@ -647,6 +683,7 @@ serve takes `--session_slots=max` and 1M context when they are omitted.
 | [--tp_chunk_core](SERVING.md#knob-tp_chunk_core): 0..1. Run a chunk's attention core over the whole chunk. | 1 | 1 (I) | 1 (I) | 1 |
 | [--tp_core_heads](SERVING.md#knob-tp_core_heads): 0,8,..64. Limit attention-core heads per block; zero uses the measured rule. | 0 | 0 (I) | 0 (I) | 0 |
 | [--engram_shared](../../USAGE.md#knob-engram_shared): 0 or1. Gather identical TP Engram inputs once into a shared pinned block. | 0 | 0 (I) | 0 (I) | 0 |
+| [--engram_ahead](../../USAGE.md#knob-engram_ahead): 0..1. Gather the n-gram rows of a prompt's next chunk while the chunk before it runs. | 1 | 1 (I) | 1 (I) | 1 |
 
 ### Precision, exactness, head and dense forms
 
@@ -760,7 +797,7 @@ serve takes `--session_slots=max` and 1M context when they are omitted.
 | [--prefill_fast_plan](../../USAGE.md#knob-prefill_fast_plan): 0..1. Choose the largest fitting prefill program instead of the exact plan. | 0 | 0 (I) | 0 | 0 |
 | [--prefill_prefix_stable](../../USAGE.md#knob-prefill_prefix_stable): 0 or1. Use fixed-capacity prefill forms with closed eight-row prefixes. | 0 | 0 (I, R) | 0 (I, R) | 0 (R) |
 | [--prefill_chunk_rows](../../USAGE.md#knob-prefill_chunk_rows): parser0..4096; nonzero multiple256 and &lt;=wide_rows; measured scope&lt;=2048. Cap all exact-plan prefill chunks. | 0 | 0 (I) | 0 | 0 |
-| [--prefill_cone_skip](../../USAGE.md#knob-prefill_cone_skip): 0 none;1 dead rows of the decoder's attention cores, of a CMP card's wide trunks and of a map's tensor-core MoE;2 last-row cone;3 mode1 with every trunk. Skip dead cone work; modes two/three extend the retained optimization. | 1 | 1 (I) | 1 | 1 |
+| [--prefill_cone_skip](../../USAGE.md#knob-prefill_cone_skip): 0 none;1 dead rows of the decoder's attention cores, of a CMP card's wide trunks and of the routed experts;2 last-row cone;3 mode1 with every trunk. Skip dead cone work; modes two/three extend the retained optimization. | 1 | 1 (I) | 1 | 1 |
 | [--prefill_tail_rows](../../USAGE.md#knob-prefill_tail_rows): 0,128,320,448. Prepare 128/320/448-row full tail programs; zero disables them. | 0 | 0 (I) | 0 (I) | 128 |
 | [--prefill_ladder_1024](../../USAGE.md#knob-prefill_ladder_1024): 0..1. Add 1024-row programs below larger wide programs. | 1 | 1 (I) | 1 | 1 |
 | [--prefill_ladder_1536](../../USAGE.md#knob-prefill_ladder_1536): 0..1. Add 1536-row programs below larger wide programs. | 1 | 1 (I) | 1 | 1 |
@@ -854,8 +891,8 @@ their resolved values. Its snapshot and complete command were checked separately
 
 ## Evidence and limits of this setup check
 
-At source `c6df07ba2dd181ff215233eb3ffb5bf7bed940c0` (v0.0.20-beta), the release executable runs the same
-check over the five arrays without data paths and the two 1214 arrays with the folder missing: 7 of 7 passed (the
+At source `88897f013605f14318bef3bfb3e0b3e9d75f720a` (v0.0.21-beta), the release executable runs the same
+check over the five arrays without data paths and the four 1214 arrays with the folder missing: 9 of 9 passed (the
 runs over prepared 1017 maps are not repeated). At source `519227b876b268abc206d9ac9838c420af19131d` (v0.0.13-beta),
 the release executable ran it: 8 of 8 passed (the five arrays without data paths, and the EXL3 balanced, TP4_A4NX balanced and EXL3 guard
 arrays with their maps). At source `8b4d8a74aff8d86ab59c7e03980b33a5f31f5a52` (v0.0.12-beta), the release executable ran it

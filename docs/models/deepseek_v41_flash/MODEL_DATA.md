@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-# Model data for Anemone v0.0.20-beta
+# Model data for Anemone v0.0.21-beta
 
 The release can prepare its model data on a CPU machine from two public,
 revision-pinned Hugging Face snapshots. The converters are separate from the
@@ -26,12 +26,14 @@ computed and matched against the public pinned Hugging Face tree metadata.
 | Quantized routed experts | [LibertAIDAI/DeepSeek-V4.1-Flash-1017-EXL3-2.9bpw](https://huggingface.co/LibertAIDAI/DeepSeek-V4.1-Flash-1017-EXL3-2.9bpw/tree/0be63c3337efbb2a0061d5b8bb4006fa186d433f) | `0be63c3337efbb2a0061d5b8bb4006fa186d433f` |
 | Official weights of checkpoint 1214 (PP5 and TP4_FITQ in v0.0.14-beta) | [deepseek-ai/DeepSeek-V4.1-Flash-1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/tree/8108c1f477ea07125394e8be834696f6f9b13cfe) | `8108c1f477ea07125394e8be834696f6f9b13cfe` |
 | Quantized routed experts of checkpoint 1214 (layers 18 to 22 at K2, the others at K3) | [LibertAIDAI/DeepSeek-V4.1-Flash-1214-EXL3-2.9bpw](https://huggingface.co/LibertAIDAI/DeepSeek-V4.1-Flash-1214-EXL3-2.9bpw/tree/014871e1a8cb08053af54f803dca48f638f70a8d) | `014871e1a8cb08053af54f803dca48f638f70a8d` |
+| FITQ 2.0 folder of checkpoint 1214, 2.60 bpw (PP5_FITQ2 and TP4_FITQ2) | [Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw](https://huggingface.co/Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw/tree/7909f6e2e8aa5b920d9f03551bc8bcfdba15b4d1) | `7909f6e2e8aa5b920d9f03551bc8bcfdba15b4d1` |
 
 Checkpoint 1214 has 1017's architecture, file names and tokenizer tables (`tokenizer.bin` a5ce9880…, the same
 bytes); its weights and `encoding/encoding.py` (git blob 0aad4176: grounding markers in an assistant's text are
 control tokens, which the template follows on both checkpoints) differ. Both revisions ship the encoder's test pairs
 `encoding/tests` (10 files, byte-identical), which neither hash list selects: `make_front_end_golden.py` needs them
-beside `encoding.py`. On 1214 only PP5 and TP4_FITQ are qualified. TP4_EXL3 runs the EXL3 checkpoint named above (its
+beside `encoding.py`. On 1214 PP5 and TP4_FITQ are qualified; PP5_FITQ2 and TP4_FITQ2 (R&D) run the FITQ 2.0 folder
+named above. TP4_EXL3 runs the EXL3 checkpoint named above (its
 map records no quality, so with `--exl3_unrated_map=1`); TP4_PRO would load the 1214 pack (the same two files as PP5) but
 has no 1214 gate or measurement; no A4NX checkpoint of 1214 exists. Its checks are [official-1214.sha256](model-data/official-1214.sha256)
 (62 files totaling 510,310,748,806 bytes, checked on the reference workstation's download, 14 Dec 2026) and
@@ -298,6 +300,26 @@ and `PYTHON` as above. `a4nx.exl3map` is the name `--model_dir` reads for TP4_A4
 
 Its descriptor's quality is `none` (neither `--quality-record` nor `--quality-established`): `--placement=tp4_a4nx`
 serves it as the map's opt-in, and TP4_EXL3 only with `--exl3_unrated_map=1`.
+
+### A FITQ 2.0 folder
+
+A FITQ 2.0 folder (R&D, opt-in: GPU splits PP5_FITQ2 and TP4_FITQ2) needs no conversion and no map: the engine reads
+`fitq_manifest.json` and the shards as they were downloaded, and checks each shard it needs against the manifest's
+SHA-256 at the first start. The original pack, or the original folder with `--safetensors_dir`, gives everything else.
+Of the 2.60 bpw folder the engine needs neither the draft's shards (45 to 51) nor the packed n-gram tables (53 and 54):
+without them it is 181 GB.
+
+```python
+from huggingface_hub import snapshot_download
+snapshot_download('Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw', revision='7909f6e2e8aa5b920d9f03551bc8bcfdba15b4d1',
+                  local_dir='/absolute/data_1214/fitq2', token=False,
+                  ignore_patterns=[f'model-{n:05d}-of-00054.safetensors' for n in (45, 46, 47, 48, 49, 50, 51, 53, 54)])
+```
+
+`fitq2` beside `original.anemone` is the name `--model_dir` reads; any other place goes into `--fitq2_dir`
+([USAGE.md](../../USAGE.md)).
+
+### A FITQ 1.0 map
 
 A FITQ map (R&D, opt-in: GPU split TP4_FITQ, never a release default). FITQ 1.0 is read and written in tree from its
 specification ([FORMAT.md of github.com/Morrowmake/fitq @ ab9047bd](https://github.com/Morrowmake/fitq/blob/ab9047bd0d7e08dc67aaf22bc1521372d42b0604/FORMAT.md),

@@ -163,10 +163,10 @@ uint32_t replica_external,
 uint32_t engram_cache_mib;
 uint32_t engram_io;
 uint32_t turbo_nvme_engrams;
-/* step I/O (engram_step.h), the default serving PP5, PP5_A4NX, TP4_PRO, TP4_EXL3 or TP4_FITQ from disk tables: one
- * deduplicated read of a step's blocks at submit, on I/O threads per copy that verify and scatter rows; threads per
- * copy, their busy-poll window, and pinning to the drive's completion CPU (its first I/O queue's vector and that
- * CPU's SMT sibling)
+/* step I/O (engram_step.h), the default serving a split whose policy says so (engram_step_io_default) from disk
+ * tables: one deduplicated read of a step's blocks at submit, on I/O threads per copy that verify and scatter rows;
+ * threads per copy, their busy-poll window, and pinning to the drive's completion CPU (its first I/O queue's vector
+ * and that CPU's SMT sibling)
  */
 uint32_t engram_step_io;
 /* engram_step_io not given: it is its default (1 serving those splits from the disk store, else 0) */
@@ -320,6 +320,8 @@ uint32_t prefill_decode_rounds = PREFILL_SCHEDULING_AUTO;
 uint32_t prefill_decode_waiters = PREFILL_SCHEDULING_AUTO;
 uint32_t prefill_decode_share = PREFILL_SCHEDULING_AUTO;
 uint32_t engram_shared; /* TP host gathers: identical table masks share one immutable staging block */
+uint32_t engram_ahead =
+	1; /* TP host gathers of the next prompt chunk while the one before it runs */
 uint32_t prefill_cone_skip =
 	1; /* full steps' rows past their cone: no core or routed experts (scheduler.c) */
 uint32_t prefill_tail_rows =
@@ -583,10 +585,10 @@ result_status map_layout_as_needed(const struct pack_record *map_pack,
 		    &tail, &tail_layout, &name)) {
 		(void)fprintf(
 			stderr,
-			"refused: --layout: no PP5_A4NX layout is measured for a map whose original tail starts at "
+			"refused: --layout: no layout of %s is measured for a map whose original tail starts at "
 			"layer %" PRIu32
 			": give --layout, the PRO holding only the map's original layers\n",
-			tail);
+			gpu_splits[execution_placement].name, tail);
 		return STATUS_UNSUPPORTED;
 	}
 	if (tail_layout != NULL) {
@@ -1477,6 +1479,7 @@ bool parse_arguments(int argument_count, char **arguments)
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--engram_shared=", &engram_shared, 0, 1, 1,
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
+		{ "--engram_ahead=", &engram_ahead, 0, 1, 1, TAKEN_BY_SERVE },
 		{ "--pipeline_steps=", &pipeline_steps, 1, STEP_PIPELINE_MOST,
 		  1, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--tp_pipeline_overlap=", &tp_pipeline_overlap, 0, 1, 1,
@@ -1646,6 +1649,7 @@ bool parse_arguments(int argument_count, char **arguments)
 				   &prompt_token_ids_given)) ||
 			take_execution_policy(argument, &placement_was_given) ||
 			take_model_source(argument) ||
+			take_fitq2_dir(argument) ||
 			(is_serving && take_session_slots_max(argument)) ||
 			(is_generating &&
 			 take_engram_ram_auto(argument,
@@ -1942,6 +1946,21 @@ bool parse_arguments(int argument_count, char **arguments)
 	};
 	if (!none_written(safetensors_refusal, 1))
 		return false;
+	const struct parse_refusal fitq2_refusals[] = {
+		{ fitq2_dir_is_given() && !fitq2_split_selected(),
+		  "--fitq2_dir",
+		  "a FITQ 2.0 folder runs on --placement=tp4_fitq2 or pp5_fitq2" },
+		{ is_generating && fitq2_split_selected() &&
+			  !fitq2_dir_is_given() && model_dir == NULL,
+		  "--placement",
+		  "tp4_fitq2 and pp5_fitq2 take the routed experts from a FITQ 2.0 folder: give --fitq2_dir, or a "
+		  "--model_dir that holds it as fitq2/" },
+		{ fitq2_split_selected() && is_map, "--placement",
+		  "tp4_fitq2 and pp5_fitq2 stand beside the original weights, not an EXL3 map" }
+	};
+	if (!none_refused(fitq2_refusals,
+			  sizeof(fitq2_refusals) / sizeof(fitq2_refusals[0])))
+		return false;
 	if (safetensors_dir != NULL && model_dir == NULL && !is_map) {
 		copy_paths = &safetensors_dir;
 		copy_count = 1;
@@ -2168,13 +2187,14 @@ bool parse_arguments(int argument_count, char **arguments)
 	if (startup_policy_prepare(&policy_request, &policy) != STATUS_OK)
 		return parse_refused(
 			"--numerics",
-			"exact needs the reference CMP order and runs on PP5, PP5_A4NX, TP4_PRO and TP4_EXL3 alone "
-			"(the TP2 and TP5 splits, TP4_A4NX and TP4_FITQ take relaxed or fast)");
+			"exact needs the reference CMP order and runs on PP5, PP5_A4NX, PP5_FITQ2, TP4_PRO and "
+			"TP4_EXL3 alone (the TP2 and TP5 splits, TP4_A4NX, TP4_FITQ and TP4_FITQ2 take relaxed or "
+			"fast)");
 	if (gpu_splits[execution_placement].shape != GPU_SPLIT_PIPELINE &&
 	    layout_text != NULL)
 		return parse_refused(
 			"--layout",
-			"the pipeline splits' (PP5, PP5_A4NX) alone");
+			"the pipeline splits' (PP5, PP5_A4NX, PP5_FITQ2) alone");
 	if (!layout_as_needed())
 		return false;
 	numerics = policy.numerics;
@@ -2182,9 +2202,9 @@ bool parse_arguments(int argument_count, char **arguments)
 	if (prefill_shared_chunks == 1u && !shared_chunks_are_possible())
 		return parse_refused(
 			"--prefill_shared_chunks",
-			"PP5's alone, with the reference CMP order (--cmp_order=relaxed sums by a step's rows: another "
-			"prompt would change an answer), in turns (--prefill_order=0, --prefill_prompt_chunks=1), with "
-			"the exact plan and no cap on its chunks");
+			"PP5's and PP5_FITQ2's alone, with the reference CMP order (--cmp_order=relaxed sums by a "
+			"step's rows: another prompt would change an answer), in turns (--prefill_order=0, "
+			"--prefill_prompt_chunks=1), with the exact plan and no cap on its chunks");
 	if (prefill_mixed_chunks == 1u && prefill_shared_chunks_applied() == 0)
 		return parse_refused(
 			"--prefill_mixed_chunks",

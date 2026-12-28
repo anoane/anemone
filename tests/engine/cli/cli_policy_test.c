@@ -62,16 +62,19 @@ static void test_text(void)
 				 { "tp4_a4nx", GPU_SPLIT_TP4_A4NX },
 				 { "tp4_fitq", GPU_SPLIT_TP4_FITQ },
 				 { "pp5_a4nx", GPU_SPLIT_PP5_A4NX },
+				 { "tp4_fitq2", GPU_SPLIT_TP4_FITQ2 },
+				 { "pp5_fitq2", GPU_SPLIT_PP5_FITQ2 },
 				 { "tp2_pp2_pro", GPU_SPLIT_TP2_PP2_PRO },
 				 { "tp2_single_single_pro",
 				   GPU_SPLIT_TP2_SINGLE_SINGLE_PRO } };
 	static const char *const invalid_values[] = {
-		"",	    " ",	   " exact",	  "exact ",
-		"EXACT",    "relax",	   "fast=1",	  "pp",
-		"tp4",	    "TP5",	   "tp5 ",	  "tp4_pro\n",
-		"tp2",	    "tp2xpp2_pro", "TP2_PP2_PRO", "tp2_pp2_pro ",
-		"TP4_EXL3", "tp4_exl3 ",   "TP4_A4NX",	  "tp4_a4nx ",
-		"TP4_FITQ", "tp4_fitq ",   "PP5_A4NX",	  "pp5_a4nx "
+		"",	     " ",	    " exact",	   "exact ",
+		"EXACT",     "relax",	    "fast=1",	   "pp",
+		"tp4",	     "TP5",	    "tp5 ",	   "tp4_pro\n",
+		"tp2",	     "tp2xpp2_pro", "TP2_PP2_PRO", "tp2_pp2_pro ",
+		"TP4_EXL3",  "tp4_exl3 ",   "TP4_A4NX",	   "tp4_a4nx ",
+		"TP4_FITQ",  "tp4_fitq ",   "PP5_A4NX",	   "pp5_a4nx ",
+		"PP5_FITQ2", "pp5_fitq",    "tp4_fitq3",   "fitq2"
 	};
 	for (uint32_t index = 0; index < COUNT_OF(numerical_values); index++) {
 		enum numerics_code numerical = NUMERICS_FAST;

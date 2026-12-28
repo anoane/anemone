@@ -88,8 +88,9 @@
  *                     head_count / (8 t), 512 / DS41F_ATTENTION_CORE_TILE_DIMS),
  *                     DS41F_ATTENTION_CORE_WEIGHTED_SHARED_BYTES(t), heads_per_block 8 t: t = 8 where it divides
  *                     head_count / 8 (PP: a row's keys read once a tile of dims), else 2 (a rank of 16 heads).
- *       row form      the scores: grid (rows, 1, 1), DS41F_ATTENTION_CORE_ROW_SCORES_SHARED_BYTES; the softmax's launch
- *                     as above; the values: grid (rows, 1, 1), blocks of DS41F_ATTENTION_CORE_VALUE_THREADS threads,
+ *       row form      the scores: grid (rows, 1, 1), blocks of DS41F_ATTENTION_CORE_ROW_SCORE_THREADS threads,
+ *                     DS41F_ATTENTION_CORE_ROW_SCORES_SHARED_BYTES; the softmax's launch as above; the values: grid
+ *                     (rows, 1, 1), blocks of DS41F_ATTENTION_CORE_ROW_VALUE_THREADS threads,
  *                     DS41F_ATTENTION_CORE_ROW_VALUES_SHARED_BYTES; heads_per_block 64.
  *     On a card of class 120 (a PRO that emulates class 80: cli_options.c --pro_emulation=1) the reference order
  *     computes class 80's sums without its tensor cores, its blocks of other shapes:
@@ -129,6 +130,22 @@
 	"attention_core_scores_records_entry"
 #define DS41F_KERNEL_ATTENTION_CORE_VALUES_RECORDS \
 	"attention_core_values_records_entry"
+
+/* The fixed order of a tensor-parallel rank's step on class 80 (ds41f_attention_core_step_prepare): the reference
+ * order's scores, then attention_core_entry with a grid z of strips of the values. A block forms its heads'
+ * probabilities group by group while its strip loads */
+#define DS41F_STEP_CORE_GROUPS 40u /* of 16 keys */
+#define DS41F_STEP_CORE_HEADS 16u /* a rank's */
+#define DS41F_STEP_CORE_STRIP_DIMS 64u /* of a head's 512 */
+#define DS41F_STEP_CORE_WIDE_TILES 2u /* of 8 heads in a block, from */
+#define DS41F_STEP_CORE_WIDE_ROWS 5u /* these rows on; one tile below */
+/* 8 heads' FP16 weights, three float tables of their groups and the denominators */
+#define DS41F_STEP_CORE_TILE_BYTES 14112u
+#define DS41F_STEP_CORE_SHARED_BYTES(tiles)                       \
+	(DS41F_ATTENTION_CORE_KEYS * DS41F_STEP_CORE_STRIP_DIMS * \
+		 (uint32_t)sizeof(uint16_t) +                     \
+	 DS41F_STEP_CORE_TILE_BYTES * (tiles))
+
 #define DS41F_ATTENTION_CORE_REFERENCE_LAUNCHES \
 	2u /* its scores, its softmax and values */
 #define DS41F_ATTENTION_CORE_SOFTMAX_LAUNCHES \
@@ -179,8 +196,11 @@
 	 (tiles) * DS41F_ATTENTION_CORE_WEIGHTED_TILE_BYTES)
 #define DS41F_ATTENTION_CORE_WEIGHTED_TILE_BYTES \
 	10272u /* a tile's weights and denominators */
+#define DS41F_ATTENTION_CORE_ROW_SCORE_THREADS 256u /* the row form alone */
 #define DS41F_ATTENTION_CORE_ROW_SCORES_SHARED_BYTES \
-	78848u /* the row form's rings, hops and keys' rows */
+	74752u /* the row form's stages, slice sums and key pointers */
+#define DS41F_ATTENTION_CORE_ROW_VALUE_THREADS 512u /* the row form alone */
+#define DS41F_ATTENTION_CORE_ROW_VALUE_STAGES 3u /* groups in flight */
 #define DS41F_ATTENTION_CORE_ROW_VALUES_SHARED_BYTES \
 	136448u /* its weights, keys' rows, denominators, rings */
 #define DS41F_ATTENTION_CORE_EXACT_TILE_KEYS \
@@ -213,7 +233,7 @@ struct ds41f_attention_core_arguments_record {
 	uint64_t sinks_offset;
 	uint64_t rotation_offset; /* row 0's use */
 	uint64_t output_offset;
-	uint64_t scores_offset; /* the reference order's; 0 in the fixed order */
+	uint64_t scores_offset; /* scratch of a split launch, else 0 */
 	uint32_t context_token_limit; /* of a session: with pool_ratio, the entries of its pool */
 	uint32_t session_capacity;
 	uint32_t pool_ratio; /* 0, DS41F_DIRECT_RATIO or DS41F_POOLED_RATIO */

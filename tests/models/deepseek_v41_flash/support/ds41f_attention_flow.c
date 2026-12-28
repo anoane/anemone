@@ -13,6 +13,10 @@
 #include "engine/library/block_scaled_linear/linear_records.h"
 #include "engine/library/block_scaled_linear/relaxed_linear_records.h"
 #include "engine/library/exl3/exl3_tc_records.h"
+#include "engine/library/fitq2/fitq2_dense_fast_records.h"
+#include "engine/library/fitq2/fitq2_dense_records.h"
+#include "engine/library/fitq2/fitq2_moe_records.h"
+#include "engine/library/moe/moe_dispatch_records.h"
 #include "engine/library/tensor_parallel/tp_join_records.h"
 #include "models/deepseek_v41_flash/attention/ds41f_attention_core_records.h"
 #include "models/deepseek_v41_flash/attention/ds41f_attention_output_records.h"
@@ -37,6 +41,18 @@
 #define FLOW_EXPERTS_STEM "exl3_tcp_" /* the EXL3 experts of a prompt's chunk */
 #define FLOW_SMALL_EXPERTS_STEM \
 	"exl3_tc_" /* and those of steps and small chunks */
+/* FITQ 2.0's experts, whose records all begin with fitq2_moe_record: the plain launches, a chunk's, the PRO's and a
+ * step's */
+#define FLOW_FITQ2_PLAIN_STEM "fitq2_moe_"
+#define FLOW_FITQ2_CHUNK_STEM "fitq2_chunk_"
+#define FLOW_FITQ2_PRO_STEM "fitq2_pro_"
+#define FLOW_FITQ2_STEP_STEM "fitq2_rows_"
+/* its dense products: the operands' launch, then the outputs', by the matrix's code */
+#define FLOW_FITQ2_DENSE_STEM "fitq2_dense_"
+#define FLOW_FITQ2_OPERANDS_STEM "fitq2_dense_operands"
+#define FLOW_FITQ2_CODES_STEM "fitq2_dense_fq"
+#define FLOW_FITQ2_BYTES_STEM "fitq2_dense_plain8"
+#define FLOW_FITQ2_PRODUCTS "fitq2_dense_products"
 #define FLOW_CORE_STEM \
 	"attention_core_" /* every launch of the core: one record */
 #define FLOW_SCORES_STEM "attention_core_scores_"
@@ -108,6 +124,19 @@ static const char *const flow_names[DS41F_ARRAY_COUNT] = { DS41F_ARRAYS(
 #define FLOW_CORE(function, field, is_write)                               \
 	{ function, FLOW_AT(ds41f_attention_core_arguments_record, field), \
 	  FLOW_GRID_0, is_write, 0 }
+#define FLOW_FITQ2_WORKSPACE(stem)                                           \
+	{ stem, FLOW_AT(fitq2_moe_record, workspace_offset), FLOW_WORKSPACE, \
+	  true, 0 }
+#define FLOW_FITQ2_DENSE(stem, field, is_write)                    \
+	{ stem, FLOW_COUNTED(fitq2_dense_record, field), is_write, \
+	  sizeof(struct fitq2_dense_record) }
+#define FLOW_FITQ2_OUTPUTS(stem)                         \
+	FLOW_FITQ2_DENSE(stem, workspace_offset, false), \
+		FLOW_FITQ2_DENSE(stem, output_offset, true)
+#define FLOW_FITQ2_PAIR(field, is_write)                                  \
+	{ FLOW_FITQ2_DENSE_STEM, FLOW_AT(fitq2_dense_pair_record, field), \
+	  FLOW_AT(fitq2_dense_pair_record, gate.row_count), is_write,     \
+	  sizeof(struct fitq2_dense_pair_record) }
 static const struct flow_access {
 	const char *function;
 	uint32_t offset_at; /* the byte of the offset in the record */
@@ -268,13 +297,26 @@ static const struct flow_access {
 	  FLOW_WORKSPACE, true, 0 },
 	{ FLOW_SMALL_EXPERTS_STEM, FLOW_AT(exl3_tc_record, workspace_offset),
 	  FLOW_WORKSPACE, true, sizeof(struct exl3_tc_record) },
+	FLOW_FITQ2_WORKSPACE(FLOW_FITQ2_PLAIN_STEM),
+	FLOW_FITQ2_WORKSPACE(FLOW_FITQ2_CHUNK_STEM),
+	FLOW_FITQ2_WORKSPACE(FLOW_FITQ2_PRO_STEM),
+	FLOW_FITQ2_WORKSPACE(FLOW_FITQ2_STEP_STEM),
+	FLOW_FITQ2_DENSE(FLOW_FITQ2_OPERANDS_STEM, values_offset, false),
+	FLOW_FITQ2_DENSE(FLOW_FITQ2_OPERANDS_STEM, workspace_offset, true),
+	FLOW_FITQ2_OUTPUTS(FLOW_FITQ2_CODES_STEM),
+	FLOW_FITQ2_OUTPUTS(FLOW_FITQ2_BYTES_STEM),
+	FLOW_FITQ2_OUTPUTS(FLOW_FITQ2_PRODUCTS),
+	FLOW_FITQ2_PAIR(gate.values_offset, false),
+	FLOW_FITQ2_PAIR(gate.output_offset, true),
+	FLOW_FITQ2_PAIR(up_output_offset, true),
 	{ KERNEL_TP2_JOIN, FLOW_COUNTED(tp2_join_arguments, source_offset),
 	  false, 0 },
 	{ KERNEL_TP2_JOIN, FLOW_COUNTED(tp2_join_arguments, output_offset),
 	  true, 0 },
 };
 
-/* What the core's one record names for its other launches: these neither read nor write it */
+/* What the core's one record, and a dense FITQ 2.0 product's, names for its other launches: these neither read nor
+ * write it; and a word of a row count and a decoder layer, which can have the value of an array's address */
 #define FLOW_IDLE(function, field) \
 	{ function, FLOW_AT(ds41f_attention_core_arguments_record, field) }
 static const struct flow_idle {
@@ -286,6 +328,13 @@ static const struct flow_idle {
 	FLOW_IDLE(DS41F_KERNEL_ATTENTION_CORE_SOFTMAX, output_offset),
 	FLOW_IDLE(FLOW_VALUES_STEM, queries_offset),
 	FLOW_IDLE(DS41F_KERNEL_ATTENTION_CORE_WEIGHTED_VALUES, queries_offset),
+	{ FLOW_FITQ2_OPERANDS_STEM,
+	  FLOW_AT(fitq2_dense_record, output_offset) },
+	{ FLOW_FITQ2_CODES_STEM, FLOW_AT(fitq2_dense_record, values_offset) },
+	{ FLOW_FITQ2_BYTES_STEM, FLOW_AT(fitq2_dense_record, values_offset) },
+	{ FLOW_FITQ2_PRODUCTS, FLOW_AT(fitq2_dense_record, values_offset) },
+	{ KERNEL_ROUTER_WIDE_CONE,
+	  FLOW_AT(router_wide_cone_arguments, row_count) },
 };
 
 /* The step rows that a launch of these kernels reads begin at its record's step_offset, the first member; the launch's
@@ -337,19 +386,34 @@ struct flow_place {
 	uint64_t offset;
 };
 
+/* The record's 32-bit word at a byte of it */
+static uint32_t flow_word_of(const struct kernel_launch *launch, uint32_t at)
+{
+	uint32_t word = 0;
+	memcpy(&word, launch->argument + at, sizeof(word));
+	return word;
+}
+
 /* Whether the launch takes the compressor's products packed as BF16 (a source of one row an entry), half the float32
  * row of their array */
 static bool flow_is_packed(const struct kernel_launch *launch,
 			   const struct flow_access *access)
 {
-	struct ds41f_attention_compressor_arguments compressor;
-	struct dense_linear_arguments dense;
-	memcpy(&compressor, launch->argument, sizeof(compressor));
-	memcpy(&dense, launch->argument, sizeof(dense));
+	if (access->record_bytes == sizeof(struct fitq2_dense_record) &&
+	    strncmp(access->function, FLOW_FITQ2_DENSE_STEM,
+		    strlen(FLOW_FITQ2_DENSE_STEM)) == 0)
+		return (flow_word_of(launch,
+				     FLOW_AT(fitq2_dense_record, flags)) &
+			FITQ2_DENSE_FLOAT32) == 0;
 	return strcmp(access->function, DS41F_KERNEL_ATTENTION_COMPRESSOR) ==
 			       0 ?
-		       compressor.ratio == DS41F_DIRECT_RATIO :
-		       dense.output_type == DENSE_BFLOAT16;
+		       flow_word_of(
+			       launch,
+			       FLOW_AT(ds41f_attention_compressor_arguments,
+				       ratio)) == DS41F_DIRECT_RATIO :
+		       flow_word_of(launch, FLOW_AT(dense_linear_arguments,
+						    output_type)) ==
+			       DENSE_BFLOAT16;
 }
 
 /* What an access takes the compact rows for: the products write heads there and read the core's output; the queries,
@@ -398,8 +462,7 @@ static struct flow_place flow_place_of(const struct flow_card *own,
 		place.count =
 			launch->grid[access->rows_at == FLOW_GRID_0 ? 0 : 1];
 	else if (access->rows_at != FLOW_WORKSPACE)
-		memcpy(&place.count, launch->argument + access->rows_at,
-		       sizeof(place.count));
+		place.count = flow_word_of(launch, access->rows_at);
 	if (strncmp(access->function, FLOW_TRUNK_STEM,
 		    strlen(FLOW_TRUNK_STEM)) == 0)
 		place.count *= launch->grid[1]; /* the launch's row sets */
@@ -433,9 +496,7 @@ static uint32_t flow_step_row(const struct flow_card *own,
 			continue;
 		memcpy(&offset, launch->argument, sizeof(offset));
 		if (step->row_first_at != FLOW_NO_ROW)
-			memcpy(&row_first,
-			       launch->argument + step->row_first_at,
-			       sizeof(row_first));
+			row_first = flow_word_of(launch, step->row_first_at);
 		if (offset == own->made->step_offset)
 			return row_first;
 		for (uint32_t view = 0; view < own->made->view_count; view++) {
@@ -568,6 +629,7 @@ struct flow_found {
 				      * FLOW_NO_LAUNCH */
 	uint32_t unknown,
 		unknown_held; /* the launches that name an array held where the table has none, the first's */
+	uint32_t misjudged; /* the cone's launches that flow_cone_is_judged refuses */
 	char first_function[TEST_HOST_MEMORY_BACKEND_FUNCTION_NAME_CAPACITY],
 		unknown_function[TEST_HOST_MEMORY_BACKEND_FUNCTION_NAME_CAPACITY];
 };
@@ -664,6 +726,36 @@ flow_unknown_of(const struct flow_card *own, const struct kernel_launch *launch,
 	return DS41F_ATTENTION_FLOW_ARRAYS;
 }
 
+/* Whether the rule above judges the cone's record by its places, with the address of the heads in one word after the
+ * other: its picks and its step rows there are found, its row count and layer of that value are not */
+static bool
+flow_cone_is_judged(const struct flow_card *own,
+		    const struct kernel_launch *launch,
+		    const struct test_host_memory_backend_kernel *kernel)
+{
+	static const uint32_t places[] = {
+		FLOW_AT(router_wide_cone_arguments, picks_offset),
+		FLOW_AT(router_wide_cone_arguments, step_offset),
+		FLOW_AT(router_wide_cone_arguments, row_count)
+	};
+	const uint64_t heads =
+		own->plan->cards[own->card].array_offset[DS41F_ARRAY_HEADS];
+	bool is_judged = true;
+	for (uint32_t at = 0; at < COUNT_OF(places) && heads != PROGRAM_NOWHERE;
+	     at++) {
+		struct kernel_launch planted = *launch;
+		memcpy(planted.argument + places[at], &heads, sizeof(heads));
+		const bool is_place =
+			places[at] !=
+			FLOW_AT(router_wide_cone_arguments, row_count);
+		is_judged = is_judged &&
+			    flow_unknown_of(own, &planted, kernel) ==
+				    (is_place ? (uint32_t)FLOW_HEADS :
+						DS41F_ATTENTION_FLOW_ARRAYS);
+	}
+	return is_judged;
+}
+
 /* The reads of the card's launches that find rows of another hidden row (the header's contract), with one change. */
 static void flow_walk(const struct execution_program *program,
 		      const struct ds41f_plan *plan,
@@ -708,6 +800,11 @@ static void flow_walk(const struct execution_program *program,
 			change.launch == FLOW_NO_LAUNCH ?
 				flow_unknown_of(own, launch, &kernel) :
 				DS41F_ATTENTION_FLOW_ARRAYS;
+		if (change.launch == FLOW_NO_LAUNCH &&
+		    strcmp(kernel.function_name, KERNEL_ROUTER_WIDE_CONE) ==
+			    0 &&
+		    !flow_cone_is_judged(own, launch, &kernel))
+			found->misjudged++;
 		if (unknown != DS41F_ATTENTION_FLOW_ARRAYS &&
 		    found->unknown++ == 0) {
 			found->unknown_held = unknown;
@@ -792,6 +889,14 @@ ds41f_attention_flow_failures(const struct execution_program *program,
 				"first %s, array %s\n",
 				title, card, own.unknown, own.unknown_function,
 				flow_names[flow_arrays[own.unknown_held].array]);
+			failures++;
+		}
+		if (own.misjudged != 0) {
+			(void)fprintf(
+				stderr,
+				"%s: card %" PRIu32 ": %" PRIu32
+				" launches of the cone with the heads' address planted in a word are judged wrong\n",
+				title, card, own.misjudged);
 			failures++;
 		}
 		if (own.last[FLOW_QUERY_NORMED] == FLOW_NO_LAUNCH) {

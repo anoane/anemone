@@ -844,6 +844,12 @@ void snapshot_pack_free(struct snapshot_pack *pack)
 {
 	if (pack == NULL)
 		return;
+	for (size_t place = 0; pack->locations != NULL &&
+			       place < (size_t)(STORAGE_MAXIMUM_COPIES - 1) *
+					       pack->folder.file_count;
+	     place++)
+		free(pack->locations[place].path);
+	free(pack->locations);
 	safetensors_folder_close(&pack->folder);
 	free(pack->memory);
 	free(pack->segments);

@@ -6,11 +6,14 @@
  *   - storage_snapshot is a storage (storage_seam.h) whose copy 0 is the pack snapshot_pack.h describes: the bytes of
  *     original.anemone, made from the folder's files as they are read. storage_snapshot_use names the pack for the
  *     whole process, before any reader is opened; its owner keeps it until every reader is closed. The path of copy 0
- *     is the folder's. Copies 1.. are converted packs of the same size, read through storage_direct.
+ *     is the folder's. Copies 1.. are converted packs of the same size, read through storage_direct, or, where the
+ *     pack itself names further places of its files (snapshot_pack_locate), those: not both.
  *   - A read takes the whole tiles and rows it touches from the files with direct reads of whole blocks, the gaps
- *     between near ranges read along, and lays them out (checkpoint_layout.h) into the destination. Its working
- *     memory, at most SNAPSHOT_WINDOW_BYTES for every read at the same time, stays with the reader. A file that does
- *     not open for direct reads is read through the page cache, which then drops it.
+ *     between near ranges read along, and lays them out (checkpoint_layout.h, snapshot_pack.h's segment kinds) into
+ *     the destination. Its working memory stays with the reader: SNAPSHOT_WINDOW_BYTES for every read at the same
+ *     time, or what the pack's largest FITQ 2.0 matrix in a trellis code takes, if that is more, since a row of such
+ *     a matrix's cells lies all over it in its file and a read of any part of it takes it whole. A file that does not
+ *     open for direct reads is read through the page cache, which then drops it.
  *   - Beside the seam's rules, copy 0 takes any byte range at any address, as storage_exl3 needs for a map over the
  *     pack. A weight code or a scale that is no number is STATUS_CORRUPT_PACK.
  *   - Its description says lacks_digests, unless it has converted copies beside it: an extent record's digest 0 is none

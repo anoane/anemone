@@ -398,6 +398,18 @@ void ds41f_span_select(struct ds41f_builder *b, uint32_t span)
 			  left < span_rows ? left : span_rows);
 }
 
+struct linear_range ds41f_scratch_range(const struct ds41f_builder *b,
+					enum ds41f_array array)
+{
+	struct linear_range range = b->arrays[array];
+	if (b->first_row == 0 && b->rows == b->program_rows &&
+	    range.byte_offset != PROGRAM_NOWHERE)
+		range.byte_count = ds41f_array_bytes[array].fixed_bytes +
+				   (uint64_t)b->plan->limits.row_capacity *
+					   ds41f_array_bytes[array].row_bytes;
+	return range;
+}
+
 void ds41f_chunk_select(struct ds41f_builder *b)
 {
 	ds41f_rows_select(b, b->chunk_view, b->chunk_first, b->chunk_rows);

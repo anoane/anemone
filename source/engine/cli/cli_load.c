@@ -204,8 +204,10 @@ static void copies_print(uint32_t given)
 bool turbo_load_copies(const struct pack_header *header)
 {
 	const uint32_t given = copy_count;
-	/* the pack a safetensors folder stands for has no replicas under its provisional digests */
-	if (safetensors_dir == NULL && turbo_load_searches() &&
+	/* the pack a safetensors folder stands for has no replicas under its provisional digests; one over a FITQ 2.0
+	 * folder knows the original pack's (cli_fitq2.c) */
+	if (safetensors_dir == NULL && !fitq2_source_is_open() &&
+	    turbo_load_searches() &&
 	    step_failed("find the replicas", replicas_add(header)))
 		return false;
 	/* a tuned load's copies are the profile's, named by its storage load: line (a profile applies to one given

@@ -657,23 +657,35 @@ int main(void)
 	const bool three_ready = programs_prepare(DS41F_SPLIT_JOINT, rings,
 						  true, SPLIT_WIDEST_ROWS,
 						  three_way);
-	rotation = DS41F_EXL3_TC_ROTATION_LAYERS;
-	struct execution_program *by_layer[SPLIT_PROGRAMS] = { 0 };
-	const bool layers_ready = programs_prepare(
-		DS41F_SPLIT_JOINT, rings, true, SPLIT_WIDEST_ROWS, by_layer);
+	static const uint32_t layer_rotations[] = {
+		DS41F_EXL3_TC_ROTATION_LAYERS,
+		DS41F_EXL3_TC_ROTATION_LAYERS_FOUR_WAY
+	};
+	bool layers_ready = true;
+	for (uint32_t way = 0;
+	     way < sizeof(layer_rotations) / sizeof(layer_rotations[0]);
+	     way++) {
+		struct execution_program *by_layer[SPLIT_PROGRAMS] = { 0 };
+		rotation = layer_rotations[way];
+		const bool is_ready = programs_prepare(DS41F_SPLIT_JOINT, rings,
+						       true, SPLIT_WIDEST_ROWS,
+						       by_layer);
+		layers_ready = layers_ready && is_ready;
+		for (uint32_t index = 0; index < SPLIT_PROGRAMS && is_ready;
+		     index++) {
+			for (uint32_t card = 0; card < SPLIT_CARDS; card++)
+				expect(by_layer[index]->cards[card]
+						       .launch_count ==
+					       joint_widest[index]
+						       ->cards[card]
+						       .launch_count,
+				       "rotated by layer: the unrotated launch count");
+			free(by_layer[index]);
+		}
+	}
 	rotation = 0;
 	expect(four_ready && three_ready && layers_ready,
 	       "the rotated joint programs prepare");
-	for (uint32_t index = 0; index < SPLIT_PROGRAMS && layers_ready;
-	     index++) {
-		for (uint32_t card = 0; card < SPLIT_CARDS; card++)
-			expect(by_layer[index]->cards[card].launch_count ==
-				       joint_widest[index]
-					       ->cards[card]
-					       .launch_count,
-			       "rotated by layer: the unrotated launch count");
-		free(by_layer[index]);
-	}
 	for (uint32_t index = 1; index < SPLIT_PROGRAMS && four_ready && three_ready; index++)
 		for (uint32_t card = 0; card < SPLIT_CARDS; card++)
 			expect(four_way[index]->cards[card].launch_count ==

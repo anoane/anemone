@@ -107,7 +107,9 @@ struct load_request {
 	uint64_t piece_bytes;
 	/* Optional measured aggregate shares, in reader copy order. All zero preserves the original reader route. */
 	uint32_t copy_weights[STORAGE_MAXIMUM_COPIES];
-	uint32_t reserved_zero;
+	/* 1: a piece ends before an extent that fits a piece but not what is left of this one (a source that makes an
+	 * extent out of others reads and turns all of it for any part). 0: pieces are cut wherever they are full. */
+	uint32_t whole_extents;
 	uint64_t stall_limit_nanoseconds;
 };
 

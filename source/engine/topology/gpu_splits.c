@@ -71,6 +71,22 @@ const struct gpu_split gpu_splits[GPU_SPLITS] = {
 				 .map_name = "pp5_a4nx",
 				 .map_is_opt_in = true,
 				 .original_layers = ORIGINAL_LAYERS_NEEDED },
+	/* both over one FITQ 2.0 folder beside the original weights; PP5's PRO keeps the original format */
+	[GPU_SPLIT_TP4_FITQ2] = { .name = "tp4_fitq2",
+				  .shape = GPU_SPLIT_TENSOR,
+				  .card_count = MACHINE_CMP_CARDS,
+				  .group_ranks = GPU_SPLIT_TP4_RANKS,
+				  .weights_family = WEIGHTS_FITQ2,
+				  .map_format = WEIGHT_FORMAT_FITQ2,
+				  .original_layers = ORIGINAL_LAYERS_ADMITTED,
+				  .axes_of = "tp4_fitq" },
+	[GPU_SPLIT_PP5_FITQ2] = { .name = "pp5_fitq2",
+				  .shape = GPU_SPLIT_PIPELINE,
+				  .card_count = MACHINE_MOST_CARDS,
+				  .weights_family = WEIGHTS_FITQ2,
+				  .map_format = WEIGHT_FORMAT_FITQ2,
+				  .original_layers = ORIGINAL_LAYERS_NEEDED,
+				  .axes_of = "pp5_a4nx" },
 };
 
 bool gpu_split_tp4_exl3_engine(enum gpu_split_code split)

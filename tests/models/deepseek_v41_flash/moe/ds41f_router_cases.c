@@ -118,7 +118,7 @@ void ds41f_test_router_case_make(struct ds41f_test_router_case *test_case,
 	test_case->kernels = (struct ds41f_router_kernels_record){
 		SELECT_HANDLE,
 		{ WIDE_SELECT_HANDLE, WIDE_COUNT_HANDLE, WIDE_PLACE_HANDLE,
-		  WIDE_JOBS_HANDLE, WIDE_SMALL_HANDLE },
+		  WIDE_JOBS_HANDLE, WIDE_SMALL_HANDLE, BACKEND_NO_KERNEL },
 		BACKEND_NO_KERNEL
 	};
 }

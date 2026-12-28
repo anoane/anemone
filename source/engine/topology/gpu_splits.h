@@ -24,6 +24,8 @@ enum gpu_split_code {
 	GPU_SPLIT_TP4_A4NX, /* TP4_EXL3's engine on an A4NX map, its own split (v0.0.10-beta) */
 	GPU_SPLIT_TP4_FITQ, /* TP4_EXL3's engine on a FITQ map, its own split (R&D, never a release default) */
 	GPU_SPLIT_PP5_A4NX, /* PP5 with the CMPs' layers on an A4NX map, the PRO's original (owner, 2 Dec 2026) */
+	GPU_SPLIT_TP4_FITQ2, /* TP4_EXL3's engine over a FITQ 2.0 folder (owner, 26 Dec 2026) */
+	GPU_SPLIT_PP5_FITQ2, /* PP5 with the CMPs' layers from a FITQ 2.0 folder (owner, 26 Dec 2026) */
 	GPU_SPLITS /* the splits' count: a row each in gpu_splits[], in the codes' order */
 };
 #define GPU_SPLIT_PIPELINE 0u /* layers in sequence over the cards */
@@ -40,8 +42,14 @@ enum split_original_layers {
 	ORIGINAL_LAYERS_NEEDED
 };
 
-/* The pack family a split serves (--weights; unset: the split's own): the original pack, or the EXL3 maps */
-enum weights_family { WEIGHTS_UNSET, WEIGHTS_ORIGINAL, WEIGHTS_EXL3 };
+/* The pack family a split serves (--weights; unset: the split's own): the original pack, the EXL3 maps, or a FITQ 2.0
+ * folder beside the original pack (--fitq2_dir) */
+enum weights_family {
+	WEIGHTS_UNSET,
+	WEIGHTS_ORIGINAL,
+	WEIGHTS_EXL3,
+	WEIGHTS_FITQ2
+};
 
 struct gpu_split {
 	const char *
@@ -52,21 +60,23 @@ struct gpu_split {
 	 * whose design this build does not hold (its policy refuses it) */
 	uint32_t group_ranks;
 	bool tail_on_pro; /* a tail stage, the head and the draft on the PRO card */
-	enum weights_family weights_family; /* WEIGHTS_ORIGINAL or WEIGHTS_EXL3 */
-	/* of the EXL3 family: the format of the maps it serves (its codebook's entry, weight_format_seam.h) and of no
-	 * other codebook; WEIGHT_FORMAT_NONE on the original pack's splits */
+	enum weights_family weights_family; /* any but WEIGHTS_UNSET */
+	/* of the EXL3 family and the FITQ2 one: the format of the maps it serves (its codebook's entry,
+	 * weight_format_seam.h) and of no other codebook; WEIGHT_FORMAT_NONE on the original pack's splits */
 	enum weight_format_code map_format;
 	/* its map's name in the model folder without an --exl3_map, before the suffix; NULL: --exl3_map's default */
 	const char *map_name;
 	/* its choice is the map's opt-in (its help states the measured quality); false: the map's own record decides */
 	bool map_is_opt_in;
 	enum split_original_layers original_layers;
+	/* the split whose axis rows it takes (--category and the others) in place of its own; NULL: it has its own */
+	const char *axes_of;
 };
 
 extern const struct gpu_split gpu_splits[GPU_SPLITS];
 
 /* Whether split runs TP4_EXL3's engine (its TP plan, programs and recipes): a tensor split of a map, whatever its
- * format: tp4_exl3, tp4_a4nx and tp4_fitq. */
+ * format: tp4_exl3, tp4_a4nx, tp4_fitq and tp4_fitq2. */
 bool gpu_split_tp4_exl3_engine(enum gpu_split_code split);
 
 /* The split --placement names, or NULL for a name no split has (and for NULL). */

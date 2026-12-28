@@ -30,6 +30,7 @@
 #include "engine/library/sampling/sampler.h"
 #include "models/deepseek_v41_flash/attention/ds41f_attention_core_records.h"
 #include "models/deepseek_v41_flash/options/ds41f_options.h"
+#include "models/deepseek_v41_flash/support/ds41f_program_fit.h"
 #include "engine/runtime/step/step_driver.h"
 
 #define CARDS 5u
@@ -1117,6 +1118,8 @@ static void check_mixed_driver(const struct pack_record *pack, uint32_t layout,
 			break;
 		const struct execution_program *const program = owned[index];
 		programs[index] = program;
+		expect(ds41f_test_program_fits("a mixed program", program),
+		       "every launch fits its card and covers its work");
 		const bool thin = program->kind == PROGRAM_THIN;
 		const bool wide = program->kind == PROGRAM_WIDE;
 		struct sampler_logits_part parts[BACKEND_MAXIMUM_CARDS];

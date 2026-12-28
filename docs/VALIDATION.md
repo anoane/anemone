@@ -1,6 +1,170 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Validation and evidence boundaries
 
+## v0.0.21-beta
+
+The v0.0.21-beta release executable, built from source `88897f013605f14318bef3bfb3e0b3e9d75f720a`, has SHA256:
+
+```text
+6f8ff656d5e8d3cb288d657e2f0b6fe52b68e243005da7015aa533d2ba385959
+```
+
+The whole `make check` ran on 27 December 2026 (`env -i`, `HOME` an empty folder, no visible GPU) at that source: 246
+native host programs in each of the four builds (v0.0.20-beta's 230), 18 python test programs, the lints,
+1,173 header compilations (1,095), cppcheck and clang-tidy (0 findings), the second model's build and the audit of 153
+CUDA modules (143). Of the 984 runs of the host programs 983 passed the first time. Four things failed. None is a fault
+of the executable, and all were mended after it:
+- **`make_virtual_pack_test`,** a python test. It held the map tool's codebooks against the engine's table of weight
+  formats, which has FITQ 2.0 since this release. The tool makes no FITQ 2.0 map. A first mend took the entry out of one
+  of the test's three tables only, and the test failed again when all python tests ran on the changed text; the second
+  mend takes it out before any table is filled, and holds it to be no codebook of the tool.
+- **`slot_width_test`,** the other python test, which wants every shift of a one in the sources classified by what its
+  amount is, so that no mask of 32 or 64 bits is indexed by a session slot. 36 shifts of FITQ 2.0, of the experts'
+  builder and of the router were new to it. `make` stops at the first test that fails, so this one was seen only when
+  the first was mended. Each of the 36 was read: codes (16 at most), the keys of a JSON object (16), the powers of two
+  of a block's step (8), lanes, a step's row (8) and an expert's place in a word of 32; none is a session slot. They are
+  classified now, each in its own file, and the check still refuses a session slot planted at six of them.
+- **`server_test`, one run of the profile build** on the busy machine (load above 200), in the case of a connection that
+  the process has no descriptor for. The test took every free descriptor again before the server had closed its end of
+  the connection before, so the next one was answered at once, 20 turns in a row. Alone, at the end of the check, the
+  same test passed. With the server's closing made late by 5 ms the old test fails in 3 of 3 runs, beside 48 busy loops
+  on four CPUs in 7 of 8. The mended test waits until both ends are free: 3 of 3 runs pass with the same delay, 20 of 20
+  side by side beside 64 busy loops, and two each in the debug, thread and release builds. The server was right: such a
+  connection waits in the listening queue, is tried again and is answered once a descriptor is free.
+- **`release_audit`.** Its list of required traps lacked 21 kernels of FITQ 2.0 (13 of a step's on the CMP cards, 8 of
+  the PRO's). Each stops on a code that is not among its own. No folder can lead there: a launch's codes and the codes
+  in the card's table are read from the same widths, and an unknown code is refused while the folder's manifest is read.
+  The list now holds exactly those 21, compared with the modules' disassembly. The audit itself fails on a trap that is
+  not listed; it does not notice a listed kernel that has none.
+
+The published source differs from the release source in 13 files: nine documents, those three tests and that list
+(`source/models/deepseek_v41_flash/module.mk`, read by the audit alone). A clean `make release` of it gave the SHA256
+above; on it all python tests, the lints, the header compilations, the layering check and the audit ran again and
+passed. The server-profile parser check with the release executable: 9 of 9.
+
+GPU evidence, checkpoint 1214: original weights on PP5, the public 2.9 bpw EXL3 map (SHA-256 `6645f0bf...`) on TP4_EXL3,
+the published hybrid map on TP4_FITQ, and Morrowmake's 2.60 bpw FITQ 2.0 folder (revision `7909f6e2e8`) on PP5_FITQ2 and
+TP4_FITQ2. Not every run was made with the release executable. Each is named by the first eight digits of its SHA-256; a
+twin is the same source that also prints the bits of every drawn token's logit, or has a planted fault:
+
+| Executable | Its 153 kernel modules beside the release's | Its runs |
+|---|---|---|
+| `6f8ff656`, the release | | the gate on the release executable, golden 435, the speed table, the run on an elastic pool; the card tests, run on its build's kernels |
+| `b66fbc79`, twin `66975528` | all the same bytes | FITQ 2.0 fast against plain: golden 54, the 28 prompts, the one of 27,901 tokens and the steps on TP4_FITQ2 at rotation 4, golden 54 on PP5_FITQ2; the two stability runs at 1M; shared chunks |
+| `a35c7d8d` | all the same bytes | the 28 prompts on PP5_FITQ2; `--fitq2_original_from=36`; the steps and the 28 prompts at rotation 0; golden 54 on TP4_FITQ |
+| `893c102a`, twin `72321ee4` | all the same bytes | the start at 262,144 tokens; two prompts at once on PP5; `--engram_ahead` on TP4_FITQ |
+| `5fe8929e`, twin `084bdff8` | all the same bytes | the decode lane |
+| `e16df542`, twin `9a8663ad` | all the same bytes | last chunks of up to 448 rows, `--routed_first` |
+| `379f5582`, twins `a66caa6d`, `a8a088e6` | 137; older: FITQ 2.0's routed experts, router, site front, image routing, draft, and on CMP cards the attention core and the index scan | `--engram_ahead` on TP4_EXL3 and TP4_FITQ2; golden 54 on TP4_EXL3 against v0.0.18-beta's; golden 54 and the 28 prompts at rotation 0 |
+
+`b66fbc79` differs from the release in four things: the default `--prefill_decode_share=22` of TP4_FITQ2's BATCH serve
+(20 there; its stability run was given 22), the place of one field in a structure that lies in host memory only
+(`snapshot_segment`), the help and the documents, and the version line.
+- **Logits equal to v0.0.20-beta's in every bit:** golden 54 on PP5 and on TP4_EXL3 at its default rotation,
+  `--exl3_expert_rotation=3`, 7,969 positions each, on the release executable; golden 54 on TP4_FITQ with the hybrid
+  map, 7,969 positions (`a35c7d8d`). TP4_EXL3 also equals v0.0.18-beta's (`6f8ff656`). The gate's script ended with
+  status 1 on TP4_EXL3: the reference has no record of its rotation, the script took it for 0 and did not compare. The
+  digests were compared behind it, all 54 are the same.
+- **FITQ 2.0, fast launches against plain ones, every bit of every logit.** On the release executable: golden 54,
+  7,969 positions each, on PP5_FITQ2 and on TP4_FITQ2 at its default rotation, `--exl3_expert_rotation=4`, with prompt
+  chunks of 2,048 rows: 0 cases with another logit. On development executables:
+  - PP5_FITQ2: golden 54 (`b66fbc79`) and 28 prompts of 2,049 to 4,645 tokens (3,584; `a35c7d8d`).
+  - TP4_FITQ2 at rotation 4, prompt chunks of 2,048 rows: golden 54; the 28 prompts, with an expert call a half chunk
+    (the default) and a call a chunk; one prompt of 27,901 tokens (`b66fbc79`); golden 54 with the last four layers
+    original (`--fitq2_original_from=36`, `a35c7d8d`).
+  - TP4_FITQ2's steps of 2, 5, 7 and 8 rows at rotation 0 (`a35c7d8d`) and of 2, 3, 4, 5, 7 and 8 rows at rotation 4
+    (`b66fbc79`), each against a plain capture of the same rows; golden 54 and the 28 prompts at rotation 0 against the
+    first captures of the plain launches (`379f5582`, the 28 also with `a35c7d8d`).
+  - These are captures: one session, one request at a time, a context of 32,768 tokens. They say nothing about
+    `--engram_ahead`, which a capture does not run, nor about several users.
+- **FITQ 2.0's kernels:** 438 cases on a CMP 170HX and the same 438 on the RTX PRO 6000 against a scalar decode on the
+  host, 0 failures: all sixteen codes, pairs of codes that the served folder does not have too, and 144 cases whose sums
+  come near or past 2^31.
+- **What acts between chunks and requests, by the 32 bits of every drawn token's logit on a server:**
+  - `--engram_ahead` 1 against 0 on TP4_FITQ (hybrid map, `72321ee4`): 12 prompts one at a time (731
+    drawn tokens behind 110,731 prompt tokens) and 8 two at a time (512 behind 74,125), 0 with other logits. A planted
+    wrong n-gram row changed the logits of all 12.
+  - The same on TP4_EXL3 (`a66caa6d`), 65,536 tokens of context, chunks of 2,048 rows: 108 prompts one at a time (8,850
+    drawn tokens behind 499,048) and 8 two at a time (512 behind 132,621), 0 with other logits. With a planted fault in
+    every chunk of more than 101 rows gathered ahead (one row holds its neighbour's n-gram rows and is believed) 14 of
+    14 prompts of 4,098 to 4,647 tokens had other logits from the first drawn token on; without it 0 of the same 14.
+  - TP4_FITQ2 (`a66caa6d`) at rotation 4, its defaults `--engram_ahead=1` and `--tp_split_overlap=5` against 0 and 7:
+    the same 108 and 8 prompts, once at 1,048,576 tokens of context with chunks of 2,048 rows and once at 65,536 with
+    1,024, 8,844 and 512 drawn tokens each time, 0 with other logits. A planted wrong row changed the logits of all 14
+    prompts tried.
+  - TP4_FITQ2's last chunks of up to 448 rows and `--routed_first`, rotation 4, prefix reuse on, 72 prompts one at a
+    time (1,728 drawn tokens) and 28 two at a time (1,643), `e16df542`: `--prefill_tail_rows=448` with
+    `--routed_first=1` against 128 with 0 at 1,048,576 tokens of context, four sessions, chunks of 2,048 rows; and 448
+    against 128, both with `--routed_first=0`, at 262,144 tokens, 15 sessions, 1,024 rows: 0 with other logits in all.
+  - Two planted faults in the same run. A wrong n-gram row gathered ahead and believed: 58 of the 72 prompts had such a
+    chunk, all 58 had other logits; of the 14 without one 5 were the same and 9, later turns of a chat whose first part
+    had been read with the fault, were not. The routed experts' second product no longer waits for the shared expert's
+    rows in layer 20: seen in 39 of the 72. That run ended with exit 1: its check asked for a difference in all 72
+    prompts and so counted the 5 that had no planted chunk as missed.
+  - Only a prompt with a second chunk exercises `--engram_ahead`: 54 of the 108 prompts and all 8 of the pairs are
+    longer than 2,048 tokens. The other 54 are the short golden prompts; 51 of them have at most 86 tokens and say
+    nothing about it.
+  - The decode lane, with prompts that arrive, end and are cancelled beside decoders (63 requests a comparison, 6
+    cancelled while they were read and 6 while they were answered), `084bdff8`: `--decode_lane=2`
+    against 0 on PP5_FITQ2 (8,532 tokens, 95 changes to the second queue and 99 back) and on PP5 (8,568 tokens, 105 and
+    107), and on PP5 with `--decode_lane_hold=100`, as `--focus=decode` sets it (8,554 tokens, 111 and 112): 0 requests
+    with another token or logit.
+  - The same requests with `--decode_lane=1`, PP5_FITQ2's default, against 0: 8,526 tokens, 120 changes to the second
+    queue and 128 back, 0 of 63 requests with another token or logit.
+  - Prompts that share chunks on PP5_FITQ2 (`66975528`): eight pairs sent at once, 429 to 6,996 tokens a
+    prompt (41,833 together), against each of the sixteen alone with `--prefill_shared_chunks=0`: 0 of 16 answers with
+    another token or logit (1,536 tokens) with 32 layers from the folder, with 40, and with `--fitq2_dense=1` (against
+    its own answers alone). All eight pairs shared a full chunk, and in all eight one prompt ended inside it. A start
+    with `--numerics=relaxed`, which has another order of sums, differed in 16 of 16.
+- **Two prompts at once on PP5, original weights,** `--prefill_cone_skip` 1 against 0 (`893c102a`): 16 of
+  16 answers the same, 1,536 tokens; in all 8 pairs one prompt ends inside a full chunk while the other goes on.
+- **Quality of FITQ 2.0 against the original weights' logits:** RELEASE_NOTES.md; the 435 golden prompts on the release
+  executable, PP5_FITQ2 and TP4_FITQ2 (`--exl3_expert_rotation=4 --tp_split_overlap=5 --routed_first=1`).
+- **PP5_FITQ2's `--decode_lane=1` is a default by a stated exception.** The comparison of 0 and 1 did not pass its own
+  rule: a cold prompt of 54K tokens alone has its first token after 9.205 s with 1 and 9.197 s with 0, later in each of
+  four pairs. The exception was made for what 1 gives beside that prompt: one answer of prose at 62.8 tok/s in place of
+  9.9, one of code at 133.4 in place of 25.9, and three together, two of prose and one of code, at 92.8 in place of
+  46.2. 1M of context, 18 sessions, 1,024 rows a chunk, temperature 0, two starts each, while other work ran on the
+  machine; 42 compared texts the same (`5fe8929e`).
+- **Stability runs,** mixed users: streams and whole answers, three interfaces, tool calls, constrained JSON, wrong
+  requests, users who leave, and one conversation that grows; more prompts than sessions, so that sessions are put away
+  in a folder and brought back; once the process stood still for 25 s in the middle of an answer. PP5_FITQ2 at 1M
+  (`b66fbc79`), 18 sessions, 1 to 24 users, images too: 16.9 minutes, 1,882 requests, 1,514 of 1,514 compared texts the
+  same, 27 of 27 codes of the growing conversation right up to 583,325 tokens, 304 constrained answers right, 64
+  sessions put away and 739 brought back. TP4_FITQ2 at 1M (`b66fbc79`, `--prefill_decode_share=22` given), four
+  sessions, 1 to 10 users: 10.6 minutes, 761 requests, 625 of 625 texts the same, 20 of 20 codes up to 166,660 tokens,
+  108 constrained answers right, 50 sessions put away and 362 brought back, at the least 484 MiB free on a card. No
+  request failed. Stopped under load the servers left with status 0 after 2.2 and 2.4 seconds, told every open request,
+  and gave back all card memory. At temperature 1, where texts are not compared, 5 of 337 answers lacked the code of
+  their prompt.
+- **TP4_FITQ2 on an elastic session pool,** 1M of context, the release executable. With the pool's own size the start
+  counts 37 sessions, has 6,189 MiB of pool on card 0 (8,013 to 8,277 on the others), answers and leaves with 0. Eight
+  sessions in a pool cut to 81,920 tokens (`--session_pool_tokens`, a setting for tests), nine users, 7.2 minutes: 54 of
+  54 compared texts the same, 20 of 20 asked again behind them too, 5 clients left, the server left with 0 after 2.6 s
+  and gave back all card memory. That run did not show what it was made for: only five sessions were let in at once,
+  they never outgrew the pool, and no session was paused. A second run did: four sessions in 51,200 tokens, prompts of
+  3,855 to 5,223 tokens with answers of 2,266 to 2,690, 6.3 minutes. Nine sessions were paused and all nine came back,
+  the longest after 5.7 s; 30 of 30 compared texts the same, 15 of 15 asked again behind them too and 4 that went on
+  from their checkpoint; 4 clients left; no request failed. Stopped while a session was paused, the server told all five
+  open requests, left with 0 after 2.3 s and gave back all card memory. With 73,728 tokens the start was refused, as it
+  should be: eight sessions' first steps take 272 MiB on a card and that number backs 256.
+- **A start of TP4_FITQ2 at 262,144 tokens**, its defaults (`893c102a`): 15 sessions with prompt chunks
+  of 1,024 rows (11 would fit with 2,048), one prompt of 32,771 tokens, then eight at once, 0 failed requests; at the
+  least 514 MiB free on a card throughout.
+- **Card tests:** `make card_tests` as a whole was not run. 126 of the 153 kernel modules are the same bytes as in
+  v0.0.20-beta's executable, whose section below has all 108 runs. The other 27 are ten new ones of FITQ 2.0; on both
+  kinds of card the router, the site front, image routing, the draft and the original weights' experts in two forms; on
+  the RTX PRO 6000 these experts' two native forms; on CMP cards the attention core, the index scan and the relaxed
+  trunk. They hold 28 changed and 351 new kernels. The card tests that launch these from inputs of their own passed on
+  the release build: 20 programs on CMP 170HX cards and 18 on the RTX PRO 6000 (one of the 18, the relaxed experts', has
+  nothing but refusals to check there), 0 failures; so did FITQ 2.0's routed experts, the 438 cases above, on an earlier
+  build of the same kernel sources with the same compiler flags.
+- **Speed,** the release executable alone on the cards, no build and no test of ours beside it, 28 December 2026: PP5,
+  PP5_FITQ2 and TP4_FITQ2 at 1M (README.md), TP4_EXL3 with `--engram_ahead` 1 and 0 (RELEASE_NOTES.md). Two starts each,
+  the second time in the reverse order; a third of PP5_FITQ2, whose first two were 4 % apart for four users. Then
+  v0.0.20-beta's release executable (`99d2c93f`) against this one on PP5 and TP4_EXL3, two starts each in the order old,
+  new, new, old: every text the same, nothing measured slower (README.md, the second table).
+
 ## v0.0.20-beta
 
 The v0.0.20-beta release executable, built from source `c6df07ba2dd181ff215233eb3ffb5bf7bed940c0`, has SHA256:

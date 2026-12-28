@@ -55,6 +55,7 @@
 #define DS41F_EXL3_TC_ROTATION_FOUR_WAY 1u
 #define DS41F_EXL3_TC_ROTATION_THREE_WAY 2u
 #define DS41F_EXL3_TC_ROTATION_LAYERS 3u
+#define DS41F_EXL3_TC_ROTATION_LAYERS_FOUR_WAY 4u
 #define DS41F_EXL3_TC_THREE_WAY_FIRST \
 	3u /* a record's three-way rotation values: 3, 4, 5 */
 #define DS41F_EXL3_TC_THREE_WAY_RANKS 3u
@@ -106,6 +107,12 @@ ds41f_exl3_tc_rotation_of(uint32_t mode, uint32_t rank, uint32_t layer)
 				       DS41F_EXL3_TC_THREE_WAY_RANKS :
 		       0u;
 }
+/* A rotation by layer (3 three-way, 4 four-way): every expert of a layer at one chunk of the rank, no record rotated */
+EXL3_TC_LAYOUT static inline bool ds41f_exl3_tc_is_by_layer(uint32_t mode)
+{
+	return mode == DS41F_EXL3_TC_ROTATION_LAYERS ||
+	       mode == DS41F_EXL3_TC_ROTATION_LAYERS_FOUR_WAY;
+}
 /* The one source of --exl3_expert_rotation's layers (the loader's chunk_rank, the builder's calls, the lane stream's
  * repack, the shared suh rows): a layer it rotates is an EXL3 target layer (bits its EXL3 bits, 0 for an
  * original-format layer; the draft's layers are not targets) on four ranks; the rotation of a rank's records in it
@@ -115,7 +122,7 @@ EXL3_TC_LAYOUT static inline bool
 ds41f_exl3_tc_layer_rotated(uint32_t mode, uint32_t rank_count, uint32_t layer,
 			    uint32_t bits)
 {
-	return mode != 0u && mode != DS41F_EXL3_TC_ROTATION_LAYERS &&
+	return mode != 0u && !ds41f_exl3_tc_is_by_layer(mode) &&
 	       rank_count == DS41F_EXL3_TC_FOUR_WAY_RANKS &&
 	       layer < DS41F_LAYERS && bits != 0u;
 }
@@ -141,7 +148,9 @@ EXL3_TC_LAYOUT static inline uint32_t ds41f_exl3_tc_chunk_width(uint32_t chunk)
  * 41 on v3) its rank pair's other chunk (rank ^ 1), so those layers' 640-column chunks alternate between the narrow
  * and the wide rank of a pair (the alternation); under the three-way rotation by layer every target layer's one chunk
  * of the rank; the rank's own otherwise. Without draft_layers rank 0 also holds the
- * whole draft, and the three-way rotation keeps rank 0 at its 512 columns: no alternation. */
+ * whole draft, and the three-way rotation keeps rank 0 at its 512 columns: no alternation. The four-way rotation by
+ * layer moves every rank's one chunk with the layer, the draft's layers too where every rank holds them: each rank is
+ * narrow in half of the layers, so the ranks' weights are level with draft_layers. */
 EXL3_TC_LAYOUT static inline uint32_t
 ds41f_exl3_tc_expert_chunk(uint32_t mode, bool draft_layers, uint32_t rank,
 			   uint32_t layer, bool rotated_layer, uint32_t expert)
@@ -151,6 +160,10 @@ ds41f_exl3_tc_expert_chunk(uint32_t mode, bool draft_layers, uint32_t rank,
 	       mode == DS41F_EXL3_TC_ROTATION_LAYERS && rank != 0u &&
 			       layer < DS41F_LAYERS ?
 		       ds41f_exl3_tc_chunk_of(DS41F_EXL3_TC_ROTATION_THREE_WAY,
+					      rank, layer, 0u) :
+	       mode == DS41F_EXL3_TC_ROTATION_LAYERS_FOUR_WAY &&
+			       (layer < DS41F_LAYERS || draft_layers) ?
+		       ds41f_exl3_tc_chunk_of(DS41F_EXL3_TC_ROTATION_FOUR_WAY,
 					      rank, layer, 0u) :
 	       mode == DS41F_EXL3_TC_ROTATION_FOUR_WAY && draft_layers &&
 			       (layer & 1u) != 0u ?

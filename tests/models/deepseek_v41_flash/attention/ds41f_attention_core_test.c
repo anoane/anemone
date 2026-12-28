@@ -21,6 +21,8 @@
  *     wherever it does not apply; 2 refused.
  *   - The row form (row_blocks): its three launches by hand, the softmax's as without it; the launches without it
  *     wherever it does not apply; 2 refused.
+ *   - A rank's step (ds41f_attention_core_step_prepare): its two launches by hand at 4 and 5 rows; everywhere else the
+ *     launches of ds41f_attention_core_prepare; its refusals those of the reference order's scores.
  *   - The ranges laid out tight are accepted; one byte less in any of them, or in the arena, is refused.
  *   - Every refusal of ds41f_attention_core.h, each alone in a description otherwise accepted: the status, one error
  *     line with the words of its rule, the launch untouched.
@@ -128,14 +130,22 @@
 #define HALF_BLOCK 2u /* at most half a block's heads */
 #define NOT_A_FLAG 2 /* output_compact and softmax_once are 0 or 1 */
 #define SOFTMAX_ONCE_HEADS 16u
+#define ROW_SCORES_THREADS 256u /* two warps a slice of the dims */
 #define ROW_SCORES_BYTES \
-	78848u /* 4 rings of 3 x 4,096, 3 x 2 hops of 4,096, 640 pointers */
+	74752u /* 4 slices of 64 queries of 272, 640 pointers */
+#define ROW_VALUES_THREADS 512u /* sixteen warps of 32 dims */
 #define ROW_VALUES_BYTES \
-	136448u /* 64 x 1,284, 640 pointers, 8 rings of 3 x 2,048 */
+	136448u /* 64 x 1,284, 640 pointers, 16 rings of 3 x 1,024 */
 #define SOFTMAX_ONCE_BYTES 64128u /* 2 tiles of 32,064 */
 #define WEIGHTED_BYTES_64_HEADS \
 	120064u /* 37,888 + 8 * 10,272: under class 80's 163 KiB a block */
 #define WEIGHTED_BYTES_16_HEADS 58432u /* 37,888 + 2 * 10,272 */
+/* A rank's step in two launches: 64 dims a block of its values, 40 threads a head. */
+#define STEP_ROWS 4u
+#define STEP_STRIPS 8u
+#define STEP_THREADS_8_HEADS 320u
+#define STEP_BYTES_8_HEADS 96032u /* 640 x 128 + 14,112 */
+#define STEP_BYTES_16_HEADS 110144u /* 640 x 128 + 2 * 14,112 */
 
 enum launch_dimension { DIMENSION_X, DIMENSION_Y, DIMENSION_Z };
 
@@ -777,12 +787,12 @@ static void test_row_blocks(void)
 	memcpy(&record, plain[0].argument, sizeof(record));
 	record.heads_per_block = HEADS;
 	expect_launch(&launches[0], MADE_UP_ROW_SCORES_KERNEL, base.row_count,
-		      1u, 1u, DS41F_ATTENTION_CORE_THREADS, ROW_SCORES_BYTES,
-		      &record, "the scores: a block a row");
+		      1u, 1u, ROW_SCORES_THREADS, ROW_SCORES_BYTES, &record,
+		      "the scores: a block a row");
 	expect_launch(&launches[DS41F_ATTENTION_CORE_SOFTMAX_LAUNCHES],
 		      MADE_UP_ROW_VALUES_KERNEL, base.row_count, 1u, 1u,
-		      DS41F_ATTENTION_CORE_VALUE_THREADS, ROW_VALUES_BYTES,
-		      &record, "the values: a block a row");
+		      ROW_VALUES_THREADS, ROW_VALUES_BYTES, &record,
+		      "the values: a block a row");
 	struct ds41f_attention_core_description elsewhere[] = { base, base,
 								base };
 	elsewhere[0].softmax_once = 0;
@@ -812,6 +822,102 @@ static void test_row_blocks(void)
 	base.row_blocks = NOT_A_FLAG;
 	expect_refused(&base, ARENA_BYTES, &made_up_kernels,
 		       "row_blocks 2: 0 or 1", "row_blocks 2 refused");
+}
+
+/* The launches of a step's prepare: count, 0 where it refuses. */
+static uint32_t step_launches_of(
+	const struct ds41f_attention_core_description *description,
+	struct kernel_launch launches[DS41F_ATTENTION_CORE_MOST_LAUNCHES])
+{
+	uint32_t count = 0;
+	memset(launches, UNTOUCHED_BYTE,
+	       DS41F_ATTENTION_CORE_MOST_LAUNCHES * sizeof(launches[0]));
+	return ds41f_attention_core_step_prepare(description, ARENA_BYTES,
+						 &made_up_kernels, launches,
+						 &count) == STATUS_OK ?
+		       count :
+		       0u;
+}
+
+/* Where a step keeps the launches of every other program. */
+enum step_elsewhere {
+	STEP_ELSEWHERE_ORDER,
+	STEP_ELSEWHERE_CLASS,
+	STEP_ELSEWHERE_HEADS,
+	STEP_ELSEWHERE_OUTPUT,
+	STEP_ELSEWHERE_POOL,
+	STEP_ELSEWHERE_SCORES,
+	STEP_ELSEWHERE_CASES
+};
+
+/* ds41f_attention_core_step_prepare: a rank's 16 heads of a pooled step in the fixed order on class 80 by the
+ * reference order's scores and the fixed order's kernel over strips of the values, one tile of 8 heads a block below 5
+ * rows, both from there on. Every other description: ds41f_attention_core_prepare's launches. */
+static void test_step(void)
+{
+	struct kernel_launch launches[DS41F_ATTENTION_CORE_MOST_LAUNCHES];
+	struct kernel_launch plain[DS41F_ATTENTION_CORE_MOST_LAUNCHES];
+	struct ds41f_attention_core_arguments_record record;
+	struct ds41f_attention_core_description base = model_description();
+	context_text = "a rank's step";
+	base.arithmetic_class = ARITHMETIC_CLASS_SM_80;
+	base.first_head = SOME_FIRST_HEAD;
+	base.head_count = SOME_HEAD_COUNT;
+	base.output_compact = 1;
+	for (uint32_t rows = STEP_ROWS; rows <= STEP_ROWS + 1u; rows++) {
+		const bool is_wide = rows > STEP_ROWS;
+		struct ds41f_attention_core_description split = base;
+		base.row_count = rows;
+		split.row_count = rows;
+		split.order = LINEAR_ORDER_REFERENCE;
+		split.most_heads_per_block = SOME_HEAD_COUNT;
+		expect(launches_of(&split, plain) ==
+				       DS41F_ATTENTION_CORE_REFERENCE_LAUNCHES &&
+			       step_launches_of(&base, launches) ==
+				       DS41F_ATTENTION_CORE_REFERENCE_LAUNCHES &&
+			       memcmp(&launches[0], &plain[0],
+				      sizeof(plain[0])) == 0,
+		       "two launches, the first the reference order's scores");
+		memcpy(&record, plain[1].argument, sizeof(record));
+		record.heads_per_block =
+			is_wide ? SOME_HEAD_COUNT :
+				  DS41F_ATTENTION_CORE_HEADS_PER_BLOCK;
+		expect_launch(
+			&launches[1], MADE_UP_KERNEL, rows,
+			is_wide ? 1u : CASE_HEAD_BLOCKS, STEP_STRIPS,
+			is_wide ? CASE_HEAD_BLOCKS * STEP_THREADS_8_HEADS :
+				  STEP_THREADS_8_HEADS,
+			is_wide ? STEP_BYTES_16_HEADS : STEP_BYTES_8_HEADS,
+			&record, "the values: strips of 64 dims");
+	}
+	struct ds41f_attention_core_description elsewhere[STEP_ELSEWHERE_CASES];
+	for (size_t index = 0; index < COUNT_OF(elsewhere); index++)
+		elsewhere[index] = base;
+	elsewhere[STEP_ELSEWHERE_ORDER].order = LINEAR_ORDER_REFERENCE;
+	elsewhere[STEP_ELSEWHERE_CLASS].arithmetic_class =
+		ARITHMETIC_CLASS_SM_120_NATIVE;
+	elsewhere[STEP_ELSEWHERE_HEADS].head_count = SOME_FIRST_HEAD;
+	elsewhere[STEP_ELSEWHERE_OUTPUT].output_compact = 0;
+	elsewhere[STEP_ELSEWHERE_POOL].pool_ratio = 0;
+	elsewhere[STEP_ELSEWHERE_SCORES].scores.byte_count = 0;
+	for (size_t index = 0; index < COUNT_OF(elsewhere); index++) {
+		const uint32_t count = launches_of(&elsewhere[index], plain);
+		expect(count != 0 &&
+			       step_launches_of(&elsewhere[index], launches) ==
+				       count &&
+			       memcmp(launches, plain, sizeof(plain)) == 0,
+		       "where it does not apply: the launches of every program");
+	}
+	struct ds41f_attention_core_description refused = base;
+	refused.pool_records = 1;
+	refused.pool.byte_count = (uint64_t)SESSIONS * RECORDS_POOL_STRIDE;
+	expect(launches_of(&refused, plain) == 0u &&
+		       step_launches_of(&refused, launches) == 0u,
+	       "FP4 records in the fixed order: refused by both");
+	refused = base;
+	refused.scores.byte_offset++;
+	expect(step_launches_of(&refused, launches) == 0u,
+	       "scores off their line: refused as the reference order's");
 }
 
 static void test_model_launches(void)
@@ -1592,6 +1698,7 @@ int main(void)
     test_model_launches();
     test_softmax_once();
     test_row_blocks();
+    test_step();
     test_most_heads();
     test_rows_ahead();
     test_member_refusals();

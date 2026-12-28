@@ -855,7 +855,12 @@ MUST_CHECK result_status ds41f_engram_launches(struct ds41f_builder *b,
 		status = DS41F_THEN(ds41f_put(
 			b, &launches[DS41F_ENGRAM_ROWS_VALUES_LAUNCH]));
 	}
-	if ((steps & DS41F_ENGRAM_PRODUCT) != 0) {
+	if ((steps & DS41F_ENGRAM_PRODUCT) != 0 &&
+	    ds41f_fitq2_matrix(DS41F_WEIGHTS(ENGRAM))) {
+		status = DS41F_THEN(ds41f_exl3_trunk_bfloat16(
+			b, DS41F_WEIGHTS(ENGRAM), DS41F_ARRAY(ENGRAM_VALUES),
+			DS41F_ARRAY(ENGRAM_PROJECTION)));
+	} else if ((steps & DS41F_ENGRAM_PRODUCT) != 0) {
 		status = DS41F_THEN(ds41f_quantize(
 			b, DS41F_ARRAY(ENGRAM_VALUES),
 			DS41F_WEIGHTS(ENGRAM)->shape.input_size));

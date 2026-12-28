@@ -99,7 +99,7 @@
     "name": "exl3_expert_rotation",
     "variable": "&ds41f_exl3_expert_rotation",
     "least": "0",
-    "most": "ANEMONE_EXL3_TC_ROTATION_LAYERS",
+    "most": "DS41F_EXL3_TC_ROTATION_LAYERS_FOUR_WAY",
     "count": "1",
     "commands": "TAKEN_BY_ALL | CHANGES_BITS"
   },
@@ -850,6 +850,38 @@
   {
     "name": "tp_draft_top_p",
     "variable": "&ds41f_tp_draft_top_p",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "fitq2_original_from",
+    "variable": "&ds41f_fitq2_original_from",
+    "least": "1",
+    "most": "DS41F_LAYERS",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL | CHANGES_BITS"
+  },
+  {
+    "name": "fitq2_dense",
+    "variable": "&ds41f_fitq2_dense",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL | CHANGES_BITS"
+  },
+  {
+    "name": "fitq2_fast",
+    "variable": "&ds41f_fitq2_fast",
+    "least": "0",
+    "most": "DS41F_FITQ2_FAST_ALL",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "routed_first",
+    "variable": "&ds41f_routed_first",
     "least": "0",
     "most": "1",
     "count": "1",

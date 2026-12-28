@@ -103,7 +103,7 @@ struct live_snapshot {
 	uint64_t refused_400;
 	uint64_t refused_auth;
 	uint64_t failed_requests;
-	uint64_t cancelled_requests;
+	uint64_t cancelled_requests; /* answers cut short: the client left, or the server stops */
 	/* The elastic pool's admission (server.c's room_made): idle sessions taken back, of them those the session
 	 * store keeps for their next turn (spilled), the bytes the saves before a drop wrote, spilled sessions loaded
 	 * again, and the requests admitted after waiting at their queue's head for room, with the seconds waited. */

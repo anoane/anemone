@@ -32,22 +32,20 @@ static bool scales_place(const struct pack_record *pack, uint32_t layer,
 		return false;
 	const struct pack_tensor *const tensor = &pack_tensors_of(pack)[found];
 	/* only a suh that a card keeps last can be left out of the other matrices */
-	if (exl3_card_order_of(
-		    exl3_codebook_of_format(
-			    (enum weight_format_code)tensor->weight_format),
-		    false)
-			    .suh_last == 0 ||
+	const uint32_t codebook = exl3_codebook_of_format(
+		(enum weight_format_code)tensor->weight_format);
+	if (exl3_card_order_of(codebook, false).suh_last == 0 ||
 	    tensor->dimension_count != DS41F_MATRIX_DIMENSIONS ||
 	    tensor->dimensions[1] != DS41F_HIDDEN)
 		return false;
-	const uint64_t code_bytes =
-		exl3_code_bytes(DS41F_HIDDEN, tensor->dimensions[0],
-				exl3_bits_x2(tensor->bits_per_weight));
-	if (code_bytes > tensor->byte_count ||
-	    SCALES_BYTES > tensor->byte_count - code_bytes)
+	const uint64_t scales_at = exl3_stored_suh_offset(
+		codebook, DS41F_HIDDEN, tensor->dimensions[0],
+		tensor->bits_per_weight);
+	if (scales_at > tensor->byte_count ||
+	    SCALES_BYTES > tensor->byte_count - scales_at)
 		return false;
 	*place_out = pack_extents_of(pack)[tensor->extent_index].byte_offset +
-		     tensor->byte_offset_in_extent + code_bytes;
+		     tensor->byte_offset_in_extent + scales_at;
 	return true;
 }
 

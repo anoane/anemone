@@ -64,7 +64,8 @@ bool router_counts_are_valid(const char *what, bool rows_are_valid,
 	return true;
 }
 
-/* The last byte a matrix of the kind may begin at: weights_end less the bytes of its smallest form in the table. */
+/* The last byte a matrix of the kind may begin at: weights_end less the bytes of its smallest form in the table
+ * (byte_count for coded matrices, which are stored whole). */
 uint64_t router_last_offset(const uint64_t *expert_offsets,
 			    uint32_t expert_count, bool is_down,
 			    uint64_t weights_end,
@@ -78,7 +79,7 @@ uint64_t router_last_offset(const uint64_t *expert_offsets,
 			EXPERT_SCALE_FORM_OF(expert_offsets[index]);
 		form = is_down == (index % MOE_DISPATCH_EXPERT_MATRICES ==
 				   ROUTER_DOWN) &&
-				       entry_form > form ?
+				       entry_form == EXPERT_SCALE_NIBBLES ?
 			       entry_form :
 			       form;
 	}
@@ -286,5 +287,50 @@ router_wide_small_prepare(const struct router_wide_description *description,
 	prepare_launch_fill(&launches_out[1], kernels->wide_small, 1, 1,
 			    ROUTER_SORT_ROWS, 0, &record,
 			    ROUTER_WIDE_ARGUMENT_BYTES);
+	return STATUS_OK;
+}
+
+result_status
+router_wide_cone_prepare(const struct linear_cone *cone,
+			 struct linear_range picks, uint32_t row_count,
+			 uint64_t arena_byte_count,
+			 const struct moe_dispatch_kernels *kernels,
+			 struct kernel_launch *launch_out)
+{
+	static const char what[] = "the router's prefill cone";
+	if (!prepare_arguments_are_given(what, cone, kernels, launch_out) ||
+	    !prepare_kernel_is_prepared(what, kernels->wide_cone,
+					KERNEL_ROUTER_WIDE_CONE))
+		return STATUS_INVALID_ARGUMENT;
+	if (row_count == 0 || row_count > STEP_WIDE_MOST_ROWS ||
+	    cone->decoder_layer > STEP_ROW_CONE_MASK) {
+		LOG_ERROR("%s: %" PRIu32 " rows of at most %u, decoder layer "
+			  "%" PRIu32 " of at most %u",
+			  what, row_count, STEP_WIDE_MOST_ROWS,
+			  cone->decoder_layer, STEP_ROW_CONE_MASK);
+		return STATUS_INVALID_ARGUMENT;
+	}
+	const struct checked_range ranges[] = {
+		{ "the picks", &picks,
+		  (uint64_t)row_count * PICKS * ROUTER_PICK_BYTES, false },
+		{ "the step's rows", &cone->step,
+		  STEP_BLOCK_BYTES_VALUE +
+			  (uint64_t)row_count * STEP_ROW_BYTES_VALUE,
+		  false }
+	};
+	if (!prepare_ranges_are_valid(what, ranges, COUNT_OF(ranges),
+				      arena_byte_count))
+		return STATUS_INVALID_ARGUMENT;
+	const struct router_wide_cone_arguments record = {
+		.picks_offset = picks.byte_offset,
+		.step_offset = cone->step.byte_offset,
+		.row_count = row_count,
+		.decoder_layer = cone->decoder_layer
+	};
+	prepare_launch_fill(launch_out, kernels->wide_cone,
+			    (row_count + ROUTER_CONE_THREADS - 1u) /
+				    ROUTER_CONE_THREADS,
+			    1u, ROUTER_CONE_THREADS, 0, &record,
+			    ROUTER_WIDE_CONE_ARGUMENT_BYTES);
 	return STATUS_OK;
 }

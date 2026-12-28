@@ -59,6 +59,8 @@
 	(0u EXL3_WIDTHS(EXL3_EVERY_WIDTH, EXL3_WIDTH_BIT, ))
 #define EXL3_BITS_PER_BYTE 8u
 #define EXL3_HALF_BYTES 2u
+#define EXL3_WORD_BYTES 4u
+#define EXL3_TILE_WORDS_A_HALF_BIT 4u /* 256 weights of half a bit */
 
 /* The codebook of an EXL3 matrix: what its trellis states stand for. The bytes, tiles, rings, suh and svh are the
  * same for all; a matrix of WEIGHT_FORMAT_EXL3 is mul1, one of WEIGHT_FORMAT_EXL3_A4NX is A4NX, one of
@@ -77,12 +79,20 @@
  *   tile's output (4 t + v) / 16, input (4 t + v) % 16. The tile grid is EXL3's ([input/16][output/16], the FITQ
  *   file's row-major grid transposed at the map's making), suh and svh the FITQ sign vectors as FP16 +-1, and after
  *   svh FP32 row scales[output] (the record's unit times its FP16 s_row): weight = (q - 32347 / 256) row scale.
- *   Stored widths 2, 2.5 and 3 (t2, t2p5, t3: bits_x2 4, 5, 6). */
+ *   Stored widths 2, 2.5 and 3 (t2, t2p5, t3: bits_x2 4, 5, 6).
+ *   FITQ2 (FITQ 2.0; the host's decoder is engine/formats/fitq/fitq2_codes.h): tiles of 16 x 16 weights, each a ring
+ *   with its plain bits behind it, value p of a tile at its output p / 16, input p % 16; plain8's tile is its 256
+ *   bytes. They lie in the order the kernels read them, [output / 128][input / 128] cells of 8 x 8 tiles
+ *   (engine/formats/fitq/fitq2_order.h), and behind them, in a pack as on a card, FP32 row scales[output], svh, suh.
+ *   suh and svh as FITQ's; the row scales are unit x s_row / 128, both rotations' factors in them: weight = (value -
+ *   the code's centre) row scale between rotations by whole-number H128. Its stored widths are the rows of
+ *   EXL3_FITQ2_WIDTHS: a number a code, no count of bits. */
 enum exl3_codebook {
 	EXL3_CODEBOOK_MUL1 = 0,
 	EXL3_CODEBOOK_A4NX = 1,
 	EXL3_CODEBOOK_FITQ = 2,
-	EXL3_CODEBOOKS = 3
+	EXL3_CODEBOOK_FITQ2 = 3,
+	EXL3_CODEBOOKS = 4
 };
 #define EXL3_A4NX_SCALE \
 	0x1.3a261cp-3f /* 1 / sqrt(42.5) rounded to FP32 (0x3e1d130e) */
@@ -108,6 +118,66 @@ enum exl3_codebook {
 #define EXL3_FITQ_SUPPORTED_BITS_X2 \
 	(0u EXL3_FITQ_WIDTHS(EXL3_EVERY_WIDTH, EXL3_WIDTH_BIT, ))
 
+/* FITQ2's stored widths, 1 + enum fitq2_code (engine/formats/fitq/fitq2_codes.h) with plain8 behind them, and the
+ * uint32 words of a tile of each */
+enum exl3_fitq2_width {
+	EXL3_FITQ2_FQ0P5 = 1,
+	EXL3_FITQ2_FQ0P75,
+	EXL3_FITQ2_FQ1,
+	EXL3_FITQ2_FQ1P25,
+	EXL3_FITQ2_FQ1P5,
+	EXL3_FITQ2_FQ1P75,
+	EXL3_FITQ2_FQ2,
+	EXL3_FITQ2_FQ2P5,
+	EXL3_FITQ2_FQ3,
+	EXL3_FITQ2_FQ3P5,
+	EXL3_FITQ2_FQ4,
+	EXL3_FITQ2_FQ4P5,
+	EXL3_FITQ2_FQ5,
+	EXL3_FITQ2_FQ5P5,
+	EXL3_FITQ2_FQ6,
+	EXL3_FITQ2_PLAIN8,
+};
+enum exl3_fitq2_tile_words {
+	EXL3_FITQ2_WORDS_FQ0P5 = 4,
+	EXL3_FITQ2_WORDS_FQ0P75 = 6,
+	EXL3_FITQ2_WORDS_FQ1 = 8,
+	EXL3_FITQ2_WORDS_FQ1P25 = 10,
+	EXL3_FITQ2_WORDS_FQ1P5 = 12,
+	EXL3_FITQ2_WORDS_FQ1P75 = 14,
+	EXL3_FITQ2_WORDS_FQ2 = 16,
+	EXL3_FITQ2_WORDS_FQ2P5 = 20,
+	EXL3_FITQ2_WORDS_FQ3 = 24,
+	EXL3_FITQ2_WORDS_FQ3P5 = 28,
+	EXL3_FITQ2_WORDS_FQ4 = 32,
+	EXL3_FITQ2_WORDS_FQ4P5 = 36,
+	EXL3_FITQ2_WORDS_FQ5 = 40,
+	EXL3_FITQ2_WORDS_FQ5P5 = 44,
+	EXL3_FITQ2_WORDS_FQ6 = 48,
+	EXL3_FITQ2_WORDS_PLAIN8 = 64,
+};
+/* The widths in the order every kernel family instantiates them: ROW(the entries' width part, the stored width, a
+ * tile's words, ...). ROW takes the arguments after the table's as its own (at least one, empty allowed). */
+#define EXL3_FITQ2_WIDTHS(ROW, ...)                                          \
+	ROW(fq0p5, EXL3_FITQ2_FQ0P5, EXL3_FITQ2_WORDS_FQ0P5, __VA_ARGS__)    \
+	ROW(fq0p75, EXL3_FITQ2_FQ0P75, EXL3_FITQ2_WORDS_FQ0P75, __VA_ARGS__) \
+	ROW(fq1, EXL3_FITQ2_FQ1, EXL3_FITQ2_WORDS_FQ1, __VA_ARGS__)          \
+	ROW(fq1p25, EXL3_FITQ2_FQ1P25, EXL3_FITQ2_WORDS_FQ1P25, __VA_ARGS__) \
+	ROW(fq1p5, EXL3_FITQ2_FQ1P5, EXL3_FITQ2_WORDS_FQ1P5, __VA_ARGS__)    \
+	ROW(fq1p75, EXL3_FITQ2_FQ1P75, EXL3_FITQ2_WORDS_FQ1P75, __VA_ARGS__) \
+	ROW(fq2, EXL3_FITQ2_FQ2, EXL3_FITQ2_WORDS_FQ2, __VA_ARGS__)          \
+	ROW(fq2p5, EXL3_FITQ2_FQ2P5, EXL3_FITQ2_WORDS_FQ2P5, __VA_ARGS__)    \
+	ROW(fq3, EXL3_FITQ2_FQ3, EXL3_FITQ2_WORDS_FQ3, __VA_ARGS__)          \
+	ROW(fq3p5, EXL3_FITQ2_FQ3P5, EXL3_FITQ2_WORDS_FQ3P5, __VA_ARGS__)    \
+	ROW(fq4, EXL3_FITQ2_FQ4, EXL3_FITQ2_WORDS_FQ4, __VA_ARGS__)          \
+	ROW(fq4p5, EXL3_FITQ2_FQ4P5, EXL3_FITQ2_WORDS_FQ4P5, __VA_ARGS__)    \
+	ROW(fq5, EXL3_FITQ2_FQ5, EXL3_FITQ2_WORDS_FQ5, __VA_ARGS__)          \
+	ROW(fq5p5, EXL3_FITQ2_FQ5P5, EXL3_FITQ2_WORDS_FQ5P5, __VA_ARGS__)    \
+	ROW(fq6, EXL3_FITQ2_FQ6, EXL3_FITQ2_WORDS_FQ6, __VA_ARGS__)          \
+	ROW(plain8, EXL3_FITQ2_PLAIN8, EXL3_FITQ2_WORDS_PLAIN8, __VA_ARGS__)
+#define EXL3_FITQ2_WORDS_OF(width, stored, words, value) \
+	(value) == (uint32_t)(stored) ? (uint32_t)(words):
+
 /* bits_x2 of a stored width; 0 for a value that is no width the format defines (whole 1-8, half 1.5-7.5) */
 EXL3_WIDTH_FUNCTION uint32_t exl3_bits_x2(uint32_t stored_width)
 {
@@ -125,7 +195,19 @@ EXL3_WIDTH_FUNCTION bool exl3_width_supported(uint32_t stored_width)
 	return bits_x2 != 0 && ((EXL3_SUPPORTED_BITS_X2 >> bits_x2) & 1u) != 0;
 }
 
-/* A stored width the codebook's entries decode: every EXL3 width for mul1, 2, 2.5 and 3 for A4NX and FITQ */
+/* The uint32 words of a 16 x 16 tile of a codebook's stored width: every trellis has a whole number of them, 8 a bit of
+ * a weight. 0 for a value that is no width of the codebook's */
+EXL3_WIDTH_FUNCTION uint32_t exl3_tile_words(uint32_t codebook,
+					     uint32_t stored_width)
+{
+	return codebook == EXL3_CODEBOOK_FITQ2 ?
+		       (EXL3_FITQ2_WIDTHS(EXL3_FITQ2_WORDS_OF,
+					  stored_width) 0u) :
+		       exl3_bits_x2(stored_width) * EXL3_TILE_WORDS_A_HALF_BIT;
+}
+
+/* A stored width the codebook's entries decode: every EXL3 width for mul1, 2, 2.5 and 3 for A4NX and FITQ, every one
+ * of FITQ2's */
 EXL3_WIDTH_FUNCTION bool exl3_codebook_width_supported(uint32_t codebook,
 						       uint32_t stored_width)
 {
@@ -140,25 +222,34 @@ EXL3_WIDTH_FUNCTION bool exl3_codebook_width_supported(uint32_t codebook,
 		       bits_x2 != 0 &&
 			       ((EXL3_FITQ_SUPPORTED_BITS_X2 >> bits_x2) &
 				1u) != 0 :
-		       false;
+		       codebook == EXL3_CODEBOOK_FITQ2 &&
+			       exl3_tile_words(codebook, stored_width) != 0;
 }
 
-/* The bytes after a matrix's suh and svh: FITQ's FP32 row scales[output], none for mul1 and A4NX */
+/* The bytes after a matrix's suh and svh: FITQ's and FITQ2's FP32 row scales[output], none for mul1 and A4NX */
 EXL3_WIDTH_FUNCTION uint64_t exl3_row_scale_bytes(uint32_t codebook,
 						  uint64_t outputs)
 {
-	return codebook == EXL3_CODEBOOK_FITQ ?
+	return codebook == EXL3_CODEBOOK_FITQ ||
+			       codebook == EXL3_CODEBOOK_FITQ2 ?
 		       outputs * EXL3_FITQ_ROW_SCALE_BYTES :
 		       0u;
 }
 
-/* Code bytes of an inputs x outputs trellis: 16 x 16 tiles of 16 bits_x2 bytes (inputs, outputs whole tiles) */
+/* The bytes of inputs x outputs weights (inputs, outputs whole tiles): of a trellis of bits_x2, and of tiles of
+ * tile_words. The kernels take the first, whose instructions do not change with the second. */
 EXL3_WIDTH_FUNCTION uint64_t exl3_code_bytes(uint64_t inputs, uint64_t outputs,
 					     uint32_t bits_x2)
 {
 	return inputs * outputs /
 	       ((uint64_t)EXL3_HALF_BITS_PER_BIT * EXL3_BITS_PER_BYTE) *
 	       bits_x2;
+}
+EXL3_WIDTH_FUNCTION uint64_t exl3_tiles_bytes(uint64_t inputs, uint64_t outputs,
+					      uint32_t tile_words)
+{
+	return inputs * outputs / ((uint64_t)EXL3_TILE * EXL3_TILE) *
+	       tile_words * EXL3_WORD_BYTES;
 }
 
 #define EXL3_MATRIX_SLICE_BYTES 32u
@@ -187,7 +278,8 @@ struct exl3_slice_sizes {
  * same one: a card then keeps it once, in one of them, and the others leave it out (the TC MoE's records'
  * gate_up_suh_offset). */
 enum exl3_input_scales {
-	EXL3_INPUT_SCALES_IN_PLACE = 0, /* behind the trellis, as the source */
+	EXL3_INPUT_SCALES_IN_PLACE =
+		0, /* as the source: behind the trellis, FITQ2's last */
 	EXL3_INPUT_SCALES_LAST = 1, /* behind the row scales, then svh */
 	EXL3_INPUT_SCALES_LEFT_OUT = 2,
 	EXL3_INPUT_SCALES_PLACES = 3
@@ -210,7 +302,8 @@ exl3_matrix_slice_prepare(const struct exl3_matrix_slice *slice,
 MUST_CHECK result_status exl3_matrix_slice_copy(
 	const struct exl3_matrix_slice *slice, const void *source,
 	size_t source_bytes, void *destination, size_t destination_bytes);
-/* The two for a codebook's matrix (enum exl3_codebook): FITQ's row scales sliced with svh; mul1 and A4NX as above */
+/* The two for a codebook's matrix (enum exl3_codebook) at its stored width: FITQ's and FITQ2's row scales sliced with
+ * svh; mul1 and A4NX as above */
 MUST_CHECK result_status exl3_codebook_slice_prepare(
 	const struct exl3_matrix_slice *slice, uint32_t codebook,
 	struct exl3_slice_sizes *sizes_out);
@@ -241,6 +334,9 @@ MUST_CHECK result_status exl3_a4nx_stored_byte_count(
 /* mul1's bytes and the FP32 row scales, for the FITQ widths only (as A4NX's: another width is STATUS_UNSUPPORTED) */
 MUST_CHECK result_status exl3_fitq_stored_byte_count(
 	const struct matrix_shape_record *shape, uint64_t *byte_count_out);
+/* The same for FITQ2's stored widths; any other is STATUS_INVALID_ARGUMENT */
+MUST_CHECK result_status exl3_fitq2_stored_byte_count(
+	const struct matrix_shape_record *shape, uint64_t *byte_count_out);
 
 /* Whether a format is an EXL3 trellis (mul1, A4NX or FITQ), its codebook (EXL3_CODEBOOKS for any other) and its input
  * rotation where it is not the H128 of every trellis (else 0): the format's entry (weight_format_seam.h) */
@@ -257,7 +353,11 @@ struct exl3_card_order {
 /* Where a card's matrix in that order holds its suh: behind its trellis, or behind the row scales and svh too */
 uint64_t exl3_card_suh_offset(struct exl3_card_order order, uint32_t codebook,
 			      uint64_t inputs, uint64_t outputs,
-			      uint32_t bits_x2);
+			      uint32_t stored_width);
+/* Where a stored matrix (a pack's) holds its suh: behind its tiles; FITQ2's, whose pack is made at load, where a card's
+ * holds it */
+uint64_t exl3_stored_suh_offset(uint32_t codebook, uint64_t inputs,
+				uint64_t outputs, uint32_t stored_width);
 /* The weight format of a codebook at an input rotation (0: the H128 of every trellis), WEIGHT_FORMAT_NONE for none */
 enum weight_format_code exl3_format_of_rotation(uint32_t codebook,
 						uint32_t input_rotation);

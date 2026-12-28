@@ -70,7 +70,7 @@
 #define REFERENCE_SLICES(fixed) (fixed)         /* the exact profile: ordered slices keep the reference order */
 #endif
 #define THIN_KERNEL_COUNT \
-	23u /* linear_kernels_prepare's: three, and four of five counts */
+	24u /* linear_kernels_prepare's: four, and four of five counts */
 #define WIDE_KERNEL_COUNT 11u                   /* the wide instances: two of five, one more */
 #define MOST_CLASS_WIDE_KERNELS 5u              /* those of one class's wide forms */
 #define KERNEL_COUNT         \
@@ -188,6 +188,7 @@ struct kernel_asked {
 #define GATE_UP_RECORD sizeof(struct expert_gate_up_arguments)
 #define DOWN_RECORD sizeof(struct expert_down_arguments)
 #define ROW_SUM_RECORD sizeof(struct expert_row_sum_arguments)
+#define ROW_SUM_CONE_RECORD sizeof(struct expert_row_sum_cone_arguments)
 #define TRUNK_RECORD sizeof(struct trunk_linear_quantized_arguments)
 #define BFLOAT16_RECORD sizeof(struct trunk_linear_bfloat16_arguments)
 #define HIDDEN_RECORD sizeof(struct trunk_hidden_arguments)
@@ -206,6 +207,8 @@ static const struct kernel_asked kernels_expected[KERNEL_COUNT] = {
 	{ "kernel_expert_linear", "expert_down_8", DOWN_RECORD },
 	{ "kernel_expert_linear", "expert_down_16", DOWN_RECORD },
 	{ "kernel_expert_linear", "expert_row_sum_entry", ROW_SUM_RECORD },
+	{ "kernel_expert_linear", "expert_row_sum_cone_entry",
+	  ROW_SUM_CONE_RECORD },
 	{ "kernel_trunk_linear", "trunk_linear_quantized_1", TRUNK_RECORD },
 	{ "kernel_trunk_linear", "trunk_linear_quantized_2", TRUNK_RECORD },
 	{ "kernel_trunk_linear", "trunk_linear_quantized_4", TRUNK_RECORD },
@@ -270,7 +273,7 @@ static uint32_t failing_call_number = 0;        /* counted from 1; 0: no call fa
 
 _Static_assert(
 	sizeof(struct linear_kernels_record) == KERNEL_COUNT * sizeof(uint32_t),
-	"the test reads the handles as 34 numbers: 23 thin, then 11 wide");
+	"the test reads the handles as 35 numbers: 24 thin, then 11 wide");
 
 /* kernel_prepare of a table that records what it is asked and gives the handles FIRST_RECORDED_HANDLE and on. */
 MUST_CHECK static result_status

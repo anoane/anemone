@@ -30,6 +30,9 @@
  *     every case, and in corners in the step of 3 rows, over heads 24 .. 39 and a row alone, the bits of its two
  *     launches.
  *   - ROW FORM: the same with a row's scores and values by one block each (row_blocks): the same bits.
+ *   - STEP FORM (class 80, fixed order, the cases with a pool): each rank's 16 heads of a tensor-parallel step by its
+ *     two launches (ds41f_attention_core_step_prepare), 1 to 8 rows, and 3 of 8: the bits of the one launch of every
+ *     head, no value beyond them written; one word changed in the ring shows.
  *   - ORDERS APART: in every case but turn (a key a row, p = 1 in both) the two orders' outputs differ: the order
  *     picks the kernel.
  *   - BLOCK (dspark_v1/DESIGN.md K4): the draft's block core (attention_core_block_entry) of one session's rows at
@@ -489,6 +492,58 @@ static void expect_softmax_once(struct test_card *card,
 	}
 }
 
+/* A rank's heads of the plan's rows by a step's two launches: the bits of `expected`, the launch of every head, and
+ * nothing behind the rows of the step. */
+static void expect_step(struct test_card *card,
+			const struct ds41f_test_attention_case *data,
+			const struct ds41f_test_attention_plan *plan,
+			const uint16_t *expected, uint16_t *step)
+{
+	const uint64_t rank_values = (uint64_t)DS41F_STEP_CORE_HEADS * DIMS;
+	uint64_t differing = 0;
+	if (!ds41f_test_attention_plan_run(&card->card, &card->kernels, data,
+					   plan, LINEAR_ORDER_FIXED, step))
+		return;
+	for (uint32_t row = 0; row < plan->step_rows; row++)
+		differing += memcmp(step + row * rank_values,
+				    expected + (size_t)row * ROW_VALUES +
+					    (size_t)plan->first_head * DIMS,
+				    rank_values * sizeof(uint16_t)) != 0 ?
+				     1u :
+				     0u;
+	(void)test_linear_expect(
+		(differing != 0) == plan->largest_word,
+		"STEP FORM: the bits of the launch of every head, others with a word changed");
+	(void)test_linear_expect(
+		ds41f_test_attention_is_untouched(
+			step + plan->step_rows * rank_values,
+			plan->program_rows * (uint64_t)ROW_VALUES -
+				plan->step_rows * rank_values),
+		"STEP FORM: nothing behind the rows of the step");
+}
+
+static void step_run(struct test_card *card,
+		     const struct ds41f_test_attention_case *data,
+		     const uint16_t *expected, uint16_t *step)
+{
+	struct ds41f_test_attention_plan plan;
+	for (uint32_t head = 0; head < HEADS; head += DS41F_STEP_CORE_HEADS)
+		for (uint32_t rows = 1; rows <= ROWS; rows++) {
+			plan_rows(&plan, "a rank's step", 0, rows);
+			plan.is_step = true;
+			plan.first_head = head;
+			plan.head_count = DS41F_STEP_CORE_HEADS;
+			expect_step(card, data, &plan, expected, step);
+		}
+	plan.name = "a rank's step of 3 rows in 8"; /* the last rank's */
+	plan.step_rows = PARTIAL_ROWS;
+	plan.far_selections_behind = true;
+	expect_step(card, data, &plan, expected, step);
+	plan.name = "a rank's step, a word of the ring changed";
+	plan.largest_word = true;
+	expect_step(card, data, &plan, expected, step);
+}
+
 /* Every launch of one case on one card in one order. output, alone and once: [ROWS][64][512] each. False where the
  * launch of every row did not run. */
 static bool case_run(struct test_card *card,
@@ -504,6 +559,10 @@ static bool case_run(struct test_card *card,
     expect_rows(card->card.card_index, data, &plan, order, output);
     digest_add(card, output, (uint64_t)ROWS * ROW_VALUES);
     expect_softmax_once(card, data, &plan, order, output, once);
+    if (order == LINEAR_ORDER_FIXED && data->pool_ratio != 0 &&
+	card->card.arithmetic_class == ARITHMETIC_CLASS_SM_80 &&
+	!break_window && !break_word)
+	    step_run(card, data, output, once);
     if (data->pool_ratio != DS41F_POOLED_RATIO || data->session_count != ROWS) {
 	    return true; /* what follows is of corners */
     }

@@ -3,7 +3,8 @@
  * kernel_moe_dispatch.cuh: the MoE router's wide dispatch, a body its instance includes once, after its select:
  * router_wide_select (the affinities of the live rows and each row's picks by kernel_moe_top_k.cuh's warp top-k),
  * router_wide_count, router_wide_place and router_wide_jobs (the pairs' places and the job table, by masks of the rows
- * that chose each expert, transposed in a warp, and scans), and router_wide_small (all three in one block). Device
+ * that chose each expert, transposed in a warp, and scans), router_wide_small (all three in one block), and
+ * router_wide_cone (the picks of rows the prefill cone leaves alone taken back). Device
  * code only; the host side is moe_dispatch.{h,c}, the records moe_dispatch_records.h, which give
  * MOE_DISPATCH_EXPERT_MATRICES (an expert's matrices in the job table). The instance defines first (its model's
  * numbers): MOE_DISPATCH_EXPERTS and MOE_DISPATCH_PICKS (a row's experts and picks), MOE_DISPATCH_AFFINITY(score) (a
@@ -138,7 +139,9 @@ router_masks(const struct router_wide_arguments *arguments,
 		weights[slot] = row < live_rows ? picks[slot].route_weight :
 						  0.0f;
 	}
+	/* (a live row without picks: one that a launch behind the selects took them from) */
 	LINEAR_DEVICE_CHECK(row >= live_rows ||
+			    experts[0] == MOE_DISPATCH_NO_EXPERT ||
 			    MOE_DISPATCH_PICKS_IN_ORDER(experts));
 	for (uint32_t group = 0; group < MOE_DISPATCH_EXPERTS_PER_LANE;
 	     group++) {
@@ -247,8 +250,10 @@ router_wide_place(struct router_wide_arguments arguments, unsigned char *arena)
 	const uint32_t first_pair = first & MOE_DISPATCH_PAIRS_MASK,
 		       first_tile = first >> MOE_DISPATCH_PAIRS_BITS;
 	uint32_t start = first_pair + before;
-	LINEAR_DEVICE_CHECK((all & MOE_DISPATCH_PAIRS_MASK) ==
-			    live_rows * MOE_DISPATCH_PICKS);
+	LINEAR_DEVICE_CHECK(
+		(all & MOE_DISPATCH_PAIRS_MASK) <=
+			live_rows * MOE_DISPATCH_PICKS &&
+		(all & MOE_DISPATCH_PAIRS_MASK) % MOE_DISPATCH_PICKS == 0);
 	router_masks(&arguments, arena, live_rows, masks, experts, weights);
 	for (uint32_t other = 0; other < MOE_DISPATCH_SORT_WARPS; other++) {
 		starts[other][expert] = start;
@@ -369,6 +374,30 @@ router_wide_jobs(struct router_wide_arguments arguments, unsigned char *arena)
 	}
 }
 
+/* router_wide_cone (moe_dispatch_records.h), in front of the counts: a row a thread */
+extern "C" __global__ void __launch_bounds__(ROUTER_CONE_THREADS)
+	router_wide_cone(struct router_wide_cone_arguments arguments,
+			 unsigned char *arena)
+{
+	const uint32_t row = blockIdx.x * ROUTER_CONE_THREADS + threadIdx.x;
+	const struct step_block *const step =
+		(const struct step_block *)(arena + arguments.step_offset);
+	const struct step_row_record *const rows =
+		(const struct step_row_record *)(arena + arguments.step_offset +
+						 STEP_BLOCK_BYTES_VALUE);
+	LINEAR_DEVICE_CHECK(blockDim.x == ROUTER_CONE_THREADS &&
+			    step->row_count <= arguments.row_count);
+	if (row >= step->row_count || row >= arguments.row_count ||
+	    !STEP_ROW_CONE_SKIPS(rows[row].flags, arguments.decoder_layer))
+		return;
+#pragma unroll
+	for (uint32_t slot = 0; slot < MOE_DISPATCH_PICKS; slot++)
+		((struct router_pick *)(arena + arguments.picks_offset))
+			[(size_t)row * MOE_DISPATCH_PICKS + slot] = {
+				MOE_DISPATCH_NO_EXPERT, 0.0f
+			};
+}
+
 /* router_wide_small (moe_dispatch.h): at most S rows, one block, the count, the place and the jobs of one launch.
  * Thread t takes row t and expert t; its expert's pairs are its block's masks' count (the count kernel's sum, the
  * counts scratch unwritten), the place's scan and writes as the place's block 0 (no pairs in lower blocks), then
@@ -398,8 +427,10 @@ router_wide_small(struct router_wide_arguments arguments, unsigned char *arena)
 	const uint32_t first_pair = first & MOE_DISPATCH_PAIRS_MASK,
 		       first_tile = first >> MOE_DISPATCH_PAIRS_BITS;
 	uint32_t start = first_pair;
-	LINEAR_DEVICE_CHECK((all & MOE_DISPATCH_PAIRS_MASK) ==
-			    live_rows * MOE_DISPATCH_PICKS);
+	LINEAR_DEVICE_CHECK(
+		(all & MOE_DISPATCH_PAIRS_MASK) <=
+			live_rows * MOE_DISPATCH_PICKS &&
+		(all & MOE_DISPATCH_PAIRS_MASK) % MOE_DISPATCH_PICKS == 0);
 	for (uint32_t other = 0; other < MOE_DISPATCH_SORT_WARPS; other++) {
 		starts[other][expert] = start;
 		start += (uint32_t)__popc(masks[other][expert]);

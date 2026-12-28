@@ -35,17 +35,18 @@
  * wide trunk families come last: linear_wide_kernels_prepare's, from FAMILY_WIDE_FIRST on (those a class's
  * wide forms take). */
 enum linear_family {
-    FAMILY_ACTIVATION_QUANTIZE,
-    FAMILY_EXPERT_GATE_UP,
-    FAMILY_EXPERT_DOWN,
-    FAMILY_EXPERT_ROW_SUM,
-    FAMILY_TRUNK_LINEAR_QUANTIZED,
-    FAMILY_TRUNK_LINEAR_BFLOAT16,
-    FAMILY_TRUNK_HIDDEN,
-    FAMILY_TRUNK_LINEAR_QUANTIZED_WIDE,
-    FAMILY_TRUNK_LINEAR_BFLOAT16_WIDE,
-    FAMILY_TRUNK_LINEAR_QUANTIZED_INTERLEAVED,  /* of one slice, in place of a wide launch (its wide form) */
-    FAMILY_COUNT
+	FAMILY_ACTIVATION_QUANTIZE,
+	FAMILY_EXPERT_GATE_UP,
+	FAMILY_EXPERT_DOWN,
+	FAMILY_EXPERT_ROW_SUM,
+	FAMILY_EXPERT_ROW_SUM_CONE,
+	FAMILY_TRUNK_LINEAR_QUANTIZED,
+	FAMILY_TRUNK_LINEAR_BFLOAT16,
+	FAMILY_TRUNK_HIDDEN,
+	FAMILY_TRUNK_LINEAR_QUANTIZED_WIDE,
+	FAMILY_TRUNK_LINEAR_BFLOAT16_WIDE,
+	FAMILY_TRUNK_LINEAR_QUANTIZED_INTERLEAVED, /* of one slice, in place of a wide launch (its wide form) */
+	FAMILY_COUNT
 };
 #define FAMILY_WIDE_FIRST FAMILY_TRUNK_LINEAR_QUANTIZED_WIDE
 enum stamped_column {
@@ -100,6 +101,10 @@ static const struct kernel_family kernel_families[FAMILY_COUNT] = {
 	[FAMILY_EXPERT_ROW_SUM] = { EXPERT_FILES, KERNEL_EXPERT_ROW_SUM,
 				    EXPERT_ROW_SUM_ARGUMENT_BYTES,
 				    NOT_STAMPED },
+	[FAMILY_EXPERT_ROW_SUM_CONE] = { EXPERT_FILES,
+					 KERNEL_EXPERT_ROW_SUM_CONE,
+					 EXPERT_ROW_SUM_CONE_ARGUMENT_BYTES,
+					 NOT_STAMPED },
 	[FAMILY_TRUNK_LINEAR_QUANTIZED] = { TRUNK_FILES, NULL,
 					    TRUNK_LINEAR_QUANTIZED_ARGUMENT_BYTES,
 					    TRUNK_QUANTIZED_COLUMN },
@@ -672,7 +677,7 @@ result_status linear_packed_experts_kernels_prepare(
 	const uint64_t below =
 		(1ull << first_kernel_of(FAMILY_EXPERT_GATE_UP)) - 1u;
 	const uint64_t through =
-		(1ull << first_kernel_of(FAMILY_EXPERT_ROW_SUM + 1u)) - 1u;
+		(1ull << first_kernel_of(FAMILY_EXPERT_ROW_SUM_CONE + 1u)) - 1u;
 	return kernels_ask("the kernels of experts with packed scale codes",
 			   backend, card, arithmetic_class, BUILD_PACKED,
 			   through & ~below, kernels, kernels);
@@ -1219,6 +1224,25 @@ static bool jobs_and_pairs_are_valid(const char *what, uint32_t job_count, uint3
     return true;
 }
 
+/* Whether a cone's layer is one that the rows' flags name, and the step area holds them */
+static bool cone_is_valid(const char *what, const struct linear_cone *cone,
+			  uint32_t row_count, uint64_t arena_byte_count)
+{
+	const struct checked_range range = {
+		"the step's rows", &cone->step,
+		STEP_BLOCK_BYTES_VALUE +
+			(uint64_t)row_count * STEP_ROW_BYTES_VALUE,
+		false
+	};
+	if (cone->decoder_layer > STEP_ROW_CONE_MASK) {
+		LOG_ERROR("%s: the cone of decoder layer %" PRIu32
+			  ": %u at most",
+			  what, cone->decoder_layer, STEP_ROW_CONE_MASK);
+		return false;
+	}
+	return prepare_ranges_are_valid(what, &range, 1, arena_byte_count);
+}
+
 result_status linear_routed_experts_prepare(
 	const struct linear_routed_experts_description *description,
 	uint64_t arena_byte_count, const struct linear_kernels_record *kernels,
@@ -1236,6 +1260,7 @@ result_status linear_routed_experts_prepare(
     const struct matrix_shape_record *const gate_up =
 	    &description->gate_up_shape;
     const struct matrix_shape_record *const down = &description->down_shape;
+    const struct linear_cone *const cone = description->cone;
     const uint32_t row_count = description->row_count;
     const uint64_t pair_count = (uint64_t)row_count * description->pairs_per_row;
     if (!prepare_reserved_is_zero(what, description->reserved_zero) ||
@@ -1252,6 +1277,10 @@ result_status linear_routed_experts_prepare(
 	!kernel_is_prepared(what, kernels, FAMILY_ACTIVATION_QUANTIZE, 0) ||
 	!kernel_is_prepared(what, kernels, FAMILY_EXPERT_DOWN, down_instance) ||
 	!kernel_is_prepared(what, kernels, FAMILY_EXPERT_ROW_SUM, 0) ||
+	(cone != NULL &&
+	 (!kernel_is_prepared(what, kernels, FAMILY_EXPERT_ROW_SUM_CONE, 0) ||
+	  !cone_is_valid(what, cone, description->row_count,
+			 arena_byte_count))) ||
 	!down_reads_hidden(what, gate_up, down) ||
 	!width_is_valid(what, "a row sum", down->output_size) ||
 	!routed_rows_are_valid(what, row_count) ||
@@ -1342,10 +1371,65 @@ result_status linear_routed_experts_prepare(
 			1, description->job_count,
 			description->down_slice_count, &down_record,
 			EXPERT_DOWN_ARGUMENT_BYTES);
+    if (cone == NULL) {
+	    element_launch_fill(&launches_out[LINEAR_ROUTED_EXPERTS_ROW_SUM],
+				kernels->expert_row_sum, down->output_size,
+				row_count, &row_sum_record,
+				EXPERT_ROW_SUM_ARGUMENT_BYTES);
+	    return STATUS_OK;
+    }
+    const struct expert_row_sum_cone_arguments cone_record = {
+	    .sum = row_sum_record,
+	    .step_offset = cone->step.byte_offset,
+	    .decoder_layer = cone->decoder_layer
+    };
     element_launch_fill(&launches_out[LINEAR_ROUTED_EXPERTS_ROW_SUM],
-			kernels->expert_row_sum, down->output_size, row_count,
-			&row_sum_record, EXPERT_ROW_SUM_ARGUMENT_BYTES);
+			kernels->expert_row_sum_cone, down->output_size,
+			row_count, &cone_record,
+			EXPERT_ROW_SUM_CONE_ARGUMENT_BYTES);
     return STATUS_OK;
+}
+
+result_status linear_shared_hidden_prepare(
+	const struct linear_shared_expert_description *description,
+	uint32_t width, uint64_t arena_byte_count,
+	const struct linear_kernels_record *kernels,
+	struct kernel_launch *launch_out)
+{
+	static const char what[] = "the shared expert's hidden step";
+	if (!prepare_arguments_are_given(what, description, kernels,
+					 launch_out) ||
+	    !kernel_is_prepared(what, kernels, FAMILY_TRUNK_HIDDEN, 0) ||
+	    !trunk_rows_are_valid(what, description->row_count) ||
+	    !limit_is_valid(what, description->activation_limit))
+		return STATUS_INVALID_ARGUMENT;
+	if (width == 0) {
+		LOG_ERROR("%s: vectors of no values", what);
+		return STATUS_INVALID_ARGUMENT;
+	}
+	const uint64_t byte_count =
+		linear_values_byte_count(description->row_count, width);
+	const struct checked_range ranges[] = {
+		{ "the output of gate", &description->gate_output, byte_count,
+		  false },
+		{ "the output of up", &description->up_output, byte_count,
+		  false },
+		{ "the hidden values", &description->hidden, byte_count, false }
+	};
+	if (!prepare_ranges_are_valid(what, ranges, COUNT_OF(ranges),
+				      arena_byte_count))
+		return STATUS_INVALID_ARGUMENT;
+	const struct trunk_hidden_arguments record = {
+		.gate_offset = description->gate_output.byte_offset,
+		.up_offset = description->up_output.byte_offset,
+		.hidden_offset = description->hidden.byte_offset,
+		.width = width,
+		.activation_limit = description->activation_limit
+	};
+	element_launch_fill(launch_out, kernels->trunk_hidden, width,
+			    description->row_count, &record,
+			    TRUNK_HIDDEN_ARGUMENT_BYTES);
+	return STATUS_OK;
 }
 
 result_status linear_shared_expert_prepare(

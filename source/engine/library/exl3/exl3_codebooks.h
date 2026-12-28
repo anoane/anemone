@@ -39,6 +39,7 @@ struct exl3_codebook_kernels {
 	bool suh_last;
 	/* a layer may mix experts of two width pairs: served and measured */
 	bool mixed_layers;
+	bool width_a_job; /* a job names its matrices' widths: a layer mixes any (exl3_layer_widths.h) */
 	bool tensor_cores_only; /* none of the other families' products (exl3.h) */
 };
 /* The codebook's row; NULL for a value that is none */

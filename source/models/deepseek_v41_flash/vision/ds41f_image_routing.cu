@@ -21,8 +21,7 @@ image_router_select(struct ds41f_image_router_arguments record,
 	const struct ds41f_router_select_arguments arguments = record.base;
 	__shared__ float affinities[LINEAR_MAXIMUM_ROWS * DS41F_ROUTER_EXPERTS],
 		pair_weights[DS41F_ROUTER_MOST_PAIRS];
-	__shared__ uint32_t pair_experts[DS41F_ROUTER_MOST_PAIRS],
-		pair_is_first[DS41F_ROUTER_MOST_PAIRS];
+	__shared__ uint32_t pair_experts[DS41F_ROUTER_MOST_PAIRS];
 	const struct step_block *const step =
 		(const struct step_block *)(arena + arguments.step_offset);
 	const uint32_t step_rows = step->row_count;

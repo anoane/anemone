@@ -123,6 +123,15 @@ struct ds41f_attention_core_description {
 				scores and the values of a row by one block each, the same bits; elsewhere the launches
 				without it */
 };
+/* The core of a step of up to eight rows, whose scores array nothing else holds behind its layer's scan. A tensor-
+ * parallel rank's 16 heads with a pool, in the fixed order on class 80, take two launches by way of the scores
+ * (DS41F_STEP_CORE_*): the same bits as the one launch. Every other description: ds41f_attention_core_prepare. */
+MUST_CHECK result_status ds41f_attention_core_step_prepare(
+	const struct ds41f_attention_core_description *description,
+	uint64_t arena_byte_count,
+	const struct ds41f_attention_core_kernels *kernels,
+	struct kernel_launch launches_out[DS41F_ATTENTION_CORE_MOST_LAUNCHES],
+	uint32_t *launch_count_out);
 MUST_CHECK result_status ds41f_attention_core_prepare(
 	const struct ds41f_attention_core_description *description,
 	uint64_t arena_byte_count,

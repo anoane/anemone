@@ -140,13 +140,54 @@ static const char *const tp4_exl3_memory_keys[] = {
 	"--tp_wire_bf16=", NULL
 };
 
+/* TP4_FITQ's row, and TP4_FITQ2's on the same engine but for what stands beside it there */
+#define TP4_FITQ_SUPPORT                                               \
+	.admitted_at_reference = true, .relaxed_default = true,        \
+	.cmp_order_default = CMP_ORDER_REFERENCE,                      \
+	.pipeline_steps_several = DS41F_TP_MULTI_PIPELINE_STEPS,       \
+	.draft_rate_when_several = true, .batch_most_sessions = true,  \
+	.batch_sessions_most = STEP_BATCH_MOST_SLOTS,                  \
+	.engram_step_io_default = true, .parallel_launch_front = true, \
+	.image_prefixes = true, .fit_rungs = tp4_fitq_fit_rungs,       \
+	.rung_over_context = TP4_FITQ_RUNG_OVER_CONTEXT,               \
+	.rung_over_word = TP4_FITQ_RUNG_OVER_WORD,                     \
+	.batch_kept_context = TP4_BATCH_KEPT_CONTEXT,                  \
+	.fit_memory_keys = tp4_fitq_memory_keys,                       \
+	.prefill_fit_rungs = tp4_fitq_prefill_fit_rungs,               \
+	.batch_fit_rungs = tp4_fitq_batch_fit_rungs,                   \
+	.batch_fit_rung_note = TP4_FITQ_BATCH_NOTE,                    \
+	.fit_rung_order_key = "--exl3_expert_rotation=",               \
+	.fit_rung_order_note = TP4_FITQ_ORDER_NOTE,                    \
+	.fit_spare_word = TP4_FITQ_SPARE_WORD
+
+/* TP4_FITQ2's BATCH: the rotation four ways by layer in place of the set's three ways, beside its draft layers on every
+ * card. The ranks' weights are level, so at 1M the four sessions keep chunks of 2,048 rows (167 MiB over the budget at
+ * least; the three-way set holds 3 there, and 4 at 1,024 rows with the draft on card 0; host fit, 27 Dec 2026): 60K
+ * prompts 5,108 tok/s against 4,742. A card with less room falls to 1,024 rows before a session is lost. */
+#define TP4_FITQ2_ROTATION                                                    \
+	.batch_every_session = true, .axis_word = "--exl3_expert_rotation=3", \
+	.axis_word_here = "--exl3_expert_rotation=4"
+
+/* What a FITQ 2.0 split says of itself on the axis rows it takes from another split (gpu_splits.c axes_of): own and
+ * rows, both splits' names as a start prints them */
+#define FITQ2_AXIS_TEXTS(own, rows)                                                              \
+	.axis_class =                                                                            \
+		"GPU split " own                                                                 \
+		": lossy against the original weights (R&D) by the matrices it takes from the "  \
+		"FITQ 2.0 folder; the settings below come from the axis rows of GPU split " rows \
+		", measured on another map",                                                     \
+	.axis_exact_refusal =                                                                    \
+		"GPU split " own                                                                 \
+		" has no reference recipe: the matrices it takes from the FITQ 2.0 folder are "  \
+		"lossy (R&D); the exact reference runs on GPU split PP5."
+
 /* startup_policy_prepare and startup_policy_admit: PP5 is admitted at either CMP order, the TP splits at the
- * reference order (TP5 is not admitted); exact numerics are served on PP5, PP5_A4NX, TP4_PRO and TP4_EXL3; without
- * --cmp_order the TP splits take the reference order, PP5 and TP5 the relaxed one; TP4_A4NX takes relaxed numerics
- * without --numerics; a serve of several sessions
- * with the device draft runs PP5's flights or the TP depth, TP4_EXL3 takes the rate objective there, and PP5,
- * PP5_A4NX, TP4_PRO, TP4_FITQ and TP4_EXL3 take Engram step I/O (measured on PP5 and the TP4 splits, 9 Nov, 21 and
- * 23 Dec 2026). */
+ * reference order (TP5 is not admitted); exact numerics are served on PP5, PP5_A4NX, PP5_FITQ2, TP4_PRO and TP4_EXL3;
+ * without --cmp_order exact numerics and the TP splits take the reference order, the pipelines' and TP5's relaxed or
+ * fast ones the relaxed order; TP4_A4NX, TP4_FITQ and TP4_FITQ2 take relaxed numerics without --numerics; a serve of
+ * several sessions with the device draft runs PP5's flights or the TP depth, TP4_EXL3 takes the rate objective there,
+ * and PP5, PP5_A4NX, TP4_PRO, TP4_FITQ and TP4_EXL3 take Engram step I/O (measured on PP5 and the TP4 splits, 9 Nov,
+ * 21 and 23 Dec 2026). */
 const struct model_split_support ds41f_splits[GPU_SPLITS] = {
 	[GPU_SPLIT_PP5] = { .admitted = true,
 			    .admits_exact = true,
@@ -200,31 +241,9 @@ const struct model_split_support ds41f_splits[GPU_SPLITS] = {
 					 DS41F_TP_MULTI_PIPELINE_STEPS,
 				 .draft_rate_when_several = true },
 	/* the same on a FITQ map (R&D): lossy, relaxed without --numerics */
-	[GPU_SPLIT_TP4_FITQ] = { .admitted_at_reference = true,
-				 .relaxed_default = true,
-				 .cmp_order_default = CMP_ORDER_REFERENCE,
-				 .pipeline_steps_several =
-					 DS41F_TP_MULTI_PIPELINE_STEPS,
-				 .draft_rate_when_several = true,
-				 .batch_most_sessions = true,
-				 .batch_sessions_most = STEP_BATCH_MOST_SLOTS,
-				 .engram_step_io_default = true,
-				 .parallel_launch_front = true,
-				 .image_prefixes = true,
-				 .fit_rungs = tp4_fitq_fit_rungs,
-				 .rung_over_context =
-					 TP4_FITQ_RUNG_OVER_CONTEXT,
-				 .rung_over_word = TP4_FITQ_RUNG_OVER_WORD,
-				 .batch_kept_context = TP4_BATCH_KEPT_CONTEXT,
-				 .fit_memory_keys = tp4_fitq_memory_keys,
-				 .prefill_fit_rungs =
-					 tp4_fitq_prefill_fit_rungs,
-				 .batch_fit_rungs = tp4_fitq_batch_fit_rungs,
-				 .batch_fit_rung_note = TP4_FITQ_BATCH_NOTE,
-				 .fit_rung_order_key =
-					 "--exl3_expert_rotation=",
-				 .fit_rung_order_note = TP4_FITQ_ORDER_NOTE,
-				 .fit_spare_word = TP4_FITQ_SPARE_WORD },
+	[GPU_SPLIT_TP4_FITQ] = { TP4_FITQ_SUPPORT },
+	[GPU_SPLIT_TP4_FITQ2] = { TP4_FITQ_SUPPORT, TP4_FITQ2_ROTATION,
+				  FITQ2_AXIS_TEXTS("TP4_FITQ2", "TP4_FITQ") },
 	/* PP5's pipeline over a hybrid map (the CMPs' routed experts A4NX, the PRO's original): PP5's policy, its
 	 * attention and shared experts PP5's arithmetic */
 	[GPU_SPLIT_PP5_A4NX] = { .admitted = true,
@@ -233,6 +252,16 @@ const struct model_split_support ds41f_splits[GPU_SPLITS] = {
 				 .pipeline_steps_several =
 					 DS41F_ORIGINAL_PP5_MULTI_PIPELINE_STEPS,
 				 .engram_step_io_default = true },
+	/* the same over a FITQ 2.0 folder */
+	[GPU_SPLIT_PP5_FITQ2] = { .admitted = true,
+				  .admits_exact = true,
+				  .cmp_order_default = CMP_ORDER_RELAXED,
+				  .pipeline_steps_several =
+					  DS41F_ORIGINAL_PP5_MULTI_PIPELINE_STEPS,
+				  .engram_step_io_default = true,
+				  .shares_chunks = true,
+				  .fit_spare_word = PP5_SPARE_WORD,
+				  FITQ2_AXIS_TEXTS("PP5_FITQ2", "PP5_A4NX") },
 };
 
 _Static_assert(DS41F_LADDER_FINE_COUNT <= MODEL_LADDER_FINE_MOST,

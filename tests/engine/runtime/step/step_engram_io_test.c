@@ -442,7 +442,7 @@ static void pipeline_kept_case(struct disk_fixture *disk, bool staging_is_read)
 	expect(slot_step != NULL && recorded_holds(slot_block),
 	       "slot 0 reads through step I/O into the pipeline's staging");
 	held_rows(rows);
-	expect_status(step_row_ids(driver, rows, ROW_CAPACITY, row_ids),
+	expect_status(step_row_ids(driver, rows, 0, ROW_CAPACITY, row_ids),
 		      STATUS_OK, "the rows' n-gram row ids");
 	const struct storage_flight *const flight =
 		engram_steps_flight(disk->steps);

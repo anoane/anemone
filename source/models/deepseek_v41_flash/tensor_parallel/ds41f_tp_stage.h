@@ -46,6 +46,7 @@
 #include "common/checked_size.h"
 #include "engine/library/rings/exact_ring.h"
 #include "engine/formats/exl3/exl3_format.h"
+#include "models/deepseek_v41_flash/options/ds41f_splits.h"
 
 #define DS41F_TP4_ATTENTION_SECOND_FIRST 8u
 #define DS41F_TP_MOST_GRAPH_PARTS 8u /* --tp_graph_parts */
@@ -105,13 +106,26 @@
 #define DS41F_ORIGINAL_BATCH_SESSIONS STEP_BATCH_MAXIMUM_SESSIONS
 #define DS41F_ORIGINAL_BATCH_ROWS \
 	(DS41F_ORIGINAL_BATCH_SESSIONS * (DS41F_DRAFT_BLOCK + 1u))
-/* A TP4_EXL3 BATCH serve's step graphs on a card, which the fit keeps out of the arena's budget (ds41f_tp_model.c),
- * derived from the plan's row capacity (its --wide_rows: the prefill programs' graphs grow with it): the serve's "step
- * graphs: card free MiB" line measured 232-250 MiB a card at 1024 rows (8 x 64K and 4 x 1M, both maps, 1-2 Dec 2026)
- * and 482-484 MiB at 2048 (A4NX 4 x 1M, 2 Dec 2026), so 256 KiB a row, rounded up */
+/* A BATCH serve's step graphs on a card, which the fit keeps out of the arena's budget (ds41f_tp_model.c), derived from
+ * the plan's row capacity (its --wide_rows: the prefill programs' graphs grow with it): the serve's "step graphs: card
+ * free MiB" line measured 232-250 MiB a card at 1024 rows (TP4_EXL3 8 x 64K and 4 x 1M, both maps, 1-2 Dec 2026;
+ * TP4_FITQ2 32 x 64K, 27 Dec 2026) and 482-484 MiB at 2048 (A4NX 4 x 1M, 2 Dec 2026), so 256 KiB a row, rounded up.
+ * The tail programs of 320 and 448 rows (--prefill_tail_rows above DS41F_TAIL_PROGRAM_ROWS) take 60 MiB more (TP4_FITQ2
+ * 4 x 1M at 2048 rows: 380-384 MiB without them, 440-444 with, 27 Dec 2026): 2048 rows' share holds them, 1024 rows'
+ * does not, so up to those rows 64 MiB are kept for them */
 #define DS41F_TP_BATCH_GRAPH_BYTES_PER_ROW (256ull << 10u)
-#define DS41F_TP_BATCH_GRAPH_BYTES(row_capacity) \
-	((uint64_t)(row_capacity) * DS41F_TP_BATCH_GRAPH_BYTES_PER_ROW)
+#define DS41F_TP_BATCH_LONG_TAIL_MOST_ROWS 1024u
+#define DS41F_TP_BATCH_LONG_TAIL_GRAPH_BYTES (64ull << 20u)
+static inline uint64_t ds41f_tp_batch_graph_bytes(uint64_t row_capacity,
+						  uint32_t tail_rows)
+{
+	return row_capacity * DS41F_TP_BATCH_GRAPH_BYTES_PER_ROW +
+	       (tail_rows > DS41F_TAIL_PROGRAM_ROWS &&
+				row_capacity <=
+					DS41F_TP_BATCH_LONG_TAIL_MOST_ROWS ?
+			DS41F_TP_BATCH_LONG_TAIL_GRAPH_BYTES :
+			0u);
+}
 /* A thin fit's step graphs on a card (--step_graphs=1; ds41f_tp_model.c), elastic (--session_pool=elastic: the pool's
  * budget is what the graphs leave) or static (else the last graphs find no room and run eager), so the fit keeps them.
  * They grow with the rows, a little with the sessions, and grew with the context while a span's scores had 32 MiB of
@@ -648,6 +662,12 @@ struct ds41f_tp2_stage_plan {
 		exl3_tcp_workspace; /* exl3_tc_moe: the prefill form's, chunks of 65-2,048 rows */
 	struct linear_range
 		exl3_tail_workspace; /* tail_rows: a tail program's TC MoE calls' (tail_overlay) */
+	/* exl3_tc_moe over a FITQ2 map, in place of those three: the workspace of a call of row_capacity rows
+	 * (ds41f_fitq2_workspace_bytes), with compact_scratch over the attention core's arrays, a step's of at most
+	 * EXL3_TC_MOST_ROWS rows, the step launch's scratch (ds41f_fitq2_scratch_take) and the shared expert's
+	 * counters (ds41f_fitq2_counters_take); zero ranges elsewhere */
+	struct linear_range fitq2_workspace, fitq2_step_workspace,
+		fitq2_scratch, fitq2_counters;
 	/* exl3_tc_moe, a stage of a mixed-width layer (ds41f_exl3_layer_mixed): each expert group's job table and
 	 * router picks (moe_groups.h) and the second group's row sums, sized for the stage's largest TC call (the
 	 * jobs) and TCP call (the picks and sums); none else */

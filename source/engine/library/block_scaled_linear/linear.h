@@ -101,6 +101,7 @@ struct linear_kernels_record {
 	uint32_t expert_gate_up[LINEAR_SLICE_INSTANCES];
 	uint32_t expert_down[LINEAR_SLICE_INSTANCES];
 	uint32_t expert_row_sum;
+	uint32_t expert_row_sum_cone;
 	uint32_t trunk_linear_quantized[LINEAR_SLICE_INSTANCES];
 	uint32_t trunk_linear_bfloat16[LINEAR_SLICE_INSTANCES];
 	uint32_t trunk_hidden;
@@ -266,8 +267,15 @@ enum linear_routed_experts_launch {
 	LINEAR_ROUTED_EXPERTS_DOWN =
 		2, /* expert_down_value: jobs and the hidden arrays to pair_output */
 	LINEAR_ROUTED_EXPERTS_ROW_SUM =
-		3, /* expert_row_sum_entry: pair_output to row_output */
+		3, /* expert_row_sum_entry, or with a cone _cone_entry: pair_output to row_output */
 	LINEAR_ROUTED_EXPERTS_LAUNCH_COUNT = 4
+};
+/* The prefill cone at a layer (step_records.h): the rows of the step that STEP_ROW_CONE_SKIPS leaves alone at
+ * decoder_layer. Which rows those are is in the rows' flags alone. */
+struct linear_cone {
+	struct linear_range
+		step; /* read: the step block, the rows' records behind it */
+	uint32_t decoder_layer; /* counted from the decoder's first */
 };
 struct linear_routed_experts_description {
 	struct linear_range jobs; /* read: struct expert_job_record [job_count] */
@@ -303,12 +311,23 @@ struct linear_routed_experts_description {
 	uint32_t down_slice_count;
 	float activation_limit; /* of the hidden step */
 	uint32_t reserved_zero;
+	const struct linear_cone *
+		cone; /* NULL, or the rows of no pair (router_wide_cone took them): each sum of one is +0 */
 };
 /* launches_out: LINEAR_ROUTED_EXPERTS_LAUNCH_COUNT launches. */
 MUST_CHECK result_status linear_routed_experts_prepare(
 	const struct linear_routed_experts_description *description,
 	uint64_t arena_byte_count, const struct linear_kernels_record *kernels,
 	struct kernel_launch *launches_out);
+
+/* The hidden step of a shared expert alone, for a gate and an up whose products other launches make: from the
+ * description's gate_output and up_output, bfloat16 [row_count][width], to its hidden; nothing else of it is read. */
+struct linear_shared_expert_description;
+MUST_CHECK result_status linear_shared_hidden_prepare(
+	const struct linear_shared_expert_description *description,
+	uint32_t width, uint64_t arena_byte_count,
+	const struct linear_kernels_record *kernels,
+	struct kernel_launch *launch_out);
 
 /* The shared expert of a layer, an expert of three trunk matrices, from the rows' codes to its bfloat16 output. */
 enum linear_shared_expert_launch {

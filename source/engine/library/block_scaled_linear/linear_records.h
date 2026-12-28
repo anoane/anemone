@@ -103,6 +103,7 @@
  *       expert_gate_up_<S>          output_size / 16                 jobs      64 S              64 block[0]
  *       expert_down_<S>             output_size / 16                 jobs      32 S              64 block[0]
  *       expert_row_sum_entry              ceil(width / block[0])           rows      any               0
+ *       expert_row_sum_cone_entry         the same
  *       trunk_linear_quantized_<S>  (output_size[0] + [1]) / 16      1         32 S              64 block[0]
  *       trunk_linear_bfloat16_<S>   output_size / 16                 1         32 S              64 block[0]
  *       trunk_hidden_entry                ceil(width / block[0])           vectors   any               0
@@ -180,6 +181,7 @@
 #define KERNEL_EXPERT_GATE_UP_STEM "expert_gate_up_"
 #define KERNEL_EXPERT_DOWN_STEM "expert_down_"
 #define KERNEL_EXPERT_ROW_SUM "expert_row_sum_entry"
+#define KERNEL_EXPERT_ROW_SUM_CONE "expert_row_sum_cone_entry"
 #define KERNEL_TRUNK_LINEAR_QUANTIZED_STEM "trunk_linear_quantized_"
 #define KERNEL_TRUNK_LINEAR_BFLOAT16_STEM "trunk_linear_bfloat16_"
 #define KERNEL_TRUNK_LINEAR_QUANTIZED_WIDE_STEM "trunk_linear_quantized_wide_"
@@ -192,6 +194,7 @@
 #define EXPERT_GATE_UP_ARGUMENT_BYTES 64u
 #define EXPERT_DOWN_ARGUMENT_BYTES 56u
 #define EXPERT_ROW_SUM_ARGUMENT_BYTES 24u
+#define EXPERT_ROW_SUM_CONE_ARGUMENT_BYTES 40u
 #define TRUNK_LINEAR_QUANTIZED_ARGUMENT_BYTES 72u
 #define TRUNK_LINEAR_BFLOAT16_ARGUMENT_BYTES 40u
 #define TRUNK_HIDDEN_ARGUMENT_BYTES 32u
@@ -261,6 +264,17 @@ struct expert_row_sum_arguments {
 	uint32_t pairs_per_row;
 };
 
+/* kernel_expert_linear, expert_row_sum_cone_entry: expert_row_sum_entry's sums, but +0 for a row of the step that
+ * the prefill cone leaves alone at decoder_layer (step_records.h, STEP_ROW_CONE_SKIPS): no job holds a pair of it,
+ * so its pair outputs are old memory, and are not read.
+ *   reads   step_offset, struct step_block and behind it struct step_row_record [R]. */
+struct expert_row_sum_cone_arguments {
+	struct expert_row_sum_arguments sum;
+	uint64_t step_offset;
+	uint32_t decoder_layer; /* counted from the decoder's first */
+	uint32_t reserved_zero;
+};
+
 /* kernel_trunk_linear, trunk_linear_quantized_<S>: y = W x for one or two matrices stored as
  * WEIGHT_FORMAT_E4M3_SCALED, of one input_size, and rows 0 .. row_count - 1 of quantized vectors; row_count
  * is 1 to LINEAR_MAXIMUM_ROWS (trunk_linear_quantized_wide_<S>: to LINEAR_WIDE_MOST_ROWS).
@@ -317,6 +331,7 @@ RECORD_HAS(activation_quantize_arguments,
 RECORD_HAS(expert_gate_up_arguments, EXPERT_GATE_UP_ARGUMENT_BYTES);
 RECORD_HAS(expert_down_arguments, EXPERT_DOWN_ARGUMENT_BYTES);
 RECORD_HAS(expert_row_sum_arguments, EXPERT_ROW_SUM_ARGUMENT_BYTES);
+RECORD_HAS(expert_row_sum_cone_arguments, EXPERT_ROW_SUM_CONE_ARGUMENT_BYTES);
 RECORD_HAS(trunk_linear_quantized_arguments,
 		  TRUNK_LINEAR_QUANTIZED_ARGUMENT_BYTES);
 RECORD_HAS(trunk_linear_bfloat16_arguments,

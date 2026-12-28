@@ -9,20 +9,22 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "engine/library/block_scaled_linear/linear.h"
 #include "engine/program/arena_range.h"
 #include "engine/formats/weights/weight_format_seam.h"
 #include "engine/program/numerics.h"
 #include "common/status.h"
 #include "engine/backend/backend_seam.h"
 
-/* The wide dispatch's handles on one card: the wide select's, the count's, the place's, the jobs' and the
- * small form's (the count, the place and the jobs of at most ROUTER_SORT_ROWS rows in one launch). */
+/* The wide dispatch's handles on one card: the wide select's, the count's, the place's, the jobs', the small form's
+ * (the count, the place and the jobs of at most ROUTER_SORT_ROWS rows in one launch) and the prefill cone's. */
 struct moe_dispatch_kernels {
 	uint32_t wide_select;
 	uint32_t wide_count;
 	uint32_t wide_place;
 	uint32_t wide_jobs;
 	uint32_t wide_small;
+	uint32_t wide_cone;
 };
 
 enum router_wide_launch {
@@ -80,6 +82,13 @@ MUST_CHECK result_status router_wide_small_prepare(
 	const struct router_wide_description *description,
 	uint64_t arena_byte_count, const struct moe_dispatch_kernels *kernels,
 	struct kernel_launch *launches_out);
+/* The prefill cone's launch over the picks of all the call's rows: behind their selects, in front of the counts
+ * (moe_dispatch_records.h, struct router_wide_cone_arguments). */
+MUST_CHECK result_status router_wide_cone_prepare(
+	const struct linear_cone *cone, struct linear_range picks,
+	uint32_t row_count, uint64_t arena_byte_count,
+	const struct moe_dispatch_kernels *kernels,
+	struct kernel_launch *launch_out);
 bool router_counts_are_valid(const char *what, bool rows_are_valid,
 			     uint32_t most_rows, uint32_t pick_count,
 			     enum weight_format_code weight_format,

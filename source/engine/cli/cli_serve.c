@@ -263,7 +263,7 @@ void scheduling_usage(FILE *output)
 		"  code C8 cost is 1.12% stream / 3.00% aggregate.\n"
 		"BATCH default: 1024 rows / 1 round / share20 / waiters0 / order2 with --prefill_first=1,\n"
 		"wide_rows=1024, BF16 column-owner sums, thin decode bits and the exact chunk plan.\n"
-		"A TP4_EXL3, TP4_A4NX or TP4_FITQ THIN serve of several sessions: whole chunks, 1 round, share20;\n"
+		"A THIN serve of several sessions on a TP4 split of a map: whole chunks, 1 round, share20;\n"
 		"others keep 0.\n"
 		"Explicit options override defaults; --prefill_decode_rows=0 also keeps\n"
 		"rounds1/share0/waiters0/order0.\n",

@@ -7,7 +7,7 @@
  * prefill (prefill_order and prefill_first 0; a decode cap reserves none): there --prefill_prompt_chunks=1 keeps
  * solo bits, and 0 parts the prompt from solo (prompt_chunks_needed; TP4_A4NX's cards: 16 of 16 staggered at 1).
  * With a decode lane (step.h's step_lane_attach; lane_beside) the decoders' steps fly on the card's second queue over
- * areas of their own, and every order keeps solo bits.
+ * areas of their own while a prompt is read (lane_turns_run), and every order keeps solo bits.
  * A prompt that goes on from a slot's kept tokens (kept_prefixes_run) keeps its cold read's bits where the server keeps
  * fewer than a chunk's rows, whatever the slot ran before. */
 #include <poll.h>
@@ -182,6 +182,20 @@
 #define MIXED_FOLLOWER_KEPT \
 	900u /* mixed_follower_run: the first turn's tokens */
 #define MIXED_FOLLOWER_ROWS 101u /* and the follow-up's */
+#define BOUND_SLOT \
+	2u /* shared_bound_run: the later prompt's slot, behind a decoder's and a short prompt's */
+#define BOUND_PROMPT \
+	1000u /* and its tokens: a pipeline depth's part is less than a largest chunk */
+#define TURN_PROMPTS \
+	2u /* lane_turns_run: its long prompts, one after the other */
+#define TURN_QUEUES 2u /* the card's own queue, the lane */
+#define TURN_WARMS \
+	2u /* times WARM_TOKENS of each decoder before its queue counts */
+#define TURN_CHANGES_MOST \
+	(TURN_QUEUES *    \
+	 TURN_PROMPTS) /* a decoder's changes of queue: to the lane and back, a prompt */
+#define TURN_WAIT_MS \
+	1 /* for an event, between two looks whether a launch is held */
 #define REQUIRE(condition)                                             \
 	do {                                                           \
 		if (!(condition)) {                                    \
@@ -202,6 +216,20 @@ enum follower { /* prompt_ends_run */
 		FOLLOWERS
 };
 enum row_form { FORM_THIN, FORM_SHORT_CHUNK, FORM_LONG_CHUNK };
+/* lane_turns_run: the launch behind which its queue waits. The first six in the order of the queues and, a queue, of a
+ * thin step's launches */
+enum turn_point {
+	POINT_CARD_FRONT,
+	POINT_CARD_TARGET,
+	POINT_CARD_HEAD,
+	POINT_LANE_FRONT,
+	POINT_LANE_TARGET,
+	POINT_LANE_HEAD,
+	POINT_CHUNK, /* a chunk's first launch */
+	POINT_LAST, /* the last one of the step with the long prompt's last row */
+	POINT_NONE,
+	TURN_POINTS
+};
 struct trace {
 	struct generation_event events[EVENTS];
 	uint32_t count;
@@ -270,6 +298,15 @@ struct fixture {
 	atomic_bool is_ending; /* and is there */
 	bool has_void; /* form_void_run: the next step is void, and stays until the prompt's first chunk is in flight */
 	uint64_t submitted; /* flights_reached's: the steps submitted by its last look */
+	atomic_uint
+		turn_point, /* lane_turns_run: the queue waits behind a launch of this kind (enum turn_point; from the
+			     * open: none), with the number of the wait, in TURN_POINTS */
+		point_held; /* the one that a queue waits at, or did */
+	atomic_uint lane_draws, /* the decoders' draws on the lane */
+		card_draws; /* and on the card's queue while long_slot's prompt is read */
+	uint32_t last_queue[CROWD]; /* a decoder's queue at its last draw */
+	atomic_uint queue_changes
+		[CROWD]; /* and how often it was another than before */
 };
 static uint32_t prompt[LONG_PROMPT], image_prompt[IMAGE_PROMPT];
 static struct backend_operations
@@ -287,7 +324,8 @@ static bool
 static bool
 	lone_head; /* a step of one row draws by another form of the head, as --tp_head_mma's THIN steps do */
 static uint32_t
-	decode_share; /* for the next open: prefill_decode_share, with chunks of CHUNK_DELAY_NS a launch */
+	decode_share, /* for the next open: prefill_decode_share, with chunks of CHUNK_DELAY_NS a launch */
+	lane_share; /* for open_turns: prefill_decode_share beside a lane, on the system's clock */
 static bool second_forms =
 	true; /* for the next open: the chunks have second forms (chunk_yields) */
 static bool
@@ -336,6 +374,32 @@ static enum row_form row_form(const struct kernel_launch *launch)
 	return one_form || launch->grid[0] <= THIN_ROWS ? FORM_THIN :
 	       launch->grid[0] <= STEP_WIDE_LEAST_ROWS	? FORM_SHORT_CHUNK :
 							  FORM_LONG_CHUNK;
+}
+
+/* named_chunks_run: the first and the last row of a chunk, those that ran on the card and those that were expected */
+#define NAMED_MOST 256u
+struct chunk_ends {
+	struct step_row_record first, last;
+	uint32_t row_count;
+};
+static struct chunk_list {
+	struct chunk_ends chunks[NAMED_MOST];
+	atomic_uint count;
+} chunks_run;
+
+static void chunk_listed(struct chunk_list *list, const void *rows,
+			 uint32_t row_count)
+{
+	const uint32_t at = atomic_load(&list->count);
+	if (at == NAMED_MOST)
+		return;
+	struct chunk_ends *const chunk = &list->chunks[at];
+	const size_t last = (size_t)(row_count - 1u) * STEP_ROW_BYTES_VALUE;
+	memcpy(&chunk->first, rows, sizeof(chunk->first));
+	memcpy(&chunk->last, (const unsigned char *)rows + last,
+	       sizeof(chunk->last));
+	chunk->row_count = row_count;
+	atomic_store(&list->count, at + 1u);
 }
 
 /* The prompts whose rows a chunk of row_count rows holds; 0 when a run of one of several does not begin and end on a
@@ -427,6 +491,47 @@ static bool flights_reached(struct fixture *fixture,
 	}
 	engine_stats_tables_free(&stats);
 	return reached;
+}
+
+/* Whether a launch is one that lane_turns_run holds at this point */
+static bool is_turn_point(uint32_t point, const struct kernel_launch *launch,
+			  uint32_t value, bool is_lane,
+			  const struct step_block *block,
+			  const unsigned char *arena)
+{
+	if (point == POINT_CHUNK)
+		return value == FRONT && launch->grid[0] > THIN_ROWS;
+	if (point != POINT_LAST)
+		return point < POINT_CHUNK &&
+		       value + (is_lane ? POINT_LANE_FRONT :
+					  POINT_CARD_FRONT) ==
+			       point;
+	bool is_last = false;
+	for (uint32_t row = 0; row < block->row_count && value == HEAD; row++) {
+		struct step_row_record own;
+		memcpy(&own,
+		       arena + STEP_OFFSET + STEP_BLOCK_BYTES_VALUE +
+			       (size_t)(row * STEP_ROW_BYTES_VALUE),
+		       sizeof(own));
+		is_last = is_last || (own.session_slot == LONG_SLOT &&
+				      own.position == (int32_t)LONG_PROMPT - 1);
+	}
+	return is_last;
+}
+
+/* A decoder's draw on a queue */
+static void queue_draw_counted(struct fixture *fixture, uint32_t slot,
+			       bool is_lane)
+{
+	const uint32_t queue = is_lane ? 1u : 0u;
+	atomic_fetch_add(&fixture->lane_draws, queue);
+	atomic_fetch_add(
+		&fixture->card_draws,
+		!is_lane && fixture->long_started && !fixture->long_drawn ? 1u :
+									    0u);
+	atomic_fetch_add(&fixture->queue_changes[slot],
+			 fixture->last_queue[slot] != queue ? 1u : 0u);
+	fixture->last_queue[slot] = queue;
 }
 
 /* The draft's launch behind a thin step: the round of its DRAFTS row, whose next proposals are tokens 0. Once the row
@@ -569,6 +674,10 @@ static bool model_run(const struct kernel_launch *launch, uint32_t card,
 	if ((card != 0 && card != LANE_CARD) || bytes != ARENA_BYTES ||
 	    block.row_count == 0 || block.row_count > chunk_rows)
 		return false;
+	const uint32_t point = atomic_load(&fixture->turn_point);
+	if (is_turn_point(point % TURN_POINTS, launch, record.value,
+			  card == LANE_CARD, &block, arena))
+		atomic_store(&fixture->point_held, point);
 	while (atomic_load(&fixture->is_held)) {
 		atomic_store(&fixture->held_step,
 			     fixture->front_steps +
@@ -618,6 +727,9 @@ static bool model_run(const struct kernel_launch *launch, uint32_t card,
 			block.row_count);
 		if (prompts == 0 || mixed == UINT32_MAX)
 			return false;
+		chunk_listed(&chunks_run,
+			     arena + STEP_OFFSET + STEP_BLOCK_BYTES_VALUE,
+			     block.row_count);
 		const bool is_beside = record.word_count == BESIDE_WORDS;
 		fixture->form_changes +=
 			(fixture->form_chunks[0] != 0 ||
@@ -722,6 +834,10 @@ static bool model_run(const struct kernel_launch *launch, uint32_t card,
 				if (launch->grid[0] != THIN_ROWS)
 					return false;
 				fixture->short_draws[own.session_slot]++;
+				if (own.position >= (int32_t)SHORT_PROMPT)
+					queue_draw_counted(fixture,
+							   own.session_slot,
+							   card == LANE_CARD);
 				if (fixture->holding_draw != 0 &&
 				    own.session_slot == fixture->holding_slot &&
 				    fixture->short_draws[own.session_slot] ==
@@ -965,6 +1081,7 @@ static void open_fixture(struct fixture *fixture, bool batch, uint32_t order,
 	fixture->long_slot = LONG_SLOT;
 	fixture->second_slot = NO_SLOT;
 	fixture->held_image = IMAGE_RESIDENT; /* the first window's last */
+	fixture->turn_point = POINT_NONE;
 	fixture->fewest_chunk_rounds = UINT32_MAX;
 	fixture->behind_rows = UINT32_MAX;
 	test_host_memory_backend_reset(1, ARENA_BYTES);
@@ -1137,7 +1254,8 @@ static void open_fixture(struct fixture *fixture, bool batch, uint32_t order,
 		.prefill_decode_rows = cap,
 		.prefill_decode_rounds = rounds,
 		.prefill_decode_waiters = waiters,
-		.prefill_decode_share = decode_share,
+		.prefill_decode_share = decode_share != 0 ? decode_share :
+							    lane_share,
 		.prefix_thin_qualified = 1,
 		.prefill_lead_chunks = lead_chunks,
 		.prefill_shared_chunks = shared_chunks ? 1u : 0u,
@@ -2094,6 +2212,62 @@ static void mixed_follower_run(void)
 	one_form = false;
 }
 
+/* The rows of the largest chunk on the card that began with a row of slot's prompt. */
+static uint32_t largest_chunk_of(uint32_t slot)
+{
+	uint32_t rows = 0;
+	for (uint32_t at = 0; at < atomic_load(&chunks_run.count); at++)
+		if (chunks_run.chunks[at].first.session_slot == slot &&
+		    chunks_run.chunks[at].row_count > rows)
+			rows = chunks_run.chunks[at].row_count;
+	return rows;
+}
+
+/* prefill_shared_chunks: a prompt whose first chunk takes off behind a thin step of a decoder's and a short prompt's
+ * rows, after a long prompt was read beside that decoder or after none: its chunks hold the same rows either way, a
+ * pipeline depth's part of it at most, for the long one's bound has ended with it. */
+static void shared_bound_run(void)
+{
+	static const uint32_t lengths[SESSIONS] = { SHORT_PROMPT, SHORT_PROMPT,
+						    BOUND_PROMPT, SHORT_PROMPT,
+						    LONG_PROMPT };
+	static const uint32_t slots[] = { BOUND_SLOT - 1u, BOUND_SLOT };
+	static struct trace traces[SWITCH_VALUES][SESSIONS];
+	uint32_t largest[SWITCH_VALUES];
+	memset(traces, 0, sizeof(traces));
+	one_form = true;
+	prompt_lengths = lengths;
+	shared_chunks = true;
+	for (uint32_t behind = 0; behind < SWITCH_VALUES; behind++) {
+		struct fixture fixture;
+		open_fixture(&fixture, false, 0, 0, 0, PIPELINE_DEPTH, 1u, 0,
+			     true);
+		atomic_store(&chunks_run.count, 0u);
+		fixture.second_slot = BOUND_SLOT;
+		submit_rows(&fixture, 0, prompt, 0, SHORT_PROMPT, SHORT_LIMIT);
+		if (behind != 0)
+			submit(&fixture, LONG_SLOT);
+		uint32_t finals = 0;
+		while (finals < behind || traces[behind][0].count < WARM_TOKENS)
+			finals += take(&fixture, traces[behind]) ? 1u : 0u;
+		/* a step of the decoder's is on the card until both are there: the engine finds them as it lands */
+		submit_together(&fixture, slots, SWITCH_VALUES);
+		while (finals < behind + BOUND_SLOT + 1u)
+			finals += take(&fixture, traces[behind]) ? 1u : 0u;
+		close_fixture(&fixture);
+		largest[behind] = largest_chunk_of(BOUND_SLOT);
+	}
+	printf("a later prompt of %u tokens beside a decoder: chunks of %u rows at most, %u behind a long prompt\n",
+	       BOUND_PROMPT, largest[0], largest[1]);
+	REQUIRE(largest[0] != 0 && largest[0] < CHUNK_ROWS &&
+		largest[1] == largest[0]);
+	for (uint32_t slot = 0; slot <= BOUND_SLOT; slot++)
+		REQUIRE(same_events(&traces[0][slot], &traces[1][slot]));
+	shared_chunks = false;
+	one_form = false;
+	prompt_lengths = NULL;
+}
+
 /* prefill_shared_chunks with programs of the relaxed CMP order, whose sums follow a step's rows: refused; the same
  * driver takes the same description without it. */
 static void shared_order_refused(void)
@@ -2249,9 +2423,9 @@ static void prompts_together_run(const struct trace solo[SESSIONS],
 }
 
 /* A decode lane: decoders beside one prompt and beside two, at every order, first and bound of the lane's steps, with
- * and without --prefill_prompt_chunks: the lane takes every decoder's step, so a prompt's chunks stay whole and every
- * owner keeps solo bits whatever the order; a decoder draws while the prompt is read; the prompt is not starved, nor
- * with an image encoder, whose turn every command waits for. */
+ * and without --prefill_prompt_chunks: the lane takes every decoder's step then, so a prompt's chunks stay whole and
+ * every owner keeps solo bits whatever the order; a decoder draws while the prompt is read; the prompt is not starved,
+ * nor with an image encoder, whose turn every command waits for. */
 static void lane_runs(const struct trace solo[SESSIONS])
 {
 	for (uint32_t run = 0; run < IMAGE_MODES * PIPELINE_DEPTH; run++) {
@@ -2272,6 +2446,218 @@ static void lane_runs(const struct trace solo[SESSIONS])
 	lane_beside = 0;
 	takes_images = false;
 	images_queued = false;
+}
+
+/* lane_turns_run's launch_run: behind the launches that hold the turn's point their queue waits until the point moves
+ * on. Not in the stand-in: there the wait would keep the backend's one mutex, and with it the other queue. */
+static struct fixture *turn_fixture;
+
+MUST_CHECK static result_status
+turn_launch_run(struct device_card *card, const struct kernel_launch *launches,
+		uint32_t launch_count)
+{
+	const struct timespec pause = { 0, DELAY_NS };
+	result_status status = test_host_memory_backend.launch_run(
+		card, launches, launch_count);
+	for (uint32_t point = atomic_load(&turn_fixture->turn_point);
+	     status == STATUS_OK &&
+	     point == atomic_load(&turn_fixture->point_held) &&
+	     (card == turn_fixture->lane_card) ==
+		     (point % TURN_POINTS >= POINT_LANE_FRONT &&
+		      point % TURN_POINTS < POINT_CHUNK) &&
+	     point == atomic_load(&turn_fixture->turn_point);)
+		status = nanosleep(&pause, NULL) == 0 ? STATUS_OK :
+							STATUS_DEVICE_ERROR;
+	return status;
+}
+
+/* The next launch of point's kind holds its queue from here on, the queue of the point before goes on; events are taken
+ * until one does. */
+static void turn_point_reached(struct fixture *fixture,
+			       struct trace traces[SESSIONS],
+			       enum turn_point point)
+{
+	const uint32_t next = (atomic_load(&fixture->turn_point) / TURN_POINTS +
+			       1u) * TURN_POINTS +
+			      (uint32_t)point;
+	atomic_store(&fixture->turn_point, next);
+	while (atomic_load(&fixture->point_held) != next) {
+		bool is_final = false;
+		(void)taken_within(fixture, traces, TURN_WAIT_MS, &is_final);
+		REQUIRE(!is_final);
+	}
+}
+
+/* The queue that waits goes on, and none waits from here on. */
+static void turn_points_end(struct fixture *fixture)
+{
+	atomic_store(&fixture->turn_point, atomic_load(&fixture->turn_point) /
+							   TURN_POINTS *
+							   TURN_POINTS +
+						   POINT_NONE);
+}
+
+/* With the card's queue still held: every decoder draws on */
+static void decoders_go_on(struct fixture *fixture,
+			   struct trace traces[SESSIONS], uint32_t decoders)
+{
+	for (uint32_t slot = 0; slot < decoders; slot++)
+		for (const uint32_t count = traces[slot].count + WARM_TOKENS;
+		     traces[slot].count < count;)
+			REQUIRE(!take(fixture, traces));
+}
+
+/* One prompt beside the decoders: it comes while a decoder's step waits at `comes`. Then either the decoders draw on
+ * while its first chunk waits on the card, and again while its last step does (`leaves` none), or it is cancelled while
+ * a step waits at `leaves`. */
+static void turn_prompt_run(struct fixture *fixture,
+			    struct trace traces[SESSIONS], uint32_t decoders,
+			    enum turn_point comes, enum turn_point leaves)
+{
+	turn_point_reached(fixture, traces, comes);
+	const uint32_t lane_draws = atomic_load(&fixture->lane_draws);
+	submit(fixture, LONG_SLOT);
+	if (leaves == POINT_NONE) {
+		turn_point_reached(fixture, traces, POINT_CHUNK);
+		decoders_go_on(fixture, traces, decoders);
+		turn_point_reached(fixture, traces, POINT_LAST);
+		decoders_go_on(fixture, traces, decoders);
+		REQUIRE(atomic_load(&fixture->lane_draws) > lane_draws);
+	} else {
+		turn_point_reached(fixture, traces, leaves);
+		REQUIRE(engine_cancel(fixture->engine, LONG_SLOT) == STATUS_OK);
+	}
+	turn_points_end(fixture);
+	while (!take(fixture, traces)) {
+	}
+	REQUIRE(last_kind(&traces[LONG_SLOT]) ==
+		(uint32_t)(leaves == POINT_NONE ?
+				   GENERATION_EVENT_FINISHED_AT_LIMIT :
+				   GENERATION_EVENT_CANCELLED));
+}
+
+/* An engine with a decode lane and its decoders at work: their own prompts are read, and what was on the lane beside
+ * these has landed. */
+static void open_turns(struct fixture *fixture, struct trace traces[SESSIONS],
+		       uint32_t decoders, uint32_t beside)
+{
+	turn_fixture = fixture;
+	memset(traces, 0, SESSIONS * sizeof(traces[0]));
+	lane_beside = beside;
+	open_fixture(fixture, false, 0, 0, 0, PIPELINE_DEPTH, 1u, 0, true);
+	lane_beside = 0;
+	for (uint32_t slot = 0; slot < decoders; slot++)
+		submit(fixture, slot);
+	for (uint32_t warm = 0; warm < TURN_WARMS; warm++)
+		decoders_go_on(fixture, traces, decoders);
+}
+
+/* A decoder cancelled at every launch of a lane's step beside a prompt that is read: the prompt and the other decoders
+ * keep their solo bits, and it has them up to its end. */
+static void lane_leaver_run(const struct trace solo[SESSIONS],
+			    enum turn_point leaves, uint32_t decoders)
+{
+	static struct trace traces[SESSIONS];
+	struct fixture fixture;
+	open_turns(&fixture, traces, decoders, 1u);
+	submit(&fixture, LONG_SLOT);
+	turn_point_reached(&fixture, traces, leaves);
+	REQUIRE(engine_cancel(fixture.engine, 0) == STATUS_OK);
+	turn_points_end(&fixture);
+	for (uint32_t finals = 0; finals <= decoders;)
+		finals += take(&fixture, traces) ? 1u : 0u;
+	close_fixture(&fixture);
+	turn_fixture = NULL;
+	REQUIRE(last_kind(&traces[0]) == GENERATION_EVENT_CANCELLED &&
+		memcmp(solo[0].events, traces[0].events,
+		       (traces[0].count - 1u) * sizeof(solo[0].events[0])) ==
+			0 &&
+		same_events(&solo[LONG_SLOT], &traces[LONG_SLOT]));
+	for (uint32_t slot = 1; slot < decoders; slot++)
+		REQUIRE(same_events(&solo[slot], &traces[slot]));
+}
+
+/* A decode lane is the decoders' only while a prompt is read: two prompts one after the other beside decoders, the
+ * first coming, ending and cancelled at every launch of a step, also behind its first and its last chunk. Without a
+ * prompt no decoder's step is on the lane; with one none but the step in flight as it came is on the card's queue,
+ * where it would wait behind the chunks; a decoder changes queues twice a prompt, never between its chunks; and each
+ * owner keeps its solo bits. The runs behind these have a prompt that pauses behind each chunk (prefill_decode_share)
+ * and ends, or is cancelled behind its first. */
+static void lane_turns_run(const struct trace solo[SESSIONS])
+{
+	static struct trace traces[SESSIONS];
+	test_backend.launch_run = turn_launch_run;
+	static const enum turn_point paused_leaves[] = { POINT_NONE,
+							 POINT_CHUNK };
+	const uint32_t paused_from = POINT_LANE_FRONT * TURN_POINTS,
+		       paused_runs = POINT_LANE_FRONT * sizeof(paused_leaves) /
+				     sizeof(paused_leaves[0]);
+	for (uint32_t run = 0; run < paused_from + paused_runs; run++) {
+		const enum turn_point
+			comes = run % POINT_LANE_FRONT,
+			leaves = run < paused_from ?
+					 run / POINT_LANE_FRONT :
+					 paused_leaves[(run - paused_from) /
+						       POINT_LANE_FRONT];
+		const uint32_t decoders = (run & 1u) == 0 ? 1u :
+							    SHORT_OWNERS - 1u,
+			       beside = 1u + (run >> 1u & 1u);
+		struct fixture fixture;
+		lane_share = run < paused_from ? 0 : TEST_SHARE;
+		open_turns(&fixture, traces, decoders, beside);
+		const uint32_t lane_draws = atomic_load(&fixture.lane_draws);
+		uint32_t changes_before[SHORT_OWNERS];
+		for (uint32_t slot = 0; slot < decoders; slot++)
+			changes_before[slot] =
+				atomic_load(&fixture.queue_changes[slot]);
+		decoders_go_on(&fixture, traces, decoders);
+		REQUIRE(atomic_load(&fixture.lane_draws) == lane_draws);
+		turn_prompt_run(&fixture, traces, decoders, comes, leaves);
+		REQUIRE(leaves != POINT_NONE ||
+			atomic_load(&fixture.card_draws) == 0);
+		if (leaves == POINT_NONE)
+			REQUIRE(same_events(&solo[LONG_SLOT],
+					    &traces[LONG_SLOT]));
+		traces[LONG_SLOT].count = 0;
+		turn_prompt_run(&fixture, traces, decoders, comes, POINT_NONE);
+		REQUIRE(same_events(&solo[LONG_SLOT], &traces[LONG_SLOT]));
+		uint32_t left = SHORT_LIMIT;
+		for (uint32_t slot = 0; slot < decoders; slot++)
+			left = SHORT_LIMIT - traces[slot].count < left ?
+				       SHORT_LIMIT - traces[slot].count :
+				       left;
+		for (uint32_t finals = 0; finals < decoders;)
+			finals += take(&fixture, traces) ? 1u : 0u;
+		close_fixture(&fixture);
+		turn_fixture = NULL;
+		uint32_t most_changes = 0;
+		for (uint32_t slot = 0; slot < decoders; slot++) {
+			const uint32_t changes =
+				atomic_load(&fixture.queue_changes[slot]) -
+				changes_before[slot];
+			REQUIRE(same_events(&solo[slot], &traces[slot]) &&
+				changes >= TURN_QUEUES &&
+				changes <= TURN_CHANGES_MOST &&
+				(left < WARM_TOKENS ||
+				 fixture.last_queue[slot] == 0));
+			most_changes = changes > most_changes ? changes :
+								most_changes;
+		}
+		printf("lane turns: %u decoders, %u steps beside, share %u, a prompt comes at launch %u, %s %u: %u of"
+		       " their draws on the lane, %u changes at most, %u left behind the prompts\n",
+		       decoders, beside, lane_share, (uint32_t)comes,
+		       leaves == POINT_NONE ? "ends" : "cancelled at launch",
+		       (uint32_t)leaves,
+		       atomic_load(&fixture.lane_draws) - lane_draws,
+		       most_changes, left);
+	}
+	lane_share = 0;
+	for (enum turn_point leaves = POINT_LANE_FRONT; leaves < POINT_CHUNK;
+	     leaves++) {
+		lane_leaver_run(solo, leaves, 1u);
+		lane_leaver_run(solo, leaves, SHORT_OWNERS - 1u);
+	}
+	test_backend.launch_run = test_host_memory_backend.launch_run;
 }
 
 /* prefill_decode_share: a chunk lasts a hundred launches of a decode round, so as much time again holds many of them;
@@ -2651,6 +3037,61 @@ static void request_before_sleep(struct inference_engine *engine)
 	(void)engine;
 	if (atomic_exchange(&seam_is_due, false))
 		submit(seam_fixture, SEAM_SLOT);
+}
+
+static struct chunk_list chunks_named;
+static void chunk_named(const struct step_row_record *rows, uint32_t row_count)
+{
+	chunk_listed(&chunks_named, rows, row_count);
+}
+
+/* The rows that step_chunk_expected names behind a chunk: of a prompt alone every chunk but its first has been named
+ * before it runs, row for row; of two prompts beside a decoder most have, and every prompt keeps its solo events. */
+static void named_chunks_run(const struct trace solo[SESSIONS])
+{
+	static const uint32_t slots[] = { LONG_SLOT, SECOND_LONG_SLOT };
+	for (uint32_t prompts = 1; prompts <= SWITCH_VALUES; prompts++) {
+		struct fixture fixture;
+		struct trace traces[SESSIONS] = { 0 };
+		open_fixture(&fixture, false, 0, 0, 0, PIPELINE_DEPTH, 1u, 0,
+			     true);
+		fixture.second_slot = SECOND_LONG_SLOT;
+		atomic_store(&chunks_run.count, 0u);
+		atomic_store(&chunks_named.count, 0u);
+		step_expected_seam = chunk_named;
+		if (prompts == 1u) {
+			submit(&fixture, slots[0]);
+		} else {
+			submit(&fixture, 0);
+			while (traces[0].count < WARM_TOKENS)
+				REQUIRE(!take(&fixture, traces));
+			submit_together(&fixture, slots, prompts);
+		}
+		const uint32_t commands = prompts == 1u ? 1u : prompts + 1u;
+		uint32_t finals = 0;
+		while (finals < commands)
+			finals += take(&fixture, traces) ? 1u : 0u;
+		close_fixture(&fixture);
+		step_expected_seam = NULL;
+		REQUIRE(same_events(&solo[LONG_SLOT], &traces[LONG_SLOT]));
+		const uint32_t ran = atomic_load(&chunks_run.count),
+			       named = atomic_load(&chunks_named.count);
+		uint32_t found = 0;
+		for (uint32_t chunk = 0; chunk < ran; chunk++) {
+			uint32_t at = 0;
+			while (at < named &&
+			       memcmp(&chunks_named.chunks[at],
+				      &chunks_run.chunks[chunk],
+				      sizeof(chunks_run.chunks[chunk])) != 0)
+				at++;
+			found += at < named ? 1u : 0u;
+		}
+		printf("named chunks, %u prompts: %u of %u chunks were named before, in %u forecasts\n",
+		       prompts, found, ran, named);
+		REQUIRE(ran > SWITCH_VALUES && ran < NAMED_MOST &&
+			(prompts == 1u ? found + 1u == ran :
+					 found * SWITCH_VALUES >= ran));
+	}
 }
 
 /* A request that comes while the lock is open between a turn's looks and its sleep (engine_sleep_seam) is read by the
@@ -3188,10 +3629,12 @@ int main(void)
 	mixed_chunks_run();
 	mixed_first_run();
 	mixed_follower_run();
+	shared_bound_run();
 	shared_order_refused();
 	image_windows_run();
 	shared_crowd_run();
 	lane_runs(solo);
+	lane_turns_run(solo);
 	for (uint32_t queued = 0; queued < SWITCH_VALUES; queued++) {
 		prompts_together_run(solo, queued != 0);
 		later_prompts_run(queued != 0);
@@ -3202,6 +3645,7 @@ int main(void)
 	share_runs(solo);
 #if CHECKING_HOOKS_ENABLED
 	request_before_sleep_run(solo);
+	named_chunks_run(solo);
 #endif
 	for (uint32_t batch = 0; batch < SWITCH_VALUES; batch++)
 		for (uint32_t depth = 1;

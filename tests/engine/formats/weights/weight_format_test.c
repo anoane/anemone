@@ -50,6 +50,11 @@
 #define TRELLIS_CUT \
 	128u /* an EXL3 matrix's rotations, and FITQ's wide input rotation */
 #define WIDE_ROTATION 1024u
+#define FITQ2_OUTPUTS 5120u
+#define FITQ2_INPUTS 2304u
+#define FITQ2_LARGEST 0xFFFFFF80u /* the last whole rotation of 32 bits */
+#define FITQ2_LARGEST_BYTES \
+	0xFFFFFF0800003C00ull /* its square, and 8 bytes a channel */
 #define MOST_TEST_BYTES 1048576u                /* far above any matrix this test holds in memory */
 #define MOST_INDEX_DIGITS 8u                    /* an index below MOST_TEST_BYTES has 5 digits of 4 bits */
 #define FILL_SEED 0x57454947485453ull
@@ -165,6 +170,7 @@ static void test_operations_of(void)
 		[WEIGHT_FORMAT_EXL3_A4NX] = true,
 		[WEIGHT_FORMAT_EXL3_FITQ] = true,
 		[WEIGHT_FORMAT_EXL3_FITQ_H1024] = true,
+		[WEIGHT_FORMAT_FITQ2] = true,
 	};
 	static const uint32_t bits_outside_the_enumeration[] = {
 		WEIGHT_FORMAT_COUNT,
@@ -222,7 +228,7 @@ static bool same_words(const char *first, const char *second)
 }
 
 /* What the host reads of a format in its entry, written here a second time: the original checkpoints' two formats and
- * the four of the expert maps; and the entry a codebook and an input rotation lead back to */
+ * the five of the expert maps; and the entry a codebook and an input rotation lead back to */
 static void test_entries(void)
 {
 	static const struct known_entry {
@@ -243,6 +249,8 @@ static void test_entries(void)
 		{ WEIGHT_FORMAT_EXL3_FITQ_H1024, "fitq_h1024", "FITQ",
 		  EXL3_CODEBOOK_FITQ, WIDE_ROTATION, TRELLIS_CUT,
 		  WIDE_ROTATION },
+		{ WEIGHT_FORMAT_FITQ2, "fitq2", "FITQ2", EXL3_CODEBOOK_FITQ2, 0,
+		  TRELLIS_CUT, TRELLIS_CUT },
 	};
 	uint32_t carried = 0;
 	for (uint32_t bits = 0; bits < WEIGHT_FORMAT_COUNT; bits++)
@@ -403,6 +411,48 @@ static void test_stored_byte_count(void)
         expect(sizes.stored_byte_count == UNTOUCHED_COUNT && sizes.weight_count == 0 && sizes.scale_count == 0,
                "a shape that the reference refuses leaves its sizes untouched");
     }
+}
+
+/* An expert's down matrix [5120, 2304] in FITQ2 at every stored width, the bytes by hand: 46,080 tiles of 16, 24, ...
+ * 256 bytes, (5120 + 2304) FP16 rotations and 5,120 FP32 row scales. No other width, no shape off the rotations. */
+static void test_fitq2_byte_counts(void)
+{
+	static const uint64_t of_width[] = {
+		0, /* no width */
+		772608u,  1141248u, 1509888u, 1878528u, 2247168u, 2615808u,
+		2984448u, 3721728u, 4459008u, 5196288u, 5933568u, 6670848u,
+		7408128u, 8145408u, 8882688u, 11831808u
+	};
+	const struct weight_format_operations *const fitq2 =
+		weight_format_operations_of(WEIGHT_FORMAT_FITQ2);
+	if (fitq2 == NULL) {
+		expect(false, "FITQ2 has an entry");
+		return;
+	}
+	struct matrix_shape_record shape = { FITQ2_OUTPUTS, FITQ2_INPUTS, 0,
+					     0 };
+	for (uint32_t width = 0; width <= COUNT_OF(of_width); width++) {
+		uint64_t byte_count = UNTOUCHED_COUNT;
+		const bool is_width = width != 0 && width < COUNT_OF(of_width);
+		shape.bits_per_weight = width;
+		expect_status(fitq2->stored_byte_count(&shape, &byte_count),
+			      is_width ? NO_ERROR : INVALID,
+			      "FITQ2: a stored width, or none");
+		expect_count(byte_count,
+			     is_width ? of_width[width] : UNTOUCHED_COUNT,
+			     "FITQ2: the bytes at a stored width");
+	}
+	shape.bits_per_weight = EXL3_FITQ2_PLAIN8;
+	shape.input_size = FITQ2_INPUTS + INPUTS_PER_SCALE;
+	uint64_t byte_count = UNTOUCHED_COUNT;
+	expect_status(fitq2->stored_byte_count(&shape, &byte_count), INVALID,
+		      "FITQ2: inputs that end inside a rotation");
+	/* a byte a weight of the largest whole shape still fits 64 bits */
+	shape.input_size = shape.output_size = FITQ2_LARGEST;
+	expect_status(fitq2->stored_byte_count(&shape, &byte_count), NO_ERROR,
+		      "FITQ2: the largest shape");
+	expect_count(byte_count, FITQ2_LARGEST_BYTES,
+		     "FITQ2: the largest shape's bytes");
 }
 
 /* ---- the values of the codes ---- */
@@ -866,6 +916,7 @@ static void test_reference_refusals(void)
 		WEIGHT_FORMAT_EXL3_A4NX,
 		WEIGHT_FORMAT_EXL3_FITQ,
 		WEIGHT_FORMAT_EXL3_FITQ_H1024,
+		WEIGHT_FORMAT_FITQ2,
 		WEIGHT_FORMAT_COUNT,
 		UINT32_MAX,
 	};
@@ -955,6 +1006,7 @@ int main(void)
     test_operations_of();
     test_entries();
     test_stored_byte_count();
+    test_fitq2_byte_counts();
     test_values();
     test_reference_refusals();
     test_known_places();

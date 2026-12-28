@@ -135,7 +135,8 @@ static const char *split_names(char text[SPLIT_NAMES_BYTES],
 	for (uint32_t code = 0; code < WEIGHT_FORMAT_COUNT; code++)
 		for (uint32_t split = 0; split < GPU_SPLITS; split++) {
 			const struct gpu_split *const row = &gpu_splits[split];
-			if ((uint32_t)row->map_format == code &&
+			if (row->weights_family == WEIGHTS_EXL3 &&
+			    (uint32_t)row->map_format == code &&
 			    (format == WEIGHT_FORMAT_NONE ?
 				     row->original_layers !=
 					     ORIGINAL_LAYERS_REFUSED :
@@ -512,9 +513,12 @@ static bool pack_widths(struct reading *reading, const struct pack_record *pack,
 				PACK_NOT_FOUND;
 		const struct pack_tensor *const tensor =
 			found != PACK_NOT_FOUND ? &tensors[found] : NULL;
+		/* FITQ2's stored widths are its codes' numbers: no map of EXL3 widths holds them */
 		const uint32_t bits_x2 =
-			tensor != NULL ? exl3_bits_x2(tensor->bits_per_weight) :
-					 0u;
+			tensor != NULL && tensor->weight_format !=
+						  WEIGHT_FORMAT_FITQ2 ?
+				exl3_bits_x2(tensor->bits_per_weight) :
+				0u;
 		if (tensor == NULL ||
 		    !exl3_format_is_trellis(
 			    (enum weight_format_code)tensor->weight_format) ||

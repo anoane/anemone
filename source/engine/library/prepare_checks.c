@@ -8,7 +8,7 @@
 #include <inttypes.h>
 #include <string.h>
 
-#include "common/hooks.h"
+#include "common/refusal.h"
 
 enum launch_dimension { DIMENSION_X, DIMENSION_Y, DIMENSION_Z, DIMENSION_COUNT };
 
@@ -19,7 +19,7 @@ bool prepare_arguments_are_given(const char *what, const void *description,
 				 const void *kernels, const void *launches_out)
 {
     if (description == NULL || kernels == NULL || launches_out == NULL) {
-	    LOG_ERROR("%s: a missing argument", what);
+	    REFUSED("%s: a missing argument", what);
 	    return false;
     }
     return true;
@@ -29,8 +29,8 @@ bool prepare_kernel_is_prepared(const char *what, uint32_t kernel,
 				const char *function_name)
 {
 	if (kernel == BACKEND_NO_KERNEL) {
-		LOG_ERROR("%s: the kernel %s is not prepared", what,
-			  function_name);
+		REFUSED("%s: the kernel %s is not prepared", what,
+			function_name);
 		return false;
 	}
     return true;
@@ -39,8 +39,8 @@ bool prepare_kernel_is_prepared(const char *what, uint32_t kernel,
 bool prepare_reserved_is_zero(const char *what, uint32_t reserved_zero)
 {
     if (reserved_zero != 0) {
-	    LOG_ERROR("%s: a reserved field of the description is not zero",
-		      what);
+	    REFUSED("%s: a reserved field of the description is not zero",
+		    what);
 	    return false;
     }
     return true;
@@ -55,33 +55,33 @@ bool prepare_ranges_are_valid(const char *what,
         const uint64_t byte_offset = checked->range->byte_offset;
         const uint64_t byte_count = checked->range->byte_count;
 	if (byte_offset % LINEAR_OFFSET_ALIGNMENT_BYTES != 0) {
-		LOG_ERROR("%s: the range of %s begins at byte %" PRIu64
-			  ": an offset is a multiple of %u",
-			  what, checked->name, byte_offset,
-			  LINEAR_OFFSET_ALIGNMENT_BYTES);
+		REFUSED("%s: the range of %s begins at byte %" PRIu64
+			": an offset is a multiple of %u",
+			what, checked->name, byte_offset,
+			LINEAR_OFFSET_ALIGNMENT_BYTES);
 		return false;
 	}
 	if (byte_offset > arena_byte_count || byte_count > arena_byte_count - byte_offset) {
-		LOG_ERROR("%s: the range of %s, %" PRIu64
-			  " bytes from byte %" PRIu64
-			  ", leaves the arena of %" PRIu64 " bytes",
-			  what, checked->name, byte_count, byte_offset,
-			  arena_byte_count);
+		REFUSED("%s: the range of %s, %" PRIu64
+			" bytes from byte %" PRIu64
+			", leaves the arena of %" PRIu64 " bytes",
+			what, checked->name, byte_count, byte_offset,
+			arena_byte_count);
 		return false;
         }
         if (checked->is_matrix && byte_count != checked->touched_byte_count) {
-		LOG_ERROR("%s: the range of %s holds %" PRIu64
-			  " bytes: its format stores %" PRIu64 " for its shape",
-			  what, checked->name, byte_count,
-			  checked->touched_byte_count);
+		REFUSED("%s: the range of %s holds %" PRIu64
+			" bytes: its format stores %" PRIu64 " for its shape",
+			what, checked->name, byte_count,
+			checked->touched_byte_count);
 		return false;
         }
         if (!checked->is_matrix &&
             (checked->touched_byte_count == UINT64_MAX || byte_count < checked->touched_byte_count)) {
-		LOG_ERROR("%s: the range of %s holds %" PRIu64
-			  " bytes: the launches touch %" PRIu64 " there",
-			  what, checked->name, byte_count,
-			  checked->touched_byte_count);
+		REFUSED("%s: the range of %s holds %" PRIu64
+			" bytes: the launches touch %" PRIu64 " there",
+			what, checked->name, byte_count,
+			checked->touched_byte_count);
 		return false;
         }
     }
@@ -95,8 +95,7 @@ bool prepare_ranges_are_valid(const char *what,
 				second->byte_offset + second->byte_count &&
 			second->byte_offset <
 				first->byte_offset + first->byte_count) {
-			    LOG_ERROR(
-				    "%s: the ranges of %s and of %s share a byte",
+			    REFUSED("%s: the ranges of %s and of %s share a byte",
 				    what, ranges[first_index].name,
 				    ranges[second_index].name);
 			    return false;

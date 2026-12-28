@@ -34,6 +34,7 @@
 #include "engine/library/exl3/exl3.h"
 #include "engine/library/exl3/exl3_tc.h"
 #include "engine/library/exl3/exl3_tp.h"
+#include "engine/library/fitq2/fitq2_dense.h"
 #include "engine/library/moe/expert_producer.h"
 #include "common/hooks.h"
 #include "models/deepseek_v41_flash/hyper_connection/ds41f_hyper_connection.h"
@@ -297,6 +298,10 @@ MUST_CHECK result_status ds41f_matrix_of(const struct ds41f_builder *b,
 	*matrix_out = (struct linear_matrix){
 		tensor->stored, tensor->shape, tensor->weight_format, 0, 0, 0
 	};
+	if (ds41f_fitq2_matrix(tensor)) {
+		matrix_out->slice_count = 1; /* its sums are whole numbers */
+		return DS41F_OK;
+	}
 	if (is_dense_shard(b, tensor))
 		return dense_shard_matrix(b, family, matrix_out);
 	if (b->tensor_layer != NULL && !b->tensor_layer->exact_output_shards) {
@@ -523,6 +528,102 @@ MUST_CHECK result_status ds41f_trunk(struct ds41f_builder *b,
 			      second, second_output);
 }
 
+static struct fitq2_dense_description
+fitq2_description_of(const struct ds41f_builder *b,
+		     const struct linear_trunk_bfloat16_description *product,
+		     struct linear_range workspace, float step_floor)
+{
+	const struct matrix_shape_record *const shape = &product->matrix.shape;
+	const struct fitq2_dense_description description = {
+		.matrix = product->matrix.stored,
+		.input_signs = { product->matrix.stored.byte_offset +
+					 exl3_stored_suh_offset(
+						 EXL3_CODEBOOK_FITQ2,
+						 shape->input_size,
+						 shape->output_size,
+						 shape->bits_per_weight),
+				 (uint64_t)shape->input_size *
+					 EXL3_HALF_BYTES },
+		.values = product->values,
+		.workspace = workspace,
+		.output = product->output,
+		.inputs = shape->input_size,
+		.outputs = shape->output_size,
+		.segment_count = product->segment_count,
+		.row_count = product->row_count,
+		.code = shape->bits_per_weight - EXL3_FITQ2_FQ0P5,
+		.step_floor = step_floor,
+		.arithmetic_class = b->arithmetic_class,
+		.is_plain = b->plan->fitq2_fast == 0
+	};
+	return description;
+}
+
+/* Every product of a FITQ 2.0 folder's matrix makes its own operands. In the quantized rows' array what else reads it
+ * lies ahead of the layer's first one; the others are ds41f_site_workspace's and groups_workspace's
+ * (ds41f_program_attention.c). */
+MUST_CHECK result_status
+ds41f_fitq2_product(struct ds41f_builder *b,
+		    const struct linear_trunk_bfloat16_description *product,
+		    struct linear_range workspace, float step_floor)
+{
+	const struct fitq2_dense_description description =
+		fitq2_description_of(b, product, workspace, step_floor);
+	struct kernel_launch launches[FITQ2_DENSE_LAUNCHES];
+	uint32_t count = 0;
+	result_status status =
+		fitq2_dense_prepare(&description, b->arena, b->backend,
+				    b->cards[b->card], launches, &count);
+	for (uint32_t launch = 0; launch < count && status == DS41F_OK;
+	     launch++)
+		status = ds41f_put(b, &launches[launch]);
+	return status;
+}
+
+MUST_CHECK result_status
+ds41f_fitq2_gate_up(struct ds41f_builder *b,
+		    const struct linear_trunk_bfloat16_description
+			    products[DS41F_GATE_AND_UP],
+		    struct linear_range workspace, float step_floor)
+{
+	const struct fitq2_dense_description up =
+		fitq2_description_of(b, &products[1], workspace, step_floor);
+	const struct fitq2_dense_pair pair = {
+		.gate = fitq2_description_of(b, &products[0], workspace,
+					     step_floor),
+		.up_matrix = up.matrix,
+		.up_input_signs = up.input_signs,
+		.up_output = up.output,
+		.counters = b->tensor_layer != NULL ?
+				    b->tensor_layer->fitq2_counters :
+				    b->plan->cards[b->card].fitq2_counters
+	};
+	struct kernel_launch launch;
+	result_status status = DS41F_OK;
+	if (up.code == pair.gate.code && fitq2_dense_pair_fits(&pair)) {
+		status = fitq2_dense_pair_prepare(&pair, 0, b->arena,
+						  b->backend, b->cards[b->card],
+						  &launch);
+		return DS41F_THEN(ds41f_put(b, &launch));
+	}
+	status = ds41f_fitq2_product(b, &products[0], workspace, step_floor);
+	return DS41F_THEN(
+		ds41f_fitq2_product(b, &products[1], workspace, step_floor));
+}
+
+/* Rule: a layer's products come ahead of its first span's queries or behind its last core, whose scratch lies over the
+ * experts' workspace too (ds41f_plan.h, core_span_offset), and its experts behind both. */
+struct linear_range ds41f_site_workspace(const struct ds41f_builder *b,
+					 struct linear_range own)
+{
+	const struct linear_range experts =
+		b->plan->cards[b->card].fitq2_workspace;
+	return b->tensor_layer == NULL && b->rows > LINEAR_MAXIMUM_ROWS &&
+			       experts.byte_count > own.byte_count ?
+		       experts :
+		       own;
+}
+
 /* Preserve the BF16 inputs of EXL3 attention, with the sibling's four ordered product slices. */
 MUST_CHECK result_status ds41f_exl3_trunk_bfloat16(
 	struct ds41f_builder *b, const struct ds41f_tensor *matrix,
@@ -539,6 +640,13 @@ MUST_CHECK result_status ds41f_exl3_trunk_bfloat16(
 		.row_count = b->rows,
 		.segment_count = 1
 	};
+	if (ds41f_fitq2_matrix(matrix))
+		return ds41f_fitq2_product(
+			b, &description,
+			ds41f_site_workspace(
+				b, ds41f_scratch_range(
+					   b, DS41F_ARRAY_ROW_OPERANDS)),
+			0.0f);
 	struct kernel_launch *const launch = ds41f_slots(b, 1);
 	/* ordered_wide: more than 8 rows by the ordered wide form (the reference's bits at any row count, the tensor
      * cores) in place of the wide-four chains */
@@ -565,8 +673,10 @@ MUST_CHECK result_status ds41f_exl3_trunk_bfloat16(
 MUST_CHECK result_status
 ds41f_groups_product(struct ds41f_builder *b,
 		     const struct linear_trunk_bfloat16_description *groups,
-		     int32_t fold_reference)
+		     struct linear_range workspace, int32_t fold_reference)
 {
+	if (groups->matrix.weight_format == WEIGHT_FORMAT_FITQ2)
+		return ds41f_fitq2_product(b, groups, workspace, 0.0f);
 	struct kernel_launch *const launch = ds41f_slots(b, 1);
 	if (DS41F_OFFICIAL_REFERENCE(b->plan->limits) != 0)
 		return ds41f_official_linear_woa_prepare(

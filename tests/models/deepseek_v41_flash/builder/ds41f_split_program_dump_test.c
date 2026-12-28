@@ -11,10 +11,10 @@
  * - The cases: one for each distinct setting of the axis rows (cli_axes.inc: a row's GPU split, inserted settings
  *   and slot rule; a held row inserts none and is counted), named by its first row and run at --session_slots=8 where
  *   the row applies only there; then the knob cases below, which no axis row reaches (among them the prefill caps
- *   between a ladder's rungs, so the list's cap insertion is dumped), and TP4_FITQ's on FITQ maps whose layers hold one
- *   suh each (suh_cases): on every one the TC MoE's launches of a card must name that card's own suh. Every row that
- *   is not held must parse, or the run fails. A case whose programs equal an earlier case's byte for byte is dumped as
- *   that case's.
+ *   between a ladder's rungs, so the list's cap insertion is dumped), TP4_FITQ's on FITQ maps whose layers hold one
+ *   suh each (suh_cases): on every one the TC MoE's launches of a card must name that card's own suh; and TP4_FITQ2's
+ *   and PP5_FITQ2's on FITQ 2.0 maps (fitq2_maps). Every row that is not held must parse, or the run fails. A case
+ *   whose programs equal an earlier case's byte for byte is dumped as that case's.
  * - A case runs in a child of its own (pristine cli state): its serve's options axis-expanded and parsed as
  *   the cli does, on the model's tables (ds41f_test_pack.h, with the draft; an EXL3 row's in their EXL3 form, a
  *   PP5_A4NX row's in the hybrid form of R5: layers 29 to 39, the PRO's, original). Its
@@ -94,6 +94,8 @@
 #define DUMP_WAIT_NANOSECONDS 1000000000ull
 #define DUMP_SMOKE_CHUNK_ROWS 1024u
 #define DUMP_CASE_MOST_WORDS 12u /* a case's options */
+#define DUMP_FITQ2_FIXED_WORDS 2u /* a FITQ 2.0 case's split and folder */
+#define DUMP_FITQ2_MOST_WORDS 4u /* and its own */
 #define DUMP_WORD_BYTES 192u /* a layout's word fits */
 /* PP5's base layout, given by the user */
 #define DUMP_R5_LAYOUT_WORD                                                        \
@@ -102,8 +104,15 @@
 	"layers 29..39: card 4; head: card 4; draft head: card 4"
 #define DUMP_PP5_A4NX_ORIGINAL_FIRST \
 	29u /* R5's first PRO layer: PP5_A4NX's hybrid map original from it */
+#define DUMP_PP5_FITQ2_ORIGINAL_FIRST \
+	32u /* PP5_FITQ2's first original layer unless it is given */
+#define DUMP_TP4_FITQ2_ORIGINAL_FIRST \
+	36u /* TP4_FITQ2's last four layers original: their slices move with the layer */
+#define DUMP_TP4_FITQ2_ORIGINAL_WORD "--fitq2_original_from=36"
+#define DUMP_STEP_FLOOR \
+	0x1p-7f /* a FITQ 2.0 layer's least activation step, a power of two */
 #define DUMP_MOST_PROGRAMS 96u
-#define DUMP_MOST_CASES 160u /* the axis cases and the knob cases, with room */
+#define DUMP_MOST_CASES 192u /* the axis cases and the knob cases, with room */
 #define DUMP_NO_CARD UINT32_MAX
 #define DUMP_CASE_OPTION "--case="
 #define DUMP_BATCH_SLOTS \
@@ -183,12 +192,12 @@ struct dump_case {
 	char name[DUMP_NAME_BYTES];
 	const char *options[DUMP_CASE_MOST_WORDS];
 	enum ds41f_test_model_v41_change_kind pack_kind;
+	enum dump_folds folds;
 	bool text_only; /* PP5: a pack without the tower */
 	bool grid; /* the grid's programs beside the serve's */
-	enum dump_folds folds;
 	bool is_refused; /* the case's parse is refused, which is what it holds */
 	bool one_suh; /* a storage of one suh a FITQ layer, whose layers must keep it once a card */
-	uint16_t pack_value; /* DS41F_TEST_MODEL_V41_CHANGE_MIXED's map */
+	uint32_t pack_value; /* DS41F_TEST_MODEL_V41_CHANGE_MIXED's map, or _FITQ2's */
 };
 
 /* The cases no axis row reaches: each split's grid, the head offloads, the relaxed CMP order's two fold outcomes, a
@@ -199,18 +208,18 @@ static const struct dump_case knob_cases[] = {
 	{ "pp5",
 	  { "--placement=pp5" },
 	  DS41F_TEST_MODEL_V41_CHANGE_NONE,
+	  DUMP_FOLDS_REFUSED,
 	  false,
 	  true,
-	  DUMP_FOLDS_REFUSED,
 	  false,
 	  false,
 	  0 },
 	{ "pp5_text",
 	  { "--placement=pp5" },
 	  DS41F_TEST_MODEL_V41_CHANGE_NONE,
+	  DUMP_FOLDS_REFUSED,
 	  true,
 	  false,
-	  DUMP_FOLDS_REFUSED,
 	  false,
 	  false,
 	  0 },
@@ -219,18 +228,18 @@ static const struct dump_case knob_cases[] = {
 	{ "pp5_head_leased",
 	  { "--placement=pp5", "--original_head_offload=1" },
 	  DS41F_TEST_MODEL_V41_CHANGE_NONE,
-	  false,
-	  false,
 	  DUMP_FOLDS_REFUSED,
+	  false,
+	  false,
 	  false,
 	  false,
 	  0 },
 	{ "pp5_head_banks",
 	  { "--placement=pp5", "--original_head_offload=2" },
 	  DS41F_TEST_MODEL_V41_CHANGE_NONE,
-	  false,
-	  false,
 	  DUMP_FOLDS_REFUSED,
+	  false,
+	  false,
 	  false,
 	  false,
 	  0 },
@@ -238,9 +247,9 @@ static const struct dump_case knob_cases[] = {
 	  { "--placement=pp5", DUMP_R5_LAYOUT_WORD,
 	    "--original_head_offload=1" },
 	  DS41F_TEST_MODEL_V41_CHANGE_NONE,
-	  false,
-	  false,
 	  DUMP_FOLDS_REFUSED,
+	  false,
+	  false,
 	  true,
 	  false,
 	  0 },
@@ -248,54 +257,65 @@ static const struct dump_case knob_cases[] = {
 	  { "--placement=pp5", "--concurrency=multiple",
 	    "--original_head_offload=2" },
 	  DS41F_TEST_MODEL_V41_CHANGE_NONE,
-	  false,
-	  false,
 	  DUMP_FOLDS_REFUSED,
+	  false,
+	  false,
 	  false,
 	  false,
 	  0 },
 	{ "pp5_relaxed",
 	  { "--placement=pp5", "--numerics=relaxed", "--cmp_order=relaxed" },
 	  DS41F_TEST_MODEL_V41_CHANGE_NONE,
-	  false,
-	  false,
 	  DUMP_FOLDS_REFUSED,
+	  false,
+	  false,
 	  false,
 	  false,
 	  0 },
 	{ "pp5_relaxed_admitted",
 	  { "--placement=pp5", "--numerics=relaxed", "--cmp_order=relaxed" },
 	  DS41F_TEST_MODEL_V41_CHANGE_NONE,
-	  false,
-	  false,
 	  DUMP_FOLDS_ADMITTED,
+	  false,
+	  false,
+	  false,
+	  false,
+	  0 },
+	/* an A4NX layer has no scales for the relaxed order to read, only the PRO's original layers have */
+	{ "pp5_a4nx_relaxed",
+	  { "--placement=pp5_a4nx", "--numerics=relaxed",
+	    "--cmp_order=relaxed" },
+	  DS41F_TEST_MODEL_V41_CHANGE_HYBRID,
+	  DUMP_FOLDS_ADMITTED,
+	  false,
+	  false,
 	  false,
 	  false,
 	  0 },
 	{ "pp5_index_keys_fp4",
 	  { "--placement=pp5", "--index_keys_fp4=1" },
 	  DS41F_TEST_MODEL_V41_CHANGE_NONE,
-	  false,
-	  false,
 	  DUMP_FOLDS_REFUSED,
+	  false,
+	  false,
 	  false,
 	  false,
 	  0 },
 	{ "pp5_context_131072",
 	  { "--placement=pp5", "--context_tokens=131072" },
 	  DS41F_TEST_MODEL_V41_CHANGE_NONE,
-	  false,
-	  false,
 	  DUMP_FOLDS_REFUSED,
+	  false,
+	  false,
 	  false,
 	  false,
 	  0 },
 	{ "pp5_pro_emulation",
 	  { "--placement=pp5", "--pro_emulation=1" },
 	  DS41F_TEST_MODEL_V41_CHANGE_NONE,
-	  false,
-	  false,
 	  DUMP_FOLDS_REFUSED,
+	  false,
+	  false,
 	  false,
 	  false,
 	  0 },
@@ -303,54 +323,54 @@ static const struct dump_case knob_cases[] = {
 	  { "--placement=pp5", "--session_slots=1",
 	    "--prefill_decode_rows=512" },
 	  DS41F_TEST_MODEL_V41_CHANGE_NONE,
-	  false,
-	  false,
 	  DUMP_FOLDS_REFUSED,
+	  false,
+	  false,
 	  false,
 	  false,
 	  0 },
 	{ "pp5_decode_768",
 	  { "--placement=pp5", "--prefill_decode_rows=768" },
 	  DS41F_TEST_MODEL_V41_CHANGE_NONE,
-	  false,
-	  false,
 	  DUMP_FOLDS_REFUSED,
+	  false,
+	  false,
 	  false,
 	  false,
 	  0 },
 	{ "pp5_chunk_512",
 	  { "--placement=pp5", "--prefill_chunk_rows=512" },
 	  DS41F_TEST_MODEL_V41_CHANGE_NONE,
-	  false,
-	  false,
 	  DUMP_FOLDS_REFUSED,
+	  false,
+	  false,
 	  false,
 	  false,
 	  0 },
 	{ "tp4_pro",
 	  { "--placement=tp4_pro" },
 	  DS41F_TEST_MODEL_V41_CHANGE_NONE,
+	  DUMP_FOLDS_REFUSED,
 	  false,
 	  true,
-	  DUMP_FOLDS_REFUSED,
 	  false,
 	  false,
 	  0 },
 	{ "tp4_pro_attention_owner",
 	  { "--placement=tp4_pro", "--tp_attention_owner=1" },
 	  DS41F_TEST_MODEL_V41_CHANGE_NONE,
-	  false,
-	  false,
 	  DUMP_FOLDS_REFUSED,
+	  false,
+	  false,
 	  false,
 	  false,
 	  0 },
 	{ "tp4_pro_bf16",
 	  { "--placement=tp4_pro", "--numerics=relaxed", "--tp_wire_bf16=1" },
 	  DS41F_TEST_MODEL_V41_CHANGE_NONE,
-	  false,
-	  false,
 	  DUMP_FOLDS_REFUSED,
+	  false,
+	  false,
 	  false,
 	  false,
 	  0 },
@@ -361,18 +381,18 @@ static const struct dump_case knob_cases[] = {
 	    "--exl3_wide_entry=0", "--tp_split_overlap=0",
 	    "--batch_draft_wide=0" },
 	  DS41F_TEST_MODEL_V41_CHANGE_NONE,
-	  false,
-	  false,
 	  DUMP_FOLDS_REFUSED,
+	  false,
+	  false,
 	  false,
 	  false,
 	  0 },
 	{ "tp2_pp2_pro",
 	  { "--placement=tp2_pp2_pro", "--numerics=relaxed", TP2_OPTIONS },
 	  DS41F_TEST_MODEL_V41_CHANGE_NONE,
+	  DUMP_FOLDS_REFUSED,
 	  false,
 	  true,
-	  DUMP_FOLDS_REFUSED,
 	  false,
 	  false,
 	  0 },
@@ -380,9 +400,9 @@ static const struct dump_case knob_cases[] = {
 	  { "--placement=tp2_single_single_pro", "--numerics=relaxed",
 	    TP2_OPTIONS },
 	  DS41F_TEST_MODEL_V41_CHANGE_NONE,
+	  DUMP_FOLDS_REFUSED,
 	  false,
 	  true,
-	  DUMP_FOLDS_REFUSED,
 	  false,
 	  false,
 	  0 },
@@ -390,18 +410,18 @@ static const struct dump_case knob_cases[] = {
 	{ "tp4_fitq_images",
 	  { "--placement=tp4_fitq", "--tp_images=1" },
 	  DS41F_TEST_MODEL_V41_CHANGE_EXL3,
-	  false,
-	  false,
 	  DUMP_FOLDS_REFUSED,
+	  false,
+	  false,
 	  false,
 	  false,
 	  0 },
 	{ "tp4_exl3",
 	  { "--placement=tp4_exl3" },
 	  DS41F_TEST_MODEL_V41_CHANGE_EXL3,
+	  DUMP_FOLDS_REFUSED,
 	  false,
 	  true,
-	  DUMP_FOLDS_REFUSED,
 	  false,
 	  false,
 	  0 },
@@ -409,9 +429,9 @@ static const struct dump_case knob_cases[] = {
 	{ "tp4_exl3_int8_prompts",
 	  { "--placement=tp4_exl3", "--exl3_prefill_form=1" },
 	  DS41F_TEST_MODEL_V41_CHANGE_EXL3,
-	  false,
-	  false,
 	  DUMP_FOLDS_REFUSED,
+	  false,
+	  false,
 	  false,
 	  false,
 	  0 },
@@ -435,6 +455,130 @@ static const char *const suh_contexts[] = { "--context_tokens=32768",
 #define DUMP_SUH_MOST_CASES                                                  \
 	(COUNT_OF(suh_maps) * COUNT_OF(suh_rotations) * COUNT_OF(suh_rows) * \
 	 COUNT_OF(suh_contexts))
+
+/* FITQ 2.0's cases: each of its splits as it starts, at the 1M context's form, with one call of the experts a chunk
+ * (2,048 rows: the long tiles' launches), with the map's dense matrices, on the plain launches, for several users;
+ * TP4's with its last four layers original, at the rotation four ways by layer (several users' set) and three ways;
+ * PP5's with the map's routed experts below its first original layer and in every layer, and in the relaxed CMP order,
+ * whose folds are the original layers' and tensors' alone */
+static const struct fitq2_map {
+	const char *name, *placement;
+	const char *options[DUMP_FITQ2_MOST_WORDS];
+	uint32_t map;
+	bool grid;
+	enum dump_folds folds;
+} fitq2_maps[] = {
+	{ "tp4_fitq2",
+	  "--placement=tp4_fitq2",
+	  { NULL },
+	  0u,
+	  true,
+	  DUMP_FOLDS_REFUSED },
+	{ "tp4_fitq2_1m",
+	  "--placement=tp4_fitq2",
+	  { "--context_tokens=1048576", "--exl3_expert_rotation=3",
+	    "--wide_rows=1024", "--tp_router_gather_rows=512" },
+	  0u,
+	  false,
+	  DUMP_FOLDS_REFUSED },
+	{ "tp4_fitq2_one_call",
+	  "--placement=tp4_fitq2",
+	  { "--tp_split_overlap=6", "--wide_rows=2048" },
+	  0u,
+	  false,
+	  DUMP_FOLDS_REFUSED },
+	{ "tp4_fitq2_dense",
+	  "--placement=tp4_fitq2",
+	  { "--fitq2_dense=1" },
+	  DS41F_TEST_FITQ2_DENSE,
+	  true,
+	  DUMP_FOLDS_REFUSED },
+	{ "tp4_fitq2_plain",
+	  "--placement=tp4_fitq2",
+	  { "--fitq2_fast=0" },
+	  0u,
+	  false,
+	  DUMP_FOLDS_REFUSED },
+	{ "tp4_fitq2_multiple",
+	  "--placement=tp4_fitq2",
+	  { "--concurrency=multiple" },
+	  0u,
+	  false,
+	  DUMP_FOLDS_REFUSED },
+	{ "tp4_fitq2_original",
+	  "--placement=tp4_fitq2",
+	  { DUMP_TP4_FITQ2_ORIGINAL_WORD, "--concurrency=multiple" },
+	  DS41F_TEST_FITQ2_ORIGINAL_FROM(DUMP_TP4_FITQ2_ORIGINAL_FIRST),
+	  true,
+	  DUMP_FOLDS_REFUSED },
+	{ "tp4_fitq2_original_three_ways",
+	  "--placement=tp4_fitq2",
+	  { DUMP_TP4_FITQ2_ORIGINAL_WORD, "--exl3_expert_rotation=3" },
+	  DS41F_TEST_FITQ2_ORIGINAL_FROM(DUMP_TP4_FITQ2_ORIGINAL_FIRST),
+	  true,
+	  DUMP_FOLDS_REFUSED },
+	{ "pp5_fitq2",
+	  "--placement=pp5_fitq2",
+	  { NULL },
+	  DS41F_TEST_FITQ2_ORIGINAL_FROM(DUMP_PP5_FITQ2_ORIGINAL_FIRST),
+	  true,
+	  DUMP_FOLDS_REFUSED },
+	{ "pp5_fitq2_every_layer",
+	  "--placement=pp5_fitq2",
+	  { "--fitq2_original_from=40" },
+	  0u,
+	  false,
+	  DUMP_FOLDS_REFUSED },
+	{ "pp5_fitq2_dense",
+	  "--placement=pp5_fitq2",
+	  { "--fitq2_original_from=40", "--fitq2_dense=1" },
+	  DS41F_TEST_FITQ2_DENSE,
+	  true,
+	  DUMP_FOLDS_REFUSED },
+	{ "pp5_fitq2_plain",
+	  "--placement=pp5_fitq2",
+	  { "--fitq2_original_from=40", "--fitq2_fast=0" },
+	  0u,
+	  false,
+	  DUMP_FOLDS_REFUSED },
+	{ "pp5_fitq2_multiple",
+	  "--placement=pp5_fitq2",
+	  { "--fitq2_original_from=40", "--concurrency=multiple" },
+	  0u,
+	  false,
+	  DUMP_FOLDS_REFUSED },
+	{ "pp5_fitq2_relaxed",
+	  "--placement=pp5_fitq2",
+	  { "--numerics=relaxed" },
+	  DS41F_TEST_FITQ2_ORIGINAL_FROM(DUMP_PP5_FITQ2_ORIGINAL_FIRST),
+	  false,
+	  DUMP_FOLDS_ADMITTED },
+	{ "pp5_fitq2_relaxed_refused",
+	  "--placement=pp5_fitq2",
+	  { "--numerics=relaxed" },
+	  DS41F_TEST_FITQ2_ORIGINAL_FROM(DUMP_PP5_FITQ2_ORIGINAL_FIRST),
+	  false,
+	  DUMP_FOLDS_REFUSED },
+	{ "pp5_fitq2_relaxed_every_layer",
+	  "--placement=pp5_fitq2",
+	  { "--fitq2_original_from=40", "--numerics=relaxed" },
+	  0u,
+	  false,
+	  DUMP_FOLDS_ADMITTED },
+	{ "pp5_fitq2_relaxed_dense",
+	  "--placement=pp5_fitq2",
+	  { "--fitq2_original_from=40", "--fitq2_dense=1",
+	    "--numerics=relaxed" },
+	  DS41F_TEST_FITQ2_DENSE,
+	  false,
+	  DUMP_FOLDS_ADMITTED },
+	{ "pp5_fitq2_fast_numerics",
+	  "--placement=pp5_fitq2",
+	  { "--numerics=fast" },
+	  DS41F_TEST_FITQ2_ORIGINAL_FROM(DUMP_PP5_FITQ2_ORIGINAL_FIRST),
+	  false,
+	  DUMP_FOLDS_ADMITTED },
+};
 
 /* The grid's WIDE and FULL rows: the engine start's ladder, its tails and thin tails, and the wide rows it takes */
 static const uint32_t chunk_rows[] = { 16,   24,   32,	 40,   48,  56,	 64,
@@ -1160,6 +1304,26 @@ static void suh_plan_check(void)
 		       STATUS_INVALID_ARGUMENT);
 }
 
+/* What a load finds in the norm in front of a FITQ 2.0 map's experts: here one step for each such layer */
+static void step_floors_give(struct ds41f_plan *own)
+{
+	for (uint32_t layer = 0; layer < DS41F_WALK_LAYERS; layer++)
+		own->fitq2_step_floor[layer] =
+			ds41f_fitq2_ffn(own, layer) ? DUMP_STEP_FLOOR : 0.0f;
+}
+
+/* step_floors_give for every plan of the split, as the load gives them */
+static void split_floors_give(bool tensor)
+{
+	step_floors_give(cli_plan());
+	const struct ds41f_tp2_model *const model =
+		tensor ? (const void *)tensor_model : NULL;
+	for (uint32_t card = 0; tensor && card < card_count; card++) {
+		step_floors_give(model->views[card]);
+		step_floors_give(model->stages[card]->model);
+	}
+}
+
 /* Each TC MoE launch of a card's program names that card's suh of a layer, and the program names every FITQ layer's in
  * its walk (a wide one: the layers below the decoder's first) */
 static void suh_launches_check(const struct execution_program *program)
@@ -1527,6 +1691,8 @@ static bool case_run(const struct dump_case *own_case)
 		folds_admit();
 	if (status == STATUS_OK && own_case->one_suh)
 		suh_plan_check();
+	if (status == STATUS_OK)
+		split_floors_give(tensor);
 	if (status == STATUS_OK && tensor) {
 		status = model_tensor()->describe(tensor_model, &build);
 		if (status != STATUS_OK)
@@ -1700,7 +1866,7 @@ static uint32_t suh_cases(struct dump_case *cases)
 				     suh_rotations[rotation], suh_rows[rows],
 				     suh_contexts[context] },
 			.pack_kind = DS41F_TEST_MODEL_V41_CHANGE_MIXED,
-			.pack_value = (uint16_t)map->map,
+			.pack_value = (uint32_t)map->map,
 			.one_suh = true
 		};
 		(void)snprintf(made->name, sizeof(made->name),
@@ -1710,6 +1876,27 @@ static uint32_t suh_cases(struct dump_case *cases)
 			       strrchr(suh_contexts[context], '=') + 1);
 	}
 	return count;
+}
+
+/* fitq2_maps' cases into cases, which hold as many: their count. The map is the pack's; no folder is read. */
+static uint32_t fitq2_cases(struct dump_case *cases)
+{
+	for (uint32_t index = 0; index < COUNT_OF(fitq2_maps); index++) {
+		const struct fitq2_map *const map = &fitq2_maps[index];
+		struct dump_case *const made = &cases[index];
+		*made = (struct dump_case){
+			.options = { map->placement, "--fitq2_dir=folder" },
+			.pack_kind = DS41F_TEST_MODEL_V41_CHANGE_FITQ2,
+			.pack_value = map->map,
+			.grid = map->grid,
+			.folds = map->folds
+		};
+		for (uint32_t word = 0; word < DUMP_FITQ2_MOST_WORDS; word++)
+			made->options[DUMP_FITQ2_FIXED_WORDS + word] =
+				map->options[word];
+		(void)snprintf(made->name, sizeof(made->name), "%s", map->name);
+	}
+	return COUNT_OF(fitq2_maps);
 }
 
 /* The child's whole output, read from its pipe */
@@ -1872,15 +2059,17 @@ int main(int argument_count, char **arguments)
 	machine.card_describe = machine_card_describe;
 	static struct dump_case cases[DUMP_MOST_CASES];
 	uint32_t rows = 0, held = 0;
-	const uint32_t axis_count = axis_cases(
-		cases,
-		DUMP_MOST_CASES - COUNT_OF(knob_cases) - DUMP_SUH_MOST_CASES,
-		&rows, &held);
+	const uint32_t axis_count =
+		axis_cases(cases,
+			   DUMP_MOST_CASES - COUNT_OF(knob_cases) -
+				   DUMP_SUH_MOST_CASES - COUNT_OF(fitq2_maps),
+			   &rows, &held);
 	uint32_t case_count = axis_count;
 	for (uint32_t index = 0; index < COUNT_OF(knob_cases); index++)
 		cases[case_count++] = knob_cases[index];
 	const uint32_t suh_count = suh_cases(&cases[case_count]);
 	case_count += suh_count;
+	case_count += fitq2_cases(&cases[case_count]);
 	static unsigned char bodies[DUMP_MOST_CASES][SHA256_DIGEST_BYTES];
 	static const char *names[DUMP_MOST_CASES];
 	uint32_t run = 0, distinct = 0;
@@ -1913,10 +2102,10 @@ int main(int argument_count, char **arguments)
 		(void)printf("axis rows %" PRIu32 ": %" PRIu32
 			     " held, the others in %" PRIu32
 			     " axis cases; %u knob cases, %" PRIu32
-			     " of one suh a layer; %" PRIu32
+			     " of one suh a layer, %u of FITQ 2.0; %" PRIu32
 			     " cases run, %" PRIu32 " distinct\n",
 			     rows, held, axis_count, COUNT_OF(knob_cases),
-			     suh_count, run, distinct);
+			     suh_count, COUNT_OF(fitq2_maps), run, distinct);
 	else
 		(void)printf("model_v41_split_program_dump_test %s: %" PRIu32
 			     " cases (%" PRIu32 " of the axis rows)\n",

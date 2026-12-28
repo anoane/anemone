@@ -1,6 +1,241 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Release notes
 
+## v0.0.21-beta
+
+Anemone v0.0.21-beta serves FITQ 2.0 folders as they are downloaded, on two new GPU splits: PP5_FITQ2, the pipeline over
+four CMP 170HX and the RTX PRO 6000, and TP4_FITQ2, the four CMP cards alone. Both are opt-in and lossy, and both were
+proven on one map:
+[Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw](https://huggingface.co/Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw)
+at revision `7909f6e2e8`, beside the original weights of checkpoint 1214. The defaults of a start without a FITQ 2.0
+folder give v0.0.20-beta's answers (release check below). Packs and maps are unchanged and need no new
+download.
+
+### New in v0.0.21-beta
+
+- **`--placement=pp5_fitq2` and `--placement=tp4_fitq2`.** The routed experts come from the folder, everything else
+  from the original pack or folder. Nothing is converted: `--fitq2_dir` names the folder (or it lies as `fitq2/` in
+  `--model_dir`), its shards are checked against the manifest's SHA-256 at the first start, and the order the kernels
+  want is made while a shard is read. The [user manual](docs/USAGE.md) has the commands.
+
+  | GPU split | Cards | Layers from the folder | Sessions of 1M | Rows a prompt chunk |
+  |---|---|---|---:|---:|
+  | PP5_FITQ2, the default | 4 × CMP 170HX + RTX PRO 6000 | 0 to 31; the PRO runs 32 to 39 from the original weights | 18 | 1,024 |
+  | PP5_FITQ2, `--fitq2_original_from=40` | the same | all 40 | 22 | 1,024 |
+  | TP4_FITQ2 | 4 × CMP 170HX | all 40 | 4 | 2,048 |
+
+  Sessions are what the start's own fit holds on the reference machine with nothing else on the cards. TP4_FITQ2 falls
+  back to chunks of 1,024 rows where a card has 170 MiB or more less free, and says so.
+  TP4_FITQ2 reads a prompt in chunks of 2,048 rows while no other user decodes; beside decoding users a chunk has at
+  most 1,024 rows (`--prefill_decode_rows=1024`, part of the BATCH set).
+- **All sixteen codes of the format,** `fq0p5` to `fq6` and `plain8`, another one for each matrix if the folder has it
+  so. Each has plain launches and fast ones for a decode step and for a prompt chunk, on both kinds of card; the two
+  give the same bits. `--fitq2_fast=0` runs the plain ones, for finding a fault.
+- **Quality, against the original weights' logits.** Prompts and positions are the same in each row; KL is the mean
+  over the positions, in nats a token (NLL below too), top-1 the share of positions with the same first choice.
+
+  | Weights | Golden 54 (7,969 positions): KL, top-1 | 28 long prompts (3,584 positions): KL, top-1 |
+  |---|---:|---:|
+  | PP5_FITQ2, 32 layers from the map | 0.0145, 97.64 % | 0.0409, 93.28 % |
+  | PP5_FITQ2, all 40 layers | 0.0161, 97.25 % | 0.0544, 92.69 % |
+  | TP4_FITQ2, all 40 layers | 0.0157, 97.39 % | 0.0544, 92.44 % |
+  | FITQ 1.0, the published hybrid map, 3.0 bpw (TP4_FITQ) | 0.0148, 97.53 % | 0.0373, 94.28 % |
+  | FITQ 1.0, the published K3 map, 3.0 bpw (TP4_FITQ) | 0.0170, 97.74 % | 0.0423, 93.95 % |
+
+  The 435 golden prompts, 7 to 452 tokens each: 66,272 positions, a context of 32,768 tokens, one request at a time. The
+  original's own NLL on them is 0.0836.
+
+  | Weights | KL | Top-1 | NLL |
+  |---|---:|---:|---:|
+  | PP5_FITQ2, 32 layers from the map | 0.0181 | 97.26 % | 0.1021 |
+  | TP4_FITQ2, all 40 layers | 0.0202 | 97.11 % | 0.1049 |
+  | FITQ 1.0, the published K3 map, 3.0 bpw (TP4_FITQ, v0.0.14-beta) | 0.0206 | 97.07 % | 0.1037 |
+  | EXL3, the published 2.9 bpw map (TP4_EXL3, `--exl3_expert_rotation=3`; captured with v0.0.18-beta) | 0.0271 | 96.31 % | 0.1173 |
+- **TP4_FITQ2 spreads the routed experts four ways by layer** (`--exl3_expert_rotation=4`), with the draft on all four
+  cards and prompt chunks of 2,048 rows where they fit and nobody else decodes. Its answers are not bit-identical to
+  those of rotation 3, the form TP4_EXL3 runs. Measured against the original's logits, rotation 4 minus rotation 3,
+  paired 95 % intervals:
+
+  | Prompts | KL | NLL | Top-1, points |
+  |---|---:|---:|---:|
+  | 80 prompts, chosen before the run | -0.00073 [-0.00217, +0.00061] | -0.00043 [-0.00252, +0.00154] | +0.02 [-0.22, +0.27] |
+  | all 138 prompts | -0.00065 [-0.00143, +0.00007] | +0.00048 [-0.00060, +0.00155] | -0.07 [-0.24, +0.09] |
+
+  On the other 58 of the 138 the NLL alone was worse by 0.0013 [+0.0002, +0.0024]; the 80 were run to decide it.
+  `--concurrency=multiple --exl3_expert_rotation=3 --tp_draft_layers=0` brings the form with rotation 3 back.
+- **TP4_FITQ2 gives answers 22 % of the time while it reads a prompt,** in its set for several users
+  (`--prefill_decode_share=22`; 20 in that of TP4_EXL3). Same bits. Three users who write a story each while a prompt of
+  60K tokens is read get 46.6 tok/s together; the prompt is read at 3,858 tok/s and the longest pause in an answer is
+  391 ms. The release executable with the split's defaults, 1M of context, four sessions, at most 1,024 rows a chunk
+  beside the users, two starts, while other work ran on the same machine.
+- **TP4_FITQ2 reads the last rows of a prompt in chunks of up to 448 rows** in its set for several users
+  (`--prefill_tail_rows=448`; 128 in that of TP4_EXL3). Same bits. A prompt of 8,326 tokens has its first token after
+  2.22 s (2.39 with 128), one of 59,189 after 11.49 s (11.67); where the last chunks stay the same nothing changes.
+  1M of context, four sessions, 2,048 rows a chunk, two starts each, while other work ran on the same machine.
+- **A decode step of TP4_FITQ2 starts its routed experts before the shared expert** that runs beside them, in its set
+  for several users (`--routed_first=1`). Same bits. One user is faster, four are a little slower. Each continues
+  5,000 to 6,400 tokens of a technical manual by 1,024 tokens: one gets 169.8 tok/s (165.1 with `--routed_first=0`),
+  four together 381.1 (384.3, lower in each of eight runs); `--routed_first=0` takes that back. 1M of context, four
+  sessions, 2,048 rows a chunk, temperature 0, two starts each, while other work ran on the same machine. The README's
+  users write stories, a C program and an explanation, and its four users stories alone, where the fewest drafts are
+  accepted (280.7 tok/s together): its figures and these do not compare.
+- **TP4_FITQ2 calls its routed experts once for each half of a prompt chunk** (`--tp_split_overlap=5`, its default; 7 on
+  TP4_EXL3). One call for the whole chunk, `--tp_split_overlap=6`, was slower here. Same bits. Prompt tokens read a
+  second:
+
+  | Prompt | 5, the default | 6 |
+  |---|---:|---:|
+  | 8K, alone | 3,386 | 3,277 |
+  | 60K, alone | 5,124 | 5,070 |
+  | 8K, beside three decoding users | 2,593 | 2,496 |
+  | 60K, beside three decoding users | 3,877 | 3,695 |
+
+  1M of context, four sessions, 2,048 rows a chunk alone and 1,024 beside the users, two starts each, while other work
+  ran on the same machine, on a development executable from before the three changes above (a share of 20, a tail of 128
+  rows, the routed experts not first): compare the two columns only.
+- **Prompts that arrive together share chunks on PP5_FITQ2 too,** as on PP5 (`--prefill_shared_chunks`, on by
+  default). First tokens at 1,048,576 tokens of context, 18 sessions, 1,024 rows a chunk, 32 layers from the map; one
+  prompt after the other in brackets:
+
+  | Prompts sent at once | Mean first token | Last first token | Prompt tokens read a second |
+  |---|---:|---:|---:|
+  | 2 of 2,153 tokens | 1.13 s (1.46) | 1.31 s (1.48) | 3,298 (2,920) |
+  | 2 of 8,593 | 3.14 s (4.29) | 3.63 s (4.32) | 4,730 (3,975) |
+  | 8 of 2,255 | 3.05 s (5.00) | 3.80 s (5.11) | 4,747 (3,528) |
+  | 8 of 8,430 | 10.83 s (15.60) | 11.87 s (16.79) | 5,682 (4,017) |
+
+  The answers are the same bits either way. One run of two starts a form, no benchmark: compare the two figures of a
+  cell.
+- `--fitq2_dense=1` (default 0) takes attention, shared experts, index keys, embedding and head from the folder too. On
+  PP5_FITQ2 19 sessions of 1M fit with it and `--decode_lane=0`; with the default lane 18 fit, as without the option.
+  Against the original weights' logits, PP5_FITQ2 with 32 layers from the folder, the default 0 in brackets:
+
+  | Prompts | KL | Top-1 | NLL |
+  |---|---:|---:|---:|
+  | golden 54 | 0.01450 (0.01446) | 97.62 % (97.64) | 0.0997 (0.1004) |
+  | 28 prompts of 2K and 4K tokens | 0.0424 (0.0409) | 93.39 % (93.28) | 0.3464 (0.3463) |
+
+  On the 28 the KL is larger by 0.0014, paired 95 % interval -0.0002 to +0.0030. A decode step of one user took
+  25.2 ms in structured text, 25.3 in code and 23.8 in prose (24.0, 24.0 and 22.2 without it), and a prompt of 60K
+  tokens was read at 6,105 to 6,124 tok/s (5,710 to 5,752): 1M of context, 1,024 rows a chunk, development runs while
+  other work ran on the same machine. Its quality on TP4_FITQ2 is not measured on long prompts.
+- `--exl3_expert_rotation=4`, `--engram_ahead`, `--routed_first`, `--fitq2_original_from` and `--fitq2_fast` are new
+  options.
+- **The decoders' second queue on PP5 (`--decode_lane`, 2 as before) is used only while a prompt is read;** with no
+  prompt to pass, their steps run on the cards' own queue. Same bits.
+- **Running answers go on while PP5_FITQ2 reads a prompt** (`--decode_lane=1`, the default of its serve). One answer
+  beside a cold prompt of 54K tokens: prose 62.8 tok/s (9.9 with `--decode_lane=0`), code 133.4 (25.9). Three answers
+  beside it, two of prose and one of code: 92.8 tok/s together (46.2). The price: that prompt alone has its first token
+  after 9.205 s (9.197). Same bits. 1M of context, 18 sessions, 1,024 rows a chunk, temperature 0, two starts each,
+  while other work ran on the same machine.
+
+### Fixed in v0.0.21-beta
+
+- **PP5_A4NX with the relaxed CMP order did not start.** With `--numerics=relaxed` or `fast`, or
+  `--cmp_order=relaxed`, v0.0.20-beta loaded the whole map and then ended with `initialise the state: invalid
+  argument`. It asked for scales that such a map does not have. What a plan must hold is now checked before the load.
+  The mend is proven for PP5_A4NX by the start's plan on the host and for PP5_FITQ2, which had the same fault, by
+  starts on the cards; no A4NX map was started.
+- **A request could be refused with a 500 on a full elastic pool.** When an answer ended just as another request was
+  given its room, the ended session still held up to a draft's rows that it had no use for.
+- **A session that the pool cannot pause, or cannot bring back, says so in a release build.** v0.0.20-beta ended its
+  answer without a word in the log. A slow reader of that log no longer holds up the other sessions.
+- **A start that is refused says why in a release build:** the program, the card, the layer and the check that failed,
+  with the numbers wanted and given, in place of `invalid argument` alone.
+- **`cancelled_requests` of `/v1/anemone/stats`** no longer counts answers that a stop string or a finished tool call
+  ended. It counts answers cut short alone, as the metrics did already.
+- **Prompts in shared chunks beside a decoder that takes turns with them** (PP5 with `--decode_lane=0`): a prompt behind
+  a long one was read in chunks of the largest size, not in a pipeline depth's part of it, as it is without the long
+  one. Same answers.
+
+### Faster in v0.0.21-beta
+
+- **Long and medium prompts on PP5.** In a prompt's last chunks the decoder's layers now leave out the rows that
+  nothing reads, in the attention and in the routed experts, as the text of `--prefill_cone_skip` always said; PP5's
+  programs took every row. Same bits. One cold prompt of 2K, 4K, 8K and 60K tokens has its first token after 0.739,
+  1.285, 2.071 and 10.50 s (0.754, 1.312, 2.204 and 10.76 with v0.0.20-beta): the gain of the whole release, not of
+  this change alone. Both release executables in one window, the same prompts, 1M of context, six sessions, 1,024 rows
+  a chunk, two starts each, while other work ran on the same machine.
+- **Prompts on the four-card splits.** The n-gram rows of a prompt's next chunk are gathered while the chunk before it
+  runs (`--engram_ahead`, on by default for one step at a time and tables in host memory). Without it the four cards
+  waited 27 to 42 ms between two chunks of 2,048 rows on TP4_FITQ2. Same bits. On TP4_EXL3
+  prompts of 60,465, 61,166 and 61,699 tokens have their first token after 16.36, 16.49 and 16.74 s (16.82, 16.96 and
+  17.17 with `--engram_ahead=0`), one of 7,873 after 3.17 s (3.22): the release executable, 1M of context, two sessions,
+  1,024 rows a chunk, two starts each, while other work ran on the same machine.
+- **A decode step:** attention on the four-card splits, the index scan, the router's tables and the draft's product
+  have kernels that read less. Same bits. One user on TP4_EXL3 gets 115.0 tok/s in a story, 285.7 in a C program and
+  163.9 in prose (114.0, 282.7 and 162.8 with v0.0.20-beta). PP5 gets 144.6 in prose (143.8) and shows no difference in
+  a story and a program, and neither split shows one for four users with a story each. The same window as above.
+- **Wide codes of FITQ 2.0.** One layer's routed experts of a 3.25-bit map of 1214 on one CMP 170HX, in microseconds,
+  the form before in brackets, two layers: a call of 1,024 rows on whole matrices (PP5_FITQ2) 10,282 (10,892) and
+  10,844 (11,055); a call of 512 rows (TP4_FITQ2) of a slice of 640 columns 2,802 (2,950) and 2,966 (3,020), of 512
+  columns 2,364 (2,503) and 2,460 (2,772). These are kernel times, not a served map. The 2.60-bit map's default starts
+  gain nothing from it.
+
+### For developers
+
+- FITQ 2.0 is a weight format of its own: a reader of the folder, a scalar decoder on the host that every kernel is
+  held to, sixteen codes with one table of what each needs, and one function for the order of the words on a card.
+  Both splits use the same reader, load jobs and kernels; only the split differs.
+- The card test of FITQ 2.0's experts takes a range of cases (`FIRST END`), and `list` names them, so that it runs in
+  parts.
+- The test programs load the CUDA modules from one shared library a kernel set (`libkernel_images.so`); each carried
+  its own copy of 130 MB before. A test that is copied elsewhere needs the library beside it. `anemone` still carries
+  its modules itself.
+
+### Limits of v0.0.21-beta
+
+- **One FITQ 2.0 map was served.** Codes and mixes that the 2.60-bit map does not have are proven by kernel tests on
+  both kinds of card, not by answers. A map of other widths may hold fewer sessions.
+- **TP4_FITQ2 holds four sessions at 1M** with the 2.60-bit map.
+- **TP4_FITQ2 has no exact recipe** and refuses `--exl3_expert_rotation=1` and `2`.
+- **A layer of a FITQ 2.0 folder may hold at most nine pairs of widths** (gate and up, down). A folder with more is
+  refused with the count found and the limit.
+- **`anemone help knobs` gives one answer beside a prompt on PP5_FITQ2 as the mean of prose and code** (17.9 to 98.1
+  tok/s, `--decode_lane`); the entry above has the two apart.
+- **`--decode_lane` is refused on TP4_FITQ2.** With `--decode_lane` given on PP5_A4NX or TP4_FITQ: not run on cards;
+  their default is 0.
+- **Short chats without a session identity can lose their kept tokens to one another**, as in v0.0.20-beta: a request
+  that begins like an idle chat of fewer than about 3,970 tokens takes that chat's slot although others are free, and
+  the chat's next turn reads its history again. Answers are not affected; a session identity for each chat (for
+  instance `session_id`) avoids it.
+- **On long prompts the 2.60-bit map is farther from the original weights** than the published 3.0-bit FITQ 1.0 maps
+  (the table above).
+- **PP5_FITQ2 holds more sessions than PP5 and decodes more slowly.** At 1M of context, 18 sessions against 6, one user
+  gets 96.4 tok/s in a story, 226.1 in a C program and 143.3 in prose (PP5: 115.9, 252.9 and 144.4), and three users with
+  a story each beside a prompt of 60K tokens 66.1 together (117.2). The
+  [README](README.md#pp5-and-the-fitq-20-splits-on-checkpoint-1214-v0021-beta) has the whole table: PP5, PP5_FITQ2 and
+  TP4_FITQ2 on the release executable. Its other speed tables are v0.0.18-beta's, and the figures above that name no
+  release executable come from development runs, each with its conditions.
+- **Limits of v0.0.20-beta that stay:** a TP4 server stopped for more than about 2 seconds in the middle of a step can
+  end with a device error; a card that hangs while PP5 reads a prompt of several chunks can leave the open answers
+  without their error; a slow start is still not explained; and the limits of earlier releases that v0.0.20-beta's
+  notes keep.
+
+### Release check of v0.0.21-beta
+
+The release executable (SHA-256 `6f8ff656d5e8d3cb288d657e2f0b6fe52b68e243005da7015aa533d2ba385959`, source
+`88897f013605f14318bef3bfb3e0b3e9d75f720a`, which prints `Anemone v0.0.21-beta`) was built on the reference machine
+(`make -j32 release` in a clean export of that source, `env -i`, no visible GPU).
+
+- **CPU:** the whole `make check` at that source: 246 host programs in each of the release, debug, thread and profile
+  builds, 18 python test programs, the lints, 1,173 header compilations, cppcheck and clang-tidy, the
+  second model's build and the audit of 153 CUDA modules. Two python tests, one run of a host test and the audit's list
+  of required traps failed there; all four were mended outside the executable and ran again
+  ([VALIDATION.md](docs/VALIDATION.md)). The published source gives the same executable.
+- **GPU, on the release executable,** the 54 golden prompts, 7,969 positions, every bit of every logit: PP5 and TP4_EXL3
+  (at its default, `--exl3_expert_rotation=3`) equal v0.0.20-beta; on PP5_FITQ2, and on TP4_FITQ2 at its default
+  rotation, `--exl3_expert_rotation=4`, with chunks of 2,048 rows, the fast launches equal the plain ones.
+- **GPU, on development executables with the release's 153 kernel modules, byte for byte** (each run's executable is
+  named in [VALIDATION.md](docs/VALIDATION.md)): FITQ 2.0's fast launches equal the plain ones in every logit bit: on
+  TP4_FITQ2 at `--exl3_expert_rotation=4` golden 54, 28 prompts of 2,049 to 4,645 tokens and one of 27,901; on PP5_FITQ2
+  golden 54 and the same 28; TP4_FITQ2's decode steps of 2, 3, 4, 5, 7 and 8 rows, each against a plain capture of the
+  same rows. Golden 54 on TP4_FITQ equals v0.0.20-beta's. The kernels of the routed experts pass 438 cases on a CMP
+  170HX and the same 438 on the RTX PRO 6000.
+- **Stability runs at 1M, mixed users:** PP5_FITQ2, 18 sessions, 16.9 minutes, 1,882 requests; TP4_FITQ2, four sessions,
+  10.6 minutes, 761 requests; no request failed and every compared text was the same. TP4_FITQ2 on an elastic pool
+  that runs out, the release executable, 6.3 minutes: nine sessions were paused and came back, with the same texts.
+
 ## v0.0.20-beta
 
 Anemone v0.0.20-beta is about stability and correctness, as v0.0.19-beta was. Servers on BATCH serve answers held to a

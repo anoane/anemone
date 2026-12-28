@@ -389,6 +389,11 @@ extern const struct ds41f_tensor_rule
 extern const struct ds41f_tensor_rule
 	ds41f_expert_rules[DS41F_TENSOR_EXPERT_COUNT];
 extern const struct ds41f_tensor_rule ds41f_global_rules[DS41F_TENSOR_GLOBALS];
+/* Whether a pack's tensor is its rule's, or for a dense matrix of the original weights the same matrix in a code of a
+ * FITQ 2.0 folder (--fitq2_dense). */
+struct pack_tensor;
+bool ds41f_tensor_fits(const struct ds41f_tensor_rule *rule,
+		       const struct pack_tensor *tensor);
 extern const struct ds41f_tensor_rule
 	ds41f_draft_router_rules[DS41F_TENSOR_ROUTER_BIAS -
 				 DS41F_TENSOR_ROUTER + 1u];

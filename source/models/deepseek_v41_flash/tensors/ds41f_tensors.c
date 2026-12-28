@@ -232,6 +232,24 @@ const struct ds41f_tensor_rule ds41f_layer_rules[DS41F_TENSOR_LAYER_COUNT] = {
 				      0,
 				      DS41F_ENGRAM_LAYERS },
 };
+bool ds41f_tensor_fits(const struct ds41f_tensor_rule *rule,
+		       const struct pack_tensor *tensor)
+{
+	const bool is_fitq2 = rule->weight_format ==
+				      WEIGHT_FORMAT_E4M3_SCALED &&
+			      tensor->weight_format == WEIGHT_FORMAT_FITQ2 &&
+			      tensor->bits_per_weight - EXL3_FITQ2_FQ0P5 <=
+				      EXL3_FITQ2_PLAIN8 - EXL3_FITQ2_FQ0P5;
+	return tensor->element_type == rule->element_type &&
+	       tensor->dimension_count == (rule->dimensions[1] == 0 ?
+						   1u :
+						   DS41F_MATRIX_DIMENSIONS) &&
+	       tensor->dimensions[0] == rule->dimensions[0] &&
+	       tensor->dimensions[1] == rule->dimensions[1] &&
+	       (is_fitq2 || (tensor->weight_format == rule->weight_format &&
+			     tensor->bits_per_weight == rule->bits_per_weight));
+}
+
 const struct ds41f_tensor_rule ds41f_expert_rules[DS41F_TENSOR_EXPERT_COUNT] = {
 	[DS41F_TENSOR_GATE] = { "w1.weight", U8, { 2304, 5120 }, E2M1, 4, EVERY },
 	[DS41F_TENSOR_UP] = { "w3.weight", U8, { 2304, 5120 }, E2M1, 4, EVERY },

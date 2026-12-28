@@ -1146,7 +1146,8 @@ tcp_prepare(const struct exl3_tcp_record *record,
 	    (down_bits_x2 != record->bits_x2 && record->rotation != 0) ||
 	    ((!kernels->slices_in_a_call || entries.form != EXL3_TC_FORM_F16 ||
 	      entries.k_order == EXL3_TC_LANE_STREAM) &&
-	     record->rotation != 0))
+	     record->rotation != 0) ||
+	    kernels->step_forms == 0) /* a codebook of no kernels */
 		return STATUS_UNSUPPORTED;
 	const uint64_t pairs =
 		(uint64_t)record->row_count * geometry->routes_per_row;
@@ -1454,8 +1455,10 @@ result_status exl3_tcp_stats_prepare(
 	    record->intermediate > EXL3_TCP_STATS_DOWN_COLUMNS ||
 	    !tc_order_valid(entries))
 		return STATUS_INVALID_ARGUMENT;
-	if (entries.form != EXL3_TC_FORM_F16)
-		return STATUS_UNSUPPORTED; /* the sums read the FP16 operand rows */
+	/* the sums read the FP16 operand rows, which a codebook of no kernels has not */
+	if (entries.form != EXL3_TC_FORM_F16 ||
+	    exl3_codebook_kernels_of(entries.codebook)->step_forms == 0)
+		return STATUS_UNSUPPORTED;
 	const struct tc_region regions[] = {
 		{ stats_offset,
 		  exl3_tcp_stats_words(geometry->experts, geometry->hidden) *

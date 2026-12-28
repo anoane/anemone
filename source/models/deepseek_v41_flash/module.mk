@@ -5,7 +5,7 @@
 # register-checked instances, which the root Makefile gathers.
 models/deepseek_v41_flash_REQUIRES := common engine/backend engine/topology engine/program engine/formats/weights \
     engine/formats/digest engine/formats/pack engine/formats/exl3 engine/formats/snapshot engine/library engine/library/block_scaled_linear \
-    engine/library/bf16_linear engine/library/exl3 engine/library/moe engine/library/collectives engine/library/rings \
+    engine/library/bf16_linear engine/library/exl3 engine/library/fitq2 engine/library/moe engine/library/collectives engine/library/rings \
     engine/library/wire_codecs engine/library/tensor_parallel engine/library/sampling engine/storage engine/storage/io \
     engine/storage/load engine/engram engine/input/tokenizer engine/input/image models
 MODEL_PREFIX_deepseek_v41_flash := ds41f
@@ -50,3 +50,9 @@ SM_80_ONLY_KERNEL_SOURCES += source/models/deepseek_v41_flash/moe/ds41f_exl3_tc_
 SM_80_ONLY_KERNEL_SOURCES += source/models/deepseek_v41_flash/moe/ds41f_exl3_tcp_h1024.cu
 REQUIRED_TRAPS_ds41f_exl3_tcp = $(EXL3_TCP_REQUIRED_TRAPS)
 NATIVE_KERNEL_SOURCES += source/models/deepseek_v41_flash/indexer/ds41f_index_scan.cu
+# the FITQ 2.0 launches: a code that is not among a kernel's own stops it (the program build gives it none)
+REQUIRED_TRAPS_ds41f_fitq2_moe := fitq2_rows_digit_down fitq2_rows_digit_gate fitq2_rows_digit_quarter_down \
+    fitq2_rows_digit_quarter_gate fitq2_rows_digit_short_down fitq2_rows_down fitq2_rows_gate fitq2_rows_quarter_down \
+    fitq2_rows_quarter_gate fitq2_rows_short_down fitq2_rows_wide_down fitq2_rows_wide_gate fitq2_rows_wide_short_down
+REQUIRED_TRAPS_ds41f_fitq2_chunk_down := fitq2_pro_down fitq2_pro_down_low fitq2_pro_down_narrow fitq2_pro_down_wide \
+    fitq2_pro_gate_up fitq2_pro_gate_up_low fitq2_pro_gate_up_narrow fitq2_pro_gate_up_wide

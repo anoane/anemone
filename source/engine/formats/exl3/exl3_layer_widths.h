@@ -12,21 +12,24 @@
 #include <stdint.h>
 
 #define EXL3_LAYER_MOST_EXPERTS 384u
-/* the pairs a layer may hold in this build: a call each (engine/library/moe/moe_groups_records.h MOE_GROUPS) */
-#define EXL3_LAYER_WIDTH_PAIRS 2u
+/* the pairs a layer may hold in this build: a call each (engine/library/moe/moe_groups_records.h MOE_GROUPS); where a
+ * job names its matrices' widths and one call runs them all, three widths of each kind */
+#define EXL3_LAYER_GROUP_PAIRS 2u
+#define EXL3_LAYER_WIDTH_PAIRS 9u
 
 struct exl3_width_pair {
 	uint32_t gate_up, down; /* stored widths (exl3_records.h) */
 };
 struct exl3_layer_widths {
 	uint32_t pair_count; /* 0: no layer of a map */
+	bool is_width_a_job; /* its kernels' (exl3_codebooks.h width_a_job), set before the first pair */
 	struct exl3_width_pair pairs
 		[EXL3_LAYER_WIDTH_PAIRS]; /* the first pair_count; the others zero */
 	uint8_t pair_of[EXL3_LAYER_MOST_EXPERTS]; /* each expert's place in pairs */
 };
 
 /* The expert's pair, added to the list where the layer does not hold it yet; false, and nothing changed, where the list
- * is full or the expert is past its places */
+ * is full (EXL3_LAYER_GROUP_PAIRS, or EXL3_LAYER_WIDTH_PAIRS with a width a job) or the expert is past its places */
 bool exl3_layer_widths_add(struct exl3_layer_widths *widths, uint32_t expert,
 			   struct exl3_width_pair pair);
 /* A bit an expert, set for the experts of pairs[pair], into mask[words]. An expert the layer does not have counts as

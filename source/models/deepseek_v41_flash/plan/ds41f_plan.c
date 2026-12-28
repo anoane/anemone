@@ -11,6 +11,9 @@
 #include "engine/library/exl3/exl3_tc_records.h"
 #include "engine/library/rings/exact_ring_records.h"
 #include "engine/library/exl3/exl3.h"
+#include "engine/library/fitq2/fitq2_dense.h"
+#include "engine/library/fitq2/fitq2_moe_records.h"
+#include "engine/library/exl3/exl3_codebooks.h"
 #include "engine/formats/weights/exl3_storage.h"
 #include "models/deepseek_v41_flash/moe/ds41f_exl3_tc_geometry.h"
 #include "models/deepseek_v41_flash/draft/ds41f_dspark_records.h"
@@ -147,13 +150,7 @@ tensor_place(const struct pack_record *pack,
 			PACK_NOT_FOUND;
 	const struct pack_tensor *const tensor =
 		found == PACK_NOT_FOUND ? NULL : &pack_tensors_of(pack)[found];
-	if (tensor == NULL || tensor->element_type != rule->element_type ||
-	    tensor->dimension_count !=
-		    (rule->dimensions[1] == 0 ? 1u : DS41F_MATRIX_DIMENSIONS) ||
-	    tensor->dimensions[0] != rule->dimensions[0] ||
-	    tensor->dimensions[1] != rule->dimensions[1] ||
-	    tensor->weight_format != rule->weight_format ||
-	    tensor->bits_per_weight != rule->bits_per_weight) {
+	if (tensor == NULL || !ds41f_tensor_fits(rule, tensor)) {
 		LOG_ERROR("the pack holds no tensor %s of type %" PRIu32
 			  ", %" PRIu32 " by %" PRIu32 ", format %" PRIu32,
 			  name, rule->element_type, rule->dimensions[0],
@@ -176,14 +173,29 @@ tensor_place(const struct pack_record *pack,
 	}
 	*place_out = (struct ds41f_tensor){
 		.stored = stored,
-		.weight_format = (enum weight_format_code)rule->weight_format,
+		.weight_format = (enum weight_format_code)tensor->weight_format,
 		.shape = { rule->dimensions[0],
 			   rule->dimensions[1] == 0 ? 1u : rule->dimensions[1],
-			   rule->bits_per_weight, 0 },
+			   tensor->bits_per_weight, 0 },
 		.card = card,
 		.scale_form = form
 	};
 	return STATUS_OK;
+}
+
+/* A layer's dense matrices are all the original's or all a FITQ 2.0 folder's: its launches read rows of one kind. */
+static bool dense_matrices_are_alike(const struct ds41f_tensor *tensors)
+{
+	bool original = false, folder = false;
+	for (uint32_t tensor = 0; tensor < DS41F_TENSOR_LAYER_COUNT; tensor++) {
+		if (ds41f_layer_rules[tensor].weight_format !=
+			    WEIGHT_FORMAT_E4M3_SCALED ||
+		    tensors[tensor].stored.byte_count == 0)
+			continue;
+		folder = folder || ds41f_fitq2_matrix(&tensors[tensor]);
+		original = original || !ds41f_fitq2_matrix(&tensors[tensor]);
+	}
+	return !original || !folder;
 }
 
 /* Where a card's image begins: behind its slots. */
@@ -312,6 +324,53 @@ static uint64_t array_bytes_of(const struct program_limits *limits,
 	}
 }
 
+uint64_t ds41f_fitq2_workspace_bytes(uint64_t rows, uint64_t inner)
+{
+	const struct fitq2_moe_sizes sizes = { .rows = rows,
+					       .routes_per_row =
+						       DS41F_EXPERTS_PER_ROW,
+					       .hidden = DS41F_HIDDEN,
+					       .intermediate = inner };
+	return fitq2_moe_workspace_bytes(&sizes);
+}
+
+struct linear_range ds41f_fitq2_scratch_take(uint64_t *next)
+{
+	const uint64_t bytes = (uint64_t)FITQ2_MOE_SCRATCH_PLACES *
+			       DS41F_HIDDEN * sizeof(int64_t);
+	return (struct linear_range){ ds41f_take(next, bytes), bytes };
+}
+
+struct linear_range ds41f_fitq2_counters_take(uint64_t *next)
+{
+	const uint64_t bytes =
+		fitq2_dense_pair_counter_byte_count(DS41F_EXPERT_INNER);
+	return (struct linear_range){ ds41f_take(next, bytes), bytes };
+}
+
+/* A pipeline card with FITQ2 layers: their workspace (struct ds41f_card) begins with the pair arrays, which end at
+ * *next, and moves *next on where they are smaller */
+static void fitq2_workspace_take(const struct ds41f_plan *plan,
+				 struct ds41f_card *card, uint64_t *next)
+{
+	bool has_fitq2 = false;
+	for (uint32_t layer = 0; layer < DS41F_WALK_LAYERS; layer++)
+		has_fitq2 = has_fitq2 || ((ds41f_walk_layers(card) &
+					   DS41F_BIT(layer)) != 0 &&
+					  ds41f_fitq2_layer(plan, layer));
+	card->fitq2_workspace = (struct linear_range){ 0 };
+	if (!has_fitq2 || DS41F_PP_EXL3_TC(plan->limits) == 0)
+		return;
+	const uint64_t bytes = ds41f_fitq2_workspace_bytes(
+		plan->limits.row_capacity, DS41F_EXPERT_INNER);
+	uint64_t end = card->array_offset[DS41F_ARRAY_PAIR_HIDDEN];
+	card->fitq2_workspace =
+		(struct linear_range){ ds41f_take(&end, bytes), bytes };
+	*next = end > *next ? end : *next;
+}
+_Static_assert(DS41F_ARRAY_ROW_SUMS == DS41F_ARRAY_PAIR_OUTPUT + 1,
+	       "the row sums follow the pair arrays");
+
 /* Lays out a card's state from state_offset on (ds41f_plan.h); false when it does not fit 64 bits. A draft stage reads
  * no pool, selection or keys and has no n-gram table: it takes its table, ring and prompt-checkpoint window. */
 bool ds41f_card_lay_out_attention(struct ds41f_plan *plan,
@@ -373,6 +432,8 @@ bool ds41f_card_lay_out_attention(struct ds41f_plan *plan,
 				    DS41F_BIT(array_rules[array].holder)) != 0;
 		card->array_offset[array] =
 			ds41f_take(&next, holds ? bytes : 0);
+		if (array == DS41F_ARRAY_PAIR_OUTPUT)
+			fitq2_workspace_take(plan, card, &next);
 		card->index_scores_byte_count =
 			array == DS41F_ARRAY_INDEX_SCORES && holds ?
 				bytes :
@@ -448,11 +509,12 @@ bool ds41f_card_lay_out_attention(struct ds41f_plan *plan,
 			size_add(card->front_scratch_offset,
 				 DS41F_SITE_FRONT_SCRATCH_BYTES);
 	}
-	bool has_exl3 = false;
+	bool has_exl3 = false; /* FITQ2's ranges are its own */
 	for (uint32_t layer = 0; layer < DS41F_LAYERS; layer++)
 		has_exl3 = has_exl3 ||
 			   ((card->layers & DS41F_BIT(layer)) != 0 &&
-			    ds41f_exl3_layer(plan, layer));
+			    ds41f_exl3_layer(plan, layer) &&
+			    !ds41f_fitq2_layer(plan, layer));
 	/* PP5_A4NX: the tensor-core MoE's workspaces at the full intermediate, a thin step's rows (exl3_tc.h) and a
 	 * chunk's (the prefill form, at most EXL3_TCP_CHUNK_ROWS), in place of the cold passes' scratch */
 	const bool tensor_cores = has_exl3 &&
@@ -490,6 +552,18 @@ bool ds41f_card_lay_out_attention(struct ds41f_plan *plan,
 	card->exl3_tcp_workspace = (struct linear_range){
 		tcp_bytes != 0 ? ds41f_take(&next, tcp_bytes) : 0, tcp_bytes
 	};
+	card->fitq2_scratch = card->fitq2_workspace.byte_count != 0 ?
+				      ds41f_fitq2_scratch_take(&next) :
+				      (struct linear_range){ 0 };
+	bool has_counters = false;
+	for (uint32_t layer = 0; layer < DS41F_WALK_LAYERS; layer++)
+		has_counters = has_counters || ((ds41f_walk_layers(card) &
+						 DS41F_BIT(layer)) != 0 &&
+						ds41f_fitq2_ffn(plan, layer));
+	card->fitq2_counters = has_counters && DS41F_PP_EXL3_TC(plan->limits) !=
+						       0 ?
+				       ds41f_fitq2_counters_take(&next) :
+				       (struct linear_range){ 0 };
 	card->arena_byte_count = next;
 	return next != UINT64_MAX;
 }
@@ -561,51 +635,98 @@ void ds41f_layer_prefix_of(uint32_t layer,
 		       is_draft ? layer - DS41F_DRAFT_FIRST_LAYER : layer);
 }
 
+/* The codebook of layer's routed experts (expert 0's w1), EXL3_CODEBOOKS where they are the original format's */
+static uint32_t experts_codebook(const struct pack_record *pack, uint32_t layer)
+{
+	char prefix[DS41F_LAYER_PREFIX_CAPACITY], name[DS41F_NAME_CAPACITY];
+	ds41f_layer_prefix_of(layer, prefix);
+	const int length = snprintf(name, sizeof(name), "%sffn.experts.0.%s",
+				    prefix,
+				    ds41f_expert_rules[DS41F_TENSOR_GATE].name);
+	const uint32_t found =
+		length > 0 && length < DS41F_NAME_CAPACITY ?
+			pack_find_tensor(pack, name, (uint32_t)length) :
+			PACK_NOT_FOUND;
+	return found == PACK_NOT_FOUND ?
+		       (uint32_t)EXL3_CODEBOOKS :
+		       exl3_codebook_of_format(
+			       (enum weight_format_code)pack_tensors_of(
+				       pack)[found]
+				       .weight_format);
+}
+
 uint32_t ds41f_original_tail(const struct pack_record *pack)
 {
 	uint32_t tail = DS41F_LAYERS;
-	for (bool original = true; original && tail > 0;
-	     tail -= original ? 1u : 0u) {
-		char prefix[DS41F_LAYER_PREFIX_CAPACITY],
-			name[DS41F_NAME_CAPACITY];
-		ds41f_layer_prefix_of(tail - 1u, prefix);
-		const int length = snprintf(
-			name, sizeof(name), "%sffn.experts.0.%s", prefix,
-			ds41f_expert_rules[DS41F_TENSOR_GATE].name);
-		const uint32_t found =
-			length > 0 && length < DS41F_NAME_CAPACITY ?
-				pack_find_tensor(pack, name, (uint32_t)length) :
-				PACK_NOT_FOUND;
-		original = found != PACK_NOT_FOUND &&
-			   !exl3_format_is_trellis(
-				   (enum weight_format_code)pack_tensors_of(
-					   pack)[found]
-					   .weight_format);
-	}
+	while (tail > 0 && experts_codebook(pack, tail - 1u) == EXL3_CODEBOOKS)
+		tail--;
 	return tail;
 }
 
-/* An EXL3 expert matrix stored at another width than expert 0's (a mixed-width map, TP4's alone): refused by name */
-static bool expert_width_mixed(const struct pack_record *pack,
-			       const char *prefix, uint32_t matrix,
-			       const struct pack_tensor *zero)
+uint32_t ds41f_map_codebook(const struct pack_record *pack)
+{
+	return experts_codebook(pack, 0);
+}
+
+/* An expert's matrix in the pack, or NULL */
+static const struct pack_tensor *
+expert_matrix_of(const struct pack_record *pack, const char *prefix,
+		 uint32_t matrix)
 {
 	char name[DS41F_NAME_CAPACITY];
 	const int length = snprintf(name, sizeof(name), "%s%s", prefix,
 				    ds41f_expert_rules[matrix].name);
 	const uint32_t found =
-		zero != NULL && length > 0 && length < DS41F_NAME_CAPACITY ?
+		length > 0 && length < DS41F_NAME_CAPACITY ?
 			pack_find_tensor(pack, name, (uint32_t)length) :
 			PACK_NOT_FOUND;
-	if (found == PACK_NOT_FOUND ||
-	    pack_tensors_of(pack)[found].bits_per_weight ==
-		    zero->bits_per_weight)
+	return found == PACK_NOT_FOUND ? NULL : &pack_tensors_of(pack)[found];
+}
+
+/* The widths of an EXL3 layer's next expert, into its rules: expert 0's, or where a job names its widths the expert's
+ * own, held among the layer's. Another width elsewhere (a mixed-width map, TP4's alone) is refused by name. */
+static bool expert_widths_take(const struct pack_record *pack,
+			       const char *prefix, uint32_t expert,
+			       struct exl3_layer_widths *widths,
+			       struct ds41f_tensor_rule *rules)
+{
+	uint32_t bits[DS41F_EXPERT_MATRICES];
+	bool is_same = true;
+	for (uint32_t matrix = 0; matrix < DS41F_EXPERT_MATRICES; matrix++) {
+		const struct pack_tensor *const tensor =
+			expert_matrix_of(pack, prefix, matrix);
+		bits[matrix] = tensor != NULL ? tensor->bits_per_weight :
+						rules[matrix].bits_per_weight;
+		is_same = is_same &&
+			  bits[matrix] == rules[matrix].bits_per_weight;
+	}
+	const struct exl3_width_pair pair = { bits[DS41F_TENSOR_GATE],
+					      bits[DS41F_TENSOR_DOWN] };
+	const bool is_pair = widths->is_width_a_job &&
+			     bits[DS41F_TENSOR_UP] == pair.gate_up;
+	if (is_pair ? exl3_layer_widths_add(widths, expert, pair) :
+		      !widths->is_width_a_job && is_same) {
+		for (uint32_t matrix = 0; matrix < DS41F_EXPERT_MATRICES;
+		     matrix++)
+			rules[matrix].bits_per_weight = bits[matrix];
+		return true;
+	}
+	if (is_pair) {
+		LOG_ERROR(
+			"%s: widths %" PRIu32 " (gate and up) and %" PRIu32
+			" (down) are the layer's pair %" PRIu32
+			": a layer holds at most %u (gate and up, down) width pairs in this build",
+			prefix, pair.gate_up, pair.down,
+			widths->pair_count + 1u, EXL3_LAYER_WIDTH_PAIRS);
 		return false;
-	LOG_ERROR("%s: EXL3 width %" PRIu32 ", expert 0's %" PRIu32
-		  ": a mixed-width layer is not served by this GPU split",
-		  name, pack_tensors_of(pack)[found].bits_per_weight,
-		  zero->bits_per_weight);
-	return true;
+	}
+	LOG_ERROR("%s: EXL3 widths %" PRIu32 ", %" PRIu32 " and %" PRIu32
+		  " (gate, down, up), the layer's first %" PRIu32
+		  " and %" PRIu32
+		  ": a layer of such widths is not served by this GPU split",
+		  prefix, pair.gate_up, pair.down, bits[DS41F_TENSOR_UP],
+		  widths->pairs[0].gate_up, widths->pairs[0].down);
+	return false;
 }
 
 /* The routed experts of a walk layer, before the cards are laid out: the entries of its expert table, those on its
@@ -630,17 +751,9 @@ experts_place(const struct pack_record *pack,
 	const struct pack_tensor *expert_zero[DS41F_EXPERT_MATRICES] = { NULL };
 	for (uint32_t matrix = 0; matrix < DS41F_EXPERT_MATRICES && !is_draft;
 	     matrix++) {
-		char name[DS41F_NAME_CAPACITY];
-		const int length = snprintf(name, sizeof(name),
-					    "%sffn.experts.0.%s", layer_prefix,
-					    ds41f_expert_rules[matrix].name);
-		const uint32_t found =
-			length > 0 && length < DS41F_NAME_CAPACITY ?
-				pack_find_tensor(pack, name, (uint32_t)length) :
-				PACK_NOT_FOUND;
-		expert_zero[matrix] = found == PACK_NOT_FOUND ?
-					      NULL :
-					      &pack_tensors_of(pack)[found];
+		(void)snprintf(prefix, sizeof(prefix), "%sffn.experts.0.",
+			       layer_prefix);
+		expert_zero[matrix] = expert_matrix_of(pack, prefix, matrix);
 	}
 	const struct pack_tensor *const gate = expert_zero[DS41F_TENSOR_GATE],
 					*const down =
@@ -657,12 +770,16 @@ experts_place(const struct pack_record *pack,
 					DS41F_PP_EXL3_TC(plan->limits) != 0 ?
 				down->bits_per_weight :
 				gate->bits_per_weight;
-		plan->exl3_widths[layer] = (struct exl3_layer_widths){
-			.pair_count = 1u,
-			.pairs = { { gate->bits_per_weight, down_bits } }
-		};
 		plan->exl3_codebook[layer] = exl3_codebook_of_format(
 			(enum weight_format_code)gate->weight_format);
+		const struct exl3_codebook_kernels *const kernels =
+			exl3_codebook_kernels_of(plan->exl3_codebook[layer]);
+		plan->exl3_widths[layer] = (struct exl3_layer_widths){
+			.pair_count = 1u,
+			.is_width_a_job = kernels != NULL &&
+					  kernels->width_a_job,
+			.pairs = { { gate->bits_per_weight, down_bits } }
+		};
 		for (uint32_t matrix = 0; matrix < DS41F_EXPERT_MATRICES;
 		     matrix++) {
 			rules[matrix].weight_format = gate->weight_format;
@@ -682,12 +799,12 @@ experts_place(const struct pack_record *pack,
 		(void)snprintf(prefix, sizeof(prefix),
 			       "%sffn.experts.%" PRIu32 ".", layer_prefix,
 			       expert);
+		if (!is_draft && ds41f_exl3_layer(plan, layer) &&
+		    !expert_widths_take(pack, prefix, expert,
+					&plan->exl3_widths[layer], rules))
+			return STATUS_UNSUPPORTED;
 		for (uint32_t matrix = 0; matrix < DS41F_EXPERT_MATRICES;
 		     matrix++) {
-			if (ds41f_exl3_layer(plan, layer) &&
-			    expert_width_mixed(pack, prefix, matrix,
-					       expert_zero[matrix]))
-				return STATUS_UNSUPPORTED;
 			const result_status status =
 				tensor_place(pack, placed, prefix,
 					     &rules[matrix], &places[matrix]);
@@ -895,6 +1012,13 @@ plan_place(const struct pack_record *pack,
 		}
 		plan->layer_card[layer] =
 			tensors[DS41F_TENSOR_ATTENTION_NORM].card;
+		if (status == STATUS_OK && !dense_matrices_are_alike(tensors)) {
+			LOG_ERROR("layer %" PRIu32
+				  " has dense matrices of the original weights "
+				  "and of a FITQ 2.0 folder",
+				  layer);
+			status = STATUS_UNSUPPORTED;
+		}
 		if (is_draft) {
 			continue; /* its card is marked behind the checks */
 		}
@@ -1068,15 +1192,32 @@ plan_place(const struct pack_record *pack,
 		     layer < DS41F_WALK_LAYERS && card->image != NULL;
 		     layer++) {
 			if ((ds41f_walk_layers(card) & DS41F_BIT(layer)) != 0) {
-				memcpy(card->image +
-					       (card->expert_table_offset[layer] -
-						ds41f_image_offset_of(card)),
-				       plan->expert_tables[layer],
-				       sizeof(plan->expert_tables[layer]));
+				ds41f_expert_table_write(
+					plan, layer,
+					card->image +
+						(card->expert_table_offset[layer] -
+						 ds41f_image_offset_of(card)));
 			}
 		}
 	}
 	return status;
+}
+
+void ds41f_expert_table_write(const struct ds41f_plan *plan, uint32_t layer,
+			      void *table_out)
+{
+	uint64_t entries[DS41F_EXPERTS][DS41F_EXPERT_MATRICES];
+	memcpy(entries, plan->expert_tables[layer], sizeof(entries));
+	for (uint32_t expert = 0;
+	     expert < DS41F_EXPERTS && ds41f_fitq2_layer(plan, layer); expert++)
+		for (uint32_t matrix = 0; matrix < DS41F_EXPERT_MATRICES;
+		     matrix++)
+			entries[expert][matrix] = EXPERT_SCALE_CODED_ENTRY(
+				entries[expert][matrix],
+				ds41f_exl3_matrix_bits(plan, layer, expert,
+						       matrix) -
+					EXL3_FITQ2_FQ0P5);
+	memcpy(table_out, entries, sizeof(entries));
 }
 
 /* The plan of the pack's layout, its experts' scale codes in the form --expert_scale_bits asks for. The references run
@@ -1182,6 +1323,8 @@ result_status ds41f_plan_create(const struct pack_record *pack,
 					     DS41F_CORE_ROW_BLOCKS_BY_LOAD;
 		plan->index_scan_segments = ds41f_index_scan_segments;
 		plan->expert_tile_rows = ds41f_expert_tile_rows;
+		plan->fitq2_fast = ds41f_fitq2_fast;
+		plan->routed_first = ds41f_routed_first;
 		plan->dense_staged =
 			ds41f_official_reference == 0 ? ds41f_dense_staged : 0u;
 		/* PP5's defaults, which these recipes go without: the reference is a serial route of its own head, and
@@ -1195,6 +1338,13 @@ result_status ds41f_plan_create(const struct pack_record *pack,
 		plan->lane_hold =
 			plan->lane_rows != 0 ? ds41f_decode_lane_hold : 0u;
 		status = plan_build(pack, layout, plan);
+	}
+	uint64_t staging_bytes = 0;
+	if (status == STATUS_OK &&
+	    !ds41f_arena_is_planned(plan, &staging_bytes)) {
+		LOG_ERROR(
+			"plan_create: arenas that ds41f_arena_initialise could not set, or scales it could not read");
+		status = STATUS_INVALID_ARGUMENT;
 	}
 	if (status == STATUS_OK) {
 		*plan_out = plan;

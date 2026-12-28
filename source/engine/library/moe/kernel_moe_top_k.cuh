@@ -21,12 +21,10 @@
 #define MOE_TOP_K_ALL_BITS \
 	0xFFFFFFFFu /* every lane of a warp; the key of a not-a-number */
 #define MOE_TOP_K_SIGN_BIT 0x80000000u
-#define MOE_TOP_K_KEY_SHIFT 32u
-#define MOE_TOP_K_TAKEN \
-	0ull /* below every key: an ordered float32 is at least 0x007FFFFF */
 
-__device__ static __forceinline__ uint64_t router_key(float biased,
-						      uint32_t expert)
+/* A score as an unsigned number of the same order. 0 is no key: it marks an expert that is taken, and every ordered
+ * float32 is at least 0x007FFFFF */
+__device__ static __forceinline__ uint32_t router_key(float biased)
 {
 	const uint32_t bits = __float_as_uint(biased);
 	const uint32_t ordered =
@@ -34,8 +32,7 @@ __device__ static __forceinline__ uint64_t router_key(float biased,
 				   bits ^ ((bits & MOE_TOP_K_SIGN_BIT) != 0 ?
 						   MOE_TOP_K_ALL_BITS :
 						   MOE_TOP_K_SIGN_BIT);
-	return (uint64_t)ordered << MOE_TOP_K_KEY_SHIFT |
-	       (uint64_t)(uint32_t)~expert;
+	return ordered;
 }
 
 /* One row of `experts` experts, by one warp: its `picks` experts by slot, and their weights. The reference order's
@@ -45,37 +42,42 @@ __device__ static __forceinline__ void
 router_row(const float *affinities, const float *bias, uint32_t lane,
 	   uint32_t reference_order, uint32_t *chosen, float *weights)
 {
-	uint64_t keys[experts / THREADS_PER_WARP];
+	uint32_t keys[experts / THREADS_PER_WARP];
 	uint32_t picked_experts[picks];
 	float picked[picks], sum = 0.0f;
 #pragma unroll
 	for (uint32_t place = 0, expert = lane;
 	     place < experts / THREADS_PER_WARP;
 	     place++, expert += THREADS_PER_WARP) {
-		keys[place] =
-			router_key(affinities[expert] + bias[expert], expert);
+		keys[place] = router_key(affinities[expert] + bias[expert]);
 	}
 #pragma unroll
 	for (uint32_t pick = 0; pick < picks; pick++) {
-		uint64_t best = MOE_TOP_K_TAKEN;
+		/* the highest key, then the lowest expert that has it: of
+		 * equal scores, and of not-a-numbers, the first one */
+		uint32_t best = 0;
 #pragma unroll
 		for (uint32_t place = 0; place < experts / THREADS_PER_WARP;
 		     place++) {
 			best = keys[place] > best ? keys[place] : best;
 		}
-		for (uint32_t distance = THREADS_PER_WARP >> 1u; distance != 0;
-		     distance >>= 1u) {
-			const uint64_t other = __shfl_xor_sync(
-				MOE_TOP_K_ALL_BITS, best, (int)distance);
-			best = other > best ? other : best;
-		}
+		best = __reduce_max_sync(MOE_TOP_K_ALL_BITS, best);
+		uint32_t winner = experts;
 #pragma unroll
 		for (uint32_t place = 0; place < experts / THREADS_PER_WARP;
 		     place++) {
-			keys[place] = keys[place] == best ? MOE_TOP_K_TAKEN :
-							    keys[place];
+			const uint32_t expert = place * THREADS_PER_WARP + lane;
+			if (keys[place] == best && expert < winner)
+				winner = expert;
 		}
-		picked_experts[pick] = ~(uint32_t)best;
+		winner = __reduce_min_sync(MOE_TOP_K_ALL_BITS, winner);
+#pragma unroll
+		for (uint32_t place = 0; place < experts / THREADS_PER_WARP;
+		     place++) {
+			if (place * THREADS_PER_WARP + lane == winner)
+				keys[place] = 0;
+		}
+		picked_experts[pick] = winner;
 		picked[pick] = affinities[picked_experts[pick]];
 	}
 #pragma unroll

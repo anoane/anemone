@@ -33,6 +33,7 @@
 #include "kernel_activation_quantize.cuh"
 #include "linear_records.h"
 #include "engine/program/arena_range.h"
+#include "engine/program/step_records.h"
 
 #include "expert_quantize_records.h"
 
@@ -401,23 +402,57 @@ LINEAR_EVERY_SLICE_COUNT
 LINEAR_EVERY_SLICE_COUNT
 #undef LINEAR_SLICE_STAMP
 
+/* A row's output: the sum of its pairs' */
+__device__ static __forceinline__ float
+expert_row_sum(const struct expert_row_sum_arguments &arguments,
+	       const unsigned char *arena, size_t row, size_t column)
+{
+	const uint16_t *const pair_outputs =
+		(const uint16_t *)(arena + arguments.pair_output_offset) +
+		row * arguments.pairs_per_row * arguments.width;
+	float sum = 0.0f;
+	for (uint32_t slot = 0; slot < arguments.pairs_per_row; slot++)
+		sum += linear_bfloat16_value(
+			pair_outputs[(size_t)slot * arguments.width + column]);
+	return sum;
+}
+
 /* grid (ceil(width / blockDim.x), rows): a thread takes one output of one row. */
 extern "C" __global__ void
 expert_row_sum_entry(struct expert_row_sum_arguments arguments,
 		     unsigned char *arena)
 {
-    const size_t column = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
-    const size_t row = blockIdx.y;
-    if (column >= arguments.width) {
-        return;
-    }
-    const uint16_t *pair_outputs =
-        (const uint16_t *)(arena + arguments.pair_output_offset) + row * arguments.pairs_per_row * arguments.width;
-    float sum = 0.0f;
-    for (uint32_t slot = 0; slot < arguments.pairs_per_row; slot++) {
-        sum += linear_bfloat16_value(pair_outputs[(size_t)slot * arguments.width + column]);
-    }
-    ((float *)(arena + arguments.row_output_offset))[row * arguments.width + column] = sum;
+	const size_t column = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+	const size_t row = blockIdx.y;
+	if (column >= arguments.width)
+		return;
+	((float *)(arena + arguments.row_output_offset))[row * arguments.width +
+							 column] =
+		expert_row_sum(arguments, arena, row, column);
+}
+
+extern "C" __global__ void
+expert_row_sum_cone_entry(struct expert_row_sum_cone_arguments arguments,
+			  unsigned char *arena)
+{
+	const size_t column = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+	const size_t row = blockIdx.y;
+	const struct step_block *const step =
+		(const struct step_block *)(arena + arguments.step_offset);
+	const struct step_row_record *const rows =
+		(const struct step_row_record *)(arena + arguments.step_offset +
+						 STEP_BLOCK_BYTES_VALUE);
+	LINEAR_DEVICE_CHECK(step->row_count <= gridDim.y);
+	if (column >= arguments.sum.width)
+		return;
+	const bool is_left =
+		row < step->row_count &&
+		STEP_ROW_CONE_SKIPS(rows[row].flags, arguments.decoder_layer);
+	((float *)(arena +
+		   arguments.sum.row_output_offset))[row * arguments.sum.width +
+						     column] =
+		is_left ? 0.0f :
+			  expert_row_sum(arguments.sum, arena, row, column);
 }
 
 /* Exact transport producer: reserved_zero is the prepared byte pitch of one code/scale wire row.

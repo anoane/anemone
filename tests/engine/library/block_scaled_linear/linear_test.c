@@ -55,6 +55,7 @@
 #define EXPERT_COUNT 384u
 #define ACTIVATION_LIMIT 10.0f
 #define ROWS LINEAR_MAXIMUM_ROWS /* 8 */
+#define CONE_LAYER 19u /* counted from the decoder's first */
 #define PAIRS_OF_8_ROWS 48u                     /* 8 * 6 */
 #define MOST_PAIRS_PER_ROW 0x1FFFFFFFu          /* of 8 rows: one more and their pairs pass 32 bits */
 #define A_HUGE_INNER_SIZE 2147483712u           /* 2^31 + 64: of 2^32 - 1 pairs, over 2^64 bytes of hidden values */
@@ -107,7 +108,8 @@
 #define UNTOUCHED_BYTE 0xA5                     /* what an output holds before a call that must leave it alone */
 #define HALF_AN_ALIGNMENT 8u
 #define CAPTURE_CAPACITY 2048u                  /* more than the test logs between two readings */
-#define KERNEL_COUNT 34u                        /* four kernels, and six stamped for five slice counts each */
+#define KERNEL_COUNT \
+	35u /* five kernels, and six stamped for five slice counts each */
 #define FIRST_MADE_UP_HANDLE 11u
 #define VALUES_PER_REFUSAL 2u
 
@@ -153,7 +155,7 @@ _Static_assert(
 	sizeof(struct linear_kernels_record) ==
 			KERNEL_COUNT * sizeof(uint32_t) &&
 		__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__,
-	"the test reads the handles as 34 numbers, and sets a member from the low bytes of a number");
+	"the test reads the handles as 35 numbers, and sets a member from the low bytes of a number");
 
 enum described { QUANTIZE, TRUNK_QUANTIZED, TRUNK_BFLOAT16, ROUTED_EXPERTS, SHARED_EXPERT, DESCRIBED_COUNT };
 enum launch_dimension { DIMENSION_X, DIMENSION_Y, DIMENSION_Z };
@@ -1424,6 +1426,58 @@ static void test_argument_refusals(void)
     }
 }
 
+/* The routed experts with a prefill cone: every launch as without one but the row sum, whose kernel is the cone's and
+ * whose record holds the plain one, the step's rows and the layer; a layer no row's flags can name, a step area without
+ * the last row and a kernel that is not prepared are refused. */
+static void test_cone(void)
+{
+	struct test_case plain =
+		case_of(ROUTED_EXPERTS, NULL, ROWS, FEW_SLICES);
+	struct test_case cone_case = plain;
+	struct linear_cone cone = {
+		.step = { plain.arena_byte_count,
+			  STEP_BLOCK_BYTES_VALUE +
+				  (uint64_t)ROWS * STEP_ROW_BYTES_VALUE },
+		.decoder_layer = CONE_LAYER
+	};
+	struct kernel_launch launches[LINEAR_ROUTED_EXPERTS_LAUNCH_COUNT],
+		with_cone[LINEAR_ROUTED_EXPERTS_LAUNCH_COUNT];
+	struct linear_routed_experts_description *const routed =
+		&cone_case.description.routed_experts;
+	routed->cone = &cone;
+	cone_case.arena_byte_count += cone.step.byte_count;
+	accepted(&plain, launches, "routed experts without a cone");
+	context_text = "routed experts with a cone";
+	expect(linear_routed_experts_prepare(routed, cone_case.arena_byte_count,
+					     &made_up_kernels,
+					     with_cone) == STATUS_OK,
+	       "the description is accepted");
+	expect(memcmp(launches, with_cone,
+		      LINEAR_ROUTED_EXPERTS_ROW_SUM * sizeof(launches[0])) == 0,
+	       "gate, up, the quantization and down are those without it");
+	struct expert_row_sum_cone_arguments record = { 0 };
+	memcpy(&record.sum, launches[LINEAR_ROUTED_EXPERTS_ROW_SUM].argument,
+	       sizeof(record.sum));
+	record.step_offset = cone.step.byte_offset;
+	record.decoder_layer = CONE_LAYER;
+	expect_launch(&with_cone[LINEAR_ROUTED_EXPERTS_ROW_SUM],
+		      made_up_kernels.expert_row_sum_cone,
+		      ELEMENT_BLOCKS_OF_5120, ROWS, ELEMENT_THREADS, 0,
+		      RECORD(record), "the sum of each row that is read");
+	cone.decoder_layer = STEP_ROW_CONE_MASK + 1u;
+	refused(&cone_case, "the cone of decoder layer",
+		"a layer no row's flags can name");
+	cone.decoder_layer = CONE_LAYER;
+	cone.step.byte_count--;
+	refused(&cone_case, "the step's rows", "a step area a byte short");
+	cone.step.byte_count++;
+	struct linear_kernels_record without = made_up_kernels;
+	without.expert_row_sum_cone = BACKEND_NO_KERNEL;
+	call_refused(ROUTED_EXPERTS, &cone_case.description,
+		     cone_case.arena_byte_count, &without, true,
+		     "is not prepared", "a cone without its kernel");
+}
+
 int main(void)
 {
     error_stream_descriptor = dup(STDERR_FILENO);
@@ -1438,6 +1492,7 @@ int main(void)
     test_member_refusals();
     test_range_refusals();
     test_argument_refusals();
+    test_cone();
     context_text = "the end of the test";
     expect(close(capture_descriptor) == 0 && unlink(capture_path) == 0 && close(error_stream_descriptor) == 0 &&
                test_host_memory_backend_open_card_count() == 0,

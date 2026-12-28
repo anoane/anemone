@@ -26,6 +26,7 @@
 #include "support/memory_storage.h"
 #include "models/deepseek_v41_flash/support/ds41f_test_pack.h"
 #include "models/deepseek_v41_flash/options/ds41f_options.h"
+#include "models/deepseek_v41_flash/support/ds41f_program_fit.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_model.h"
 
 #define EXL3_CARDS DS41F_TP4_RANKS
@@ -106,6 +107,8 @@ static void program_histogram(const struct execution_program *program,
 static void check_handles(const struct execution_program *program,
 			  const char *what)
 {
+	expect(ds41f_test_program_fits(what, program),
+	       "every launch fits its card and covers its work");
 	for (uint32_t card = 0; card < program->card_count; card++) {
 		for (uint32_t index = 0; index < program->cards[card].launch_count; index++) {
 			const struct kernel_launch *const launch =

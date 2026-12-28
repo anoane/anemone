@@ -31,6 +31,7 @@
  *     kernels as a card may prepare.
  */
 #include "backend_cuda_card.h"
+#include "common/refusal.h"
 
 #include <inttypes.h>
 #include <stdio.h>
@@ -165,8 +166,8 @@ MUST_CHECK static result_status kernel_read(CUmodule module,
 		    CUDA_ERROR_UNKNOWN :
 		    cuModuleGetFunction(&function, module, function_name);
     if (result == CUDA_ERROR_NOT_FOUND) {
-	    LOG_ERROR("kernel_prepare: the kernel file has no function %s",
-		      function_name);
+	    REFUSED("kernel_prepare: the kernel file has no function %s",
+		    function_name);
 	    return STATUS_INVALID_ARGUMENT;
     }
     if (!cuda_driver_succeeded("cuModuleGetFunction", result) ||
@@ -175,8 +176,7 @@ MUST_CHECK static result_status kernel_read(CUmodule module,
 	    return STATUS_DEVICE_ERROR;
     }
     if (parameter_count != KERNEL_PARAMETER_COUNT) {
-	    LOG_ERROR(
-		    "kernel_prepare: %s takes %zu arguments: a kernel takes a record and an address",
+	    REFUSED("kernel_prepare: %s takes %zu arguments: a kernel takes a record and an address",
 		    function_name, parameter_count);
 	    return STATUS_INVALID_ARGUMENT;
     }
@@ -194,15 +194,13 @@ MUST_CHECK static result_status kernel_read(CUmodule module,
 	    return STATUS_DEVICE_ERROR;
     }
     if (most_threads < 1 || most_shared_bytes < 0) {
-	    LOG_ERROR(
-		    "kernel_prepare: the driver gives a block of %s %d threads and %d bytes of shared memory",
+	    REFUSED("kernel_prepare: the driver gives a block of %s %d threads and %d bytes of shared memory",
 		    function_name, most_threads, most_shared_bytes);
 	    return STATUS_DEVICE_ERROR;
     }
     if (record_offset != 0 || record_byte_count != argument_byte_count || address_offset < record_byte_count ||
         address_byte_count != sizeof(CUdeviceptr)) {
-	    LOG_ERROR(
-		    "kernel_prepare: %s takes %zu bytes and then %zu bytes, not a record of %" PRIu32
+	    REFUSED("kernel_prepare: %s takes %zu bytes and then %zu bytes, not a record of %" PRIu32
 		    " bytes and then an address",
 		    function_name, record_byte_count, address_byte_count,
 		    argument_byte_count);
@@ -230,33 +228,32 @@ kernel_prepare_entered(const struct device_card *card,
 	name_length == KERNEL_FUNCTION_NAME_CAPACITY ||
 	argument_byte_count == 0 ||
 	argument_byte_count > LAUNCH_ARGUMENT_BYTES) {
-	    LOG_ERROR(
-		    "kernel_prepare: a missing argument, or a function name or a record of no bytes or too many");
+	    REFUSED("kernel_prepare: a missing argument, or a function name or a record of no bytes or too many");
 	    return STATUS_INVALID_ARGUMENT;
     }
     const struct cuda_kernel_image *const image =
 	    kernel_image_of(card->architecture, kernel_file_name);
     if (image == NULL && kernel_image_of(NULL, kernel_file_name) == NULL) {
-	    LOG_ERROR("kernel_prepare: no architecture has a build of %s",
-		      kernel_file_name);
+	    REFUSED("kernel_prepare: no architecture has a build of %s",
+		    kernel_file_name);
 	    return STATUS_INVALID_ARGUMENT;
     }
     if (state->first_failed_ticket != 0) {
 	    return STATUS_DEVICE_ERROR;
     }
     if (image == NULL) {
-	    LOG_ERROR("kernel_prepare: no build of %s for %s", kernel_file_name,
-		      card->architecture);
+	    REFUSED("kernel_prepare: no build of %s for %s", kernel_file_name,
+		    card->architecture);
 	    return STATUS_UNSUPPORTED;
     }
     for (uint32_t kernel_index = 0; kernel_index < state->kernel_count; kernel_index++) {
         const struct prepared_kernel *const prepared = &state->kernels[kernel_index];
         if (prepared->image == image && strcmp(state->kernel_function_names[kernel_index], function_name) == 0) {
             if (prepared->argument_byte_count != argument_byte_count) {
-		    LOG_ERROR("kernel_prepare: %s takes a record of %" PRIu32
-			      " bytes, not of %" PRIu32,
-			      function_name, prepared->argument_byte_count,
-			      argument_byte_count);
+		    REFUSED("kernel_prepare: %s takes a record of %" PRIu32
+			    " bytes, not of %" PRIu32,
+			    function_name, prepared->argument_byte_count,
+			    argument_byte_count);
 		    return STATUS_INVALID_ARGUMENT;
 	    }
             *kernel_out = kernel_index;         /* prepared before: the same handle */
@@ -265,9 +262,9 @@ kernel_prepare_entered(const struct device_card *card,
     }
     if (state->kernel_count >= BACKEND_MAXIMUM_KERNELS ||
 	FAULT_POINT(backend_cuda_kernel_table_full)) {
-	    LOG_ERROR("kernel_prepare: the card has prepared %" PRIu32
-		      " kernels and takes no more",
-		      state->kernel_count);
+	    REFUSED("kernel_prepare: the card has prepared %" PRIu32
+		    " kernels and takes no more",
+		    state->kernel_count);
 	    return STATUS_UNSUPPORTED;
     }
     const uint32_t module_index = module_index_of(state, image);
@@ -467,6 +464,49 @@ static bool launch_is_valid(const struct card_launch_limits *limits,
     return is_valid;
 }
 
+/* The reason launches_validate refuses: the launch's kernel, and each number it asks for beside what there is */
+static void launch_refused(const struct device_card *card,
+			   const struct open_card_state *state,
+			   const struct kernel_launch *launches,
+			   uint32_t launch_count, uint32_t index)
+{
+	static const char what[] = "launch table: nothing is queued";
+	if (launches == NULL || launch_count == 0) {
+		REFUSED("%s: it is empty", what);
+		return;
+	}
+	const struct kernel_launch *const launch = &launches[index];
+	if (launch->kernel >= state->kernel_count) { /* BACKEND_COPY too */
+		REFUSED("%s: launch %" PRIu32 " of %" PRIu32
+			" is %s of %" PRIu32 " bytes of arguments",
+			what, index, launch_count,
+			launch->kernel == BACKEND_COPY ?
+				"a copy that leaves its arenas, meets itself or carries other numbers," :
+				"no prepared kernel's,",
+			launch->argument_byte_count);
+		return;
+	}
+	const struct card_launch_limits *const most = &card->launch_limits;
+	const struct prepared_kernel *const kernel =
+		&state->kernels[launch->kernel];
+	REFUSED("%s: launch %" PRIu32 " of %" PRIu32 ", %s: %" PRIu32
+		" bytes of arguments of its %" PRIu32 ", a grid of %" PRIu32
+		" x %" PRIu32 " x %" PRIu32 " of at most %" PRIu32 " x %" PRIu32
+		" x %" PRIu32 ", blocks of %" PRIu32 " x %" PRIu32 " x %" PRIu32
+		" of at most %" PRIu32 " threads, %" PRIu32
+		" shared bytes of at most %" PRIu32 ", branch %" PRIu32,
+		what, index, launch_count,
+		state->kernel_function_names[launch->kernel],
+		launch->argument_byte_count, kernel->argument_byte_count,
+		launch->grid[DIMENSION_X], launch->grid[DIMENSION_Y],
+		launch->grid[DIMENSION_Z], most->most_grid[DIMENSION_X],
+		most->most_grid[DIMENSION_Y], most->most_grid[DIMENSION_Z],
+		launch->block[DIMENSION_X], launch->block[DIMENSION_Y],
+		launch->block[DIMENSION_Z], kernel->most_threads_per_block,
+		launch->dynamic_shared_byte_count,
+		kernel->most_dynamic_shared_byte_count, launch->branch);
+}
+
 /* Shared by eager launches and graph preparation: a late bad entry cannot queue any earlier entry. */
 MUST_CHECK static result_status
 launches_validate(const struct device_card *card,
@@ -479,9 +519,7 @@ launches_validate(const struct device_card *card,
         valid_count++;
     }
     if (launches == NULL || launch_count == 0 || valid_count < launch_count) {
-	    LOG_ERROR("launch table: refused at launch %" PRIu32 " of %" PRIu32
-		      ": nothing is queued",
-		      valid_count, launch_count);
+	    launch_refused(card, state, launches, launch_count, valid_count);
 	    return STATUS_INVALID_ARGUMENT;
     }
     return state->first_failed_ticket == 0 ? STATUS_OK : STATUS_DEVICE_ERROR;

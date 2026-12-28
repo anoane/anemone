@@ -20,7 +20,9 @@
  *   - Wide programs of 64, 65 and 1,024 rows, in a plan of 1,024-row chunks on 1.3: a front step's program (layer 20's
  *     front last, no head); a view a slab on every card that runs it; the hand-offs of the thin program's front. Full
  *     programs of 64, 65, 1,024 and 1,100 rows (two pieces) in a plan of 2,048-row chunks: the thin program's segments
- *     but the head, layer 20 in its front and its rest. Of both, the embedding one launch over the chunk, and each
+ *     but the head, layer 20 in its front and its rest; in each decoder layer the prefill cone's launch over the
+ *     select's picks, in front of the counts, and the cone's row sums (experts_off_the_cone). Of both, the embedding
+ *     one launch over the chunk, and each
  *     layer (chunk_layout): every launch by name, tensor and rows, those over a slab the thin program's of its rows;
  *     every launch that reads no state (the trunk and dense products in their class's wide form, the n-gram rows, the
  *     hyper sites) over each piece of up to 1,024 rows, the queries over each span of 8 slabs ahead of its first slab,
@@ -107,6 +109,7 @@
 #include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
 #include "models/deepseek_v41_flash/options/ds41f_options.h"
 #include "models/deepseek_v41_flash/plan/ds41f_plan.h"
+#include "models/deepseek_v41_flash/support/ds41f_program_fit.h"
 #include "models/deepseek_v41_flash/support/ds41f_test_pack.h"
 #include "models/deepseek_v41_flash/support/ds41f_program_view.h"
 #include "models/model_registry.h"
@@ -124,6 +127,7 @@
 #define PRO_CARD 4u
 #define HOST_CARD_BYTES 4096u                      /* an arena no launch reads: the programs only name offsets */
 #define NAME_CAPACITY TEST_HOST_MEMORY_BACKEND_FUNCTION_NAME_CAPACITY
+#define CORE_STEM "attention_core_" /* every form of the attention's core */
 #define TOKEN_ROWS_BYTES \
 	((uint64_t)DS41F_ENGRAM_ROWS_PER_TOKEN * ENGRAM_ROW_BYTES)
 #define HEAD_LAUNCHES 3u                           /* final collapse, head, sampler */
@@ -207,7 +211,8 @@ enum { EVERY = 1u << DS41F_TEST_MODEL_V41_EVERY, SOURCE = 1u << DS41F_TEST_MODEL
        REFERENCE_ORDER = 1u << (DS41F_TEST_MODEL_V41_LAYER_KINDS + 2u), /* every layer of a plan of that order */
        CHUNK = 1u << (DS41F_TEST_MODEL_V41_LAYER_KINDS + 3u), /* a chunk's layer alone */
        SPLIT = 1u << (DS41F_TEST_MODEL_V41_LAYER_KINDS + 4u), /* a chunk's index layer whose selection splits */
-       SPLIT_BLOCKS = 1u << (DS41F_TEST_MODEL_V41_LAYER_KINDS + 5u) /* and the candidate source's of blocks */ };
+       SPLIT_BLOCKS = 1u << (DS41F_TEST_MODEL_V41_LAYER_KINDS + 5u), /* and the candidate source's of blocks */
+       CONE = 1u << (DS41F_TEST_MODEL_V41_LAYER_KINDS + 6u) /* a full program's decoder layer: the prefill cone's */ };
 /* How a launch's function is named: as written, the stem and 1 or 8 for its rows (dense; _narrow behind for the narrow
  * form), the stem and the slice count of round 2's table for the family + 1 (FAMILY + family). */
 enum { NAMED = 0, ROWS_NAMED = 1, FAMILY = 2 };
@@ -243,8 +248,9 @@ enum sequence_step {
     A_POOLED_KV, A_DIRECT_KV, A_POOLED_SCORE, A_COMPRESSOR, A_KEY_PRODUCT, A_KEY, A_QUANTIZE_NORMED, A_UP, A_INDEX_UP,
     A_INDEX_WEIGHTS, A_QUERIES, A_SCAN, A_SELECT, S_HIGH, S_CUT_HIGH, S_LOW, S_CUT_LOW, S_OUTPUT, A_CANDIDATES,
     B_HIGH, B_CUT_HIGH, B_LOW, B_CUT_LOW, B_OUTPUT, A_CORE_SCORES, A_CORE, A_GROUPS, A_QUANTIZE_GROUPS,
-    A_OUTPUT, A_POST, F_MIX, F_FINISH, F_ROUTER, F_SELECT, W_SELECT, W_COUNT, W_PLACE, W_JOBS, F_QUANTIZE, F_GATE_UP,
-    F_QUANTIZE_PAIRS, F_DOWN, F_ROW_SUM, F_SHARED_GATE_UP, F_SHARED_HIDDEN, F_QUANTIZE_SHARED, F_SHARED_DOWN, F_POST,
+    A_OUTPUT, A_POST, F_MIX, F_FINISH, F_ROUTER, F_SELECT, W_SELECT, W_CONE, W_COUNT, W_PLACE, W_JOBS, F_QUANTIZE,
+    F_GATE_UP, F_QUANTIZE_PAIRS, F_DOWN, F_ROW_SUM, F_ROW_SUM_CONE, F_SHARED_GATE_UP, F_SHARED_HIDDEN,
+    F_QUANTIZE_SHARED, F_SHARED_DOWN, F_POST,
     SEQUENCE_LENGTH, STREAMS_AREA, PRE_AREA, ROTATION_AREA, STEP_AREA
 };
 /* The five stages of a split selection from its first step on, in their order (ds41f_index_scan_records.h). */
@@ -321,6 +327,7 @@ static const struct expected_launch reference_sequence[SEQUENCE_LENGTH] = {
 	[F_SELECT] = LAUNCH(DS41F_KERNEL_ROUTER_SELECT, EVERY), /* 24, REF:812-827 */
 	[W_SELECT] = LAUNCH(KERNEL_ROUTER_WIDE_SELECT,
 			    CHUNK), /* a chunk's: ds41f_router.h's four */
+	[W_CONE] = LAUNCH(KERNEL_ROUTER_WIDE_CONE, CONE),
 	[W_COUNT] = LAUNCH(KERNEL_ROUTER_WIDE_COUNT, CHUNK),
 	[W_PLACE] = LAUNCH(KERNEL_ROUTER_WIDE_PLACE, CHUNK),
 	[W_JOBS] = LAUNCH(KERNEL_ROUTER_WIDE_JOBS, CHUNK),
@@ -333,6 +340,8 @@ static const struct expected_launch reference_sequence[SEQUENCE_LENGTH] = {
 			   EVERY, NO_TENSOR, NO_TENSOR),
 	[F_ROW_SUM] =
 		LAUNCH(KERNEL_EXPERT_ROW_SUM, EVERY), /* 29, REF:893-900 */
+	[F_ROW_SUM_CONE] = LAUNCH(KERNEL_EXPERT_ROW_SUM_CONE,
+				  CONE), /* in its place in a cone */
 	[F_SHARED_GATE_UP] = TRUNK(EVERY, DS41F_TENSOR_SHARED_GATE,
 				   DS41F_TENSOR_SHARED_UP), /* 30, REF:887 */
 	[F_SHARED_HIDDEN] = LAUNCH(KERNEL_TRUNK_HIDDEN_VALUE, EVERY),
@@ -490,6 +499,11 @@ static const struct data_flow data_flows[] = {
 	     ds41f_router_select_arguments, jobs_offset),
 	FLOW(F_ROW_SUM, expert_row_sum_arguments, pair_output_offset, F_DOWN,
 	     expert_down_arguments, output_offset),
+	FLOW(F_ROW_SUM_CONE, expert_row_sum_cone_arguments,
+	     sum.pair_output_offset, F_DOWN, expert_down_arguments,
+	     output_offset),
+	AREA(F_ROW_SUM_CONE, expert_row_sum_cone_arguments, step_offset,
+	     STEP_AREA),
 	QUANTIZED_BY(F_SHARED_GATE_UP, trunk_linear_quantized_arguments,
 		     F_QUANTIZE),
 	{ F_SHARED_HIDDEN, AT(trunk_hidden_arguments, gate_offset),
@@ -505,6 +519,8 @@ static const struct data_flow data_flows[] = {
 	  AT(ds41f_hyper_finish_arguments, post_offset), PAIRED },
 	FLOW(F_POST, ds41f_hyper_post_arguments, sums_offset, F_ROW_SUM,
 	     expert_row_sum_arguments, row_output_offset),
+	FLOW(F_POST, ds41f_hyper_post_arguments, sums_offset, F_ROW_SUM_CONE,
+	     expert_row_sum_cone_arguments, sum.row_output_offset),
 	/* a chunk's own: qr alone ahead of the slabs' prepares; the wide select's scores and jobs */
 	TRUNK_OUT(A_QUERY_NORM, ds41f_attention_prepare_arguments, query_rank_offset,
 		  A_DOWN),
@@ -518,6 +534,9 @@ static const struct data_flow data_flows[] = {
 	     A_QUERY_NORM, ds41f_attention_prepare_arguments, query_normed_offset),
 	AREA(W_SELECT, router_wide_arguments, step_offset, STEP_AREA),
 	DENSE_OUT(W_SELECT, router_wide_arguments, scores_offset, F_ROUTER),
+	AREA(W_CONE, router_wide_cone_arguments, step_offset, STEP_AREA),
+	FLOW(W_CONE, router_wide_cone_arguments, picks_offset, W_SELECT,
+	     router_wide_arguments, picks_offset),
 	FLOW(F_GATE_UP, expert_gate_up_arguments, jobs_offset, W_JOBS,
 	     router_wide_arguments, jobs_offset),
 	FLOW(F_DOWN, expert_down_arguments, jobs_offset, W_JOBS,
@@ -1863,14 +1882,20 @@ static void test_programs(const struct model_program_operations *model,
 			continue;
 		}
             const struct program_case made = {plan, program, descriptions, row_counts[row_index]};
-            expect_cards(&made);
-            expect_program(&made, cards, placement->stages, placement->stage_count);
-            expect(program->hand_off_count == placement->hand_off_count, "the placement's hand-offs, no more");
-            for (uint32_t hand_off = 0; hand_off < placement->hand_off_count && hand_off < program->hand_off_count;
-                 hand_off++) {
-                expect_hand_off(&made, &program->hand_offs[hand_off], &placement->hand_offs[hand_off]);
-            }
-        }
+	    expect(ds41f_test_program_fits("a thin program", program),
+		   "every launch fits its card and covers its work");
+	    expect_cards(&made);
+	    expect_program(&made, cards, placement->stages,
+			   placement->stage_count);
+	    expect(program->hand_off_count == placement->hand_off_count,
+		   "the placement's hand-offs, no more");
+	    for (uint32_t hand_off = 0; hand_off < placement->hand_off_count &&
+					hand_off < program->hand_off_count;
+		 hand_off++) {
+		    expect_hand_off(&made, &program->hand_offs[hand_off],
+				    &placement->hand_offs[hand_off]);
+	    }
+	}
         if (programs[0] != NULL && programs[1] != NULL) {
             expect_rows(programs[0], programs[1], ROWS);
         }
@@ -1905,8 +1930,8 @@ static uint32_t first_segment_of(const struct execution_program *program,
  * the chunk) or once over the chunk (ONCE); a run of entries of one scope repeats for each slab or piece; NEW_RUN
  * starts a run of the same scope; layer 20's front ends at FRONT_END. NOT_LAYER_20's steps are every other layer's,
  * LAYER_20's its alone; SLAB_CORES' of a program whose scans and cores take a slab, SPAN_CORES' of one whose take a
- * span (span_core); a step the layer's kinds lack is not taken, nor one that a split selection's stages replace
- * (is_replaced). */
+ * span (span_core); a step the layer's kinds lack is not taken, nor one that a split selection's stages or the prefill
+ * cone's row sum replace (is_replaced). */
 enum chunk_scope { OVER_SLABS, OVER_SPANS, OVER_SCANS, OVER_SPAN_ENDS, OVER_PIECES, ONCE, NEW_RUN, FRONT_END };
 enum chunk_layers { ALL_LAYERS, NOT_LAYER_20, LAYER_20 };
 enum chunk_cores { BOTH_CORES, SLAB_CORES, SPAN_CORES };
@@ -1958,11 +1983,13 @@ static const struct chunk_entry {
     {A_OUTPUT, OVER_PIECES, ALL_LAYERS, BOTH_CORES}, {A_POST, OVER_PIECES, ALL_LAYERS, BOTH_CORES},
     {SEQUENCE_LENGTH, NEW_RUN, ALL_LAYERS, BOTH_CORES}, {F_MIX, OVER_PIECES, ALL_LAYERS, BOTH_CORES},
     {F_FINISH, OVER_PIECES, ALL_LAYERS, BOTH_CORES}, {F_ROUTER, OVER_PIECES, ALL_LAYERS, BOTH_CORES},
-    {W_SELECT, ONCE, ALL_LAYERS, BOTH_CORES}, {W_COUNT, ONCE, ALL_LAYERS, BOTH_CORES},
+    {W_SELECT, ONCE, ALL_LAYERS, BOTH_CORES}, {W_CONE, ONCE, ALL_LAYERS, BOTH_CORES},
+    {W_COUNT, ONCE, ALL_LAYERS, BOTH_CORES},
     {W_PLACE, ONCE, ALL_LAYERS, BOTH_CORES}, {W_JOBS, ONCE, ALL_LAYERS, BOTH_CORES},
     {F_QUANTIZE, ONCE, ALL_LAYERS, BOTH_CORES}, {F_GATE_UP, ONCE, ALL_LAYERS, BOTH_CORES},
     {F_QUANTIZE_PAIRS, ONCE, ALL_LAYERS, BOTH_CORES}, {F_DOWN, ONCE, ALL_LAYERS, BOTH_CORES},
-    {F_ROW_SUM, ONCE, ALL_LAYERS, BOTH_CORES}, {F_SHARED_GATE_UP, OVER_PIECES, ALL_LAYERS, BOTH_CORES},
+    {F_ROW_SUM, ONCE, ALL_LAYERS, BOTH_CORES}, {F_ROW_SUM_CONE, ONCE, ALL_LAYERS, BOTH_CORES},
+    {F_SHARED_GATE_UP, OVER_PIECES, ALL_LAYERS, BOTH_CORES},
     {F_SHARED_HIDDEN, OVER_PIECES, ALL_LAYERS, BOTH_CORES}, {F_QUANTIZE_SHARED, OVER_PIECES, ALL_LAYERS, BOTH_CORES},
     {F_SHARED_DOWN, OVER_PIECES, ALL_LAYERS, BOTH_CORES}, {F_POST, OVER_PIECES, ALL_LAYERS, BOTH_CORES},
 };
@@ -2232,7 +2259,11 @@ static uint64_t row_bytes_of(uint32_t card, uint32_t step, uint32_t field_at,
 			   DS41F_SELECTION_ROW_BYTES :
 			   DS41F_HEADS_ROW_BYTES;
     case W_SELECT:
-	    return DS41F_ROUTER_ROW_BYTES;
+	    return field_at == AT(router_wide_arguments, scores_offset) ?
+			   DS41F_ROUTER_ROW_BYTES :
+			   pairs * ROUTER_PICK_BYTES;
+    case W_CONE:
+	    return pairs * ROUTER_PICK_BYTES;
     case F_GATE_UP:
 	    return field_at == AT(expert_gate_up_arguments, codes_offset) ?
 			   gate_up.input_size :
@@ -2256,6 +2287,7 @@ static uint64_t row_bytes_of(uint32_t card, uint32_t step, uint32_t field_at,
 			    down.output_size * half :
 			    0u);
     case F_ROW_SUM:
+    case F_ROW_SUM_CONE: /* its record begins with the plain one's */
 	    return field_at == AT(expert_row_sum_arguments,
 				  pair_output_offset) ?
 			   (uint64_t)row_sum.pairs_per_row * row_sum.width *
@@ -2377,10 +2409,17 @@ static uint32_t split_kinds_of(const struct program_case *made, uint32_t layer)
 	return (is_split ? SPLIT : 0u) | (splits_blocks ? SPLIT_BLOCKS : 0u);
 }
 
-/* Whether a split selection's stages run in place of a step in a layer of those kinds. */
+/* Whether a full program's layer lies in the prefill cone (step_records.h): every one of the decoder's */
+static bool is_of_cone(const struct execution_program *program, uint32_t layer)
+{
+	return program->kind == PROGRAM_FULL && layer >= DS41F_DECODER_FIRST_LAYER && layer < DS41F_LAYERS;
+}
+
+/* Whether a split selection's stages, or the cone's row sum, run in place of a step in a layer of those kinds. */
 static bool is_replaced(uint32_t step, uint32_t kinds)
 {
-	return (step == A_SELECT && (kinds & SPLIT) != 0) || (step == A_CANDIDATES && (kinds & SPLIT_BLOCKS) != 0);
+	return (step == A_SELECT && (kinds & SPLIT) != 0) || (step == A_CANDIDATES && (kinds & SPLIT_BLOCKS) != 0) ||
+	       (step == F_ROW_SUM && (kinds & CONE) != 0);
 }
 
 /* The launches of a chunked program's layer on its card, launches[first_launch] to launches[end - 1], against
@@ -2395,6 +2434,7 @@ static uint32_t chunk_layer_map(const struct program_case *made, uint32_t card, 
 {
 	const uint32_t kinds =
 		kinds_of(layer) | split_kinds_of(made, layer) | EVERY | CHUNK |
+		(is_of_cone(made->program, layer) ? CONE : 0u) |
 		(made->plan->limits.linear_order == LINEAR_ORDER_REFERENCE ?
 			 REFERENCE_ORDER :
 			 0u);
@@ -3062,6 +3102,126 @@ static bool embedding_holds(const struct program_case *made)
 	       embed.pre_offset == arrays[DS41F_ARRAY_CARRIED_PRE];
 }
 
+/* The attention cores of a program's layers that name another layer for the prefill cone (step_records.h) than they
+ * have to: a full program's in the decoder's layers their own, all others none. A launch asks for its program's kind
+ * while it is made, so a kind that came behind the first launch would leave every core without. At least one more
+ * where the program has no core at all */
+static uint32_t cores_off_the_cone(const struct execution_program *program)
+{
+	uint32_t cores = 0, wrong = 0;
+	for (uint32_t segment = 0; segment < program->segment_count;
+	     segment++) {
+		const struct segment_record *const own =
+			&program->segments[segment];
+		const uint32_t cone_layer =
+			is_of_cone(program, own->layer) ? own->layer : 0u;
+		for (uint32_t index = 0; index < own->launch_count; index++) {
+			const struct kernel_launch *const launch =
+				&program->cards[own->card]
+					 .launches[own->first_launch + index];
+			struct ds41f_attention_core_arguments_record core;
+			char name[NAME_CAPACITY];
+			name_of(own->card, launch, name);
+			if (strncmp(name, CORE_STEM, sizeof(CORE_STEM) - 1u) !=
+				    0 ||
+			    launch->argument_byte_count != sizeof(core))
+				continue;
+			memcpy(&core, launch->argument, sizeof(core));
+			cores++;
+			wrong += core.cone_layer == cone_layer ? 0u : 1u;
+		}
+	}
+	return wrong + (cores == 0 ? 1u : 0u);
+}
+
+/* The launches of a program's layers that take the prefill cone's rows out of the routed experts, where they are not
+ * what they have to be. In each of a full program's decoder layers: one that takes back the select's picks, behind it
+ * and in front of the counts, over its picks, rows and step rows, and one row sum, the cone's, over the same step rows,
+ * both for the layer as the rows' flags count it; anywhere else neither. */
+struct cone_walk {
+	struct router_wide_arguments select;
+	struct router_wide_cone_arguments cone;
+	uint32_t selects, cones, sums, wrong;
+	uint32_t for_every_row; /* counts in front of the cone's launch, plain row sums */
+};
+
+static void cone_walk_launch(struct cone_walk *walk, const char *name,
+			     const struct kernel_launch *launch)
+{
+	struct expert_row_sum_cone_arguments sum;
+	if (strcmp(name, KERNEL_ROUTER_WIDE_SELECT) == 0) {
+		memcpy(&walk->select, launch->argument, sizeof(walk->select));
+		walk->selects++;
+	} else if (strcmp(name, KERNEL_ROUTER_WIDE_CONE) == 0) {
+		memcpy(&walk->cone, launch->argument, sizeof(walk->cone));
+		walk->cones++;
+		walk->wrong +=
+			walk->selects == 1 &&
+					walk->cone.picks_offset ==
+						walk->select.picks_offset &&
+					walk->cone.step_offset ==
+						walk->select.step_offset &&
+					walk->cone.row_count ==
+						walk->select.row_count ?
+				0u :
+				1u;
+	} else if (strcmp(name, KERNEL_ROUTER_WIDE_COUNT) == 0) {
+		walk->for_every_row += walk->cones == 0 ? 1u : 0u;
+	} else if (strcmp(name, KERNEL_EXPERT_ROW_SUM) == 0) {
+		walk->for_every_row++;
+	} else if (strcmp(name, KERNEL_EXPERT_ROW_SUM_CONE) == 0) {
+		memcpy(&sum, launch->argument, sizeof(sum));
+		walk->sums++;
+		walk->wrong +=
+			walk->cones == 1 &&
+					sum.step_offset ==
+						walk->cone.step_offset &&
+					sum.decoder_layer ==
+						walk->cone.decoder_layer ?
+				0u :
+				1u;
+	}
+}
+
+static uint32_t experts_off_the_cone(const struct execution_program *program)
+{
+	uint32_t wrong = 0, layers = 0;
+	for (uint32_t segment = 0; segment < program->segment_count;
+	     segment++) {
+		const struct segment_record *const own =
+			&program->segments[segment];
+		struct cone_walk walk = { 0 };
+		for (uint32_t index = 0; index < own->launch_count; index++) {
+			const struct kernel_launch *const launch =
+				&program->cards[own->card]
+					 .launches[own->first_launch + index];
+			char name[NAME_CAPACITY];
+			name_of(own->card, launch, name);
+			cone_walk_launch(&walk, name, launch);
+		}
+		const bool has_cone = is_of_cone(program, own->layer) &&
+				      walk.selects != 0;
+		layers += has_cone ? 1u : 0u;
+		wrong +=
+			walk.wrong +
+			(has_cone ?
+				 (walk.cones == 1 && walk.sums == 1 &&
+						  walk.for_every_row == 0 &&
+						  walk.cone.decoder_layer ==
+							  own->layer -
+								  DS41F_DECODER_FIRST_LAYER ?
+					  0u :
+					  1u) :
+				 walk.cones + walk.sums);
+	}
+	return wrong +
+	       (layers == (program->kind == PROGRAM_FULL ?
+				   DS41F_LAYERS - DS41F_DECODER_FIRST_LAYER :
+				   0u) ?
+			0u :
+			1u);
+}
+
 /* The wide programs of 64, 65 and WIDE_CAPACITY rows of 1.3 in a plan whose chunk holds WIDE_CAPACITY rows: a front
  * step's program (the step segments, the embedding, layers 0 to 19 and layer 20's front, no head, no pause); a view a
  * slab on each card that runs any of them, a view's block and rows a slab of 8 apart in the plan's views; the
@@ -3103,6 +3263,8 @@ static void test_wide_programs(const struct model_program_operations *model,
 		if (wide == NULL) {
 			continue;
 		}
+		expect(ds41f_test_program_fits("a wide program", wide),
+		       "every launch fits its card and covers its work");
 		for (uint32_t card = 0; card < CARDS; card++) {
 			const struct program_card_record *const own =
 				&wide->cards[card];
@@ -3134,6 +3296,10 @@ static void test_wide_programs(const struct model_program_operations *model,
 		}
 		const struct program_case made = { plan, wide, descriptions,
 						   rows };
+		expect(experts_off_the_cone(wide) == 0,
+		       "no launch of a wide program takes rows out of the experts");
+		expect(cores_off_the_cone(wide) == 0,
+		       "no layer of a wide program keeps to the prefill cone");
 		expect(embedding_holds(&made),
 		       "the embedding is one launch over the chunk, from the step area into its "
 		       "card's streams and carried pre");
@@ -3297,6 +3463,8 @@ static void test_full_programs(const struct model_program_operations *model,
 		if (full == NULL) {
 			continue;
 		}
+		expect(ds41f_test_program_fits("a full program", full),
+		       "every launch fits its card and covers its work");
 		expect(full->kind == PROGRAM_FULL && full->row_count == rows &&
 			       full->expert_pause_count == 0 &&
 			       full->segment_count + 1u ==
@@ -3363,6 +3531,12 @@ static void test_full_programs(const struct model_program_operations *model,
 		       "a view a slab on every card that runs launches");
 		expect(wrong_segments == 0,
 		       "a full program's segments are the thin program's, in card, stage and layer");
+		expect(experts_off_the_cone(first) == 0 &&
+			       experts_off_the_cone(full) == 0,
+		       "a full program's experts leave out the cone's rows in each decoder layer, a thin one's none");
+		expect(cores_off_the_cone(first) == 0 &&
+			       cores_off_the_cone(full) == 0,
+		       "a full program's decoder layers keep to the prefill cone, no other layer or program does");
 		expect(chunk_layers_wrong(&made) == 0,
 		       "each layer of a full program runs chunk_layout's launches, layer 20 in "
 		       "its front and its rest, each read of them what its flows name, of its "

@@ -38,8 +38,8 @@
  *     It writes the round's proposals[r] (the token of result area r) and confidence_logits[r] = c_r; blocks r from R
  *     to STEP_DRAFT_MOST - 1 write zeros there.
  *   - Launches, block[1], block[2] and grid[2] 1, no dynamic shared memory: verify (1, 1) of
- *     DS41F_VERIFY_MATCHES_THREADS; Markov bias (ceil(vocabulary_size / 8), 1) of DS41F_DRAFT_MARKOV_THREADS, a
- *     warp an entry (BATCHED: ceil(vocabulary_size / 128), a warp 16 entries of every slot by m16n8k16 instructions
+ *     DS41F_VERIFY_MATCHES_THREADS; Markov bias (ceil(vocabulary_size / 32), 1) of DS41F_DRAFT_MARKOV_THREADS,
+ *     a warp 4 entries (BATCHED: ceil(vocabulary_size / 128), a warp 16 entries of every slot by m16n8k16 instructions
  *     over the 256 values, float32 sums in their order: a draft's arithmetic is its own); confidence (1,
  * STEP_DRAFT_MOST) of DS41F_DRAFT_CONFIDENCE_THREADS.   - Records: fixed-width members, widest first, no padding, sizes
  * asserted in both languages.
@@ -61,8 +61,11 @@
 #define DS41F_DRAFT_MARKOV_BIAS_ARGUMENT_BYTES 64u
 #define DS41F_DRAFT_CONFIDENCE_ARGUMENT_BYTES 64u
 #define DS41F_VERIFY_MATCHES_THREADS 32u /* one warp: a lane a proposal */
-#define DS41F_DRAFT_MARKOV_THREADS 256u /* 8 warps: an entry each */
-#define DS41F_DRAFT_MARKOV_ENTRIES_PER_BLOCK 8u
+#define DS41F_DRAFT_MARKOV_THREADS 256u /* 8 warps */
+#define DS41F_DRAFT_MARKOV_ENTRIES_PER_WARP 4u
+#define DS41F_DRAFT_MARKOV_ENTRIES_PER_BLOCK \
+	((DS41F_DRAFT_MARKOV_THREADS / LINEAR_THREADS_PER_WARP) * \
+	 DS41F_DRAFT_MARKOV_ENTRIES_PER_WARP)
 #define DS41F_DRAFT_MARKOV_BATCHED_ENTRIES_PER_BLOCK \
 	128u /* BATCHED: 8 warps of 16 entries, on the tensor cores */
 #define DS41F_DRAFT_MARKOV_ROW_BYTES \
@@ -164,9 +167,7 @@ RECORD_HOLDS(STEP_DRAFT_MOST + 1u == LINEAR_MAXIMUM_ROWS &&
 	     STEP_DRAFT_RESULT_BYTES >=
 		     STEP_RESULT_BYTES + STEP_ROW_RESULT_BYTES &&
 	     DS41F_DRAFT_MARKOV_ROW_BYTES == RECORD_HALVES(DS41F_MARKOV_RANK) &&
-	     DS41F_DRAFT_MARKOV_THREADS ==
-		     DS41F_DRAFT_MARKOV_ENTRIES_PER_BLOCK *
-			     LINEAR_THREADS_PER_WARP);
+	     DS41F_DRAFT_MARKOV_THREADS % LINEAR_THREADS_PER_WARP == 0);
 RECORD_HOLDS(DS41F_DRAFT_CONFIDENCE_THREADS % LINEAR_THREADS_PER_WARP == 0 &&
 	     DS41F_DRAFT_CONFIDENCE_INPUTS % DS41F_DRAFT_CONFIDENCE_THREADS ==
 		     0 &&

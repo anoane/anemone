@@ -19,16 +19,18 @@ struct axis_domain {
  * process (exec), with this environment word, internal and bound to the process: "batch:N:PID" takes its split's
  * multiple row's BATCH set for the thin fit's N sessions ("batch:N+:PID", any BATCH word with
  * AXIS_BATCH_AUTO_OVER_RUNG after N: the least sessions taken over the first run's fit ladder rung, cli_run.c
- * batch_over_rung), "thin:PID" its thin row with no further rerun (also a concurrency=multiple serve's above
- * STEP_BATCH_MAXIMUM_SESSIONS sessions whose BATCH set the parser refused or the fit did not hold: thin_if_refused).
- * axis_expand reads it once and clears it; a word that is not this process's own, or that does not apply, is
- * refused. */
+ * batch_over_rung; "batchwide:N-L:PID", AXIS_BATCH_AUTO_BACK and L before that: where the cards then hold fewer
+ * than N, the command runs again at the set's own rows with L to hold), "thin:PID" its thin row with no further rerun
+ * (also a concurrency=multiple serve's above STEP_BATCH_MAXIMUM_SESSIONS sessions whose BATCH set the parser refused or
+ * the fit did not hold: thin_if_refused). axis_expand reads it once and clears it; a word that is not this process's
+ * own, or that does not apply, is refused. */
 #define AXIS_BATCH_AUTO_ENVIRONMENT "ANEMONE_CONCURRENCY_AUTO"
 #define AXIS_BATCH_AUTO_BATCH "batch:"
 /* "batchwide:N:PID": the same at AXIS_BATCH_WIDE_SETTING's rows, where BATCH's fit holds them (cli_run.c) */
 #define AXIS_BATCH_AUTO_BATCH_WIDE "batchwide:"
 #define AXIS_BATCH_WIDE_SETTING \
 	"--wide_rows=2048" /* thin's prefill rows, in place of the BATCH set's 1024 */
+#define AXIS_BATCH_WIDE_ROWS 2048u /* that setting's */
 /* "batchfallback:N:PID" and "batchfallbackwide:N:PID": the same with the row's fallback knobs (struct axis_choice
  * batch_fallback) as the user's own, where only they hold the thin fit's sessions (cli_run.c) */
 #define AXIS_BATCH_AUTO_BATCH_FALLBACK "batchfallback:"
@@ -36,6 +38,7 @@ struct axis_domain {
 #define AXIS_BATCH_AUTO_THIN "thin:"
 #define AXIS_BATCH_AUTO_SEPARATOR ':'
 #define AXIS_BATCH_AUTO_OVER_RUNG '+'
+#define AXIS_BATCH_AUTO_BACK '-'
 #define AXIS_BATCH_AUTO_LEAST_SESSIONS 2u /* one session keeps thin steps */
 
 struct axis_arguments_record {
@@ -55,6 +58,10 @@ struct axis_arguments_record {
 	 * (batch_over_rung: cli_run.c batch_over_rung), or the count the user's --session_slots asks for
 	 * (batch_count_asked: cli_run.c batch_auto_explicit); 0: not that rerun. */
 	unsigned batch_floor;
+	/* at AXIS_BATCH_WIDE_SETTING's rows batch_floor is what the first run chose them for (cli_fit.c
+	 * batch_floors_of), and this the sessions the command runs again for at the set's own rows where the cards
+	 * hold fewer by then; 0: thin steps follow */
+	unsigned batch_back;
 	bool batch_count_asked, batch_over_rung;
 	bool batch_wide; /* that rerun (or the oracle's child) at AXIS_BATCH_WIDE_SETTING's rows */
 	/* that rerun (or the oracle's child) with batch_auto's fallback knobs as the user's own; on a first run with

@@ -1,8 +1,11 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* storage_snapshot.h over a small checkpoint this test writes into two safetensors files: the pack opens, every byte of
  * it is what weight_format_reference.h and the table's rule say, any range reads the same bytes as the whole, the
- * learnt digests are the extents' own, and a scale that is no number is refused. */
+ * learnt digests are the extents' own, and a scale that is no number is refused. Then overlay_pack.h over that pack and
+ * over the file it converts to: the matrices replaced hold what their segments say, every other byte is the base's, and
+ * a second copy of the files reads the same. */
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,7 +14,9 @@
 
 #include "common/hooks.h"
 #include "engine/formats/digest/pack_digest.h"
+#include "engine/formats/fitq/fitq2_order.h"
 #include "engine/formats/pack/pack.h"
+#include "engine/formats/snapshot/overlay_pack.h"
 #include "engine/formats/snapshot/snapshot_pack.h"
 #include "engine/storage/io/storage_snapshot.h"
 #include "engine/formats/weights/weight_format_reference.h"
@@ -50,6 +55,24 @@
 #define TOP_BYTE 24u
 #define NUMBER_CODES 0x77u /* a mask that leaves no code without a number */
 #define NO_NUMBER 0xFFu
+/* The matrix put in an expert's place, E4M3 with its scales, by segments: halves of FITQ2 tiles, signs, factors,
+ * bytes. */
+#define OVERLAY_BYTES \
+	(EXPERT_OUTPUTS * EXPERT_INPUTS + EXPERT_INPUTS / INPUTS_PER_SCALE)
+#define HALVES 2u /* of a fused record's outputs, 128 each */
+#define TILES_A_SIDE 8u
+#define TILE_BYTES 16u /* fq0p5's */
+#define HALF_BYTES ((uint64_t)TILES_A_SIDE * TILES_A_SIDE * TILE_BYTES)
+#define ROW_BYTES (HALVES * TILES_A_SIDE * TILE_BYTES)
+#define OTHER_HALF \
+	((uint64_t)TILES_A_SIDE * TILE_BYTES) /* where it begins in a row */
+#define SIGNS 256u
+#define FLOATS 128u
+#define FACTOR 0.375f
+#define FLOAT16_ONE 0x3C00u
+#define FLOAT16_MINUS_ONE 0xBC00u
+#define BYTE_BITS 8u
+#define COPIES 2u
 #define COUNT_OF(table) ((uint32_t)(sizeof(table) / sizeof((table)[0])))
 
 static int failures;
@@ -252,22 +275,25 @@ static void whole_checked(const struct pack_record *pack,
 }
 
 static void ranges_checked(const struct storage_reader *reader,
-			   const unsigned char *whole, uint64_t byte_count)
+			   uint32_t copy_count, const unsigned char *whole,
+			   uint64_t byte_count)
 {
 	static unsigned char part[MOST_RANGE];
 	bool is_same = true;
 	for (uint32_t index = 0; index < RANDOM_READS; index++) {
 		const uint32_t count = 1u + drawn() % (MOST_RANGE - 1u);
 		const uint64_t offset = drawn() % (byte_count - count);
-		is_same = storage_snapshot.reader_read(reader, 0, offset, part,
+		is_same = storage_snapshot.reader_read(reader,
+						       index % copy_count,
+						       offset, part,
 						       count) == STATUS_OK &&
 			  memcmp(part, whole + offset, count) == 0 && is_same;
 	}
 	expect(is_same, "any range reads the bytes the whole has there");
 	expect(storage_snapshot.reader_read(reader, 0, byte_count - 1u, part,
 					    1u + 1u) != STATUS_OK &&
-		       storage_snapshot.reader_read(reader, 1u, 0, part, 1u) !=
-			       STATUS_OK,
+		       storage_snapshot.reader_read(reader, copy_count, 0, part,
+						    1u) != STATUS_OK,
 	       "a range past the end and a copy it has not are refused");
 }
 
@@ -350,6 +376,236 @@ static struct snapshot_pack *pack_of_folder(char *problem)
 	return pack;
 }
 
+/* The replacement's file, written once, and what its matrix must hold. */
+struct overlay_file {
+	char path[PATH_BYTES];
+	unsigned char tiles[HALVES * HALF_BYTES];
+	unsigned char signs[SIGNS / BYTE_BITS];
+	float floats[FLOATS];
+	unsigned char rest[OVERLAY_BYTES];
+};
+static struct overlay_file overlay_file;
+static unsigned char overlay_expected[OVERLAY_BYTES];
+static struct snapshot_segment overlay_segments[] = {
+	{ .byte_count = HALF_BYTES,
+	  .kind = SNAPSHOT_FITQ2_TILES,
+	  .input_size = EXL3_TRANSFORM,
+	  .stored_width = EXL3_FITQ2_FQ0P5,
+	  .row_bytes = ROW_BYTES },
+	{ .byte_count = HALF_BYTES,
+	  .kind = SNAPSHOT_FITQ2_TILES,
+	  .input_size = EXL3_TRANSFORM,
+	  .stored_width = EXL3_FITQ2_FQ0P5,
+	  .row_bytes = ROW_BYTES,
+	  .file_offset = OTHER_HALF },
+	{ .byte_count = SIGNS * sizeof(uint16_t), .kind = SNAPSHOT_SIGN_BITS },
+	{ .byte_count = FLOATS * sizeof(float),
+	  .kind = SNAPSHOT_SCALED_FLOATS,
+	  .factor = FACTOR },
+	{ .kind = SNAPSHOT_FILE_BYTES }
+};
+static const char overlay_name[] = "layer.0.expert.1.weight";
+static struct overlay_tensor overlay_tensors[] = {
+	{ .name = overlay_name,
+	  .name_byte_count = sizeof(overlay_name) - 1u,
+	  .weight_format = WEIGHT_FORMAT_E4M3_SCALED,
+	  .outputs = EXPERT_OUTPUTS,
+	  .inputs = EXPERT_INPUTS,
+	  .bits_per_weight = E4M3_BITS,
+	  .byte_count = OVERLAY_BYTES,
+	  .segment_count = COUNT_OF(overlay_segments) }
+};
+
+static void overlay_written(void)
+{
+	struct overlay_file *const file = &overlay_file;
+	unsigned char *to = overlay_expected;
+	for (size_t at = 0; at < sizeof(file->tiles); at++)
+		file->tiles[at] = (unsigned char)drawn();
+	for (size_t at = 0; at < sizeof(file->signs); at++)
+		file->signs[at] = (unsigned char)drawn();
+	for (size_t at = 0; at < FLOATS; at++)
+		file->floats[at] = (float)drawn();
+	for (size_t at = 0; at < sizeof(file->rest); at++)
+		file->rest[at] = (unsigned char)drawn();
+	const struct fitq2_file_matrix matrix = { EXL3_FITQ2_FQ0P5, ROW_BYTES };
+	for (uint32_t half = 0; half < HALVES; half++, to += HALF_BYTES)
+		fitq2_cells_from_file(&matrix,
+				      file->tiles + (size_t)half * OTHER_HALF,
+				      0, 1u, to);
+	for (uint32_t sign = 0; sign < SIGNS; sign++, to += sizeof(uint16_t)) {
+		const uint16_t value =
+			file->signs[sign / BYTE_BITS] >> sign % BYTE_BITS & 1 ?
+				FLOAT16_MINUS_ONE :
+				FLOAT16_ONE;
+		memcpy(to, &value, sizeof(value));
+	}
+	for (uint32_t at = 0; at < FLOATS; at++, to += sizeof(float)) {
+		const float value = file->floats[at] * FACTOR;
+		memcpy(to, &value, sizeof(value));
+	}
+	const size_t rest = (size_t)(overlay_expected + OVERLAY_BYTES - to);
+	memcpy(to, file->rest, rest);
+	uint64_t byte_offset = 0;
+	static const size_t offsets[] = { offsetof(struct overlay_file, tiles),
+					  offsetof(struct overlay_file, tiles),
+					  offsetof(struct overlay_file, signs),
+					  offsetof(struct overlay_file, floats),
+					  offsetof(struct overlay_file, rest) };
+	overlay_segments[COUNT_OF(overlay_segments) - 1u].byte_count = rest;
+	for (uint32_t index = 0; index < COUNT_OF(overlay_segments); index++) {
+		overlay_segments[index].byte_offset = byte_offset;
+		overlay_segments[index].file_offset += offsets[index];
+		byte_offset += overlay_segments[index].byte_count;
+	}
+	expect(byte_offset == OVERLAY_BYTES, "the segments fill their matrix");
+}
+
+/* At path, the bytes given; at most the last of them short of a block, as a file ends. */
+static void file_written(const char *path, const void *bytes, size_t byte_count)
+{
+	FILE *const file = fopen(path, "wb");
+	const bool is_written = file != NULL &&
+				fwrite(bytes, byte_count, 1, file) == 1u,
+		   is_closed = file != NULL && fclose(file) == 0;
+	expect(is_written && is_closed, path);
+}
+
+static struct snapshot_pack *overlay_of(const struct pack_record *pack,
+					const struct snapshot_pack *base,
+					char *problem)
+{
+	const char *const paths[] = { overlay_file.path };
+	const struct overlay_request request = {
+		.base = pack,
+		.base_bytes = base,
+		.paths = paths,
+		.path_count = COUNT_OF(paths),
+		.tensors = overlay_tensors,
+		.tensor_count = COUNT_OF(overlay_tensors),
+		.segments = overlay_segments,
+		.segment_count = COUNT_OF(overlay_segments)
+	};
+	struct snapshot_pack *overlay = NULL;
+	return overlay_pack_build(&request, &overlay, problem) == STATUS_OK ?
+		       overlay :
+		       NULL;
+}
+
+/* The base's pack with one matrix replaced: every tensor's bytes, any range, a second copy, the learnt digests. */
+static void overlay_checked(const struct pack_record *pack,
+			    const struct snapshot_pack *base,
+			    const unsigned char *base_whole)
+{
+	char problem[SNAPSHOT_PROBLEM_BYTES] = "", copy[PATH_BYTES + 1u];
+	const char *const paths[] = { folder };
+	struct storage_reader *reader = NULL;
+	struct pack_record *opened = NULL;
+	struct storage_description description = { 0 };
+	struct snapshot_pack *const overlay = overlay_of(pack, base, problem);
+	expect(overlay != NULL, problem);
+	if (overlay == NULL)
+		return;
+	(void)snprintf(copy, sizeof(copy), "%s2", overlay_file.path);
+	file_written(copy, &overlay_file, sizeof(overlay_file));
+	const uint32_t last = overlay->folder.file_count - 1u;
+	expect(snapshot_pack_locate(overlay, 1u, last, folder, problem) ==
+			       STATUS_CORRUPT_PACK &&
+		       snapshot_pack_locate(overlay, 1u, last, copy, problem) ==
+			       STATUS_OK,
+	       "a copy is a file of the same size");
+	unsigned char *const whole = malloc((size_t)overlay->byte_count);
+	storage_snapshot_use(overlay, folder);
+	expect(whole != NULL &&
+		       storage_snapshot.reader_open(paths, 1, &reader) ==
+			       STATUS_OK &&
+		       storage_snapshot.reader_describe(reader, &description) ==
+			       STATUS_OK &&
+		       description.copy_count == COPIES &&
+		       pack_open_entry(&storage_snapshot, reader, &opened) ==
+			       STATUS_OK &&
+		       storage_snapshot.reader_read(reader, 0, 0, whole,
+						    overlay->byte_count) ==
+			       STATUS_OK,
+	       "the overlay opens as a pack and reads");
+	if (opened != NULL && whole != NULL) {
+		bool is_same = true;
+		for (uint32_t index = 0;
+		     index < pack_header_of(pack)->tensor_count; index++) {
+			const struct pack_tensor *const from =
+				&pack_tensors_of(pack)[index];
+			char name[PATH_BYTES];
+			(void)snprintf(name, sizeof(name), "%.*s",
+				       (int)from->name_byte_count,
+				       pack_name_bytes_of(pack) +
+					       from->name_byte_offset);
+			const bool is_other = strcmp(name, overlay_name) == 0;
+			is_same = memcmp(tensor_in(opened, whole, name),
+					 is_other ? overlay_expected :
+						    tensor_in(pack, base_whole,
+							      name),
+					 is_other ? OVERLAY_BYTES :
+						    (size_t)from->byte_count) ==
+					  0 &&
+				  is_same;
+		}
+		expect(is_same, "each tensor its own source's bytes");
+		ranges_checked(reader, COPIES, whole, overlay->byte_count);
+		digests_checked(reader, opened, whole);
+	}
+	pack_close(opened);
+	if (reader != NULL)
+		storage_snapshot.reader_close(reader);
+	storage_snapshot_use(NULL, NULL);
+	snapshot_pack_free(overlay);
+	free(whole);
+	expect(unlink(copy) == 0, "the copy removed");
+}
+
+/* What an overlay is refused for, each with its reason. */
+static void overlay_refusals_checked(const struct pack_record *pack,
+				     const struct snapshot_pack *base)
+{
+	const struct overlay_tensor sound = overlay_tensors[0];
+	const struct snapshot_segment first = overlay_segments[0];
+	char problem[SNAPSHOT_PROBLEM_BYTES] = "";
+	overlay_tensors[0].name_byte_count--;
+	expect(overlay_of(pack, base, problem) == NULL && problem[0] != '\0',
+	       "a matrix the base has not is refused");
+	overlay_tensors[0] = sound;
+	overlay_tensors[0].inputs = DENSE_INPUTS;
+	problem[0] = '\0';
+	expect(overlay_of(pack, base, problem) == NULL && problem[0] != '\0',
+	       "a matrix of another shape is refused");
+	overlay_tensors[0] = sound;
+	overlay_segments[0].byte_count = OVERLAY_BYTES;
+	problem[0] = '\0';
+	expect(overlay_of(pack, base, problem) == NULL && problem[0] != '\0',
+	       "segments that overlap are refused");
+	overlay_segments[0] = first;
+}
+
+/* Over the folder's pack, and over a file that holds the same bytes. */
+static void overlays_checked(const struct pack_record *pack,
+			     const struct snapshot_pack *described,
+			     const unsigned char *whole)
+{
+	char path[PATH_BYTES], problem[SNAPSHOT_PROBLEM_BYTES] = "";
+	struct snapshot_pack *flat = NULL;
+	(void)snprintf(path, sizeof(path), "%s.converted", folder);
+	file_written(path, whole, (size_t)described->byte_count);
+	overlay_checked(pack, described, whole);
+	overlay_refusals_checked(pack, described);
+	expect(snapshot_pack_of_file(folder, &flat, problem) ==
+			       STATUS_CORRUPT_PACK &&
+		       snapshot_pack_of_file(path, &flat, problem) == STATUS_OK,
+	       "a converted pack's file as a base, and no folder");
+	if (flat != NULL)
+		overlay_checked(pack, flat, whole);
+	snapshot_pack_free(flat);
+	expect(unlink(path) == 0, "the converted file removed");
+}
+
 /* Each a checkpoint whose names or shapes are not the model's: the folder still parses, and no pack is made of it. */
 static void damages_checked(void)
 {
@@ -413,13 +669,31 @@ static bool folder_reads(void)
 					     described->byte_count) ==
 			STATUS_OK &&
 		pack_digests_seal(pack);
+	struct storage_reader *other = NULL;
+	struct snapshot_pack *const overlay =
+		is_read ? overlay_of(pack, described, problem) : NULL;
+	bool is_laid = false;
+	if (overlay != NULL) {
+		storage_snapshot_use(overlay, folder);
+		is_laid = snapshot_pack_locate(overlay, 1u, 0,
+					       overlay->folder.files[0].path,
+					       problem) == STATUS_OK &&
+			  storage_snapshot.reader_open(paths, 1, &other) ==
+				  STATUS_OK &&
+			  storage_snapshot.reader_read(other, 1u, 0, whole,
+						       described->byte_count) ==
+				  STATUS_OK;
+	}
 	pack_close(pack);
+	if (other != NULL)
+		storage_snapshot.reader_close(other);
 	if (reader != NULL)
 		storage_snapshot.reader_close(reader);
 	storage_snapshot_use(NULL, NULL);
+	snapshot_pack_free(overlay);
 	snapshot_pack_free(described);
 	free(whole);
-	return is_read;
+	return is_laid;
 }
 
 /* Each fault point, at its first call, its second and so on until a run no longer reaches it: a run it fired in fails
@@ -494,6 +768,10 @@ int main(void)
 				TABLE_ROWS * TABLE_VALUES);
 	expect(mkdtemp(folder) != NULL, "a folder");
 	shards_written();
+	overlay_written();
+	(void)snprintf(overlay_file.path, sizeof(overlay_file.path),
+		       "%s.overlay", folder);
+	file_written(overlay_file.path, &overlay_file, sizeof(overlay_file));
 	struct snapshot_pack *described = pack_of_folder(problem);
 	expect(described != NULL, problem);
 	const char *const paths[] = { folder };
@@ -515,7 +793,9 @@ int main(void)
 			       STATUS_OK,
 		       "the whole pack read");
 		whole_checked(pack, whole, norms, dense, experts, table);
-		ranges_checked(reader, whole, described->byte_count);
+		ranges_checked(reader, 1u, whole, described->byte_count);
+		overlays_checked(pack, described, whole);
+		storage_snapshot_use(described, folder);
 		digests_checked(reader, pack, whole);
 	}
 	pack_close(pack);
@@ -543,6 +823,8 @@ int main(void)
 #endif
 	damages_checked();
 	free(whole);
+	expect(unlink(overlay_file.path) == 0,
+	       "the replacements' file removed");
 	folder_removed();
 	(void)printf("storage_snapshot_test: %d failures\n", failures);
 	return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;

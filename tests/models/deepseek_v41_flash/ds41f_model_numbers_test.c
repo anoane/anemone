@@ -15,8 +15,11 @@
  *     token count up to MASKED_COUNTS and the counts a word's top bits make.
  *   - The engine's numbers from the descriptor are the tests' and the old constants' (the kept lag the ring's rows
  *     less a window, the cone, the exact plan's tails); engine_cone_layers_fill's table equals DS41F_CONE_LAYERS for
- *     every behind from 0 to the cone's rows + 1; program_full_cone_behind with the model's cone margin equals the
- *     scheduler's bound before the move (written below as it was) over every option of a grid.
+ *     every behind from 0 to the cone's rows + 1; by its flags (step_records.h STEP_ROW_CONE_SKIPS) no decoder layer
+ *     leaves a row alone that a row of the next layer reads, itself or in its window, nor any the last row, so what
+ *     the attention and the experts of a layer leave out is read by nothing; program_full_cone_behind with the
+ *     model's cone margin equals the scheduler's bound before the move (written below as it was) over every option of
+ *     a grid.
  *   - Value equivalence: every number the hot code now reads, for this model's entry, against
  *     the compile-time constant it replaced, each printed (VALUE lines: the constant's spelling at the
  *     base, its value there, the number now, and its source), each constant one _Static_assert too where both sides
@@ -139,6 +142,38 @@ engine_numbers_of(const struct model_descriptor *descriptor)
 	};
 }
 
+/* Whether decoder_layer leaves a full step's row alone that lies behind rows before its cone's last one: by the flags
+ * the scheduler gives it */
+static bool is_left_alone(const struct engine_model_numbers *numbers,
+			  const uint8_t *layers, uint32_t behind,
+			  uint32_t decoder_layer)
+{
+	const uint32_t read = behind < numbers->cone_rows ? layers[behind] : 0u,
+		       flags = STEP_ROW_CONE | read << STEP_ROW_CONE_SHIFT;
+	return STEP_ROW_CONE_SKIPS(flags, decoder_layer);
+}
+
+static bool cone_is_closed(const struct engine_model_numbers *numbers,
+			   const uint8_t *layers)
+{
+	bool is_closed = numbers->cone_rows < STEP_WIDE_MOST_ROWS;
+	for (uint32_t layer = 0; layer < numbers->cone_layer_count; layer++)
+		is_closed = is_closed &&
+			    !is_left_alone(numbers, layers, 0, layer);
+	for (uint32_t layer = 1; layer < numbers->cone_layer_count; layer++)
+		for (uint32_t behind = 0;
+		     behind <= numbers->cone_rows && is_closed; behind++)
+			for (uint32_t before = 0;
+			     before <= numbers->cone_window_behind &&
+			     !is_left_alone(numbers, layers, behind, layer);
+			     before++)
+				is_closed = is_closed &&
+					    !is_left_alone(numbers, layers,
+							   behind + before,
+							   layer - 1u);
+	return is_closed;
+}
+
 static void engine_numbers_expected(const struct model_descriptor *descriptor)
 {
 	static uint8_t layers[STEP_WIDE_MOST_ROWS];
@@ -181,6 +216,8 @@ static void engine_numbers_expected(const struct model_descriptor *descriptor)
 			DS41F_CONE_LAYERS(behind);
 	expect(same_layers,
 	       "the cone table equals DS41F_CONE_LAYERS for every behind to the cone's rows + 1");
+	expect(cone_is_closed(&numbers, layers),
+	       "a row that a decoder layer leaves alone is read by no row of the next one");
 	bool same_bound = true;
 	for (uint32_t front = 0; front <= 1u; front++)
 		for (uint32_t chunks = 0; chunks < CHUNK_CHOICES; chunks++)

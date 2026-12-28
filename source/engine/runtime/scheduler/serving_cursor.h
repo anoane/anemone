@@ -74,6 +74,7 @@ struct command_cursor {
 	uint32_t front_end; /* its rows below it are front rows (model_program.h) */
 	uint32_t front_tail_end; /* the reference plan's front end (scheduler.c's exact plan): front_end or below */
 	uint32_t in_flight; /* rows of steps in flight (a pipeline's), void steps' apart */
+	uint32_t chunk_share; /* prefill_shared_chunks: the bound of the last chunk with rows of its prompt; 0: none */
 	uint32_t round_rows
 		[DRAFT_ROUND_STEPS]; /* its next round's steps (draft_round_cut); all 0: one step */
 	uint32_t void_steps; /* its void steps in flight: they land before it may end */

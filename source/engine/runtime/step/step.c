@@ -416,15 +416,17 @@ next_engram_row_ids(const struct step_driver *driver,
 }
 result_status step_row_ids(const struct step_driver *driver,
 			   const struct step_row_record *rows,
-			   uint32_t row_count, uint64_t *row_ids_out)
+			   uint32_t first_row, uint32_t row_count,
+			   uint64_t *row_ids_out)
 {
 	const uint64_t token_rows =
 		(uint64_t)driver->table_count * driver->rows_per_token;
 	result_status status = OK;
 	for (uint32_t row = 0; row < row_count && driver->engram != NULL;
 	     row++) {
-		status = THEN(next_engram_row_ids(
-			driver, rows, row, &row_ids_out[row * token_rows]));
+		status = THEN(
+			next_engram_row_ids(driver, rows, first_row + row,
+					    &row_ids_out[row * token_rows]));
 	}
 	return status;
 }
@@ -480,9 +482,22 @@ result_status step_engram_issue(const struct step_driver *driver,
 	return engram_step_issue(engram_step, row_ids, row_count, destinations);
 }
 
+/* Whether the staging holds the row's n-gram rows of table already (step_ahead.c); staged NULL: it says nothing. */
+static bool row_is_staged(const struct step_driver *driver,
+			  const uint64_t *staged, const uint64_t *row_ids,
+			  uint32_t row, uint32_t table)
+{
+	const uint64_t at = ((uint64_t)row * driver->table_count + table) *
+			    driver->rows_per_token;
+	return staged != NULL &&
+	       memcmp(staged + at, row_ids + at,
+		      driver->rows_per_token * sizeof(*row_ids)) == 0;
+}
+
 /* A card's n-gram rows of every table it reads asked for first (their cache and TLB misses overlap); with gathers,
  * table by table gathered into its staging in block (with step I/O: waited for, and copied from the staging of the
- * first card that reads the table when that is another card), each table's then going up when goes_up. */
+ * first card that reads the table when that is another card), each table's then going up when goes_up. Rows the
+ * driver's own staging holds already are left as they are. */
 MUST_CHECK static result_status
 card_tables(struct step_driver *driver, struct engram_step *engram_step,
 	    unsigned char *block, const uint64_t *row_ids, uint32_t row_count,
@@ -505,6 +520,8 @@ card_tables(struct step_driver *driver, struct engram_step *engram_step,
 	}
 	/* Only serialized TP card visits may share. The source remains immutable until every card retires. */
 	gathers = gathers && source_card == card;
+	const uint64_t *const staged =
+		block == driver->staging ? driver->staged_ids : NULL;
 	uint64_t staging = driver->engram_staging[source_card],
 		 arena = area->engram_rows_offset;
 	result_status status = OK;
@@ -514,13 +531,16 @@ card_tables(struct step_driver *driver, struct engram_step *engram_step,
 		for (uint32_t row = 0;
 		     ((area->engram_tables >> table) & 1u) != 0 &&
 		     row < row_count;
-		     row++)
+		     row++) {
+			if (row_is_staged(driver, staged, row_ids, row, table))
+				continue;
 			engram_prefetch_entry(
 				driver->engram, table,
 				&row_ids[row * token_rows +
 					 (uint64_t)table *
 						 driver->rows_per_token],
 				driver->rows_per_token);
+		}
 	}
 	for (uint32_t table = 0; table < driver->table_count; table++) {
 		const bool is_read = ((area->engram_tables >> table) & 1u) != 0;
@@ -537,6 +557,8 @@ card_tables(struct step_driver *driver, struct engram_step *engram_step,
 		for (uint32_t row = 0; is_read && gathers &&
 				       engram_step == NULL && row < row_count;
 		     row++) {
+			if (row_is_staged(driver, staged, row_ids, row, table))
+				continue;
 			status = THEN(engram_gather_entry(
 				driver->engram, table,
 				&row_ids[row * token_rows +
@@ -550,6 +572,9 @@ card_tables(struct step_driver *driver, struct engram_step *engram_step,
 					 driver, card, arena, block + staging,
 					 row_count * table_bytes, false)) :
 				 status;
+		/* a gather alone leaves the tickets: with TP flights another thread owns them */
+		if (is_read && goes_up)
+			driver->engram_ticket[card] = driver->last_ticket[card];
 		staging += is_read ? driver->largest_row_count * table_bytes :
 				     0;
 		arena += is_read ? driver->programs[0]->limits.row_capacity *
@@ -678,7 +703,7 @@ step_begin(struct step_driver *driver, const struct execution_program *program,
 	step_views_write(driver, program, driver->staging, driver->sequence,
 			 rows, row_count);
 	result_status status =
-		step_row_ids(driver, rows, row_count, driver->row_ids);
+		step_row_ids(driver, rows, 0, row_count, driver->row_ids);
 	status = THEN(step_engram_issue(driver, driver->engram_step,
 					driver->staging, driver->row_ids,
 					row_count));
@@ -700,6 +725,8 @@ step_begin(struct step_driver *driver, const struct execution_program *program,
 		status = THEN(step_views_begin(driver, program, driver->staging,
 					       card));
 	}
+	if (status == OK)
+		step_rows_staged(driver, driver->row_ids, row_count);
 	return status;
 }
 
@@ -904,6 +931,8 @@ static void driver_free(struct step_driver *driver)
 	free(driver->beside_graphs);
 	free(driver->companion_segments);
 	free(driver->hand_off_staging);
+	free(driver->staged_ids);
+	free(driver->ahead_rows);
 	free(driver->side_regions);
 	free(driver->side_offsets);
 	free(driver->deferred);

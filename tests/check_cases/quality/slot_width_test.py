@@ -89,6 +89,26 @@ FILE_SHIFTS = {
     'source/engine/library/block_scaled_linear/expert_scales.c': {'form', 'code_bits'},
     'source/engine/library/block_scaled_linear/kernel_expert_scales.cu': {'record->form', 'matrix.code_bits'},
     'source/engine/library/kernel_mma_common.cuh': {'LINEAR_SCALE_FORM', 'LINEAR_SCALE_CODE_BITS'},
+    # the keys of one JSON object of a manifest, a bit each (members_of; the longest list, record_keys, has 16)
+    'source/engine/formats/fitq/fitq2_container.c': {'name', 'KEY_', 'META_', 'ROOT_KEYS'},
+    # FITQ 2.0: a bit for each code (enum fitq2_code, 15, and plain8's above them, FITQ2_CODES: 16 in all)
+    'source/engine/library/fitq2/fitq2_chunk.c': {'code', 'FITQ2_CODES'},
+    'source/engine/library/fitq2/fitq2_chunk_records.h': {'FITQ2_CODES', 'FITQ2_FQ2', 'FITQ2_FQ5'},
+    'source/engine/library/fitq2/fitq2_step.c': {'code'},
+    'source/engine/library/fitq2/fitq2_step_records.h': {'FITQ2_CODES', 'FITQ2_FQ0P75', 'FITQ2_FQ1P25', 'FITQ2_FQ1P5',
+                                                         'FITQ2_FQ1P75', 'FITQ2_FQ4', 'FITQ2_FQ5'},
+    'source/engine/library/fitq2/kernel_fitq2_chunk.cuh': {'code'},
+    'source/engine/library/fitq2/kernel_fitq2_pro.cuh': {'which'},
+    'source/models/deepseek_v41_flash/builder/ds41f_program_experts.c': {'ds41f_exl3_matrix_bits'},
+    # a block's step in binades above its row's unit (FITQ2_ROW_SHIFT, 7, or FITQ2_NORMED_SHIFT, 8, at most)
+    'source/engine/library/fitq2/fitq2_math.h': {'shift', 'FITQ2_ROW_SHIFT', 'FITQ2_NORMED_SHIFT'},
+    # the lane a warp's lane trades with (FITQ2_LANE_FLIPS: 5); the binades every quantum of a row shares (8 at most);
+    # the quads of a trellis step (1, 2 or 4)
+    'source/engine/library/fitq2/kernel_fitq2_dense.cu': {'flip', 'shift'},
+    'source/engine/library/fitq2/kernel_fitq2_moe.cuh': {'flip', 'shape.quads_shift'},
+    # a pair's row in the thin step (pair / pick_count, below LINEAR_MAXIMUM_ROWS: 8) and an expert's place in its word
+    # of 32 (expert - start, under THREADS_PER_WARP)
+    'source/models/deepseek_v41_flash/moe/ds41f_router.cuh': {'pair', 'expert'},
     # an expert's matrix, a bit each (gate, up, down: below DS41F_EXPERT_MATRICES, 3), and a code's bits
     'source/models/deepseek_v41_flash/plan/ds41f_packing.c': {'DS41F_EXPERT_MATRICES', 'place', 'EXPERT_SCALE_CODE_BITS'},
 }

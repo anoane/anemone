@@ -16,15 +16,16 @@
 #define AXIS_DECIMAL_BASE 10 /* knob values are decimal */
 
 /* AXIS_BOUND_WORD_BYTES: a knob word (key=value) a bound writes; AXIS_BOUND_WORDS_MOST: the bounded knobs one row
- * inserts at most, with a BATCH rerun's wide rows and fallback knobs. */
+ * inserts at most, with a BATCH rerun's wide rows and fallback knobs and the split's own word. */
 enum {
 	AXIS_OPTION_START = 2,
 	AXIS_SOURCE_KEY_BYTES = 64,
 	AXIS_BOUND_WORD_BYTES = 64,
 	/* a row's fallback knobs (struct axis_choice batch_fallback) */
 	AXIS_FALLBACK_WORDS_MOST = 4,
-	/* 8 a row's bounds, a BATCH rerun's wide rows (AXIS_BATCH_WIDE_SETTING) and its fallback knobs */
-	AXIS_BOUND_WORDS_MOST = 9 + AXIS_FALLBACK_WORDS_MOST
+	/* 8 a row's bounds, a BATCH rerun's wide rows (AXIS_BATCH_WIDE_SETTING), the split's own word (split_word) and
+	 * the row's fallback knobs */
+	AXIS_BOUND_WORDS_MOST = 10 + AXIS_FALLBACK_WORDS_MOST
 };
 enum axis_index { AXIS_CATEGORY, AXIS_EXACTNESS, AXIS_CONCURRENCY, AXIS_FOCUS };
 #define AXIS_PLACEMENT_OPTION "--placement="
@@ -175,6 +176,51 @@ static const char *final_value(const char *option,
 			line = end + 1;
 		}
 	return NULL;
+}
+
+/* The policy of the GPU split named split where it runs another split's axis rows (gpu_splits.h axes_of); NULL: its
+ * rows are its own */
+static const struct model_split_support *borrowed_rows_support(const char *split)
+{
+	const struct gpu_split *const row = gpu_split_named(split);
+	return row != NULL && row->axes_of != NULL ?
+		       &model_options()->splits[row - gpu_splits] :
+		       NULL;
+}
+
+/* The word the GPU split named split takes in place of word, one of the axis set it runs
+ * (model_split_support.axis_word); NULL: word */
+static const char *split_word(const char *split, const char *word)
+{
+	const struct model_split_support *const support =
+		borrowed_rows_support(split);
+	return support != NULL && support->axis_word != NULL &&
+			       strcmp(support->axis_word, word) == 0 ?
+		       support->axis_word_here :
+		       NULL;
+}
+
+/* The class of choice, a row the GPU split named split runs, and why it is held, both as that split prints them: on
+ * another split's rows in its own words */
+static const char *row_class(const struct axis_choice *choice,
+			     const char *split)
+{
+	const struct model_split_support *const support =
+		borrowed_rows_support(split);
+	return support != NULL && support->axis_class != NULL ?
+		       support->axis_class :
+		       choice->error_class;
+}
+
+static const char *row_hold(const struct axis_choice *choice, const char *split)
+{
+	const struct model_split_support *const support =
+		borrowed_rows_support(split);
+	return support != NULL && support->axis_exact_refusal != NULL &&
+			       strcmp(choice->value[AXIS_EXACTNESS],
+				      "exact") == 0 ?
+		       support->axis_exact_refusal :
+		       choice->hold;
 }
 
 /* Whether the command gives its split's order-changing rung key (model_split_support.fit_rung_order_key) a nonzero
@@ -531,6 +577,9 @@ split_row(const struct axis_arguments_record *arguments, const char *split)
 		arguments->selected[AXIS_EXACTNESS] != NULL &&
 		strcmp(arguments->selected[AXIS_EXACTNESS], "exact") == 0;
 	const char *value[AXIS_COUNT];
+	const struct gpu_split *const row = gpu_split_named(split);
+	if (row != NULL && row->axes_of != NULL)
+		split = row->axes_of;
 	for (unsigned axis = 0; axis < AXIS_COUNT; axis++)
 		value[axis] = arguments->selected[axis] != NULL ?
 				      arguments->selected[axis] :
@@ -660,11 +709,12 @@ enum batch_rerun_kind { BATCH_RERUN_NONE, BATCH_RERUN_THIN, BATCH_RERUN_BATCH };
 struct batch_rerun {
 	enum batch_rerun_kind kind;
 	unsigned floor; /* BATCH_RERUN_BATCH: the sessions it must hold */
+	unsigned back; /* AXIS_BATCH_AUTO_BACK: those at the set's own rows where it does not; 0: none */
 	bool over_rung; /* AXIS_BATCH_AUTO_OVER_RUNG: floor is the least taken over the first run's fit ladder rung */
 	bool wide; /* AXIS_BATCH_AUTO_BATCH_WIDE: AXIS_BATCH_WIDE_SETTING in place of the set's wide rows */
 	bool fallback; /* AXIS_BATCH_AUTO_BATCH_FALLBACK: the row's fallback knobs as the user's own */
 };
-#define AXIS_BATCH_AUTO_WORD_BYTES 64u /* "batch:N+:PID" */
+#define AXIS_BATCH_AUTO_WORD_BYTES 64u /* "batch:N-L+:PID" */
 
 /* The word's unsigned number at text, its end at *end_out: false for none or one out of range. */
 static bool rerun_number(const char *text, unsigned long most,
@@ -680,8 +730,7 @@ static bool rerun_number(const char *text, unsigned long most,
 
 static bool batch_rerun_take(struct batch_rerun *rerun)
 {
-	*rerun = (struct batch_rerun){ BATCH_RERUN_NONE, 0u, false, false,
-				       false };
+	*rerun = (struct batch_rerun){ .kind = BATCH_RERUN_NONE };
 	const char *const set = getenv(AXIS_BATCH_AUTO_ENVIRONMENT);
 	if (set == NULL)
 		return true;
@@ -712,12 +761,15 @@ static bool batch_rerun_take(struct batch_rerun *rerun)
 	const char *text = word + (thin	 ? strlen(AXIS_BATCH_AUTO_THIN) :
 				   batch ? strlen(batch_words[kind].word) :
 					   0u);
-	unsigned long floor = 0, process = 0;
+	unsigned long floor = 0, back = 0, process = 0;
 	bool valid = fits && (thin || batch), over_rung = false;
 	if (valid && batch) {
 		valid = rerun_number(text, STEP_BATCH_MOST_SLOTS, &floor,
 				     &text) &&
 			floor >= AXIS_BATCH_AUTO_LEAST_SESSIONS;
+		if (valid && wide && text[0] == AXIS_BATCH_AUTO_BACK)
+			valid = rerun_number(text + 1, floor, &back, &text) &&
+				back >= AXIS_BATCH_AUTO_LEAST_SESSIONS;
 		over_rung = valid && text[0] == AXIS_BATCH_AUTO_OVER_RUNG;
 		text += over_rung ? 1u : 0u;
 		valid = valid && text[0] == AXIS_BATCH_AUTO_SEPARATOR;
@@ -736,7 +788,10 @@ static bool batch_rerun_take(struct batch_rerun *rerun)
 	}
 	*rerun = (struct batch_rerun){ thin ? BATCH_RERUN_THIN :
 					      BATCH_RERUN_BATCH,
-				       (unsigned)floor, over_rung, wide,
+				       (unsigned)floor,
+				       (unsigned)back,
+				       over_rung,
+				       wide,
 				       fallback };
 	return true;
 }
@@ -963,11 +1018,11 @@ bool axis_expand(int count, char **values, struct axis_arguments_record *result)
 		return false;
 	}
 	result->weight_family = result->choice->weight_family;
-	result->gpu_split = result->choice->gpu_split;
+	result->gpu_split = split;
 	if (result->choice->hold[0] != '\0') {
 		selection_log(result, stderr);
 		(void)fprintf(stderr, "axes refused: %s\n",
-			      result->choice->hold);
+			      row_hold(result->choice, split));
 		return false;
 	}
 	/* A set that holds a most session count (TP4_EXL3 BATCH's 32) applies where the user's --session_slots is at
@@ -1041,6 +1096,7 @@ bool axis_expand(int count, char **values, struct axis_arguments_record *result)
 		if (eligible && rerun.kind == BATCH_RERUN_BATCH) {
 			result->choice = batch;
 			result->batch_floor = rerun.floor;
+			result->batch_back = rerun.back;
 			result->batch_count_asked = slots != AXIS_SLOTS_FIT;
 			result->batch_over_rung = rerun.over_rung;
 			result->batch_wide = rerun.wide;
@@ -1133,6 +1189,12 @@ bool axis_expand(int count, char **values, struct axis_arguments_record *result)
 			free(storage);
 			return false;
 		}
+		const char *const here = split_word(split, setting);
+		if (here != NULL && words_used < AXIS_BOUND_WORDS_MOST)
+			setting =
+				memcpy(words + (size_t)(words_used++ *
+							AXIS_BOUND_WORD_BYTES),
+				       here, strlen(here) + 1u);
 		/* Each declared bound on the final values (bound_setting). */
 		struct bound_outcome bound;
 		if (bound_setting(result->choice, serving, setting, count,
@@ -1193,11 +1255,12 @@ void axis_log(const struct axis_arguments_record *arguments, FILE *stream)
 	selection_log(arguments, stream);
 	const struct axis_choice *choice = arguments->choice;
 	(void)fprintf(stream, "axes gpu_split=%s tuple=%s/%s/%s/%s\n",
-		      choice->gpu_split, choice->value[AXIS_CATEGORY],
+		      arguments->gpu_split, choice->value[AXIS_CATEGORY],
 		      choice->value[AXIS_EXACTNESS],
 		      choice->value[AXIS_CONCURRENCY],
 		      choice->value[AXIS_FOCUS]);
-	(void)fprintf(stream, "axes class=%s\n", choice->error_class);
+	(void)fprintf(stream, "axes class=%s\n",
+		      row_class(choice, arguments->gpu_split));
 	if (arguments->batch_floor != 0u)
 		(void)fprintf(
 			stream,

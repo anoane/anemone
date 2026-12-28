@@ -58,8 +58,10 @@
 /* the default piece, today's: 16 MiB (the no-profile, no-knob identity), and half of it */
 #define TODAY_PIECE_BYTES (16ull << 20u)
 #define HALF_PIECE_BYTES (LOADER_CHUNK_BYTES / 2u)
+#define QUARTER_PIECE_BYTES (LOADER_CHUNK_BYTES / 4u)
 #define HUGE_PAGE_BYTES \
 	2097152ull /* 2 MiB: a host arena is mapped as a whole number of them */
+#define NEITHER_YES_NOR_NO 2u
 #define NOT_SEEN UINT64_MAX /* in place of a count that was not taken yet */
 #define AS_THE_READER_HAS_IT \
 	UINT32_MAX /* in place of a count or an alignment the script describes */
@@ -305,6 +307,10 @@ static _Atomic uint64_t watched_staging_least = UINT64_MAX,
 static struct storage_operations_record
 	sizing_storage; /* the memory storage, its largest read noted */
 static _Atomic uint64_t largest_read_bytes;
+static const struct fixture
+	*read_fixture; /* whose extents the reads are held against */
+static _Atomic uint64_t
+	cut_extent_count; /* extents that fit a quarter piece and were read in two */
 
 /* Notes, when the watched card begins its first upload, how many uploads the other cards have begun. Of several
  * threads that come here together, the one that notes has counted before any of them began its upload. */
@@ -420,6 +426,8 @@ static void case_begin(struct load_case *load_case, const char *name,
 	atomic_store(&watched_staging_least, UINT64_MAX);
 	atomic_store(&watched_staging_most, 0);
 	atomic_store(&largest_read_bytes, 0);
+	atomic_store(&cut_extent_count, 0);
+	read_fixture = fixture;
 	atomic_store(&watched_wait_count, 0);
 	if (test_memory_storage.reader_open(copy_paths, copy_count,
 					    &load_case->reader) != STATUS_OK ||
@@ -877,6 +885,15 @@ sizing_reader_read(const struct storage_reader *reader, uint32_t copy_index,
 	       !atomic_compare_exchange_weak(&largest_read_bytes, &seen,
 					     byte_count)) {
 	}
+	for (uint32_t index = 0; index < read_fixture->extent_count; index++) {
+		const struct pack_extent *const extent =
+			&read_fixture->extents[index];
+		const uint64_t end = byte_offset + byte_count;
+		if (extent->byte_count <= QUARTER_PIECE_BYTES &&
+		    end > extent->byte_offset &&
+		    end < extent->byte_offset + extent->byte_count)
+			(void)atomic_fetch_add(&cut_extent_count, 1);
+	}
 	return test_memory_storage.reader_read(reader, copy_index, byte_offset,
 					       destination, byte_count);
 }
@@ -924,6 +941,32 @@ static void test_piece_sizes(const struct fixture *large)
 				       read_count == LARGE_PIECE_COUNT :
 				       read_count > LARGE_PIECE_COUNT,
 			       "today's piece cuts the pieces it always did, half of it more");
+		}
+		case_end(&load_case);
+	}
+}
+
+/* A quarter piece cuts extents that would fit one: with whole_extents none is, and those above a piece still are. */
+static void test_whole_extents(const struct fixture *large)
+{
+	for (uint32_t whole = 0; whole <= 1; whole++) {
+		struct load_case load_case;
+		case_begin(&load_case,
+			   whole != 0 ? "whole extents" : "cut extents", large,
+			   large_placement, CARD_COUNT, COPY_COUNT);
+		case_prepare(&load_case, THREADS_PER_COPY);
+		load_case.request.storage = &sizing_storage;
+		load_case.request.piece_bytes = QUARTER_PIECE_BYTES;
+		load_case.request.whole_extents = whole;
+		expect_complete_load(&load_case, 0);
+		if (load_case.has_loaded) {
+			expect_every_byte_delivered(&load_case, true);
+			expect(atomic_load(&largest_read_bytes) ==
+				       QUARTER_PIECE_BYTES,
+			       "an extent above the piece is still cut into whole pieces");
+			expect((atomic_load(&cut_extent_count) == 0) ==
+				       (whole != 0),
+			       "an extent that fits a piece is read whole only when asked for");
 		}
 		case_end(&load_case);
 	}
@@ -998,9 +1041,10 @@ static void test_request_refusals(const struct fixture *small,
 	request.piece_bytes = LOADER_PIECE_BYTES_MOST + PACK_BLOCK_BYTES;
 	expect_refused(&load_case, &request, NULL,
 		       "a piece above the most is refused");
-	request.reserved_zero = 1;
-	expect_refused(&load_case, &request, NULL,
-		       "a reserved field that is not zero is refused");
+	request.whole_extents = NEITHER_YES_NOR_NO;
+	expect_refused(
+		&load_case, &request, NULL,
+		"a rule for whole extents that is neither yes nor no is refused");
 	request.stall_limit_nanoseconds = 0;
 	expect_refused(&load_case, &request, NULL,
 		       "a stall limit of zero is refused");
@@ -1435,6 +1479,7 @@ int main(void)
 	test_layout(&large);
 	test_complete_load(&large);
 	test_piece_sizes(&large);
+	test_whole_extents(&large);
 	test_tuned_load(&large);
 	test_request_refusals(&small, &striped);
 	test_uploads_in_flight("uploads in flight, one reader thread", &striped,

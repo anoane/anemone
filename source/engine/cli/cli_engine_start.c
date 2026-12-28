@@ -979,6 +979,9 @@ engine_failed_to_start(struct engine_description_record *description)
 					       facts.group_members))) ||
 	       (engram_shared != 0 && step_failed("share TP n-gram gathers",
 						  step_engram_share(driver))) ||
+	       (engram_ahead != 0 && tensor_model != NULL && engram != NULL &&
+		step_failed("gather TP n-gram rows ahead",
+			    step_engram_ahead(driver))) ||
 	       (tensor_model != NULL && tp_parallel_launch != 0 &&
 		step_failed("start the TP launchers",
 			    step_launchers_start(

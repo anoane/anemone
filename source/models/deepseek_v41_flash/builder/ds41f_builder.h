@@ -72,6 +72,8 @@
 	4u /* BF16 QKV split and separate output post, per prepared slab. */
 #define DS41F_EXL3_ROUTED_EXTRA_LAUNCHES \
 	4u /* PP loses its native shared join; TP adds two gather-adjacent passes. */
+/* a FITQ 2.0 folder's product takes two launches: attention six, shared expert three, n-gram one more */
+#define DS41F_FITQ2_DENSE_EXTRA_LAUNCHES 10u
 #define DS41F_LAYER_MOST_LAUNCHES                     \
 	(DS41F_LEGACY_LAYER_MOST_LAUNCHES +           \
 	 2u * (DS41F_INDEX_SPLIT_LAUNCH_COUNT - 1u) + \
@@ -287,6 +289,10 @@ struct ds41f_builder {
 	/* and the layer whose core wrote the rank's heads into those rows alone (no copy for wo_a), the first row of
      * the rows wo_a then takes */
 	uint32_t core_compact_layer, core_compact_first;
+	/* the rows [queries_first, queries_end) of the heads' array that queries_layer's queries launches have
+     * read, the last to read them (ds41f_program_attention.c's groups_workspace) */
+	uint32_t queries_layer, queries_first, queries_end;
+	uint32_t launch_layer; /* the layer begun last, plus one; 0: none yet */
 	bool trunk_mma; /* the card's stage asks for trunk_mma */
 	/* draft_layers (ds41f_tp_stage.h): the card's stage runs its rank of the draft's layers; the draft tail's
      * first segment made */
@@ -454,6 +460,10 @@ MUST_CHECK result_status ds41f_program_prepare(
 	const struct card_description_record *descriptions,
 	enum program_kind kind, uint32_t row_count,
 	struct execution_program **program_out);
+/* A program whose prepare failed: which one, and the card, layer and launch count it stood at, in front of the kept
+ * reason (refusal.h) */
+void ds41f_program_refused(const struct ds41f_builder *b,
+			   enum program_kind kind, uint32_t row_count);
 void ds41f_program_destroy(struct execution_program *program);
 MUST_CHECK result_status ds41f_tp2_layer_select(struct ds41f_builder *b,
 						uint32_t layer);

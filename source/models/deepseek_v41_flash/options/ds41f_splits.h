@@ -24,6 +24,9 @@
 	320u /* --prefill_tail_rows=320: a full program of five tail chunks beside the 128-row one */
 #define DS41F_TAIL_WIDEST_ROWS \
 	448u /* --prefill_tail_rows=448: and one of seven beside the 320-row one */
+/* --prefill_decode_share on TP4_FITQ2's BATCH: the least share of 20, 22, 23 and 26 at which three users beside a 60K
+ * prompt have the 45.7 tok/s together that --exl3_expert_rotation=3 with its settings gave them (27 Dec 2026) */
+#define DS41F_FITQ2_DECODE_SHARE 22u
 #define DS41F_LADDER_1536_ROWS \
 	1536u /* --prefill_ladder_1536: six whole granules of the exact plan (scheduler.c) */
 #define DS41F_LADDER_FINE_COUNT \
@@ -32,6 +35,11 @@
 /* A serve's depth with several sessions and the device draft, without BATCH (model_split_support's
  * pipeline_steps_several): PP5's flights, and the TP bases' 2 (one flight is refused there without BATCH) */
 #define DS41F_ORIGINAL_PP5_MULTI_PIPELINE_STEPS 5u
+/* PP5_FITQ2: the first layer whose routed experts keep the original weights, the PRO's (host fit, 27 Dec 2026) */
+#define DS41F_PP5_FITQ2_ORIGINAL_FROM 32u
+/* and its serve's --decode_lane (the axis rows it shares with PP5_A4NX give none), not PP5's 2: beside three decoders
+ * a 54K prompt has its first token after 13.6 s with 2, 11.5 s with 1 and 11.6 s with 0 (27 Dec 2026) */
+#define DS41F_PP5_FITQ2_DECODE_LANE 1u
 #define DS41F_TP_MULTI_PIPELINE_STEPS 2u
 /* TP4_PRO's measured serving (30 Nov 2026, v0.0.9-beta's release check, --session_slots=max), with card 0's free MiB
  * after the arenas and before the step graphs: 1 x 1M (3723), 3 x 512K (1891) and 6 x 256K (1535) served, every slot

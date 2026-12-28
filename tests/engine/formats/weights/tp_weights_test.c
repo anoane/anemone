@@ -912,6 +912,136 @@ static void test_placed_input_scales(void)
 	       "a format without suh places none");
 }
 
+/* A FITQ2 matrix whose every word names its place, at the 16 stored widths: a slice of it holds the words of its own
+ * places and no other, its suh last or left out. The reference walks the slice by its coordinates. */
+#define FITQ2_TEST_WIDTHS 16u
+#define FITQ2_TILE_PLACE_SHIFT 8u /* a tile's words are below 64 */
+#define FITQ2_SVH_MARK 0x8000u
+#define FITQ2_ROW_SCALE_MARK 0x40000000u
+/* a cell of 128 x 128: chunks of a word quad for each lane, a lane an output tile's input tiles t and t + 4 */
+#define FITQ2_LANES 32u
+#define FITQ2_QUAD 4u
+#define FITQ2_CELL_TILES 64u
+struct fitq2_bytes {
+	uint8_t *next;
+};
+static void fitq2_put(struct fitq2_bytes *bytes, const void *value, size_t size)
+{
+	memcpy(bytes->next, value, size);
+	bytes->next += size;
+}
+static void fitq2_put_halves(struct fitq2_bytes *bytes, uint32_t first,
+			     uint32_t count, uint32_t mark)
+{
+	for (uint32_t channel = first; channel < first + count; channel++) {
+		const uint16_t scale = (uint16_t)(mark | channel);
+		fitq2_put(bytes, &scale, sizeof(scale));
+	}
+}
+static void fitq2_put_row_scales(struct fitq2_bytes *bytes, uint32_t first,
+				 uint32_t count)
+{
+	for (uint32_t output = first; output < first + count; output++) {
+		const uint32_t scale = FITQ2_ROW_SCALE_MARK | output;
+		fitq2_put(bytes, &scale, sizeof(scale));
+	}
+}
+/* The name of the word at `index` of the cell whose first tile is (input, output) */
+static uint32_t fitq2_name(uint32_t input, uint32_t output, uint32_t tile_words,
+			   uint32_t index)
+{
+	const uint32_t lane = index / FITQ2_QUAD % FITQ2_LANES,
+		       at = index / FITQ2_QUAD / FITQ2_LANES * FITQ2_QUAD +
+			    index % FITQ2_QUAD,
+		       input_tile = input / EXL3_TEST_TILE + lane % FITQ2_QUAD +
+				    at / tile_words * FITQ2_QUAD,
+		       output_tile =
+			       output / EXL3_TEST_TILE + lane / FITQ2_QUAD;
+	return (input_tile * (EXL3_TEST_OUTPUTS / EXL3_TEST_TILE) + output_tile)
+		       << FITQ2_TILE_PLACE_SHIFT |
+	       at % tile_words;
+}
+/* The bytes of the description's rectangle: tiles, row scales, svh, suh */
+static size_t fitq2_reference(const struct tensor_shard_description *part,
+			      uint32_t tile_words, uint8_t *stored)
+{
+	struct fitq2_bytes bytes = { stored };
+	for (uint32_t output = 0; output < part->output_count;
+	     output += EXL3_TEST_TRANSFORM)
+		for (uint32_t input = 0; input < part->input_count;
+		     input += EXL3_TEST_TRANSFORM)
+			for (uint32_t index = 0;
+			     index < FITQ2_CELL_TILES * tile_words; index++) {
+				const uint32_t name =
+					fitq2_name(part->first_input + input,
+						   part->first_output + output,
+						   tile_words, index);
+				fitq2_put(&bytes, &name, sizeof(name));
+			}
+	fitq2_put_row_scales(&bytes, part->first_output, part->output_count);
+	fitq2_put_halves(&bytes, part->first_output, part->output_count,
+			 FITQ2_SVH_MARK);
+	if (part->input_scales != EXL3_INPUT_SCALES_LEFT_OUT)
+		fitq2_put_halves(&bytes, part->first_input, part->input_count,
+				 0);
+	return (size_t)(bytes.next - stored);
+}
+static void test_fitq2_slices(void)
+{
+	static const uint32_t tile_words[FITQ2_TEST_WIDTHS] = {
+		4u,  6u,  8u,  10u, 12u, 14u, 16u, 20u,
+		24u, 28u, 32u, 36u, 40u, 44u, 48u, 64u
+	};
+	/* at most a byte a weight, and the vectors behind them */
+	static uint8_t source[EXL3_TEST_INPUTS * EXL3_TEST_OUTPUTS +
+			      EXL3_TEST_STORED_BYTES],
+		wanted[sizeof(source)], placed[sizeof(source)];
+	static uint16_t layer_scales[EXL3_TEST_INPUTS];
+	for (uint32_t input = 0; input < EXL3_TEST_INPUTS; input++)
+		layer_scales[input] = (uint16_t)input;
+	for (uint32_t width = 0; width < FITQ2_TEST_WIDTHS; width++) {
+		struct tensor_shard_description part =
+			exl3_description_of(width + 1u);
+		part.format = WEIGHT_FORMAT_FITQ2;
+		const size_t source_bytes =
+			fitq2_reference(&part, tile_words[width], source);
+		for (uint32_t place = 0; place < EXL3_INPUT_SCALES_PLACES;
+		     place++)
+			for (uint32_t cut = 0; cut <= EXL3_TEST_TRANSFORM;
+			     cut += EXL3_TEST_TRANSFORM) {
+				part.first_input = part.first_output = cut;
+				part.input_count = EXL3_TEST_INPUTS - cut;
+				part.output_count =
+					EXL3_TEST_OUTPUTS - cut - cut;
+				part.input_scales =
+					(enum exl3_input_scales)place;
+				part.layer_scales =
+					place == EXL3_INPUT_SCALES_IN_PLACE ?
+						NULL :
+						layer_scales + cut;
+				memset(wanted, TEST_POISON, sizeof(wanted));
+				memset(placed, TEST_POISON, sizeof(placed));
+				const size_t bytes = fitq2_reference(
+					&part, tile_words[width], wanted);
+				struct tensor_shard_plan plan;
+				expect(tensor_shard_prepare(&part, &plan) ==
+						       STATUS_OK &&
+					       plan.source_byte_count ==
+						       source_bytes &&
+					       plan.shard_byte_count == bytes &&
+					       tensor_shard_extract(
+						       &plan, source,
+						       source_bytes, placed,
+						       sizeof(placed)) ==
+						       STATUS_OK &&
+					       memcmp(placed, wanted,
+						      sizeof(placed)) == 0,
+				       "a FITQ2 slice holds its own places");
+				rectangles++;
+			}
+	}
+}
+
 /* the plain source's bytes index * PLAIN_PATTERN_STRIDE + PLAIN_PATTERN_OFFSET, the destination's poison, and the
  * first input of a range that cuts the inputs */
 #define PLAIN_PATTERN_STRIDE 7u
@@ -985,6 +1115,7 @@ static void test_trellis_cuts(void)
 	} formats[] = { { WEIGHT_FORMAT_EXL3, EXL3_TEST_TRANSFORM },
 			{ WEIGHT_FORMAT_EXL3_A4NX, EXL3_TEST_TRANSFORM },
 			{ WEIGHT_FORMAT_EXL3_FITQ, EXL3_TEST_TRANSFORM },
+			{ WEIGHT_FORMAT_FITQ2, EXL3_TEST_TRANSFORM },
 			{ WEIGHT_FORMAT_EXL3_FITQ_H1024,
 			  WIDE_ROTATION_INPUTS } };
 	for (size_t entry = 0; entry < sizeof(formats) / sizeof(formats[0]);
@@ -1027,6 +1158,7 @@ int main(void)
 	test_exl3_rectangles();
 	test_exl3_refusals();
 	test_placed_input_scales();
+	test_fitq2_slices();
 	test_trellis_cuts();
 	if (failures != 0) {
 		return 1;

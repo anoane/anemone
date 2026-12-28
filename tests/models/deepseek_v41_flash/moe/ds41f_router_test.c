@@ -80,6 +80,7 @@
 #define BLOCK_THREADS 256u
 #define RECORD_BYTES 80u
 #define WIDE_RECORD_BYTES 120u
+#define CONE_RECORD_BYTES 24u /* router_wide_cone's */
 
 /* Words of the one error line of each rule of ds41f_router.h. */
 #define RULE_MISSING "a missing argument"
@@ -381,8 +382,16 @@ static void test_reference_jobs(void)
 /* ---- the kernels of a card ---- */
 
 /* The kernels in the order the table is asked for them, the order of struct ds41f_router_kernels_record. */
-enum asked_kernel { SELECT_KERNEL, WIDE_SELECT_KERNEL, WIDE_COUNT_KERNEL, WIDE_PLACE_KERNEL, WIDE_JOBS_KERNEL,
-                    WIDE_SMALL_KERNEL, KERNEL_COUNT };
+enum asked_kernel {
+	SELECT_KERNEL,
+	WIDE_SELECT_KERNEL,
+	WIDE_COUNT_KERNEL,
+	WIDE_PLACE_KERNEL,
+	WIDE_JOBS_KERNEL,
+	WIDE_SMALL_KERNEL,
+	WIDE_CONE_KERNEL,
+	KERNEL_COUNT
+};
 static const struct {
     const char *name;
     uint32_t record_bytes;
@@ -391,7 +400,8 @@ static const struct {
 				  { "router_wide_count", WIDE_RECORD_BYTES },
 				  { "router_wide_place", WIDE_RECORD_BYTES },
 				  { "router_wide_jobs", WIDE_RECORD_BYTES },
-				  { "router_wide_small", WIDE_RECORD_BYTES } };
+				  { "router_wide_small", WIDE_RECORD_BYTES },
+				  { "router_wide_cone", CONE_RECORD_BYTES } };
 static uint32_t asked_count = 0;
 static uint32_t failing_kernel = KERNEL_COUNT;  /* the one the table answers answer_of_table for; none */
 static result_status answer_of_table = STATUS_OK;
@@ -477,6 +487,8 @@ static void test_kernels_prepare(void)
 			   MADE_UP_HANDLE + WIDE_JOBS_KERNEL &&
 		   kernels.dispatch.wide_small ==
 			   MADE_UP_HANDLE + WIDE_SMALL_KERNEL &&
+		   kernels.dispatch.wide_cone ==
+			   MADE_UP_HANDLE + WIDE_CONE_KERNEL &&
 		   asked_count == KERNEL_COUNT &&
 		   kernels.select_draft == BACKEND_NO_KERNEL,
 	   "the table's handles, in the order of the kernels; the draft's left unprepared");
@@ -492,7 +504,8 @@ static void test_kernels_prepare(void)
 		   kernels.dispatch.wide_count != BACKEND_NO_KERNEL &&
 		   kernels.dispatch.wide_place != BACKEND_NO_KERNEL &&
 		   kernels.dispatch.wide_jobs != BACKEND_NO_KERNEL &&
-		   kernels.dispatch.wide_small != BACKEND_NO_KERNEL,
+		   kernels.dispatch.wide_small != BACKEND_NO_KERNEL &&
+		   kernels.dispatch.wide_cone != BACKEND_NO_KERNEL,
 	   "a card of class 80 in host memory prepares the kernels the program's modules hold");
     test_host_memory_backend.card_close(card, 0);
 }

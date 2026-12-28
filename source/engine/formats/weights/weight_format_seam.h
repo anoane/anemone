@@ -74,13 +74,16 @@ enum weight_format_code {
 		7, /* EXL3's tile grid with FITQ 1.0's SyAv codes (t2, t2p5, t3) and FP32 row scales; exl3_storage.h */
 	WEIGHT_FORMAT_EXL3_FITQ_H1024 =
 		8, /* WEIGHT_FORMAT_EXL3_FITQ with FITQ's rot_in 1024 as its input rotation (H8 x H128), not H128 */
-	WEIGHT_FORMAT_COUNT = 9 /* number of entries; not a format */
+	WEIGHT_FORMAT_FITQ2 =
+		9, /* EXL3's tile grid with the codes of FITQ 2.0 and plain8, FP32 row scales; exl3_storage.h */
+	WEIGHT_FORMAT_COUNT = 10 /* number of entries; not a format */
 };
 
 struct matrix_shape_record {
 	uint32_t output_size;
 	uint32_t input_size;
-	uint32_t bits_per_weight; /* EXL3: a stored width (exl3_records.h); a format of one width checks its figure */
+	uint32_t bits_per_weight; /* EXL3: a stored width (exl3_records.h), FITQ2: a code's number (EXL3_FITQ2_WIDTHS,
+				   * exl3_storage.h); a format of one width checks its figure */
 	uint32_t reserved_must_be_zero;
 };
 

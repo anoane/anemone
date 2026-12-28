@@ -162,10 +162,31 @@ MUST_CHECK result_status ds41f_trunk(struct ds41f_builder *b,
 MUST_CHECK result_status ds41f_exl3_trunk_bfloat16(
 	struct ds41f_builder *b, const struct ds41f_tensor *matrix,
 	struct linear_range values, struct linear_range output);
+/* The array, one of DS41F_ROWS_CHUNK, as scratch of the next launches: with every row it has where they take all rows
+ * of the program, so that no row of it is another launch's; else with theirs */
+struct linear_range ds41f_scratch_range(const struct ds41f_builder *b,
+					enum ds41f_array array);
+/* Where a FITQ 2.0 folder's product outside the expert sites has its workspace: own; a chunk's on a pipeline card the
+ * routed experts' if that is larger, so that a matrix's cells fit (fitq2_dense_records.h) */
+struct linear_range ds41f_site_workspace(const struct ds41f_builder *b,
+					 struct linear_range own);
+/* A FITQ 2.0 dense matrix's launches (fitq2_dense.h) for a product of BF16 rows; step_floor: of the norm that made
+ * them, or 0. */
+MUST_CHECK result_status
+ds41f_fitq2_product(struct ds41f_builder *b,
+		    const struct linear_trunk_bfloat16_description *product,
+		    struct linear_range workspace, float step_floor);
+/* The same of a shared expert's gate and up, in one launch where fitq2_dense.h has it for them */
+#define DS41F_GATE_AND_UP 2u
+MUST_CHECK result_status
+ds41f_fitq2_gate_up(struct ds41f_builder *b,
+		    const struct linear_trunk_bfloat16_description
+			    products[DS41F_GATE_AND_UP],
+		    struct linear_range workspace, float step_floor);
 MUST_CHECK result_status
 ds41f_groups_product(struct ds41f_builder *b,
 		     const struct linear_trunk_bfloat16_description *groups,
-		     int32_t fold_reference);
+		     struct linear_range workspace, int32_t fold_reference);
 MUST_CHECK result_status ds41f_site_prepare(struct ds41f_builder *b,
 					    const struct ds41f_tensor *weights,
 					    bool is_ffn,

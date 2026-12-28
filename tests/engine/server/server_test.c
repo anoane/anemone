@@ -70,6 +70,7 @@
 #define HEAD_MARGIN_SECONDS 10.0 /* a loaded machine's */
 #define DESCRIPTORS_HELD 256u /* the process' limit in test_no_descriptor */
 #define NO_DESCRIPTOR_TURNS 20u
+#define CONNECTION_ENDS 2u /* descriptors of a connection to this process */
 #define NO_DESCRIPTOR_MILLISECONDS 500
 #define NO_DESCRIPTOR_SHARE \
 	0.25 /* of that time, at most what the server's thread runs */
@@ -2089,6 +2090,10 @@ static void test_metrics_without_printer(const struct text_tokenizer *tokenizer)
 	};
 	if (server_started(&running, &options)) {
 		test_serving_set_step_delay(SLOW_STEP_NANOSECONDS);
+		(void)exchange(
+			chat(request,
+			     "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"seed\":2,\"stop\":\"l\"}"),
+			response);
 		const int client = connected();
 		sent(client,
 		     chat(request,
@@ -2185,6 +2190,10 @@ static void test_metrics_without_printer(const struct text_tokenizer *tokenizer)
 			       live_string(live_member(last, "output"),
 					   "finish_reason", "cancelled"),
 		       "idle slot retains its own complete last-request summary");
+		const struct json_value ended = live_member(document, "global");
+		expect(live_integer(ended, "served_requests") == 1 &&
+			       live_integer(ended, "cancelled_requests") == 1,
+		       "of an answer its stop string ended and a client that left, one is served, one cancelled");
 		expect(write(running.stop[1], "", 1) == 1 &&
 			       pthread_join(running.thread, NULL) == 0 &&
 			       running.status == STATUS_OK,
@@ -3258,8 +3267,17 @@ static void test_no_descriptor(pthread_t server_thread)
 	bool is_taken = true;
 	for (uint32_t turn = 0; turn < NO_DESCRIPTOR_TURNS && is_taken;
 	     turn++) {
+		/* the server closes its end of the last one behind the client's: both are
+		 * free before the next one asks */
+		const uint32_t free_again =
+			client < 0 ? count : count + CONNECTION_ENDS;
 		expect(client < 0 || close(client) == 0, "closed");
-		count = descriptors_held(held, count) - 1;
+		began = test_seconds();
+		do
+			count = descriptors_held(held, count);
+		while (count < free_again &&
+		       test_seconds() - began < RECEIVE_SECONDS);
+		count--;
 		expect(close(held[count]) == 0, "one is left, the client's");
 		client = connected();
 		count = descriptors_held(held, count);

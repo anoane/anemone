@@ -487,8 +487,13 @@ result_status step_companions_run(struct step_driver *driver,
 				  uint32_t row_count,
 				  struct step_row_result *results_out)
 {
-	const result_status status = step_companions_enqueue(
-		driver, program, run_graphs, rows, row_count, driver->staging);
+	result_status status = segments_enqueue(
+		driver, program, run_graphs, rows, row_count, driver->staging,
+		0, step_segment_count(program, rows, row_count), false);
+	if (status == OK)
+		status = step_ahead_gather(driver, rows, row_count);
+	status = result_enqueue(driver, program, rows, row_count,
+				driver->staging, status);
 	if (status != OK)
 		return status;
 	if (step_is_headless(program, rows, row_count)) {

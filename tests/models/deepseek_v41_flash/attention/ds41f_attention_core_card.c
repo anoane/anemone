@@ -251,16 +251,25 @@ bool ds41f_test_attention_plan_run(struct test_linear_card *card,
 						   DS41F_ATTENTION_CORE_WINDOW_CAUSAL;
     description.softmax_once = plan->softmax_once ? 1u : 0u;
     description.row_blocks = plan->row_blocks ? 1u : 0u;
+    description.output_compact = plan->is_step ? 1u : 0u;
     const bool in_three = plan->softmax_once &&
 			  order == LINEAR_ORDER_REFERENCE &&
 			  card->arithmetic_class == ARITHMETIC_CLASS_SM_80;
     return test_linear_card_has_room(card) &&
 	   plan_lay_out(card, data, plan, &description) &&
 	   test_linear_expect_status(
-		   ds41f_attention_core_prepare(&description,
-						card->arena_byte_count, kernels,
-						launches, &launch_count),
+		   plan->is_step ? ds41f_attention_core_step_prepare(
+					   &description, card->arena_byte_count,
+					   kernels, launches, &launch_count) :
+				   ds41f_attention_core_prepare(
+					   &description, card->arena_byte_count,
+					   kernels, launches, &launch_count),
 		   STATUS_OK, "the launches are prepared") &&
+	   test_linear_expect(
+		   !plan->is_step ||
+			   launch_count ==
+				   DS41F_ATTENTION_CORE_REFERENCE_LAUNCHES,
+		   "a step's scores and its values") &&
 	   test_linear_expect(
 		   !in_three ||
 			   launch_count == DS41F_ATTENTION_CORE_MOST_LAUNCHES,

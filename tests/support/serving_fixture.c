@@ -133,6 +133,8 @@ static _Atomic uint32_t numberless_rest =
 static _Atomic uint32_t fault_position =
 	UINT32_MAX; /* the model faults on a row there */
 static atomic_bool holds_failing_step; /* test_serving_hold_failing_step's */
+static _Atomic uint32_t held_position =
+	UINT32_MAX; /* test_serving_hold_behind's, until a row there has run */
 static atomic_bool steps_held; /* since the step before the one that faults */
 static atomic_bool failing_step_queued;
 static atomic_bool fault_hangs; /* its card answers nothing from then on */
@@ -413,7 +415,7 @@ static bool model_stand_in(const struct kernel_launch *launch,
 				  0u);
 	/* the script's cursor is one thread's: with a lane two run the model, which is then the function model */
 	const bool is_scripted = lane_beside == 0;
-	bool precedes_fault = false;
+	bool precedes_fault = false, is_held_behind = false;
 	struct step_block block;
 	struct step_session settings;
 	struct step_row_record first;
@@ -552,6 +554,9 @@ static bool model_stand_in(const struct kernel_launch *launch,
 		precedes_fault = precedes_fault ||
 				 (uint32_t)step_row.position + 1u ==
 					 atomic_load(&fault_position);
+		is_held_behind = is_held_behind ||
+				 (uint32_t)step_row.position ==
+					 atomic_load(&held_position);
 		unsigned char *const state =
 			memory + STATE_OFFSET +
 			(size_t)step_row.session_slot *
@@ -627,7 +632,10 @@ static bool model_stand_in(const struct kernel_launch *launch,
 		       &result, sizeof(result));
 	}
 	atomic_fetch_add(&steps, 1u);
-	if (precedes_fault && atomic_load(&holds_failing_step))
+	if (is_held_behind)
+		atomic_store(&held_position, UINT32_MAX);
+	if (is_held_behind ||
+	    (precedes_fault && atomic_load(&holds_failing_step)))
 		atomic_store(&steps_held, true);
 	return true;
 }
@@ -1073,6 +1081,7 @@ result_status test_serving_open(uint32_t context_tokens,
 	atomic_store(&rows_seen, 0);
 	atomic_store(&front_rows_seen, 0);
 	atomic_store(&fault_position, UINT32_MAX);
+	atomic_store(&held_position, UINT32_MAX);
 	atomic_store(&numberless_position, UINT32_MAX);
 	atomic_store(&numberless_rest, UINT32_MAX);
 	atomic_store(&holds_failing_step, false);
@@ -1397,6 +1406,11 @@ void test_serving_set_fault_position(uint32_t position)
 void test_serving_hold_failing_step(void)
 {
 	atomic_store(&holds_failing_step, true);
+}
+
+void test_serving_hold_behind(uint32_t position)
+{
+	atomic_store(&held_position, position);
 }
 
 void test_serving_hang_at_fault(void)

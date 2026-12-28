@@ -29,9 +29,12 @@
 #define KERNEL_ROUTER_WIDE_PLACE "router_wide_place"
 #define KERNEL_ROUTER_WIDE_JOBS "router_wide_jobs"
 #define KERNEL_ROUTER_WIDE_SMALL "router_wide_small"
+#define KERNEL_ROUTER_WIDE_CONE "router_wide_cone"
 #define ROUTER_WIDE_ARGUMENT_BYTES 120u
+#define ROUTER_WIDE_CONE_ARGUMENT_BYTES 24u
 #define ROUTER_PICK_BYTES 8u
 #define ROUTER_THREADS 256u /* a warp for each row a launch takes */
+#define ROUTER_CONE_THREADS 128u /* a row each */
 #define ROUTER_SORT_ROWS \
 	384u /* ours: of a block of the count and the place, a row a thread */
 /* The expert tiles of a wide select of row_count rows: each run cut in 64s, the last ragged (expert_tile_records.h). */
@@ -79,6 +82,16 @@ struct router_wide_arguments {
 	uint32_t row_count; /* the program's: 1 to STEP_WIDE_MOST_ROWS */
 	uint32_t reference_order; /* 0 or 1 */
 };
+/* router_wide_cone, between the selects of all the call's rows and the counts, where the layer is of the prefill cone:
+ * a row that STEP_ROW_CONE_SKIPS leaves alone there (step_records.h) loses its picks, so that no table holds a pair of
+ * it. Which rows those are is in the rows' flags alone. */
+struct router_wide_cone_arguments {
+	uint64_t picks_offset; /* struct router_pick [row_count][6]: written for a row left alone */
+	uint64_t step_offset; /* read: struct step_block, struct step_row_record [row_count] behind it */
+	uint32_t row_count;
+	uint32_t decoder_layer; /* counted from the decoder's first */
+};
+RECORD_HAS(router_wide_cone_arguments, ROUTER_WIDE_CONE_ARGUMENT_BYTES);
 RECORD_HAS(router_pick, ROUTER_PICK_BYTES);
 RECORD_HAS(router_wide_arguments, ROUTER_WIDE_ARGUMENT_BYTES);
 RECORD_HOLDS(ROUTER_THREADS == LINEAR_MAXIMUM_ROWS * LINEAR_THREADS_PER_WARP &&

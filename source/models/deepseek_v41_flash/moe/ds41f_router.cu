@@ -38,8 +38,7 @@ router_select(struct ds41f_router_select_arguments arguments, unsigned char *are
 {
 	__shared__ float affinities[LINEAR_MAXIMUM_ROWS * experts],
 		pair_weights[LINEAR_MAXIMUM_ROWS * picks];
-	__shared__ uint32_t pair_experts[LINEAR_MAXIMUM_ROWS * picks],
-		pair_is_first[LINEAR_MAXIMUM_ROWS * picks];
+	__shared__ uint32_t pair_experts[LINEAR_MAXIMUM_ROWS * picks];
 	const uint32_t step_rows =
 		((const struct step_block *)(arena + arguments.step_offset))
 			->row_count;

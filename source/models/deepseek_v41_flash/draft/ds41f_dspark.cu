@@ -411,8 +411,6 @@ extern "C" __global__ void __launch_bounds__(DS41F_DRAFT_MARKOV_THREADS, 1)
 			  unsigned char *arena)
 {
 	const uint32_t lane = threadIdx.x % THREADS_PER_WARP;
-	const uint32_t entry = blockIdx.x * DS41F_DRAFT_MARKOV_ENTRIES_PER_BLOCK +
-			       threadIdx.x / THREADS_PER_WARP;
 	if ((arguments.flags & DS41F_DRAFT_BATCHED) != 0) {
 		markov_bias_slots_mma(arguments, arena);
 		return;
@@ -436,23 +434,37 @@ extern "C" __global__ void __launch_bounds__(DS41F_DRAFT_MARKOV_THREADS, 1)
 	if (blockIdx.x == 0 && threadIdx.x < MARKOV_LOADS) {
 		((uint4 *)(arena + arguments.markov_offset))[lane] = embedded;
 	}
-	if (entry >= arguments.vocabulary_size) {
-		return;
-	}
-	float embedding[VALUES_PER_LOAD_OF_SIXTEEN],
-		head[VALUES_PER_LOAD_OF_SIXTEEN], partial = 0.0f;
+	/* A warp takes four entries with one embedding, each with its own
+	 * chain and its own exchanges. Their logits are read before the sums:
+	 * behind them the read costs more than the four entries save. The last
+	 * warp may have fewer. */
+	constexpr uint32_t entries = DS41F_DRAFT_MARKOV_ENTRIES_PER_WARP;
+	const uint32_t first = blockIdx.x * DS41F_DRAFT_MARKOV_ENTRIES_PER_BLOCK +
+			       threadIdx.x / THREADS_PER_WARP * entries;
+	float embedding[VALUES_PER_LOAD_OF_SIXTEEN];
 	draft_unpack(embedded, embedding);
-	draft_unpack(((const uint4 *)(arena + arguments.head_offset))
-			     [(size_t)entry * MARKOV_LOADS + lane],
-		     head);
-	for (uint32_t value = 0; value < VALUES_PER_LOAD_OF_SIXTEEN; value++) {
-		partial = fmaf(head[value], embedding[value], partial);
+	float *const logits = (float *)(arena + arguments.logits_offset);
+	float original[entries] = {};
+#pragma unroll
+	for (uint32_t item = 0; item < entries; item++) {
+		if (lane == 0 && first + item < arguments.vocabulary_size)
+			original[item] = logits[first + item];
 	}
-	partial = draft_warp_sum(partial);
-	if (lane == 0) {
-		float *const logit =
-			(float *)(arena + arguments.logits_offset) + entry;
-		*logit = *logit + partial;
+#pragma unroll
+	for (uint32_t item = 0; item < entries; item++) {
+		const uint32_t entry = first + item;
+		if (entry >= arguments.vocabulary_size)
+			break;
+		float head[VALUES_PER_LOAD_OF_SIXTEEN], partial = 0.0f;
+		draft_unpack(((const uint4 *)(arena + arguments.head_offset))
+				     [(size_t)entry * MARKOV_LOADS + lane], head);
+		for (uint32_t value = 0; value < VALUES_PER_LOAD_OF_SIXTEEN; value++) {
+			partial = fmaf(head[value], embedding[value], partial);
+		}
+		partial = draft_warp_sum(partial);
+		if (lane == 0) {
+			logits[entry] = original[item] + partial;
+		}
 	}
 }
 

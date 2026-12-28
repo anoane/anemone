@@ -161,14 +161,17 @@ struct inference_engine {
 	bool *slot_read_leased;
 	struct session_clone_metrics *clone_metrics;
 	uint32_t *slot_taken; /* the rows a flight takes while flight_taken_off plans it; 0 between flights */
+	struct step_row_record
+		*expected_rows; /* next_chunk_named's, as many as a step's */
 	struct command_cursor
 		*cursors; /* worker-private fixed per-slot records */
 	uint64_t admissions; /* generation commands taken so far: the next one's admitted */
 	struct draft_statistics
 		statistics; /* completed generation commands, protected by lock */
 	struct flight_queue steps; /* the driver's */
-	/* its decode lane's (step.h's step_lane_attach; a NULL driver: none): every step of an owner past its
-	 * prompt, one owner a step, while steps holds the prompts' alone */
+	/* its decode lane's (step.h's step_lane_attach; a NULL driver: none): while a prompt is read
+	 * (lane_takes_decoders) every step of an owner past its prompt, one owner a step, and steps takes the prompts'
+	 * alone; else steps takes them all */
 	struct flight_queue lane;
 	uint32_t lane_beside; /* the lane's steps in flight at most while steps holds one */
 	struct engine_stats
@@ -187,7 +190,6 @@ struct inference_engine {
 	/* Sliced prefill without a prompt head: the prompts' chunk round, which a decode round leaves alone. */
 	uint32_t chunk_next_slot;
 	uint32_t lead_chunks_in_turn; /* prefill_lead_chunks: the lead prompt's chunks in its current turn */
-	uint32_t shared_chunk_share; /* prefill_shared_chunks: the last chunk's bound, kept while steps are in flight */
 	uint32_t decode_rounds_left; /* remaining ordinary rounds in a sliced-prefill burst */
 	uint32_t head_bypass_steps; /* prefill_order_wait: the steps of a head other than the oldest prompt in a row */
 	uint64_t head_chunk_turns; /* the head chunks taken under a shortest order (command_cursor.head_chunk_turn) */

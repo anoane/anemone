@@ -613,6 +613,14 @@ result_status ds41f_tp_program_prepare(
 				launch_capacity[card] +=
 					DS41F_EXL3_ATTENTION_EXTRA_LAUNCHES *
 					slabs;
+			if ((canonical->cards[card].layers >> layer & 1u) !=
+				    0 &&
+			    ds41f_fitq2_matrix(
+				    &canonical->layer_tensors
+					     [layer][DS41F_TENSOR_SHARED_GATE]))
+				launch_capacity[card] +=
+					DS41F_FITQ2_DENSE_EXTRA_LAUNCHES *
+					slabs;
 		}
 		if (description->images)
 			launch_capacity[card] +=
@@ -952,6 +960,7 @@ result_status ds41f_tp_program_prepare(
 					description->stages[0]
 						->description.graph_parts);
 			if (status != DS41F_OK) {
+				ds41f_program_refused(build, kind, row_count);
 				free(made);
 				free(tensor);
 				free(build);
@@ -1002,8 +1011,10 @@ result_status ds41f_tp_program_prepare(
 			*program_out = &made->program;
 		}
 	}
-	if (status != DS41F_OK)
+	if (status != DS41F_OK) {
+		ds41f_program_refused(build, kind, row_count);
 		free(made);
+	}
 	free(tensor);
 	free(build);
 	return status;

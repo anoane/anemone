@@ -16,6 +16,7 @@
 #include <inttypes.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <string.h>
 
 #include "common/hooks.h"
 #include "engine/library/prepare_checks.h"
@@ -312,7 +313,7 @@ static void row_blocks_fill(
 	prepare_launch_fill(&launches_out[0],
 			    kernels->attention_core_row_scores,
 			    description->row_count, 1,
-			    DS41F_ATTENTION_CORE_THREADS,
+			    DS41F_ATTENTION_CORE_ROW_SCORE_THREADS,
 			    DS41F_ATTENTION_CORE_ROW_SCORES_SHARED_BYTES,
 			    record, DS41F_ATTENTION_CORE_ARGUMENT_BYTES);
 	softmax_fill(description, kernels, record, &launches_out[1]);
@@ -320,7 +321,7 @@ static void row_blocks_fill(
 	prepare_launch_fill(
 		&launches_out[DS41F_ATTENTION_CORE_SOFTMAX_LAUNCHES],
 		kernels->attention_core_row_values, description->row_count, 1,
-		DS41F_ATTENTION_CORE_VALUE_THREADS,
+		DS41F_ATTENTION_CORE_ROW_VALUE_THREADS,
 		DS41F_ATTENTION_CORE_ROW_VALUES_SHARED_BYTES, record,
 		DS41F_ATTENTION_CORE_ARGUMENT_BYTES);
 }
@@ -577,5 +578,64 @@ result_status ds41f_attention_core_prepare(
 	launches_out[1].grid[LAUNCH_DIMENSIONS - 1] =
 		DS41F_HEAD_DIMS / DS41F_ATTENTION_CORE_TILE_DIMS;
 	*launch_count_out = DS41F_ATTENTION_CORE_REFERENCE_LAUNCHES;
+	return STATUS_OK;
+}
+
+/* The scores of the reference order's launch, whose prepare also checks every range, then the fixed order's own chains
+ * over strips of the values (core_step_values): the bits of the fixed order's one launch. */
+result_status ds41f_attention_core_step_prepare(
+	const struct ds41f_attention_core_description *description,
+	uint64_t arena_byte_count,
+	const struct ds41f_attention_core_kernels *kernels,
+	struct kernel_launch launches_out[DS41F_ATTENTION_CORE_MOST_LAUNCHES],
+	uint32_t *launch_count_out)
+{
+	if (description == NULL || kernels == NULL ||
+	    description->arithmetic_class != ARITHMETIC_CLASS_SM_80 ||
+	    description->row_count > LINEAR_MAXIMUM_ROWS ||
+	    description->pool_ratio == 0 || description->pool_records != 0 ||
+	    description->window_mode != DS41F_ATTENTION_CORE_WINDOW_CAUSAL ||
+	    description->row_blocks != 0 || description->softmax_once != 0 ||
+	    description->most_heads_per_block != 0 ||
+	    description->scores.byte_count <
+		    (uint64_t)description->row_count *
+			    DS41F_ATTENTION_CORE_SCORES_ROW_BYTES ||
+	    description->order != LINEAR_ORDER_FIXED ||
+	    description->output_compact == 0 ||
+	    description->head_count != DS41F_STEP_CORE_HEADS) {
+		return ds41f_attention_core_prepare(description,
+						    arena_byte_count, kernels,
+						    launches_out,
+						    launch_count_out);
+	}
+	if (!prepare_kernel_is_prepared("the attention core of a step",
+					kernels->attention_core,
+					DS41F_KERNEL_ATTENTION_CORE))
+		return STATUS_INVALID_ARGUMENT;
+	/* of the reference order the scores alone: the second launch is made below, in the fixed order */
+	struct ds41f_attention_core_description split = *description;
+	split.order = LINEAR_ORDER_REFERENCE;
+	split.most_heads_per_block = DS41F_STEP_CORE_HEADS;
+	const result_status status =
+		ds41f_attention_core_prepare(&split, arena_byte_count, kernels,
+					     launches_out, launch_count_out);
+	if (status != STATUS_OK)
+		return status;
+	const uint32_t tiles = description->row_count >=
+					       DS41F_STEP_CORE_WIDE_ROWS ?
+				       DS41F_STEP_CORE_WIDE_TILES :
+				       1u,
+		       heads = tiles * DS41F_ATTENTION_CORE_HEADS_PER_BLOCK;
+	struct kernel_launch *const values = &launches_out[1];
+	values->kernel = kernels->attention_core;
+	values->grid[1] = description->head_count / heads;
+	values->grid[LAUNCH_DIMENSIONS - 1] =
+		DS41F_HEAD_DIMS / DS41F_STEP_CORE_STRIP_DIMS;
+	values->block[0] = heads * DS41F_STEP_CORE_GROUPS;
+	values->dynamic_shared_byte_count = DS41F_STEP_CORE_SHARED_BYTES(tiles);
+	struct ds41f_attention_core_arguments_record record;
+	memcpy(&record, values->argument, sizeof(record));
+	record.heads_per_block = heads;
+	memcpy(values->argument, &record, sizeof(record));
 	return STATUS_OK;
 }

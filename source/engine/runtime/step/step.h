@@ -155,6 +155,15 @@ MUST_CHECK result_status step_launchers_start(struct step_driver *driver,
  * INVALID_ARGUMENT; a failed driver returns its failure. No work or allocation occurs. */
 MUST_CHECK result_status step_engram_share(struct step_driver *driver);
 
+/* After TP groups attach, before graphs, a pipeline or any step: while a step of step_run_entry runs, the n-gram rows
+ * of the chunk its caller expects next (step_chunk_expected) are gathered into the same staging, once the step's own
+ * rows are on every card. The step that comes then gathers only the rows that differ, so its bytes are those it would
+ * have gathered itself, whatever was expected. The memory: a row's ids once more and two row records, for the largest
+ * program. A driver whose tables are read by step I/O answers OK and expects nothing; one with a pipeline gathers at
+ * the submit, behind the step in flight. NULL, no groups/tables, a repeat or late call is INVALID_ARGUMENT; no memory
+ * OUT_OF_MEMORY, the driver as it was; a failed driver returns its failure. */
+MUST_CHECK result_status step_engram_ahead(struct step_driver *driver);
+
 /* Before the first step, a BATCH driver: verifiers[program] (program_count, the driver's) the drafting sessions a step
  * of that BATCH program may hold, as its draft walks were prepared (the model's batch_verifiers); a step
  * that draws then takes the fewest-row BATCH program holding its rows and its drafting sessions. 0 for a program not
@@ -295,6 +304,19 @@ uint32_t step_pipeline_depth(
 MUST_CHECK result_status step_submit(struct step_driver *driver,
 				     const struct step_row_record *rows,
 				     uint32_t row_count);
+/* A forecast, behind a step with prompt rows: the rows its caller now sees the next chunk with. An arrival, a
+ * cancellation or a decode round may make that step another, so what is read ahead for these rows is compared with the
+ * step's own before use. The last forecast before a step_run_entry counts (step_engram_ahead; a driver without it, or
+ * one with a pipeline, takes none). No refusal: rows outside the sessions or the context, or more than a step holds,
+ * are no forecast; no step, committed token or result changes; rows is the caller's again when the call returns. */
+void step_chunk_expected(struct step_driver *driver,
+			 const struct step_row_record *rows,
+			 uint32_t row_count);
+#if CHECKING_HOOKS_ENABLED
+/* A test's: every forecast, on the caller's thread; NULL: nobody's */
+extern void (*step_expected_seam)(const struct step_row_record *rows,
+				  uint32_t row_count);
+#endif
 /* Waits for the oldest step in flight and takes its results as step_run_entry does; none in flight, no results
  * or no pipeline: INVALID_ARGUMENT. */
 MUST_CHECK result_status step_finish(struct step_driver *driver,

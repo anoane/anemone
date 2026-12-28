@@ -4,8 +4,8 @@
 #include "engine/formats/weights/exl3_storage.h"
 #include "engine/library/exl3/exl3_tc_groups.h"
 
-_Static_assert(EXL3_LAYER_WIDTH_PAIRS == MOE_GROUPS,
-	       "a layer's width pairs are its groups");
+_Static_assert(EXL3_LAYER_GROUP_PAIRS == MOE_GROUPS,
+	       "a layer's width pairs, a call each, are its groups");
 _Static_assert(EXL3_LAYER_MOST_EXPERTS <= MOE_DISPATCH_MOST_EXPERTS,
 	       "a group mask has a bit for every expert");
 

@@ -55,13 +55,7 @@ MUST_CHECK result_status ds41f_tp2_tensor_find(
 		pack_find_tensor(pack, name, (uint32_t)strlen(name));
 	const struct pack_tensor *const source =
 		found == PACK_NOT_FOUND ? NULL : &pack_tensors_of(pack)[found];
-	if (source == NULL || source->element_type != rule->element_type ||
-	    source->dimension_count !=
-		    (rule->dimensions[1] == 0 ? 1u : DS41F_MATRIX_DIMENSIONS) ||
-	    source->dimensions[0] != rule->dimensions[0] ||
-	    source->dimensions[1] != rule->dimensions[1] ||
-	    source->weight_format != rule->weight_format ||
-	    source->bits_per_weight != rule->bits_per_weight)
+	if (source == NULL || !ds41f_tensor_fits(rule, source))
 		return STATUS_CORRUPT_PACK;
 	*pending = (struct ds41f_tp2_pending_tensor){
 		.job = { .tensor_index = found,

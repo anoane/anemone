@@ -232,8 +232,25 @@ void engine_pool_pages_freed(struct command_cursor *cursor)
 	cursor->pool_descriptor = -1;
 }
 
+/* A session that ends on its way out of the pool or back loses its answer so far: a line in every build, written
+ * without the lock, which is held on entry and on return. */
+static void end_told(struct inference_engine *engine,
+		     const struct command_cursor *cursor, const char *what,
+		     result_status reason)
+{
+	const uint32_t slot = cursor->command.session_slot,
+		       position = cursor->position;
+	(void)pthread_mutex_unlock(&engine->lock);
+	(void)fprintf(stderr,
+		      "engine: slot %" PRIu32 "'s %s at %" PRIu32
+		      " tokens (%s): it ends\n",
+		      slot, what, position, status_text(reason));
+	(void)pthread_mutex_lock(&engine->lock);
+}
+
 /* A command that waits for the pool and is to end (cancelled, failed, or the engine's end): on its ordinary way out,
- * where a paused one holds nothing any more. One that fails there loses its answer so far: a line in every build. */
+ * where a paused one holds nothing any more. The lock is held on entry and on return, and given back in between where
+ * a line is told: a cancel or a submit may come in there. */
 static void let_go(struct inference_engine *engine,
 		   struct command_cursor *cursor)
 {
@@ -241,13 +258,8 @@ static void let_go(struct inference_engine *engine,
 							    engine->failure;
 	if (cursor->pool_state == POOL_PAUSED) {
 		if (reason != OK)
-			(void)fprintf(
-				stderr,
-				"engine: slot %" PRIu32
-				"'s paused session cannot go on at %" PRIu32
-				" tokens (%s): it ends\n",
-				cursor->command.session_slot, cursor->position,
-				status_text(reason));
+			end_told(engine, cursor, "paused session cannot go on",
+				 reason);
 		engine_pool_pages_freed(cursor);
 		engine->pool_dropped[cursor->command.session_slot] = true;
 		cursor->position = 0;
@@ -273,9 +285,7 @@ static void taken_out(struct inference_engine *engine,
 	const result_status status = pages_moved(engine, cursor, 0, true);
 	(void)pthread_mutex_lock(&engine->lock);
 	if (status != OK) {
-		LOG_ERROR("engine: slot %" PRIu32
-			  "'s session could not be paused (%s): it ends",
-			  session_slot, status_text(status));
+		end_told(engine, cursor, "session could not be paused", status);
 		if (cursor->pool_descriptor >= 0)
 			(void)close(cursor->pool_descriptor);
 		/* a page the host does not take is a write that fails: memory all the same, unless a card failed */

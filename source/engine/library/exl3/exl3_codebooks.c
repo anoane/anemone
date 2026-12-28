@@ -29,7 +29,12 @@ static const struct exl3_codebook_kernels codebooks[EXL3_CODEBOOKS] = {
 				 .row_residuals = true,
 				 .suh_last = true,
 				 .mixed_layers = true,
-				 .tensor_cores_only = true }
+				 .tensor_cores_only = true },
+	/* no kernels yet: its rows of forms are empty */
+	[EXL3_CODEBOOK_FITQ2] = { .part = "fitq2_",
+				  .suh_last = true,
+				  .width_a_job = true,
+				  .tensor_cores_only = true }
 };
 
 const struct exl3_codebook_kernels *exl3_codebook_kernels_of(uint32_t codebook)

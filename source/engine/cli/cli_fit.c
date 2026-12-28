@@ -344,6 +344,16 @@ uint32_t batch_full_step(const struct axis_choice *batch)
 }
 
 /* cli_state.h */
+uint32_t batch_search_end(const struct axis_choice *batch)
+{
+	const struct model_split_support *const split =
+		&model_options()->splits[execution_placement];
+	return !split->batch_most_sessions ? 0u :
+	       split->batch_every_session  ? UINT32_MAX :
+					     batch_full_step(batch);
+}
+
+/* cli_state.h */
 uint32_t batch_oracle_most(const int64_t held[ORACLES], uint32_t floor,
 			   uint32_t full, bool widens)
 {
@@ -368,6 +378,110 @@ uint32_t batch_oracle_narrower(const int64_t held[ORACLES], uint32_t taken)
 			       held[ORACLE_FALLBACK] > held[taken] ?
 		       ORACLE_FALLBACK :
 		       ORACLES;
+}
+
+/* The rows of a prompt's chunks in the BATCH set of a first run, where it names fewer than the wide ones and the
+ * command names none; else 0 */
+static uint32_t narrower_set_rows(const struct axis_arguments_record *arguments)
+{
+	static const char key[] = "--wide_rows=";
+	const char *const word = strstr(arguments->batch_auto->settings, key);
+	const unsigned long rows =
+		word != NULL && !explicit_key(key, arguments->explicit_count,
+					      arguments->explicit_values) ?
+			strtoul(word + strlen(key), NULL, DECIMAL_BASE) :
+			0u;
+	return rows < AXIS_BATCH_WIDE_ROWS ? (uint32_t)rows : 0u;
+}
+
+/* cli_state.h */
+void wide_rows_report(FILE *stream,
+		      const struct axis_arguments_record *arguments,
+		      const int64_t held[ORACLES], uint32_t taken,
+		      uint32_t context_most)
+{
+	const uint32_t narrower = batch_oracle_narrower(held, taken),
+		       rows = narrower_set_rows(arguments);
+	const bool is_wide = taken == ORACLE_WIDE ||
+			     taken == ORACLE_FALLBACK_WIDE;
+	/* the same knobs at the other rows */
+	const int64_t other = held[taken == ORACLE_WIDE ? ORACLE_SET :
+				   taken == ORACLE_SET	? ORACLE_WIDE :
+				   is_wide		? ORACLE_FALLBACK :
+							  ORACLE_FALLBACK_WIDE];
+	if (rows == 0u || held[taken] < 0 || (other < 0 && narrower == ORACLES))
+		return;
+	if (narrower == ORACLES) {
+		(void)fprintf(stream,
+			      "concurrency=balanced: a prompt's chunks have "
+			      "%" PRIu32 " rows: BATCH holds %" PRId64
+			      " sessions so, %" PRId64 " at %" PRIu32 " rows\n",
+			      is_wide ? AXIS_BATCH_WIDE_ROWS : rows,
+			      held[taken], other,
+			      is_wide ? rows : AXIS_BATCH_WIDE_ROWS);
+		return;
+	}
+	(void)fprintf(stream,
+		      "concurrency=balanced: BATCH serves %" PRId64
+		      " sessions at --wide_rows=2048; at %" PRIu32
+		      " rows it holds %" PRId64 "%s\n",
+		      held[taken], rows, held[narrower],
+		      narrower == ORACLE_SET &&
+				      batch_set_serves_held(arguments,
+							    context_most) ?
+			      " (--concurrency=multiple)" :
+			      "");
+}
+
+/* cli_state.h */
+struct batch_floors
+batch_floors_of(const struct axis_arguments_record *arguments,
+		const int64_t held[ORACLES], uint32_t taken, uint32_t least)
+{
+	const struct axis_choice *const batch = arguments->batch_auto;
+	const bool is_wide = taken == ORACLE_WIDE ||
+			     taken == ORACLE_FALLBACK_WIDE;
+	if (!is_wide || narrower_set_rows(arguments) == 0u)
+		return (struct batch_floors){ least, 0u };
+	const uint32_t end = batch_search_end(batch),
+		       wanted = end < batch->serve_slots_most ?
+					end :
+					batch->serve_slots_most;
+	const int64_t kept = held[taken] < (int64_t)wanted ? held[taken] :
+							     (int64_t)wanted;
+	return (struct batch_floors){ kept > (int64_t)least ? (uint32_t)kept :
+							      least,
+				      least };
+}
+
+#define BATCH_AUTO_BACK_BYTES 16u /* its way back, "-L" */
+/* cli_state.h */
+void batch_rerun_word(char word[BATCH_AUTO_WORD_BYTES], const char *kind,
+		      struct batch_floors floors, bool over_rung)
+{
+	const char over[] = { AXIS_BATCH_AUTO_OVER_RUNG, '\0' };
+	char back[BATCH_AUTO_BACK_BYTES] = "";
+	if (floors.back != 0u)
+		(void)snprintf(back, sizeof(back), "%c%" PRIu32,
+			       AXIS_BATCH_AUTO_BACK, floors.back);
+	if (strcmp(kind, AXIS_BATCH_AUTO_THIN) == 0)
+		(void)snprintf(word, BATCH_AUTO_WORD_BYTES, "%s%ld", kind,
+			       (long)getpid());
+	else
+		(void)snprintf(word, BATCH_AUTO_WORD_BYTES,
+			       "%s%" PRIu32 "%s%s%c%ld", kind, floors.floor,
+			       back, over_rung ? over : "",
+			       AXIS_BATCH_AUTO_SEPARATOR, (long)getpid());
+}
+
+/* cli_state.h */
+enum batch_next batch_next_of(const struct axis_arguments_record *arguments,
+			      result_status planned, uint32_t sessions)
+{
+	return planned == STATUS_OK && sessions >= arguments->batch_floor ?
+		       BATCH_NEXT_SERVES :
+	       arguments->batch_back != 0u ? BATCH_NEXT_SET_ROWS :
+					     BATCH_NEXT_THIN;
 }
 
 /* The model's own BATCH, which runs exactly STEP_BATCH_MAXIMUM_SESSIONS sessions (its programs'). */
@@ -1570,7 +1684,7 @@ void fit_rung_report(FILE *stream, const char *rung, uint32_t sessions,
 uint32_t batch_oracle_over_rung(const int64_t held[ORACLES],
 				uint32_t rung_sessions, bool rung_yields_tie,
 				uint32_t full, bool weighs_more,
-				bool most_sessions)
+				uint32_t search_end)
 {
 	/* more sessions than the rung's: at as many, its thin steps' wider prompt steps stay (hybrid 1214, 512K, 2
 	 * sessions each: BATCH's 2 streams +24.6 %, a 50K prompt's first token 13.2 -> 15.1 s; 21 Dec 2026), but not
@@ -1578,7 +1692,7 @@ uint32_t batch_oracle_over_rung(const int64_t held[ORACLES],
 	 */
 	const bool takes_tie =
 		rung_yields_tie ||
-		(most_sessions &&
+		(search_end != 0u &&
 		 (held[ORACLE_WIDE] == (int64_t)rung_sessions ||
 		  (weighs_more && rung_sessions > full &&
 		   held[ORACLE_FALLBACK_WIDE] == (int64_t)rung_sessions)));
@@ -1598,8 +1712,9 @@ uint32_t batch_oracle_over_rung(const int64_t held[ORACLES],
 	(void)batch_oracle_best(answered, floor - 1u, &best_kind);
 	if (best_kind == ORACLES)
 		return ORACLES;
-	return most_sessions ? batch_oracle_most(answered, floor, full, true) :
-			       batch_oracle_taken(answered, floor);
+	return search_end != 0u ?
+		       batch_oracle_most(answered, floor, search_end, true) :
+		       batch_oracle_taken(answered, floor);
 }
 
 #define WIDE_ROWS_NARROWER \

@@ -481,7 +481,17 @@ index_scan_rows(struct ds41f_index_scan_arguments_record arguments,
 		unsigned char *arena)
 {
 	extern __shared__ uint4 queries[];
-	if (arguments.candidates_offset == DS41F_INDEX_NO_CANDIDATES) {
+	/* a single row has no other to share its keys with: its warps share the
+	 * queries, as they do with candidates, and take every tile in turn */
+#if !defined(__CUDA_ARCH_FEAT_SM120_ALL)
+	const bool direct = !records && arguments.row_count == 1u &&
+			    arguments.candidates_offset ==
+				    DS41F_INDEX_NO_CANDIDATES;
+#else
+	const bool direct = false;
+#endif
+	if (!direct &&
+	    arguments.candidates_offset == DS41F_INDEX_NO_CANDIDATES) {
 		index_scan_group<records>(arguments, arena, queries);
 		return;
 	}
@@ -503,9 +513,11 @@ index_scan_rows(struct ds41f_index_scan_arguments_record arguments,
 	const uint32_t blocks = extent / KEYS_PER_TILE +
 				(extent % KEYS_PER_TILE != 0 ? 1u : 0u);
 	const uint32_t *const kept =
-		(const uint32_t *)(arena + arguments.candidates_offset) +
-		(size_t)blockIdx.x * DS41F_CANDIDATE_BLOCKS;
-	const uint32_t tile_count = blocks > DS41F_CANDIDATE_BLOCKS ?
+		direct ? NULL :
+			 (const uint32_t *)(arena +
+					    arguments.candidates_offset) +
+				 (size_t)blockIdx.x * DS41F_CANDIDATE_BLOCKS;
+	const uint32_t tile_count = !direct && blocks > DS41F_CANDIDATE_BLOCKS ?
 					    DS41F_CANDIDATE_BLOCKS :
 					    blocks;
 	const uint32_t row_warps =
@@ -545,7 +557,8 @@ index_scan_rows(struct ds41f_index_scan_arguments_record arguments,
 	index_lane_queries(queries, lane, &lane_queries);
 	for (uint32_t tile = first_tile + warp; tile < end_tile;
 	     tile += SCAN_WARPS) {
-		const uint32_t key_tile = kept[tile]; /* the k-th kept block */
+		const uint32_t key_tile =
+			direct ? tile : kept[tile]; /* the k-th kept block */
 		LINEAR_DEVICE_CHECK(key_tile < blocks);
 		const uint4 *const run =
 			(const uint4 *)(keys +
@@ -794,6 +807,121 @@ __device__ static __forceinline__ void index_top_written(const uint16_t *scores,
     }
 }
 
+#if !defined(__CUDA_ARCH_FEAT_SM120_ALL)
+/* index_top_written<false>'s picks of a candidate reader's row in a step: the first 512 of up to 16,384 kept entries by
+ * score, of equal scores the earliest, in their order. A thread holds the order keys of two loads, 16 entries, so each
+ * is read once. Two histograms a warp, of the high and of the low byte, give the cut; sums over lanes and warps give
+ * each thread its place in the output. */
+__device__ static __forceinline__ void
+index_kept_selection(const uint16_t *scores, uint32_t count,
+		     const uint32_t *kept, uint32_t *selected,
+		     index_select_shared *own)
+{
+	constexpr uint32_t packs =
+		DS41F_CONTEXT_WITHOUT_CANDIDATES /
+		(DS41F_INDEX_SELECT_THREADS_VALUE * KEYS_PER_LOAD);
+	constexpr uint32_t span = packs * KEYS_PER_LOAD;
+	static_assert(span * DS41F_INDEX_SELECT_THREADS_VALUE ==
+				      DS41F_CONTEXT_WITHOUT_CANDIDATES &&
+			      span <= THREADS_PER_WARP,
+		      "all kept scores fit, one mask per thread");
+	const uint32_t thread = threadIdx.x, warp = thread / THREADS_PER_WARP,
+		       lane = thread % THREADS_PER_WARP;
+	const uint32_t first = thread * span;
+	uint32_t keys[span];
+#pragma unroll
+	for (uint32_t pack = 0; pack < packs; pack++)
+		index_order_keys(scores, count, first + pack * KEYS_PER_LOAD,
+				 keys + pack * KEYS_PER_LOAD);
+	/* the keys with the cut's high byte alone enter the second histogram */
+	uint32_t high = 0, needed = SELECTED, cut = 0;
+#pragma unroll
+	for (uint32_t pass = 0; pass < sizeof(uint16_t); pass++) {
+#pragma unroll
+		for (uint32_t bin = lane; bin < BINS; bin += THREADS_PER_WARP)
+			own->warp_bins[warp][bin] = 0;
+		__syncwarp();
+#pragma unroll
+		for (uint32_t key = 0; key < span; key++) {
+			const uint32_t digit =
+				pass == 0 ? keys[key] >> BITS_PER_BYTE :
+					    keys[key] & BYTE_MASK;
+			const bool wanted =
+				first + key < count &&
+				(pass == 0 ||
+				 keys[key] >> BITS_PER_BYTE == high);
+			if (wanted)
+				atomicAdd(&own->warp_bins[warp][digit], 1u);
+		}
+		__syncthreads();
+		if (thread < BINS) {
+			uint32_t sum = 0;
+#pragma unroll
+			for (uint32_t other = 0; other < SELECT_WARPS; other++)
+				sum += own->warp_bins[other][thread];
+			own->bins[thread] = sum;
+		}
+		__syncthreads();
+		if (warp == 0)
+			index_cut(own->bins, needed, own->cut);
+		__syncthreads();
+		needed -= own->cut[CUT_ABOVE];
+		if (pass == 0)
+			high = own->cut[CUT_DIGIT];
+		else
+			cut = high << BITS_PER_BYTE | own->cut[CUT_DIGIT];
+		__syncthreads();
+	}
+	/* the sums ahead over lanes, then over warps; of the ties the earliest `needed` */
+	uint32_t greater = 0, ties = 0;
+#pragma unroll
+	for (uint32_t key = 0; key < span; key++) {
+		if (first + key < count) {
+			greater |= (keys[key] > cut ? 1u : 0u) << key;
+			ties |= (keys[key] == cut ? 1u : 0u) << key;
+		}
+	}
+	uint32_t tie_sum = 0, greater_sum = 0;
+	const uint32_t before =
+		index_lanes_before(__popc(ties), lane, &tie_sum);
+	const uint32_t above =
+		index_lanes_before(__popc(greater), lane, &greater_sum);
+	if (lane == 0) {
+		own->warp_greater[warp] = greater_sum;
+		own->warp_ties[warp] = tie_sum;
+	}
+	__syncthreads();
+	if (warp == 0) {
+		uint32_t total = 0;
+		own->ties_before[lane] =
+			index_lanes_before(own->warp_ties[lane], lane, &total);
+		own->outputs_before[lane] = index_lanes_before(
+			own->warp_greater[lane], lane, &total);
+	}
+	__syncthreads();
+	const uint32_t earlier = own->ties_before[warp] + before;
+	uint32_t output =
+		own->outputs_before[warp] + above + min(needed, earlier);
+	uint32_t chosen = greater;
+	if (earlier < needed) {
+		for (uint32_t left = needed - earlier; left != 0 && ties != 0;
+		     left--) {
+			chosen |= ties & (0u - ties);
+			ties &= ties - 1u;
+		}
+	}
+	for (; chosen != 0; chosen &= chosen - 1u) {
+		const uint32_t element =
+			first + (uint32_t)__ffs((int)chosen) - 1u;
+		selected[output++] =
+			kept == NULL ?
+				element :
+				kept[element / KEYS_PER_TILE] * KEYS_PER_TILE +
+					element % KEYS_PER_TILE;
+	}
+}
+#endif
+
 /* grid (rows, 1), 1,024 threads. The bound (the threads, one block) holds a thread to the 64 registers such a block
  * leaves it: a build that would not fit fails (no spill passes it), where without it every launch would. */
 extern "C" __global__ void __launch_bounds__(DS41F_INDEX_SELECT_THREADS_VALUE, 1)
@@ -826,6 +954,13 @@ extern "C" __global__ void __launch_bounds__(DS41F_INDEX_SELECT_THREADS_VALUE, 1
 		    (const uint32_t *)(arena + arguments.candidates_offset) +
 			    (size_t)blockIdx.x * DS41F_CANDIDATE_BLOCKS;
     uint32_t *const selected = (uint32_t *)(arena + arguments.selection_offset) + (size_t)blockIdx.x * SELECTED;
+#if !defined(__CUDA_ARCH_FEAT_SM120_ALL)
+    if (reads_candidates && gridDim.x <= LINEAR_MAXIMUM_ROWS &&
+	count > SELECTED) {
+	    index_kept_selection(scores, count, kept, selected, &own);
+	    return;
+    }
+#endif
     index_top_written<false>(scores, count, count < SELECTED ? count : SELECTED, UINT32_MAX, kept, SELECTED, selected,
                              &own);
 }

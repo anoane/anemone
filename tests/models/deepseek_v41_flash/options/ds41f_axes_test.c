@@ -22,6 +22,7 @@
 #include "engine/engram/engram_step.h"
 #include "models/deepseek_v41_flash/moe/ds41f_exl3_tc_geometry.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_model.h"
+#include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_stage.h"
 #include "engine/cli/cli_state.h"
 #include "models/deepseek_v41_flash/options/ds41f_splits.h"
 #include "models/deepseek_v41_flash/options/ds41f_options.h"
@@ -63,6 +64,7 @@
 #define TEST_DECODE_SESSION_ACCEPTANCE 6u
 #define TEST_FIX_WORDS 6u /* fix_1dec_cases' most option words */
 #define TEST_FIX_WORD_BYTES 128u /* the longest of those words, with room */
+#define FITQ2_FOLDER "--fitq2_dir=folder"
 #define TEST_FOLDER_SLOTS 2u /* folder_identity_cases: 1 slot against these */
 #define TEST_TP_DECODE_ROWS 6u
 /* PP5's draft (v0.0.15): block 7 by the rate objective at the live round times, on every row but exact's. */
@@ -573,14 +575,16 @@ static bool scale_bits_match(const struct axis_choice *choice, bool serving)
 			 DS41F_EXPERT_SCALE_BYTE_BITS);
 }
 
-/* A row's draft defaults (knob_defaults): on PP5's own split the embedding's copy in int8 a row, and for serve and
+/* A row's draft defaults (knob_defaults): on PP5 and PP5_FITQ2 the embedding's copy in int8 a row, and for serve and
  * generate the heads in 4 bits and, where the cards draft, the target's head screened; on the others bfloat16 and one
  * dense product */
 static bool head_defaults_match(const char *command)
 {
-	const bool pp5 = execution_placement == GPU_SPLIT_PP5;
-	const uint32_t heads = pp5 && strcmp(command, "load") != 0 ? 1u : 0u;
-	return ds41f_draft_quantized_embedding == (pp5 ? 1u : 0u) &&
+	const bool by_codes = execution_placement == GPU_SPLIT_PP5 ||
+			      execution_placement == GPU_SPLIT_PP5_FITQ2;
+	const uint32_t heads = by_codes && strcmp(command, "load") != 0 ? 1u :
+									  0u;
+	return ds41f_draft_quantized_embedding == (by_codes ? 1u : 0u) &&
 	       ds41f_draft_quantized_head == heads &&
 	       ds41f_head_screen ==
 		       (speculative >= SPECULATIVE_DEVICE ? heads : 0u);
@@ -957,6 +961,12 @@ static bool ordinary_tuple_geometry(const struct axis_choice *choice,
 	passed = passed &&
 		 ds41f_tp_index_share ==
 			 (execution_placement == GPU_SPLIT_TP4_FITQ ? 1u : 0u);
+	/* a chunk's halves: an expert call a half on TP4_FITQ2, the joint call elsewhere; its n-gram rows ahead */
+	passed = passed && engram_ahead == 1u &&
+		 ds41f_tp_split_overlap ==
+			 (execution_placement == GPU_SPLIT_TP4_FITQ2 ?
+				  DS41F_SPLIT_PIPELINE :
+				  DS41F_SPLIT_JOINT_DOWN);
 	passed = passed && head_defaults_match(command);
 	passed = passed && numerics == NUMERICS_RELAXED &&
 		 cmp_order == CMP_ORDER_REFERENCE && ds41f_tp_wire_bf16 == 1u &&
@@ -4875,8 +4885,8 @@ static const char *const test_focuses[TEST_FOCUSES] = {
 	"--focus=prefill"
 };
 
-/* A serve of split with focus and word (NULL: none), in a child: whether it is taken and *value is expected, or, with
- * is_refused, whether it is refused */
+/* A serve of split with focus (or a map's folder) and word (NULL: none), in a child: whether it is taken and *value is
+ * expected, or, with is_refused, whether it is refused */
 static bool focus_knob_case(const char *split, const char *focus,
 			    const char *word, const uint32_t *value,
 			    uint32_t expected, bool is_refused)
@@ -4972,6 +4982,23 @@ static bool focus_knob_cases(void)
 	passed = focus_knob_case("pp5", "--focus=decode", "--decode_lane=0",
 				 &ds41f_decode_lane, 0, false) &&
 		 passed;
+	/* PP5_FITQ2 shares PP5_A4NX's axis rows, which have no lane: its default is one step beside a prompt's */
+	enum { PP5_LANE = 2 };
+	static const struct {
+		const char *split, *folder, *word;
+		uint32_t lane;
+	} lanes[] = {
+		{ "pp5", NULL, NULL, PP5_LANE },
+		{ "pp5_fitq2", FITQ2_FOLDER, NULL,
+		  DS41F_PP5_FITQ2_DECODE_LANE },
+		{ "pp5_fitq2", FITQ2_FOLDER, "--decode_lane=0", 0 },
+		{ "pp5_a4nx", NULL, NULL, 0 },
+	};
+	for (size_t at = 0; at < sizeof(lanes) / sizeof(lanes[0]); at++)
+		passed = focus_knob_case(lanes[at].split, lanes[at].folder,
+					 lanes[at].word, &ds41f_decode_lane,
+					 lanes[at].lane, false) &&
+			 passed;
 	return passed;
 }
 
@@ -5002,33 +5029,57 @@ static bool words_parse(const char *command, const char *split,
 
 /* --exl3_expert_rotation: by layer on TP4_EXL3 outside the exact profile, 0 beside a wire, a MoE or expert parts that
  * its refusal names (a command without it starts there as before) and on every other split's thin steps; a given value
- * wins. Each parse in a child. */
+ * wins. --routed_first: 1 on TP4_FITQ2's BATCH alone. Each parse in a child. */
 static bool rotation_default_cases(void)
 {
 	static const struct {
 		const char *split, *words[TEST_KNOB_WORDS];
-		uint32_t rotation;
+		uint32_t rotation, routed_first;
 	} cases[] = {
-		{ "tp4_exl3", { NULL }, DS41F_EXL3_TC_ROTATION_LAYERS },
+		{ "tp4_exl3", { NULL }, DS41F_EXL3_TC_ROTATION_LAYERS, 0u },
 		{ "tp4_exl3",
 		  { "--concurrency=multiple" },
-		  DS41F_EXL3_TC_ROTATION_LAYERS },
+		  DS41F_EXL3_TC_ROTATION_LAYERS,
+		  0u },
 		{ "tp4_exl3",
 		  { "--focus=decode" },
-		  DS41F_EXL3_TC_ROTATION_LAYERS },
-		{ "tp4_exl3", { "--exl3_expert_rotation=0" }, 0u },
+		  DS41F_EXL3_TC_ROTATION_LAYERS,
+		  0u },
+		{ "tp4_exl3", { "--exl3_expert_rotation=0" }, 0u, 0u },
 		{ "tp4_exl3",
 		  { "--exl3_expert_rotation=1" },
-		  DS41F_EXL3_TC_ROTATION_FOUR_WAY },
-		{ "tp4_exl3", { "--exactness=exact" }, 0u },
-		{ "tp4_exl3", { "--exl3_tc_moe=0" }, 0u },
-		{ "tp4_exl3", { "--tp_wire_bf16=0" }, 0u },
+		  DS41F_EXL3_TC_ROTATION_FOUR_WAY,
+		  0u },
+		{ "tp4_exl3", { "--exactness=exact" }, 0u, 0u },
+		{ "tp4_exl3", { "--exl3_tc_moe=0" }, 0u, 0u },
+		{ "tp4_exl3", { "--tp_wire_bf16=0" }, 0u, 0u },
 		{ "tp4_exl3",
 		  { "--tp_wire_bf16=0", "--exl3_expert_parts=8" },
+		  0u,
 		  0u },
-		{ "tp4_a4nx", { NULL }, 0u },
-		{ "tp4_fitq", { NULL }, 0u },
-		{ "tp4_pro", { NULL }, 0u },
+		{ "tp4_a4nx", { NULL }, 0u, 0u },
+		{ "tp4_fitq", { NULL }, 0u, 0u },
+		{ "tp4_fitq",
+		  { "--concurrency=multiple" },
+		  DS41F_EXL3_TC_ROTATION_LAYERS,
+		  0u },
+		/* its own word in TP4_FITQ's set */
+		{ "tp4_fitq2",
+		  { FITQ2_FOLDER, "--concurrency=multiple" },
+		  DS41F_EXL3_TC_ROTATION_LAYERS_FOUR_WAY,
+		  1u },
+		{ "tp4_fitq2",
+		  { FITQ2_FOLDER, "--concurrency=multiple",
+		    "--routed_first=0" },
+		  DS41F_EXL3_TC_ROTATION_LAYERS_FOUR_WAY,
+		  0u },
+		{ "tp4_fitq2",
+		  { FITQ2_FOLDER, "--concurrency=multiple",
+		    "--exl3_expert_rotation=3" },
+		  DS41F_EXL3_TC_ROTATION_LAYERS,
+		  1u },
+		{ "tp4_fitq2", { FITQ2_FOLDER }, 0u, 0u },
+		{ "tp4_pro", { NULL }, 0u, 0u },
 	};
 	bool passed = true;
 	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
@@ -5039,7 +5090,9 @@ static bool rotation_default_cases(void)
 			_exit(words_parse("serve", cases[index].split,
 					  cases[index].words) &&
 					      ds41f_exl3_expert_rotation ==
-						      cases[index].rotation ?
+						      cases[index].rotation &&
+					      ds41f_routed_first ==
+						      cases[index].routed_first ?
 				      0 :
 				      1);
 		int status = 0;
@@ -5047,26 +5100,123 @@ static bool rotation_default_cases(void)
 			child > 0 && waitpid(child, &status, 0) == child &&
 			WIFEXITED(status) && WEXITSTATUS(status) == 0;
 		if (!case_passed)
-			(void)fprintf(stderr,
-				      "failed rotation default: %s %s\n",
-				      cases[index].split,
-				      cases[index].words[0] != NULL ?
-					      cases[index].words[0] :
-					      "");
+			(void)fprintf(
+				stderr,
+				"failed rotation or routed-first default: %s %s\n",
+				cases[index].split,
+				cases[index].words[0] != NULL ?
+					cases[index].words[0] :
+					"");
 		passed = case_passed && passed;
 	}
 	return passed;
 }
 
-/* --exl3_prefill_form=1 on TP4_EXL3 with the tensor-core MoE and no rotation by expert; anywhere else it is refused
- * with what it needs, and 0, the default, starts everywhere. */
-struct exl3_prefill_case {
+/* --prefill_tail_rows where a serve does not give it: the widest tail on TP4_FITQ2's BATCH at both chunk widths and
+ * with thin steps of long wide rows, two 64-row chunks on the other BATCH serves; the front's tail programs follow the
+ * value taken. --prefill_decode_share: TP4_FITQ2's own on its BATCH, focus=decode's too, the engine's on its thin
+ * steps and on the other splits' serves of several sessions. A given value wins. Each parse in a child. */
+static bool prompt_default_cases(void)
+{
+	static const struct {
+		const char *split, *words[TEST_KNOB_WORDS];
+		uint32_t tail_rows, front_tail, share;
+	} cases[] = {
+		{ "tp4_fitq2",
+		  { FITQ2_FOLDER, "--concurrency=multiple" },
+		  DS41F_TAIL_WIDEST_ROWS,
+		  FRONT_TAIL_ALL,
+		  DS41F_FITQ2_DECODE_SHARE },
+		{ "tp4_fitq2",
+		  { FITQ2_FOLDER, "--concurrency=multiple",
+		    "--wide_rows=2048" },
+		  DS41F_TAIL_WIDEST_ROWS,
+		  FRONT_TAIL_ALL,
+		  DS41F_FITQ2_DECODE_SHARE },
+		{ "tp4_fitq2",
+		  { FITQ2_FOLDER, "--concurrency=multiple",
+		    "--prefill_tail_rows=128" },
+		  DS41F_TAIL_PROGRAM_ROWS,
+		  1u,
+		  DS41F_FITQ2_DECODE_SHARE },
+		{ "tp4_fitq2",
+		  { FITQ2_FOLDER, "--concurrency=multiple",
+		    "--prefill_tail_rows=0" },
+		  0u,
+		  0u,
+		  DS41F_FITQ2_DECODE_SHARE },
+		{ "tp4_fitq2",
+		  { FITQ2_FOLDER, "--concurrency=multiple", "--focus=decode" },
+		  DS41F_TAIL_WIDEST_ROWS,
+		  FRONT_TAIL_ALL,
+		  DS41F_FITQ2_DECODE_SHARE },
+		{ "tp4_fitq2",
+		  { FITQ2_FOLDER, "--concurrency=multiple",
+		    "--prefill_decode_share=20" },
+		  DS41F_TAIL_WIDEST_ROWS,
+		  FRONT_TAIL_ALL,
+		  PREFILL_DECODE_DEFAULT_SHARE },
+		{ "tp4_fitq2",
+		  { FITQ2_FOLDER, "--session_slots=8" },
+		  DS41F_TAIL_WIDEST_ROWS,
+		  FRONT_TAIL_ALL,
+		  PREFILL_DECODE_DEFAULT_SHARE },
+		{ "tp4_fitq",
+		  { "--concurrency=multiple" },
+		  DS41F_TAIL_PROGRAM_ROWS,
+		  1u,
+		  PREFILL_DECODE_DEFAULT_SHARE },
+		{ "tp4_exl3",
+		  { "--concurrency=multiple" },
+		  DS41F_TAIL_PROGRAM_ROWS,
+		  1u,
+		  PREFILL_DECODE_DEFAULT_SHARE },
+		{ "tp4_exl3",
+		  { "--concurrency=single", "--wide_rows=2048" },
+		  DS41F_TAIL_WIDEST_ROWS,
+		  FRONT_TAIL_ALL,
+		  PREFILL_DECODE_DEFAULT_SHARE },
+		{ "pp5_fitq2", { FITQ2_FOLDER }, 0u, 0u, 0u },
+	};
+	bool passed = true;
+	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
+	     index++) {
+		axis_cases_run++;
+		const pid_t child = fork();
+		if (child == 0)
+			_exit(words_parse("serve", cases[index].split,
+					  cases[index].words) &&
+					      prefill_tail_rows ==
+						      cases[index].tail_rows &&
+					      prefill_front_tail ==
+						      cases[index].front_tail &&
+					      prefill_decode_share ==
+						      cases[index].share ?
+				      0 :
+				      1);
+		int status = 0;
+		const bool case_passed =
+			child > 0 && waitpid(child, &status, 0) == child &&
+			WIFEXITED(status) && WEXITSTATUS(status) == 0;
+		if (!case_passed)
+			(void)fprintf(
+				stderr,
+				"failed tail or share default: %s case %zu\n",
+				cases[index].split, index);
+		passed = case_passed && passed;
+	}
+	return passed;
+}
+
+/* A serve's words on a split, taken with that --exl3_prefill_form or refused, a knob named with what it needs. */
+struct knob_case {
 	const char *split, *words[TEST_KNOB_WORDS];
 	uint32_t form;
 	const char *needs; /* in the refusal; NULL: the command is taken */
+	const char *knob; /* that the refusal names; NULL: --exl3_prefill_form */
 };
 
-static int exl3_prefill_child(const struct exl3_prefill_case *test)
+static int knob_case_child(const struct knob_case *test)
 {
 	FILE *const diagnostic = tmpfile();
 	if (diagnostic == NULL ||
@@ -5079,71 +5229,226 @@ static int exl3_prefill_child(const struct exl3_prefill_case *test)
 			  fread(text, 1u, sizeof(text) - 1u, diagnostic) != 0;
 	if (test->needs == NULL)
 		return taken && ds41f_exl3_prefill_form == test->form ? 0 : 1;
-	return !taken && read && strstr(text, "--exl3_prefill_form") != NULL &&
+	return !taken && read && strstr(text, test->knob) != NULL &&
 			       strstr(text, test->needs) != NULL ?
 		       0 :
 		       1;
 }
 
-static bool exl3_prefill_form_cases(void)
+static bool knobs_taken_or_refused(const struct knob_case *cases, size_t count,
+				   const char *what)
 {
-	static const char given[] = "--exl3_prefill_form=1",
-			  alone[] = "TP4_EXL3's alone",
-			  tensor_core[] =
-				  "--tp_wire_bf16=1 and --exl3_tc_moe=1",
-			  rotation[] = "--exl3_expert_rotation=0 or 3";
-	static const struct exl3_prefill_case cases[] = {
-		{ "tp4_exl3", { NULL }, EXL3_TC_FORM_F16, NULL },
-		{ "tp4_exl3", { given }, EXL3_TC_FORM_I8X2, NULL },
-		{ "tp4_exl3",
-		  { given, "--exl3_expert_rotation=0" },
-		  EXL3_TC_FORM_I8X2,
-		  NULL },
-		{ "tp4_exl3",
-		  { given, "--exl3_expert_rotation=1" },
-		  EXL3_TC_FORM_I8X2,
-		  rotation },
-		{ "tp4_exl3",
-		  { given, "--exl3_tc_moe=0" },
-		  EXL3_TC_FORM_I8X2,
-		  tensor_core },
-		{ "tp4_exl3",
-		  { given, "--tp_wire_bf16=0" },
-		  EXL3_TC_FORM_I8X2,
-		  tensor_core },
-		{ "tp4_exl3",
-		  { "--exl3_prefill_form=0", "--exl3_tc_moe=0" },
-		  EXL3_TC_FORM_F16,
-		  NULL },
-		{ "tp4_fitq", { given }, EXL3_TC_FORM_I8X2, alone },
-		{ "tp4_a4nx", { given }, EXL3_TC_FORM_I8X2, alone },
-		{ "tp4_pro", { given }, EXL3_TC_FORM_I8X2, alone },
-		{ "pp5", { given }, EXL3_TC_FORM_I8X2, alone },
-		{ "pp5", { "--exl3_prefill_form=0" }, EXL3_TC_FORM_F16, NULL },
-	};
 	bool passed = true;
-	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
-	     index++) {
+	for (size_t index = 0; index < count; index++) {
 		const pid_t child = fork();
 		if (child == 0)
-			_exit(exl3_prefill_child(&cases[index]));
+			_exit(knob_case_child(&cases[index]));
 		int status = 0;
 		const bool good = child > 0 &&
 				  waitpid(child, &status, 0) == child &&
 				  WIFEXITED(status) && WEXITSTATUS(status) == 0;
 		axis_cases_run++;
 		if (!good)
-			(void)fprintf(stderr,
-				      "failed EXL3 prefill form: %s case %zu\n",
+			(void)fprintf(stderr, "failed %s: %s case %zu\n", what,
 				      cases[index].split, index);
 		passed = good && passed;
 	}
 	return passed;
 }
 
-/* --head_screen: 1 for PP5's serve beside the draft's heads and embedding by codes, 0 where one of them is not there or
- * there is no draft on the cards, and on every other split; a given value wins. A capture reads whole logits: 0 there,
- * 1 refused. Each parse in a child. */
+/* What TP4_FITQ2's one set of expert launches does not take is refused at the parse, the knob named. */
+static bool fitq2_launch_cases(void)
+{
+	static const char folder[] = FITQ2_FOLDER,
+			  rotation[] = "--exl3_expert_rotation",
+			  one_set[] = "has no other experts",
+			  lane[] = "--decode_lane=1",
+			  turns[] = "--prefill_decode_share";
+	static const struct knob_case cases[] = {
+		{ "tp4_fitq2", { folder }, EXL3_TC_FORM_F16, NULL, NULL },
+		{ "tp4_fitq2",
+		  { folder, "--exl3_expert_rotation=0" },
+		  EXL3_TC_FORM_F16,
+		  NULL,
+		  NULL },
+		{ "tp4_fitq2",
+		  { folder, "--exl3_expert_rotation=3" },
+		  EXL3_TC_FORM_F16,
+		  NULL,
+		  NULL },
+		{ "tp4_fitq2",
+		  { folder, "--exl3_expert_rotation=4" },
+		  EXL3_TC_FORM_F16,
+		  NULL,
+		  NULL },
+		{ "tp4_fitq2",
+		  { folder, "--exl3_expert_rotation=1" },
+		  EXL3_TC_FORM_F16,
+		  "0, 3 or 4",
+		  rotation },
+		{ "tp4_fitq2",
+		  { folder, "--exl3_expert_rotation=2" },
+		  EXL3_TC_FORM_F16,
+		  "0, 3 or 4",
+		  rotation },
+		{ "tp4_fitq2",
+		  { folder, "--exl3_tc_moe=0" },
+		  EXL3_TC_FORM_F16,
+		  one_set,
+		  "--placement" },
+		{ "tp4_fitq2",
+		  { folder, "--tp_wire_bf16=0" },
+		  EXL3_TC_FORM_F16,
+		  one_set,
+		  "--placement" },
+		{ "tp4_fitq2",
+		  { NULL },
+		  EXL3_TC_FORM_F16,
+		  "give --fitq2_dir",
+		  "--placement" },
+		{ "tp4_fitq2",
+		  { folder, lane },
+		  EXL3_TC_FORM_F16,
+		  turns,
+		  "--decode_lane" },
+		{ "tp4_fitq", { lane }, EXL3_TC_FORM_F16, NULL, NULL },
+		{ "pp5_fitq2", { folder, lane }, EXL3_TC_FORM_F16, NULL, NULL },
+		{ "pp5_fitq2", { folder }, EXL3_TC_FORM_F16, NULL, NULL },
+		{ "pp5",
+		  { folder },
+		  EXL3_TC_FORM_F16,
+		  "pp5_fitq2",
+		  "--fitq2_dir" },
+	};
+	return knobs_taken_or_refused(cases, sizeof(cases) / sizeof(cases[0]),
+				      "FITQ 2.0 launches");
+}
+
+/* What a FITQ 2.0 split prints of the axis row it takes from another split: its class at a start and its refusal of
+ * exactness=exact name the split of the command, and neither gives a figure of the other's map. In a child. */
+struct axis_text_case {
+	const char *placement, *exactness, *words;
+	bool is_refused;
+};
+
+static int axis_text_child(const struct axis_text_case *test)
+{
+	char program[] = "anemone", serve[] = "serve", folder[] = FITQ2_FOLDER,
+	     tables[] = "tables", weights[] = "weights",
+	     placement[TEST_PLACEMENT_BYTES], exactness[TEST_PLACEMENT_BYTES];
+	(void)snprintf(placement, sizeof(placement), "%s", test->placement);
+	(void)snprintf(exactness, sizeof(exactness), "%s", test->exactness);
+	char *arguments[] = { program, serve,  placement, folder,
+			      exactness, tables, weights };
+	FILE *const printed = tmpfile();
+	if (printed == NULL ||
+	    dup2(fileno(printed), STDERR_FILENO) != STDERR_FILENO)
+		return 1;
+	struct axis_arguments_record expanded = { 0 };
+	const bool taken = axis_expand(sizeof(arguments) / sizeof(arguments[0]),
+				       arguments, &expanded);
+	if (taken)
+		axis_log(&expanded, stderr);
+	(void)fflush(stderr);
+	char text[TEST_LOG_CAPACITY] = "";
+	const bool read = fseek(printed, 0L, SEEK_SET) == 0 &&
+			  fread(text, 1u, sizeof(text) - 1u, printed) != 0;
+	return taken == !test->is_refused && read &&
+			       strstr(text, test->words) != NULL &&
+			       strchr(text, '%') == NULL ?
+		       0 :
+		       1;
+}
+
+static bool axis_text_cases(void)
+{
+	static const struct axis_text_case cases[] = {
+		{ "--placement=tp4_fitq2", "--exactness=balanced",
+		  "axes class=GPU split TP4_FITQ2: lossy", false },
+		{ "--placement=pp5_fitq2", "--exactness=balanced",
+		  "axes class=GPU split PP5_FITQ2: lossy", false },
+		{ "--placement=tp4_fitq2", "--exactness=exact",
+		  "axes refused: GPU split TP4_FITQ2 has no reference recipe",
+		  true },
+		{ "--placement=pp5_fitq2", "--exactness=exact",
+		  "axes refused: GPU split PP5_FITQ2 has no reference recipe",
+		  true },
+	};
+	bool passed = true;
+	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
+	     index++) {
+		const pid_t child = fork();
+		if (child == 0)
+			_exit(axis_text_child(&cases[index]));
+		int status = 0;
+		const bool good = child > 0 &&
+				  waitpid(child, &status, 0) == child &&
+				  WIFEXITED(status) && WEXITSTATUS(status) == 0;
+		axis_cases_run++;
+		if (!good)
+			(void)fprintf(stderr, "failed axis text: %s %s\n",
+				      cases[index].placement,
+				      cases[index].exactness);
+		passed = good && passed;
+	}
+	return passed;
+}
+
+/* --exl3_prefill_form=1 on TP4_EXL3 with the tensor-core MoE and no rotation by expert; anywhere else it is refused
+ * with what it needs, and 0, the default, starts everywhere. */
+static bool exl3_prefill_form_cases(void)
+{
+	static const char form[] = "--exl3_prefill_form",
+			  given[] = "--exl3_prefill_form=1",
+			  alone[] = "TP4_EXL3's alone",
+			  tensor_core[] =
+				  "--tp_wire_bf16=1 and --exl3_tc_moe=1",
+			  rotation[] = "--exl3_expert_rotation=0, 3 or 4";
+	static const struct knob_case cases[] = {
+		{ "tp4_exl3", { NULL }, EXL3_TC_FORM_F16, NULL, NULL },
+		{ "tp4_exl3", { given }, EXL3_TC_FORM_I8X2, NULL, NULL },
+		{ "tp4_exl3",
+		  { given, "--exl3_expert_rotation=0" },
+		  EXL3_TC_FORM_I8X2,
+		  NULL,
+		  NULL },
+		{ "tp4_exl3",
+		  { given, "--exl3_expert_rotation=1" },
+		  EXL3_TC_FORM_I8X2,
+		  rotation,
+		  form },
+		{ "tp4_exl3",
+		  { given, "--exl3_tc_moe=0" },
+		  EXL3_TC_FORM_I8X2,
+		  tensor_core,
+		  form },
+		{ "tp4_exl3",
+		  { given, "--tp_wire_bf16=0" },
+		  EXL3_TC_FORM_I8X2,
+		  tensor_core,
+		  form },
+		{ "tp4_exl3",
+		  { "--exl3_prefill_form=0", "--exl3_tc_moe=0" },
+		  EXL3_TC_FORM_F16,
+		  NULL,
+		  NULL },
+		{ "tp4_fitq", { given }, EXL3_TC_FORM_I8X2, alone, form },
+		{ "tp4_a4nx", { given }, EXL3_TC_FORM_I8X2, alone, form },
+		{ "tp4_pro", { given }, EXL3_TC_FORM_I8X2, alone, form },
+		{ "pp5", { given }, EXL3_TC_FORM_I8X2, alone, form },
+		{ "pp5",
+		  { "--exl3_prefill_form=0" },
+		  EXL3_TC_FORM_F16,
+		  NULL,
+		  NULL },
+	};
+	return knobs_taken_or_refused(cases, sizeof(cases) / sizeof(cases[0]),
+				      "EXL3 prefill form");
+}
+
+/* --head_screen: 1 for PP5's and PP5_FITQ2's serve beside the draft's heads and embedding by codes, 0 where one of them
+ * is not there or there is no draft on the cards, and on every other split; a given value wins. A capture reads whole
+ * logits: 0 there, 1 refused. Each parse in a child. */
 #define CAPTURE_WORDS                                          \
 	"--capture_golden=golden", "--capture_cases=keys.txt", \
 		"--capture_out=out"
@@ -5162,6 +5467,17 @@ static bool head_screen_cases(void)
 		{ "pp5",
 		  { "--draft_quantized_embedding=0", "--head_screen=1" },
 		  1u,
+		  false,
+		  false },
+		{ "pp5_fitq2", { FITQ2_FOLDER }, 1u, false, false },
+		{ "pp5_fitq2",
+		  { FITQ2_FOLDER, "--head_screen=0" },
+		  0u,
+		  false,
+		  false },
+		{ "pp5_fitq2",
+		  { FITQ2_FOLDER, "--speculative=0" },
+		  0u,
 		  false,
 		  false },
 		{ "pp5_a4nx", { NULL }, 0u, false, false },
@@ -5199,10 +5515,10 @@ static bool head_screen_cases(void)
 	return passed;
 }
 
-/* --prefill_shared_chunks: 1 for PP5's serve with the reference CMP order, 0 on every other split, for generate and
- * with a word that needs one prompt a chunk; a given value wins, a given 1 with such a word or the relaxed order is
- * refused. --prefill_mixed_chunks follows it, but --focus=prefill gives 0; a given value wins, a given 1 without shared
- * chunks is refused. Each parse in a child. */
+/* --prefill_shared_chunks: 1 for PP5's and PP5_FITQ2's serve with the reference CMP order, 0 on every other split, for
+ * generate and with a word that needs one prompt a chunk; a given value wins, a given 1 with such a word or the relaxed
+ * order is refused. --prefill_mixed_chunks follows it, but --focus=prefill gives 0; a given value wins, a given 1
+ * without shared chunks is refused. Each parse in a child. */
 struct shared_chunks_case {
 	const char *command, *split, *words[TEST_KNOB_WORDS];
 	bool is_taken;
@@ -5279,9 +5595,43 @@ static bool shared_chunks_cases(void)
 		  false,
 		  0u,
 		  0u },
+		{ "serve", "pp5_fitq2", { FITQ2_FOLDER }, true, 1u, 1u },
+		{ "serve",
+		  "pp5_fitq2",
+		  { FITQ2_FOLDER, "--fitq2_original_from=40" },
+		  true,
+		  1u,
+		  1u },
+		{ "serve",
+		  "pp5_fitq2",
+		  { FITQ2_FOLDER, "--prefill_mixed_chunks=0" },
+		  true,
+		  1u,
+		  0u },
+		{ "serve",
+		  "pp5_fitq2",
+		  { FITQ2_FOLDER, "--prefill_shared_chunks=0" },
+		  true,
+		  0u,
+		  0u },
+		/* its CMP cards take the relaxed order only with other numerics than exact, or where it is given */
+		{ "serve",
+		  "pp5_fitq2",
+		  { FITQ2_FOLDER, "--numerics=relaxed" },
+		  true,
+		  0u,
+		  0u },
+		{ "serve",
+		  "pp5_fitq2",
+		  { FITQ2_FOLDER, "--prefill_shared_chunks=1",
+		    "--numerics=relaxed" },
+		  false,
+		  0u,
+		  0u },
 		{ "serve", "pp5_a4nx", { NULL }, true, 0u, 0u },
 		{ "serve", "tp4_pro", { NULL }, true, 0u, 0u },
 		{ "serve", "tp4_exl3", { NULL }, true, 0u, 0u },
+		{ "serve", "tp4_fitq2", { FITQ2_FOLDER }, true, 0u, 0u },
 		{ "serve", "tp4_fitq", { NULL }, true, 0u, 0u },
 		{ "serve",
 		  "tp4_fitq",
@@ -6214,6 +6564,58 @@ static bool batch_oracle_cases(void)
 	return passed;
 }
 
+/* A rerun's word at the wide rows with a way back (cli_axes.h AXIS_BATCH_AUTO_BACK): the sessions it must hold and
+ * those the set's own rows must where it does not; none on another word, and none above the first or below two */
+struct back_case {
+	const char *word;
+	bool expands, over_rung;
+	unsigned floor, back;
+};
+
+static bool batch_back_cases(void)
+{
+	static const struct back_case cases[] = {
+		{ "batchwide:8-3:PID", true, false, 8u, 3u },
+		{ "batchwide:8-3+:PID", true, true, 8u, 3u },
+		{ "batchwide:4-4:PID", true, false, 4u, 4u },
+		{ "batchfallbackwide:5-2:PID", true, false, 5u, 2u },
+		{ "batchwide:8:PID", true, false, 8u, 0u },
+		{ "batch:8-3:PID", false, false, 0u, 0u },
+		{ "batchfallback:8-3:PID", false, false, 0u, 0u },
+		{ "batchwide:3-8:PID", false, false, 0u, 0u },
+		{ "batchwide:8-1:PID", false, false, 0u, 0u },
+		{ "batchwide:8-:PID", false, false, 0u, 0u },
+		{ "batchwide:8+-3:PID", false, false, 0u, 0u },
+		{ "batchwide:8--3:PID", false, false, 0u, 0u },
+		{ "batchwide:8-3", false, false, 0u, 0u },
+	};
+	bool passed = true;
+	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
+	     index++) {
+		struct axis_arguments_record expanded = { 0 };
+		const bool expands = rerun_expand("--placement=tp4_fitq",
+						  cases[index].word, NULL,
+						  &expanded);
+		const char *const rows =
+			expands ? expanded_value(&expanded, "--wide_rows=") :
+				  NULL;
+		const bool held =
+			expands == cases[index].expands &&
+			(!expands ||
+			 (expanded.batch_floor == cases[index].floor &&
+			  expanded.batch_back == cases[index].back &&
+			  expanded.batch_over_rung == cases[index].over_rung &&
+			  expanded.batch_wide && rows != NULL &&
+			  strcmp(rows, "2048") == 0));
+		if (!held)
+			(void)fprintf(stderr, "failed BATCH way back: %s\n",
+				      cases[index].word);
+		axis_arguments_free(&expanded);
+		passed = held && passed;
+	}
+	return passed;
+}
+
 /* The BATCH rerun's axes line names the sessions it holds (cli_axes.c axis_log): after a first run at max, the least
  * taken over its thin steps, or with AXIS_BATCH_AUTO_OVER_RUNG over its fit ladder's rung (cli_run.c batch_over_rung);
  * after an explicit --session_slots thin steps do not hold (cli_run.c batch_auto_explicit), the count it asks for.
@@ -6497,7 +6899,8 @@ static bool batch_slots_note_case(void)
 	for (uint32_t card = 0; passed && card < split.cards; card++)
 		room[card] =
 			one[card] + BACKEND_CUDA_MEMORY_RESERVED_BYTES +
-			DS41F_TP_BATCH_GRAPH_BYTES(effective_row_capacity()) +
+			ds41f_tp_batch_graph_bytes(effective_row_capacity(),
+						   prefill_tail_rows) +
 			kept;
 	session_slots_max = true;
 	passed = passed &&
@@ -6549,7 +6952,7 @@ static bool batch_slots_note_case(void)
 	axis_arguments_free(&expanded_above);
 	return passed && batch_auto_cases(thin, batch) &&
 	       batch_fallback_cases() && order_rung_cases() &&
-	       batch_oracle_cases() && rerun_line_cases();
+	       batch_oracle_cases() && batch_back_cases() && rerun_line_cases();
 }
 
 static bool batch_slots_note_cases(void)
@@ -7422,7 +7825,14 @@ int main(void)
 	passed = reported(exl3_prefill_form_cases(),
 			  "EXL3 prefill form cases") &&
 		 passed;
+	passed = reported(fitq2_launch_cases(), "FITQ 2.0 launch cases") &&
+		 passed;
+	passed = reported(axis_text_cases(), "FITQ 2.0 axis text cases") &&
+		 passed;
 	passed = reported(rotation_default_cases(), "rotation default cases") &&
+		 passed;
+	passed = reported(prompt_default_cases(),
+			  "tail and share default cases") &&
 		 passed;
 	passed = reported(shared_chunks_cases(), "shared chunks cases") &&
 		 passed;

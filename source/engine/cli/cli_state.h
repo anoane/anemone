@@ -165,6 +165,19 @@ MUST_CHECK result_status snapshot_source_learn(
 void snapshot_source_loaded(struct pack_record *opened_pack);
 void snapshot_source_close(void);
 bool snapshot_source_is_open(void);
+
+/* cli_fitq2.c: a FITQ 2.0 folder beside the original weights (GPU splits TP4_FITQ2 and PP5_FITQ2). */
+bool take_fitq2_dir(const char *argument); /* --fitq2_dir=FOLDER[,FOLDER...] */
+bool fitq2_dir_is_given(void);
+bool fitq2_split_selected(void);
+/* On these splits, once the arguments are parsed: opens the original pack and the folder's manifest, describes the
+ * pack of both, which storage_snapshot serves from then on, and says which tensors come from which. The command's
+ * copies are then that pack's (copy_paths); the original's stay known (fitq2_original_paths). for_fit_only: a process
+ * that loads nothing (the BATCH fit's children) leaves the shards' digests to its parent, which prints for both. */
+MUST_CHECK result_status fitq2_source_open(bool for_fit_only);
+void fitq2_source_close(void);
+bool fitq2_source_is_open(void);
+uint32_t fitq2_original_paths(const char *const **paths_out);
 uint32_t load_readers_per_copy(uint32_t given, bool from_folder);
 bool prefix_cold_plan_is_qualified(void);
 bool prefix_thin_is_qualified(void);
@@ -216,6 +229,9 @@ int64_t batch_oracle_best(const int64_t held[ORACLES], uint32_t thin_most,
 			  uint32_t *kind_out);
 /* The sessions of batch's full step: one that holds as many serves the rest in turns */
 uint32_t batch_full_step(const struct axis_choice *batch);
+/* The sessions at which the search for batch's route ends, batch_oracle_most's full on the run's split: a full step's,
+ * or none (batch_every_session); 0: the first route that holds the floor (without batch_most_sessions) */
+uint32_t batch_search_end(const struct axis_choice *batch);
 /* The oracle a rerun of at least floor takes (batch_oracle_taken's rules): of those that fill a step (full), the first
  * in their order, so the wide rows, then the set before its fallback knobs, which cost each full step a few per cent
  * (widens: the wide rows with those knobs before the set's own rows); where none does, the one of the most sessions,
@@ -225,6 +241,39 @@ uint32_t batch_oracle_most(const int64_t held[ORACLES], uint32_t floor,
 /* The oracle at the set's own rows that holds more sessions than taken, one at the wide rows, which comes first in
  * their order; ORACLES: none */
 uint32_t batch_oracle_narrower(const int64_t held[ORACLES], uint32_t taken);
+/* The start's line of the rows a prompt's chunks take, none where the command gives them, the set has no narrower
+ * ones or taken's oracle gave no answer: the wide rows where they hold as many sessions as the set's own; the set's
+ * own where only they hold the sessions; or the wide rows though the set's own hold more: how many, and the word that
+ * serves them, where one does (batch_set_serves_held; --wide_rows=1024 may take the ladder's thin steps) */
+void wide_rows_report(FILE *stream,
+		      const struct axis_arguments_record *arguments,
+		      const int64_t held[ORACLES], uint32_t taken,
+		      uint32_t context_most);
+/* The sessions a BATCH rerun must hold (struct axis_arguments_record batch_floor, batch_back) */
+struct batch_floors {
+	uint32_t floor, back;
+};
+/* The rerun of taken, for at least `least` sessions. At the wide rows, where the set has narrower ones and the command
+ * gives none: the sessions taken was chosen for, what its oracle held there up to the search's end (batch_search_end),
+ * with the way back to the set's own rows and least. So a card that has less room at the rerun than at the first run
+ * narrows a prompt's chunks before it costs a session. */
+struct batch_floors
+batch_floors_of(const struct axis_arguments_record *arguments,
+		const int64_t held[ORACLES], uint32_t taken, uint32_t least);
+/* The word of a concurrency=balanced serve's rerun (cli_axes.h AXIS_BATCH_AUTO_ENVIRONMENT), bound to this process's
+ * PID: kind (AXIS_BATCH_AUTO_BATCH and the like) with floors, over_rung: the least taken over the first run's fit
+ * ladder rung; or AXIS_BATCH_AUTO_THIN, which has none */
+#define BATCH_AUTO_WORD_BYTES 64u
+void batch_rerun_word(char word[BATCH_AUTO_WORD_BYTES], const char *kind,
+		      struct batch_floors floors, bool over_rung);
+/* What a BATCH rerun does with its own fit (planned, of sessions) */
+enum batch_next {
+	BATCH_NEXT_SERVES,
+	BATCH_NEXT_SET_ROWS, /* again at the set's own rows, for batch_back */
+	BATCH_NEXT_THIN
+};
+enum batch_next batch_next_of(const struct axis_arguments_record *arguments,
+			      result_status planned, uint32_t sessions);
 /* TP4_EXL3 BATCH's programs at a resolved session count: the menu through the first that holds every session's step */
 void batch_menu_trim(uint32_t sessions);
 uint32_t slots_most(const struct slot_fit *fit,
@@ -380,7 +429,7 @@ MUST_CHECK result_status plan_grown(struct model_plan *grown_plan);
 
 /* REUSE-IgnoreStart: the tag below is the printed notice's, not this file's */
 #define PROGRAM_ATTRIBUTION_NOTICE                                                               \
-	"Anemone v0.0.20-beta\nCopyright (C) 2026 Fabiano Anemone <fabiano.anemone@gmail.com>\n" \
+	"Anemone v0.0.21-beta\nCopyright (C) 2026 Fabiano Anemone <fabiano.anemone@gmail.com>\n" \
 	"SPDX-License-Identifier: AGPL-3.0-or-later\n" /* REUSE-IgnoreEnd */
 #define NANOSECONDS_PER_SECOND 1e9
 #define DECIMAL_BASE 10
@@ -479,6 +528,7 @@ extern uint32_t prefill_mixed_chunks;
 extern uint32_t prefill_decode_every;
 extern uint32_t prefill_chunk_rows;
 extern uint32_t engram_shared;
+extern uint32_t engram_ahead;
 extern uint32_t prefill_cone_skip;
 extern uint32_t prefill_tail_rows;
 extern uint32_t prefill_ladder_1024;
@@ -734,15 +784,15 @@ void fit_rung_report(FILE *stream, const char *rung, uint32_t sessions,
 		     uint32_t spared_from, uint32_t context_most);
 /* concurrency=balanced at --session_slots=max where the fit ladder's rung holds rung_sessions, more than thin steps
  * (0: no rung; the owner's rule: the route of the most sessions; a tie the rung's, whose prompt steps are wider, but
- * BATCH's over a rung of fit_rung_yields_tie and where most_sessions at the wide rows; with
+ * BATCH's over a rung of fit_rung_yields_tie and, but at a search_end of 0, at the wide rows; with
  * weighs_more, batch_weighs_more's, a BATCH that fills its step, full, over a rung of less than half as many again as
  * that step): the BATCH fit oracle whose rerun serves at least 2 and wins (held as batch_oracle_taken's, but one
  * without an answer is not taken),
- * batch_oracle_most's with the wide rows first where most_sessions (model_split_support.batch_most_sessions), else the
- * first that holds them; ORACLES: the rung, or nothing where there is none */
+ * batch_oracle_most's up to search_end (batch_search_end's) with the wide rows first, at 0 the first that holds them;
+ * ORACLES: the rung, or nothing where there is none */
 uint32_t batch_oracle_over_rung(const int64_t held[ORACLES],
 				uint32_t rung_sessions, bool rung_yields_tie,
 				uint32_t full, bool weighs_more,
-				bool most_sessions);
+				uint32_t search_end);
 
 #endif

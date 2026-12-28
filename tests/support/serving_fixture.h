@@ -196,8 +196,10 @@ void test_serving_hold_failing_step(void);
 bool test_serving_failing_step_awaited(void);
 bool test_serving_steps_awaited(void);
 void test_serving_steps_released(void);
-/* With those, over the pool: the row at the fault's position fails nothing, but no wait for its step's queue, nor a
- * drop of the pool once the step is queued, ends before its limit. The count is of those drops. */
+/* The same stop with no fault, once: behind the first step with a row at that position, also one of a draft's. */
+void test_serving_hold_behind(uint32_t position);
+/* With the fault's, over the pool: the row at the fault's position fails nothing, but no wait for its step's queue, nor
+ * a drop of the pool once the step is queued, ends before its limit. The count is of those drops. */
 void test_serving_hang_at_fault(void);
 uint32_t test_serving_drops_beside_hang(void);
 /* Before an open of one card's programs, kept until set again: an image encoder, each image of at most 64 tokens as

@@ -1549,9 +1549,9 @@ result_status step_submit(struct step_driver *driver,
 			       STEP_SESSION_BYTES);
 		driver->sessions_changed = false;
 	}
-	status = slot->program == NULL ?
-			 STATUS_INVALID_ARGUMENT :
-			 step_row_ids(driver, rows, row_count, slot->row_ids);
+	status = slot->program == NULL ? STATUS_INVALID_ARGUMENT :
+					 step_row_ids(driver, rows, 0,
+						      row_count, slot->row_ids);
 	/* step I/O: every table's blocks issued now, so a card's visit only waits (the rows' tables behind its first
 	 * layers are read while earlier cards run) */
 	status = THEN(step_engram_issue(driver, slot->engram_step, slot->block,

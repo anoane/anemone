@@ -26,6 +26,7 @@
  *     a byte a link changed and a zero a card did not keep (both caught by the digest), an upload that times out or
  *     fails, either digest failing, a fill that faults, and with no work begun an arena shorter than the plan's and
  *     a card with no build of the fill.
+ *   - A FITQ2 layer's ranges on a pipeline card, and its least activation step from its norm read back behind the load.
  *   - The draft (dspark_v1/DESIGN.md 5.2), on the pack with the draft head behind the head (ds41f_test_pack.h):
  *     without it the plan is byte for byte the one of the pack without a draft head (its units on a sixth card) and
  *     accepts a draft head that is broken or apart; with it, on the head's card, every other card's plan is byte for
@@ -61,6 +62,8 @@
 
 #include "engine/backend/fill_records.h"
 #include "engine/library/block_scaled_linear/expert_relaxed.h"
+#include "engine/library/fitq2/fitq2_dense.h"
+#include "engine/library/fitq2/fitq2_moe.h"
 #include "support/log_expectation.h"
 #include "common/hooks.h"
 #include "models/deepseek_v41_flash/indexer/ds41f_index_scan.h"
@@ -1074,7 +1077,12 @@ static void test_tensor_refusals(void)
 	    { { DS41F_TEST_MODEL_V41_CHANGE_MIXED, NULL,
 		DS41F_TEST_MIXED_TWO_PAIRS },
 	      STATUS_UNSUPPORTED,
-	      "a mixed-width layer is not served by this GPU split" },
+	      "a layer of such widths is not served by this GPU split" },
+	    /* a FITQ 2.0 layer of one width pair more than a layer holds */
+	    { { DS41F_TEST_MODEL_V41_CHANGE_FITQ2, NULL,
+		DS41F_TEST_FITQ2_MANY_DOWNS },
+	      STATUS_UNSUPPORTED,
+	      "are the layer's pair 10: a layer holds at most 9 (gate and up, down) width pairs in this build" },
     };
     ds41f_test_model_v41_five_cards(card_of_unit, UNIT_COUNT, 0);
     for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
@@ -1314,6 +1322,88 @@ static void test_row_blocks_plans(const struct pack_record *pack)
 			ds41f_plan_destroy(plans[with]);
 			load_layout_destroy(layouts[with]);
 		}
+	}
+}
+
+/* A pipeline card of FITQ2 layers: their experts' workspace lies in the pair arrays, the step launch's scratch behind
+ * every other area, and nothing else of the card moves; a card without such a layer, or a plan without the word of a
+ * map's pipeline, has neither. */
+static void test_fitq2_ranges(const struct pack_record *pack)
+{
+	static uint32_t card_of_unit[UNIT_COUNT];
+	const uint64_t scratch_bytes = (uint64_t)FITQ2_MOE_SCRATCH_PLACES *
+				       DS41F_HIDDEN * sizeof(int64_t);
+	context_text = "a pipeline card's FITQ2 ranges";
+	ds41f_test_model_v41_five_cards(card_of_unit, UNIT_COUNT, 0);
+	for (uint32_t rows = ROWS; rows <= STEP_WIDE_MOST_ROWS;
+	     rows *= CAPACITY_STEP) {
+		struct program_limits limits = limits_of_m1;
+		limits.row_capacity = rows;
+		result_status status = STATUS_OK;
+		struct load_layout *layout = NULL;
+		struct ds41f_plan *const plan = plan_of(
+			pack, card_of_unit, CARDS, &limits, &status, &layout);
+		expect_status(status, STATUS_OK, "the plan is made");
+		if (plan == NULL)
+			continue;
+		const struct ds41f_card before = plan->cards[0];
+		const uint32_t layer = (uint32_t)__builtin_ctzll(before.layers);
+		expect(before.fitq2_workspace.byte_count == 0 &&
+			       before.fitq2_scratch.byte_count == 0,
+		       "a card of original experts has none");
+		plan->exl3_widths[layer].pair_count = 1u;
+		plan->exl3_codebook[layer] = EXL3_CODEBOOK_FITQ2;
+		struct ds41f_card card = before;
+		expect(ds41f_card_lay_out(plan, &card) &&
+			       card.fitq2_workspace.byte_count == 0 &&
+			       card.arena_byte_count == before.arena_byte_count,
+		       "a tensor-parallel plan takes its own elsewhere");
+		DS41F_PP_EXL3_TC(plan->limits) = 1u;
+		expect(ds41f_card_lay_out(plan, &card) &&
+			       card.fitq2_workspace.byte_count ==
+				       ds41f_fitq2_workspace_bytes(
+					       rows, DS41F_EXPERT_INNER) &&
+			       card.fitq2_workspace.byte_offset ==
+				       card.array_offset[DS41F_ARRAY_PAIR_HIDDEN] &&
+			       card.fitq2_workspace.byte_offset +
+					       card.fitq2_workspace.byte_count <=
+				       card.array_offset[DS41F_ARRAY_ROW_SUMS],
+		       "the workspace begins with the pair arrays and ends before the row sums");
+		const uint64_t moved =
+			card.array_offset[DS41F_ARRAY_ROW_SUMS] -
+			before.array_offset[DS41F_ARRAY_ROW_SUMS];
+		bool is_order_kept = true;
+		for (uint32_t array = 0; array < DS41F_ARRAY_COUNT; array++)
+			is_order_kept =
+				is_order_kept &&
+				card.array_offset[array] ==
+					before.array_offset[array] +
+						(array >= DS41F_ARRAY_ROW_SUMS &&
+								 before.array_offset
+										 [array] !=
+									 PROGRAM_NOWHERE ?
+							 moved :
+							 0);
+		expect(is_order_kept && moved < card.fitq2_workspace.byte_count,
+		       "the arrays behind it move by what the pair arrays lack");
+		expect(card.fitq2_scratch.byte_count == scratch_bytes &&
+			       card.fitq2_scratch.byte_offset ==
+				       before.arena_byte_count + moved &&
+			       card.fitq2_counters.byte_offset ==
+				       card.fitq2_scratch.byte_offset +
+					       scratch_bytes &&
+			       card.fitq2_counters.byte_count ==
+				       fitq2_dense_pair_counter_byte_count(
+					       DS41F_EXPERT_INNER) &&
+			       card.arena_byte_count ==
+				       card.fitq2_counters.byte_offset +
+					       size_round_up(
+						       card.fitq2_counters
+							       .byte_count,
+						       DS41F_ARRAY_ALIGNMENT_BYTES),
+		       "the scratch and the counters lie behind everything");
+		ds41f_plan_destroy(plan);
+		load_layout_destroy(layout);
 	}
 }
 
@@ -2571,6 +2661,121 @@ static void test_fold_load(void)
     free(plan);
 }
 
+/* A FITQ2 layer's least activation step is the one its norm gives, read back from the layer's card behind the load, in
+ * any CMP order; a layer without FITQ2 experts has 0; a norm of zeros, no download function and a failed download end
+ * the load. */
+#define FLOOR_LAYER 5u
+#define FLOOR_SHARED_LAYER (FLOOR_LAYER + 2u)
+#define FLOOR_CARD 1u
+#define FLOOR_NORM_OFFSET 512ull
+#define FLOOR_NORM_BYTES (DS41F_HIDDEN * sizeof(uint16_t))
+#define BFLOAT16_ONE 0x3F80u /* and its successors, 1 / 128 apart */
+#define BFLOAT16_STEP 0x1p-7f
+#define FLOOR_PATTERN 97u
+static void norm_put(struct device_card *card, bool is_zero, float *weights)
+{
+	void *staging = NULL;
+	uint64_t ticket = 0;
+	if (test_host_memory_backend.staging_allocate(FLOOR_NORM_BYTES,
+						      &staging) != STATUS_OK) {
+		expect(false, "staging for a norm");
+		return;
+	}
+	for (uint32_t index = 0; index < DS41F_HIDDEN; index++) {
+		const uint32_t part = index % FLOOR_PATTERN;
+		((uint16_t *)staging)[index] =
+			(uint16_t)(is_zero ? 0u : BFLOAT16_ONE + part);
+		weights[index] = is_zero ? 0.0f :
+					   1.0f + (float)part * BFLOAT16_STEP;
+	}
+	expect(test_host_memory_backend.upload_begin(card, FLOOR_NORM_OFFSET,
+						     staging, FLOOR_NORM_BYTES,
+						     &ticket) == STATUS_OK &&
+		       test_host_memory_backend.upload_wait(
+			       card, ticket, WAIT_LIMIT_NANOSECONDS) ==
+			       STATUS_OK,
+	       "the norm is on its card");
+	test_host_memory_backend.staging_free(staging);
+}
+
+static void test_fitq2_step_floors(void)
+{
+	static unsigned char image[SMALL_IMAGE_BYTES];
+	static float weights[DS41F_HIDDEN];
+	struct ds41f_plan *const plan = calloc(1, sizeof(*plan));
+	struct device_card *cards[SMALL_CARDS] = { NULL, NULL, NULL };
+	context_text = "the FITQ2 layers' least steps";
+	if (plan == NULL) {
+		expect(false, "memory for the plan");
+		return;
+	}
+	watched_backend = test_host_memory_backend;
+	watched_backend.staging_allocate = watched_staging_allocate;
+	small_plan(plan, image);
+	plan->exl3_widths[FLOOR_LAYER].pair_count = 1u;
+	plan->exl3_codebook[FLOOR_LAYER] = EXL3_CODEBOOK_FITQ2;
+	plan->exl3_widths[FLOOR_LAYER + 1u].pair_count = 1u;
+	plan->exl3_codebook[FLOOR_LAYER + 1u] = EXL3_CODEBOOK_FITQ;
+	plan->layer_tensors[FLOOR_SHARED_LAYER][DS41F_TENSOR_SHARED_GATE]
+		.weight_format = WEIGHT_FORMAT_FITQ2;
+	plan->layer_tensors[FLOOR_LAYER][DS41F_TENSOR_FFN_NORM] =
+		plan->layer_tensors[FLOOR_SHARED_LAYER][DS41F_TENSOR_FFN_NORM] =
+			(struct ds41f_tensor){ .card = FLOOR_CARD,
+					       .stored = { FLOOR_NORM_OFFSET,
+							   FLOOR_NORM_BYTES } };
+	cards_open(plan, cards, 0, ARITHMETIC_CLASS_SM_80);
+	norm_put(cards[FLOOR_CARD], false, weights);
+	expect_status(ds41f_arena_initialise(plan, &watched_backend, cards,
+					     WAIT_LIMIT_NANOSECONDS),
+		      STATUS_OK, "the state is initialised");
+	expect(plan->fitq2_step_floor[FLOOR_LAYER] > 0.0f &&
+		       plan->fitq2_step_floor[FLOOR_LAYER] ==
+			       fitq2_moe_step_floor(weights, DS41F_HIDDEN),
+	       "the layer's least step is its norm's");
+	expect(plan->fitq2_step_floor[FLOOR_SHARED_LAYER] ==
+		       plan->fitq2_step_floor[FLOOR_LAYER],
+	       "a layer whose shared expert alone is the map's has one too");
+	expect(plan->fitq2_step_floor[FLOOR_LAYER + 1u] == 0.0f &&
+		       plan->fitq2_step_floor[0] == 0.0f,
+	       "no other layer has one");
+	expect_state(plan, cards);
+	/* a map's matrix is smaller than E2M1's and has no scales behind it */
+	uint64_t staging_bytes = 0;
+	plan->limits.cmp_order = CMP_ORDER_RELAXED;
+	plan->experts[FLOOR_LAYER].byte_count = PACK_DIGEST_WORD_BYTES;
+	plan->layer_card[FLOOR_LAYER] = FLOOR_CARD;
+	expect_status(ds41f_arena_initialise(plan, &watched_backend, cards,
+					     WAIT_LIMIT_NANOSECONDS),
+		      STATUS_OK, "the relaxed order reads no scale of a map");
+	expect(!plan->expert_folds_admitted[FLOOR_LAYER],
+	       "a map's layer admits no fold");
+	expect(ds41f_arena_is_planned(plan, &staging_bytes) &&
+		       staging_bytes >= FLOOR_NORM_BYTES,
+	       "its plan alone says so, with room for the norm");
+	plan->exl3_widths[FLOOR_LAYER].pair_count = 0;
+	expect(!ds41f_arena_is_planned(plan, &staging_bytes),
+	       "an original layer without its scales is not planned");
+	plan->exl3_widths[FLOOR_LAYER].pair_count = 1u;
+	plan->limits.cmp_order = CMP_ORDER_REFERENCE;
+	struct backend_operations failed_backend = watched_backend;
+	failed_backend.download_begin = NULL;
+	expect_status(ds41f_arena_initialise(plan, &failed_backend, cards,
+					     WAIT_LIMIT_NANOSECONDS),
+		      STATUS_INVALID_ARGUMENT,
+		      "a load of FITQ2 layers needs a download function");
+	failed_backend.download_begin = failed_fold_download;
+	expect_status(ds41f_arena_initialise(plan, &failed_backend, cards,
+					     WAIT_LIMIT_NANOSECONDS),
+		      STATUS_DEVICE_ERROR, "a norm that cannot be read");
+	norm_put(cards[FLOOR_CARD], true, weights);
+	expect_status(ds41f_arena_initialise(plan, &watched_backend, cards,
+					     WAIT_LIMIT_NANOSECONDS),
+		      STATUS_INVALID_ARGUMENT, "a norm of zeros gives none");
+	cards_close(cards, false);
+	test_host_memory_backend_reset(0, 0);
+	free(plan);
+}
+
 /* ---- the frequency words ---- */
 
 /* A plan of two cards with the draft: card 0 the embedding card, its embed.weight COPY_BYTES at COPY_SOURCE_OFFSET of
@@ -3291,6 +3496,7 @@ int main(int argument_count, char **arguments)
     test_frequency_words();
     test_arena_initialise();
     test_fold_load();
+    test_fitq2_step_floors();
     test_embedding_copy();
     test_embedding_codes_copy();
     test_expert_fold_load();
@@ -3307,6 +3513,7 @@ int main(int argument_count, char **arguments)
 	test_pool_records(pack);
 	test_key_records(pack);
 	test_row_blocks_plans(pack);
+	test_fitq2_ranges(pack);
 	test_decode_lane(pack);
 	test_refusals(pack);
 	test_official_hc_limits(pack);

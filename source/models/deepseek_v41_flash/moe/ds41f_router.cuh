@@ -43,8 +43,11 @@ enum ds41f_router_place {
  * them in another schedule on sm_120a, 26 October 2026). arguments is the select's record (an expression of struct
  * ds41f_router_select_arguments), bias the experts' bias (the arena's or a copy). The caller's names: arena,
  * live_rows, warp (the thread's), pair (the thread's index in the block of ROUTER_THREADS), pair_count (6
- * times the live rows), affinities, pair_weights, pair_experts and pair_is_first (shared memory: the select's arrays).
- * Every thread of the block runs it and passes its barriers. */
+ * times the live rows), affinities, pair_weights and pair_experts in shared memory.
+ * Every thread of the block runs it and passes its barriers.
+ * An expert is at most once in a row, so a mask of its rows gives the number of its rows and, by the earlier ones, a
+ * pair's column; a bit for each expert with a row gives its job, by the lower experts. The barrier that counts the
+ * jobs also publishes those bits. The masks and bits take at most 1,584 bytes of the block's shared memory. */
 #define DS41F_ROUTER_SELECT_JOBS(arguments, bias, expert_count, pick_count)    \
 	do {                                                                   \
 		if (warp < live_rows) {                                        \
@@ -56,28 +59,52 @@ enum ds41f_router_place {
 				pair_weights + warp * pick_count);             \
 		}                                                              \
 		__syncthreads();                                               \
+		static_assert(LINEAR_MAXIMUM_ROWS <= THREADS_PER_WARP &&       \
+				      expert_count % THREADS_PER_WARP == 0,    \
+			      "row and expert masks");                         \
+		__shared__ uint32_t row_masks[expert_count];                   \
+		__shared__ uint32_t                                            \
+			active_word[expert_count / THREADS_PER_WARP];          \
+		for (uint32_t at = pair; at < expert_count; at += blockDim.x)  \
+			row_masks[at] = 0;                                     \
+		__syncthreads();                                               \
 		const uint32_t expert =                                        \
 			pair < pair_count ? pair_experts[pair] : 0u;           \
-		uint32_t column = 0, job = 0, rows = 0;                        \
-		for (uint32_t earlier = 0;                                     \
-		     earlier < pair && pair < pair_count; earlier++) {         \
-			column += pair_experts[earlier] == expert ? 1u : 0u;   \
+		const uint32_t row_bit =                                       \
+			1u << (pair < pair_count ? pair / pick_count : 0u);    \
+		if (pair < pair_count)                                         \
+			atomicOr(row_masks + expert, row_bit);                 \
+		__syncthreads();                                               \
+		const uint32_t pair_lane = pair % THREADS_PER_WARP;            \
+		for (uint32_t at = pair; at < expert_count;                    \
+		     at += blockDim.x) {                                       \
+			const uint32_t group = __ballot_sync(                  \
+				DS41F_ROUTER_ALL_BITS, row_masks[at] != 0);    \
+			if (pair_lane == 0)                                    \
+				active_word[at / THREADS_PER_WARP] = group;    \
 		}                                                              \
-		if (pair < pair_count) {                                       \
-			pair_is_first[pair] = column == 0 ? 1u : 0u;           \
-		}                                                              \
+		const uint32_t mask = row_masks[expert];                       \
+		const uint32_t column = __popc(mask & (row_bit - 1u));         \
+		const uint32_t rows = __popc(mask);                            \
 		const uint32_t used_jobs = (uint32_t)__syncthreads_count(      \
 			pair < pair_count && column == 0);                     \
 		struct expert_job_record *const jobs =                         \
 			(struct expert_job_record *)(arena +                   \
 						     arguments.jobs_offset);   \
-		for (uint32_t other = 0;                                       \
-		     other < pair_count && pair < pair_count; other++) {       \
-			job += pair_is_first[other] != 0 &&                    \
-					       pair_experts[other] < expert ?  \
-				       1u :                                    \
-				       0u;                                     \
-			rows += pair_experts[other] == expert ? 1u : 0u;       \
+		uint32_t job = 0;                                              \
+		if (pair < pair_count) {                                       \
+			for (uint32_t word = 0;                                \
+			     word < expert_count / THREADS_PER_WARP; word++) { \
+				const uint32_t start =                         \
+					word * THREADS_PER_WARP;               \
+				const uint32_t before =                        \
+					start >= expert ?                      \
+						0u :                           \
+					expert - start >= THREADS_PER_WARP ?   \
+						DS41F_ROUTER_ALL_BITS :        \
+						(1u << (expert - start)) - 1u; \
+				job += __popc(active_word[word] & before);     \
+			}                                                      \
 		}                                                              \
 		if (pair < pair_count) {                                       \
 			jobs[job].pair_index[column] = pair;                   \

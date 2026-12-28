@@ -112,6 +112,14 @@ static const struct weight_format_operations carried_operations[WEIGHT_FORMAT_CO
 						    EXL3_FITQ_WIDE_ROTATION,
 					    .stored_byte_count =
 						    exl3_fitq_stored_byte_count },
+	[WEIGHT_FORMAT_FITQ2] = { .name = "fitq2",
+				  .map_word = "fitq2",
+				  .map_title = "FITQ2",
+				  .codebook = EXL3_CODEBOOK_FITQ2,
+				  .output_cut = EXL3_TRANSFORM,
+				  .input_cut = EXL3_TRANSFORM,
+				  .stored_byte_count =
+					  exl3_fitq2_stored_byte_count },
 };
 
 const struct weight_format_operations *

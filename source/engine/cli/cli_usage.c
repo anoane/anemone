@@ -49,13 +49,16 @@ void wrong_usage(void)
 	(void)fputs(
 		"usage: anemone load|generate|serve [--model=FOLDER (default the build's first model)]"
 		" [--card_order=1,0,2]"
-		" [--numerics=exact|relaxed|fast (default exact, tp4_a4nx and tp4_fitq relaxed;"
+		" [--numerics=exact|relaxed|fast (default exact, tp4_a4nx, tp4_fitq and tp4_fitq2 relaxed;"
 		" relaxed/fast enable fixed alternate CMP sums)]"
-		" [--placement=pp5|tp4_pro|tp4_exl3|tp4_a4nx|tp4_fitq|pp5_a4nx|tp2_pp2_pro|tp2_single_single_pro"
+		" [--placement=pp5|tp4_pro|tp4_exl3|tp4_a4nx|tp4_fitq|pp5_a4nx|tp4_fitq2|pp5_fitq2|"
+		"tp2_pp2_pro|tp2_single_single_pro"
 		" (default pp5; TP experimental; tp4_a4nx: tp4_exl3's engine on an A4NX map, fast and lossy:"
 		" golden 435 at R=6 top-1 93.89 %, PPL 1.0996x of exact; tp4_fitq: the same engine on a FITQ map,"
-		" R&D; pp5_a4nx: PP5 over a hybrid map, the CMPs' layers A4NX, the PRO's original; anemone help"
-		" axes)]",
+		" R&D; pp5_a4nx: PP5 over a hybrid map, the CMPs' layers A4NX, the PRO's original; tp4_fitq2 and"
+		" pp5_fitq2: tp4_exl3's engine and PP5 over a FITQ 2.0 folder, --fitq2_dir; anemone help axes)]"
+		" [--fitq2_dir=FOLDER[,FOLDER..] (default --model_dir's fitq2; the routed experts from a FITQ 2.0"
+		" folder, everything else from the original pack; a further folder holds copies of some shards)]",
 		stderr);
 	model_usage_piece(MODEL_USAGE_AFTER_PLACEMENT);
 	model_usage_piece(MODEL_USAGE_AFTER_PLACEMENT_SECOND);
@@ -76,7 +79,7 @@ void wrong_usage(void)
 	model_usage_piece(MODEL_USAGE_AFTER_UNRATED_MAP);
 	model_usage_piece(MODEL_USAGE_AFTER_UNRATED_MAP_SECOND);
 	(void)fputs(
-		" [--tp_parallel_launch=0|1|2 (default 0, tp4_fitq and tp4_exl3 2; TP: the cards' graphs of"
+		" [--tp_parallel_launch=0|1|2 (default 0, tp4_fitq, tp4_fitq2 and tp4_exl3 2; TP: the cards' graphs of"
 		" a step's group launched from a thread a card, not in turn; 2: a front (prefill) step's only;"
 		" the same launches a card, the same bits; on whenever TP segments run eager: --step_graphs=0 or"
 		" a card whose graphs filled)]"
@@ -141,7 +144,7 @@ void wrong_usage(void)
 		" [--engram_io=0|1 (default 0; 1: prepared io_uring batches)]"
 		" [--engram_cache_mib=0..32768 (default 0; bounded disk block cache)]"
 		" [--turbo-nvme-engrams=0|1 (default 0; interleave admitted full replicas)]"
-		" [--engram_step_io=0|1 (default 1 serving PP5, PP5_A4NX, TP4_PRO, TP4_EXL3 or TP4_FITQ from disk"
+		" [--engram_step_io=0|1 (default 1 serving any split but tp4_a4nx and the TP2 ones from disk"
 		" tables, else 0; 1: a step's blocks read at once on I/O threads per copy)]"
 		" [--engram_io_threads=1..4 (default 2)] [--engram_spin_us=0..100000 (default 200)]"
 		" [--engram_io_pin=0|1 (default 1)]"
@@ -214,14 +217,13 @@ void wrong_usage(void)
 		" [--prefill_lead_chunks=1..4 (default 1: every prompt a chunk a turn; n: of two or more"
 		" prompts with chunks the one with the fewest rows left n chunks a turn, every other one, so"
 		" its last steps run beside the others' chunks; the same bits)]"
-		" [--prefill_shared_chunks=0|1 (default 1 for pp5's serve, else 0; 1: a chunk holds the next"
-		" rows of as many prompts as fill it; same bits)]"
+		" [--prefill_shared_chunks=0|1 (default 1 for pp5's and pp5_fitq2's serve, else 0; 1: a chunk"
+		" holds the next rows of as many prompts as fill it; same bits)]"
 		" [--prefill_mixed_chunks=0|1 (default 1 with shared chunks, else 0; 1: a short prompt's chunk"
 		" beside a long one takes the long one's next rows too; same bits)]"
 		" [--prefill_cone_skip=0..3 (default 1: a full step's rows past the cone skip the decoder"
-		" layers' attention cores, the wide trunks of CMP cards and the routed experts of an EXL3,"
-		" A4NX or FITQ map on tensor cores (pp5's original experts take every row), the same bits; a"
-		" later prompt keeping"
+		" layers' attention cores, the wide trunks of CMP cards and the routed experts (not"
+		" tp4_pro's and tp2's), the same bits; a later prompt keeping"
 		" --prefill_margin tokens fewer or more runs no cone again; 2: the last row's cone, one fewer;"
 		" 3: 1 with every trunk; 0: none skip)]"
 		" --chunks_in_flight=1..%u (default 1, the exact plan; 2 the reference plan)"
@@ -237,7 +239,7 @@ void wrong_usage(void)
 		" --speculative=0|1|2|3 (default 0; with --rows=2 or more) --draft=lookup|dspark|hybrid"
 		" --draft_block=5..7 (default 5)"
 		" [--draft_sampled_block=0|5..7 (default 0: --draft_block; the block of a request with a temperature"
-		" above 0, at most --draft_block; PP5 and PP5_A4NX)]"
+		" above 0, at most --draft_block; the pipelines)]"
 		" --draft_positions=1..%u (default %u, at most --rows less 1)"
 		" --speculative_depth=N (alias; device draft at most --draft_block;"
 		" multi-session needs pipeline)"
@@ -268,7 +270,7 @@ void wrong_usage(void)
 		" --bind_address=%s --port=1..%u --key_file=<file> --model_alias=<name>"
 		" --session_directory=<snapshots of sessions>"
 		" --prefix_reuse=0|1 (default 1; 0 disables GPU prefix reuse and refuses session_directory)"
-		" --prefix_reuse_tokens=N (default %u on the TP splits, 0 on PP5's and PP5_A4NX's serve;"
+		" --prefix_reuse_tokens=N (default %u on the TP splits, 0 on the pipelines' serve;"
 		" a kept prefix under N is read again, except a short prompt's on TP4_FITQ and TP4_EXL3; 0: any)"
 		" --prefix_reuse_exact=0|1|2 (default 0; 1 final-row repeat; 2 cold boundaries;"
 		" fixed exact plan; prefill_chunk_rows=prefill_decode_rows=0;"
@@ -309,7 +311,7 @@ void wrong_usage(void)
 		stderr);
 	(void)fputs(
 		"       generate and serve, the exact plan's tail: [--prefill_tail_rows=0|128|320|448"
-		" (default 128, 448 with --wide_rows=2048 and no BATCH, where it"
+		" (default 128, 448 with --wide_rows=2048 and no BATCH and on tp4_fitq2's BATCH, where it"
 		" applies: tp4_exl3, --chunks_in_flight=1, --wide_rows of 1024 or more, --exl3_tc_moe=1,"
 		" --tp_trunk_mma=1: the exact plan's 64-row tail chunks two (320: five, 448: seven or five,"
 		" else two) a step, each in the 64-row chunk's forms; 0 one a step)]"
@@ -333,15 +335,17 @@ void wrong_usage(void)
 		stderr);
 	(void)fputs(
 		"       TP n-gram gathers: [--engram_shared=0|1 (default 0;"
-		" identical table masks share host rows)]\n"
+		" identical table masks share host rows)]"
+		" [serve, --pipeline_steps=1: --engram_ahead=0|1 (default 1:"
+		" the next chunk's rows gathered while a chunk runs)]\n"
 		"       exact prefill plan: [--prefill_chunk_rows=0|256..2048 (whole 256-row granules;"
 		" default 0; cap chunks before the original tail)] [serve: --prefill_decode_rows=0|256..2048"
 		" (BATCH recipe default 1024, other recipes 0; cap while a decoder is ready;"
 		" --prefill_decode_every=N overrides the interval)]"
 		" [--prefill_decode_rounds=1..64 (ordinary decode rounds per interval;"
 		" see --help-scheduling for defaults)]"
-		" [--prefill_decode_share=0..100 (default 20 for a TP4_EXL3, TP4_A4NX or TP4_FITQ serve of several"
-		" sessions, else 0; more"
+		" [--prefill_decode_share=0..100 (default 20 for a serve on a TP4 split of a map of several"
+		" sessions, 22 on tp4_fitq2's BATCH, else 0; more"
 		" rounds, up to so many percent of the time beside a prompt; 0: --prefill_decode_rounds alone)]"
 		" [--prefill_decode_waiters=0|1 (BATCH default 0, others 0; 1: original chunks and one decode"
 		" round while"

@@ -4,6 +4,7 @@
  * program_destroy.
  */
 #include "common/checked_size.h"
+#include "common/refusal.h"
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
 #include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
 #include "models/deepseek_v41_flash/plan/ds41f_plan.h"
@@ -57,6 +58,7 @@
 #include "ds41f_builder.h"
 #include "ds41f_program_internal.h"
 
+#define LAYER_TEXT_BYTES 24u /* "layer " and a uint32 */
 #define CHUNK_LAUNCHES \
 	(1u + ROUTER_WIDE_LAUNCH_COUNT + EXPERT_RELAXED_WIDE_LAUNCH_COUNT)
 /* original_head_walk: the result card's final norm and sampler beside a broadcast a rank (a rank: dense,
@@ -645,6 +647,22 @@ static uint32_t leases_make(const struct ds41f_plan *plan,
 	return count;
 }
 
+void ds41f_program_refused(const struct ds41f_builder *b,
+			   enum program_kind kind, uint32_t row_count)
+{
+	static const char *const kinds[PROGRAM_KIND_COUNT] = { "thin", "wide",
+							       "cone", "full",
+							       "BATCH" };
+	char layer[LAYER_TEXT_BYTES] = "no layer yet";
+	if (b->launch_layer != 0)
+		(void)snprintf(layer, sizeof(layer), "layer %" PRIu32,
+			       b->launch_layer - 1u);
+	refusal_place("a %s program of %" PRIu32 " rows, card %" PRIu32
+		      ", %s, behind the card's %" PRIu32 " launches",
+		      kinds[kind], row_count, b->card, layer,
+		      b->made->cards[b->card].launch_count);
+}
+
 MUST_CHECK static result_status program_prepare_mode(
 	const struct ds41f_plan *plan, const struct backend_operations *backend,
 	struct device_card *const *cards,
@@ -749,6 +767,13 @@ MUST_CHECK static result_status program_prepare_mode(
 				launch_capacity[card] +=
 					DS41F_EXL3_ATTENTION_EXTRA_LAUNCHES *
 					slabs;
+			if ((plan->cards[card].layers >> layer & 1u) != 0 &&
+			    ds41f_fitq2_matrix(
+				    &plan->layer_tensors
+					     [layer][DS41F_TENSOR_SHARED_GATE]))
+				launch_capacity[card] +=
+					DS41F_FITQ2_DENSE_EXTRA_LAUNCHES *
+					slabs;
 		}
 		if (vision_active) {
 			launch_capacity[card] +=
@@ -810,6 +835,8 @@ MUST_CHECK static result_status program_prepare_mode(
 				     .core_tiles = core_tiles,
 				     .head_stream_kernel = BACKEND_NO_KERNEL,
 				     .head_mma_kernel = BACKEND_NO_KERNEL };
+	/* the launches ask for it while they are made: a full program's decoder layers keep to the prefill cone */
+	made->program.kind = kind;
 	for (uint32_t card = 0, base = 0; card < plan->card_count; card++) {
 		const struct ds41f_card *const planned = &plan->cards[card];
 		const uint64_t *const arrays = planned->array_offset,
@@ -907,6 +934,7 @@ MUST_CHECK static result_status program_prepare_mode(
 		}
 		*program_out = &made->program;
 	} else {
+		ds41f_program_refused(b, kind, row_count);
 		free(made);
 	}
 	free(b);

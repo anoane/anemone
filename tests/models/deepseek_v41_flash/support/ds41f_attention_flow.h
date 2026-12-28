@@ -44,6 +44,8 @@ struct ds41f_attention_flow_totals {
 
 /* The failures of program on its cards, views[card] and stages[card] each card's view and stage, each printed to stderr
  * under title: wrong reads of a card (the first is named); launches that name an array held where the table knows none;
+ * a launch of the router's cone that is not found with the heads' address planted as its picks' or its step rows'
+ * place, or that is with it as its row count and layer;
  * an altered copy that is not found wrong (left out is the last write that is read of the normed query rows, qr, of the
  * compact heads or of the compact output, or the last launch with step rows reads them one row on); a card whose core
  * reads queries without a known read of qr; and a program of which no card runs an attention. */

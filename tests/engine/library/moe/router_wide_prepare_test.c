@@ -12,6 +12,9 @@
  *   - Refused, STATUS_INVALID_ARGUMENT and the launches untouched: no rows, more than STEP_WIDE_MOST_ROWS, the small
  *     form above ROUTER_SORT_ROWS, a table entry off the alignment or behind the experts' range, a range one byte
  *     short, a reserved field set, a kernel not prepared, an arena that ends inside the jobs.
+ *   - The prefill cone's launch (router_wide_cone_prepare): a row a thread, its record the picks', the step's and the
+ *     layer; refused as above for no rows, too many, a layer no row's flags can name, either range a byte short and a
+ *     kernel not prepared.
  * A failure is one line on the standard error.
  */
 #include <stdbool.h>
@@ -36,12 +39,15 @@
 #define FIRST_OFFSET (1ull << 33u) /* every offset beyond 32 bits */
 #define POISON_BYTE 0xA5
 #define RANGE_COUNT 12u
+#define CONE_ROWS (ROUTER_CONE_THREADS + 2u) /* of a second block two */
+#define CONE_LAYER 19u
 enum made_up_handle {
 	WIDE_SELECT_HANDLE = 17,
 	WIDE_COUNT_HANDLE,
 	WIDE_PLACE_HANDLE,
 	WIDE_JOBS_HANDLE,
-	WIDE_SMALL_HANDLE
+	WIDE_SMALL_HANDLE,
+	WIDE_CONE_HANDLE
 };
 enum launch_dimension { DIMENSION_X, DIMENSION_Y, DIMENSION_Z };
 
@@ -144,7 +150,7 @@ static void case_make(struct wide_case *wide, uint32_t row_count,
 	description->row_count = row_count;
 	wide->kernels = (struct moe_dispatch_kernels){
 		WIDE_SELECT_HANDLE, WIDE_COUNT_HANDLE, WIDE_PLACE_HANDLE,
-		WIDE_JOBS_HANDLE, WIDE_SMALL_HANDLE
+		WIDE_JOBS_HANDLE,   WIDE_SMALL_HANDLE, WIDE_CONE_HANDLE
 	};
 }
 
@@ -345,10 +351,74 @@ static void test_bytes_elsewhere(void)
 	expect_refused(&wide, true, "a gate matrix wholly elsewhere");
 }
 
+struct cone_case {
+	struct linear_cone cone;
+	struct linear_range picks;
+	uint32_t rows, kernel;
+};
+
+MUST_CHECK static result_status cone_prepare(const struct cone_case *wide,
+					     struct kernel_launch *launch)
+{
+	const struct moe_dispatch_kernels kernels = { .wide_cone =
+							      wide->kernel };
+	return router_wide_cone_prepare(&wide->cone, wide->picks, wide->rows,
+					UINT64_MAX, &kernels, launch);
+}
+
+static void test_cone(void)
+{
+	const struct cone_case good = {
+		.cone = { .step = { FIRST_OFFSET,
+				    STEP_BLOCK_BYTES_VALUE +
+					    (uint64_t)CONE_ROWS *
+						    STEP_ROW_BYTES_VALUE },
+			  .decoder_layer = CONE_LAYER },
+		.picks = { FIRST_OFFSET + STEP_BLOCK_BYTES_VALUE +
+				   (uint64_t)CONE_ROWS * STEP_ROW_BYTES_VALUE,
+			   (uint64_t)CONE_ROWS * MOE_DISPATCH_MOST_PICKS *
+				   ROUTER_PICK_BYTES },
+		.rows = CONE_ROWS,
+		.kernel = WIDE_CONE_HANDLE
+	};
+	struct kernel_launch launch, before;
+	struct router_wide_cone_arguments record = { 0 };
+	memset(&launch, POISON_BYTE, sizeof(launch));
+	before = launch;
+	struct cone_case wrong[] = { good, good, good, good, good, good };
+	uint32_t at = 0;
+	wrong[at++].rows = 0;
+	wrong[at++].rows = STEP_WIDE_MOST_ROWS + 1u;
+	wrong[at++].cone.decoder_layer = STEP_ROW_CONE_MASK + 1u;
+	wrong[at++].cone.step.byte_count--;
+	wrong[at++].picks.byte_count--;
+	wrong[at++].kernel = BACKEND_NO_KERNEL;
+	for (uint32_t which = 0; which < at; which++)
+		expect(cone_prepare(&wrong[which], &launch) ==
+				       STATUS_INVALID_ARGUMENT &&
+			       memcmp(&launch, &before, sizeof(launch)) == 0,
+		       "the cone's prepare refuses");
+	expect(cone_prepare(&good, &launch) == STATUS_OK,
+	       "the cone's launch is accepted");
+	memcpy(&record, launch.argument, sizeof(record));
+	expect(launch.kernel == WIDE_CONE_HANDLE &&
+		       launch.grid[DIMENSION_X] ==
+			       blocks_of(CONE_ROWS, ROUTER_CONE_THREADS) &&
+		       launch.grid[DIMENSION_Y] == 1 &&
+		       launch.block[DIMENSION_X] == ROUTER_CONE_THREADS &&
+		       launch.argument_byte_count == sizeof(record) &&
+		       record.picks_offset == good.picks.byte_offset &&
+		       record.step_offset == good.cone.step.byte_offset &&
+		       record.row_count == CONE_ROWS &&
+		       record.decoder_layer == CONE_LAYER,
+	       "the cone's launch: a row a thread over the picks and the step's rows");
+}
+
 int main(void)
 {
 	test_accepted();
 	test_refused();
+	test_cone();
 	test_bytes_elsewhere();
 	(void)puts(failures == 0 ? "router_wide_prepare_test PASS" :
 				   "router_wide_prepare_test FAILED");

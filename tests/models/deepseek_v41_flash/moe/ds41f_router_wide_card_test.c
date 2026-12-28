@@ -31,6 +31,10 @@
  *     affinities bit-equal to the wide select's, its job table ds41f_test_router_jobs of the wide picks of those rows;
  *   - class R: 64 sampled rows of that case in a wide launch of 64 rows, then at row 8 k + k % 8 of one of 512 other
  *     plain rows: their affinities and picks bit-equal;
+ *   - rows of a full step at a layer of the prefill cone, of two prompts in one launch, one of which ends in it
+ *     (cone_run): the launch between the select and the count (router_wide_cone) leaves the picks of
+ *     the rows that are read as they are, those of the others name no expert, and the counts, pairs, runs, tiles and
+ *     jobs are the reference's of the picks that are left;
  *   - shown failing once: the bias of the first expert row 0 chose is lowered on the card; the pairs must then differ
  *     from the ones expected before and be those of the changed bias.
  * Replay, for every layer of the capture, the count, the place and the jobs alone over its routing put in as picks
@@ -110,6 +114,9 @@
 #define SAMPLED_COMPANY_ROWS 512u               /* the launch of 512 the sampled rows also run in, at 8 k + k % 8 */
 #define SAMPLED_COMPANY_STREAM 1000000u         /* of the plain rows around them: no case counts this far */
 #define NAME_CAPACITY 128u
+#define CONE_STREAM 2000000u /* of its plain rows: no case counts this far */
+#define CONE_END_DIVISOR 3u /* the first prompt's rows in the launch */
+#define CONE_ROWS_LEFT 700u /* of the second prompt, behind the launch */
 #define ROUTED_FORMAT "layer_%" PRIu32 ".mlp.%s"
 #define RECORD_DIMENSIONS 2u
 #define ROUTING_REPEATS 2u                      /* a layer's positions, then twice them */
@@ -135,6 +142,9 @@ struct wide_case {
 		counts, pairs, runs, tiles, jobs, weights;
 	struct router_wide_description description;
 	struct kernel_launch launches[ROUTER_WIDE_LAUNCH_COUNT];
+	struct step_row_record rows_given
+		[MOST_ROWS]; /* flags of 0 but a cone_run's */
+	uint32_t decoder_layer; /* of a cone_run */
 	uint32_t row_count;
 	uint32_t live_rows; /* of the step block; the kernels take at most row_count */
 	bool reference_order;
@@ -226,7 +236,8 @@ static bool case_lay_out(struct test_linear_card *card, struct wide_case *wide, 
     const struct step_block step = { STEP_SEQUENCE, wide->live_rows,
 				     is_padded ? STEP_BLOCK_PADDED : 0u };
     test_linear_card_clear(card);
-    wide->step = test_linear_card_work(card, STEP_BLOCK_BYTES_VALUE);
+    wide->step = test_linear_card_work(
+	    card, STEP_BLOCK_BYTES_VALUE + rows * STEP_ROW_BYTES_VALUE);
     wide->scores = test_linear_card_work(card, rows * DS41F_ROUTER_ROW_BYTES);
     wide->bias = test_linear_card_work(card, DS41F_ROUTER_ROW_BYTES);
     wide->offsets = test_linear_card_work(card, DS41F_EXPERT_OFFSETS_BYTES);
@@ -276,6 +287,8 @@ static bool case_lay_out(struct test_linear_card *card, struct wide_case *wide, 
 					    wide->jobs };
     bool is_laid_out = test_linear_card_has_room(card) &&
                        test_linear_card_put(card, wide->step, 0, &step, sizeof(step)) &&
+                       test_linear_card_put(card, wide->step, STEP_BLOCK_BYTES_VALUE, wide->rows_given,
+                                            rows * STEP_ROW_BYTES_VALUE) &&
                        test_linear_card_put(card, wide->scores, 0, wide->scores_given, wide->scores.byte_count) &&
                        test_linear_card_put(card, wide->bias, 0, wide->bias_given, sizeof(wide->bias_given)) &&
                        test_linear_card_put(card, wide->offsets, 0, expert_offsets, sizeof(expert_offsets));
@@ -329,6 +342,7 @@ static bool case_run(struct test_linear_card *card, struct wide_case *wide, bool
  * those put in); then the counts, the sort, and the rubbish behind the live rows. */
 static bool case_check(struct test_linear_card *card, struct wide_case *wide, bool selected)
 {
+    uint32_t pair_count = 0;
     const uint32_t live_rows = live_of(wide), live_blocks = (live_rows + SORT_ROWS - 1u) / SORT_ROWS;
     const uint32_t blocks = (wide->row_count + SORT_ROWS - 1u) / SORT_ROWS;
     static uint32_t counts_expected[MOST_BLOCKS][EXPERTS];
@@ -343,6 +357,13 @@ static bool case_check(struct test_linear_card *card, struct wide_case *wide, bo
         }
         ds41f_test_router_select(wide->affinities_back[row], wide->bias_given, wide->reference_order,
                            wide->experts_expected[row], wide->weights_expected[row]);
+	for (uint32_t slot = 0;
+	     slot < PICKS && STEP_ROW_CONE_SKIPS(wide->rows_given[row].flags,
+						 wide->decoder_layer);
+	     slot++) {
+		wide->experts_expected[row][slot] = EXPERTS;
+		wide->weights_expected[row][slot] = 0.0f;
+	}
     }
     for (uint32_t row = 0; row < live_rows; row++) {
         for (uint32_t slot = 0; slot < PICKS; slot++) {
@@ -355,8 +376,12 @@ static bool case_check(struct test_linear_card *card, struct wide_case *wide, bo
     memset(counts_expected, 0, sizeof(counts_expected));
     for (uint32_t row = 0; row < live_rows; row++) {
         for (uint32_t slot = 0; slot < PICKS; slot++) {
-            counts_expected[row / SORT_ROWS][wide->experts_expected[row][slot] % EXPERTS]++;
-        }
+		if (wide->experts_expected[row][slot] == EXPERTS)
+			continue;
+		counts_expected[row / SORT_ROWS]
+			       [wide->experts_expected[row][slot]]++;
+		pair_count++;
+	}
     }
     for (uint32_t block = 0; block < live_blocks; block++) {
         for (uint32_t expert = 0; expert < EXPERTS; expert++) {
@@ -367,7 +392,7 @@ static bool case_check(struct test_linear_card *card, struct wide_case *wide, bo
                           (const float(*)[PICKS])wide->weights_expected, live_rows, wide->row_count, expert_offsets,
                           wide->pairs_expected, wide->runs_expected, wide->tiles_expected);
     const uint32_t differing_pairs = ds41f_test_router_wide_pairs_differ(wide->pairs_back, wide->pairs_expected,
-                                                                   live_rows * PICKS);
+                                                                   pair_count);
     const bool runs_and_tiles_held =
         memcmp(wide->runs_back, wide->runs_expected, sizeof(wide->runs_back)) == 0 &&
         memcmp(wide->tiles_back, wide->tiles_expected, wide->tiles.byte_count) == 0;
@@ -402,7 +427,7 @@ static bool case_check(struct test_linear_card *card, struct wide_case *wide, bo
     }
     untouched_failures += is_rubbish(wide->counts_back, sizeof(wide->counts_back[0]), live_blocks, blocks) ? 0u : 1u;
     untouched_failures +=
-        is_rubbish(wide->pairs_back, sizeof(wide->pairs_back[0]), live_rows * PICKS, wide->row_count * PICKS) ? 0u : 1u;
+        is_rubbish(wide->pairs_back, sizeof(wide->pairs_back[0]), pair_count, wide->row_count * PICKS) ? 0u : 1u;
     if (failing_affinities != 0 || failing_picks != 0 || failing_counts != 0 || differing_pairs != 0 ||
         !runs_and_tiles_held || differing_jobs != 0 || untouched_failures != 0) {
         test_linear_fail("%" PRIu32 " affinities off, %" PRIu32 " picks, %" PRIu32 " counts, %" PRIu32
@@ -803,6 +828,78 @@ static bool replay_run(struct test_linear_card *card, const struct test_capture 
     return test_linear_expect(layer_count != 0, "the capture holds routings") && failed_count == 0;
 }
 
+/* The flags of a full step's row that lies behind rows before the last row of its cone (scheduler_flights.c's) */
+static uint32_t cone_flags(uint32_t behind)
+{
+	return STEP_ROW_CONE | STEP_ROW_CONE_TRUNKS |
+	       DS41F_CONE_LAYERS(behind) << STEP_ROW_CONE_SHIFT;
+}
+
+/* The select, the cone's launch, then the count, the place and the jobs */
+static bool cone_case_run(struct test_linear_card *card, struct wide_case *wide)
+{
+	const struct linear_cone description = {
+		.step = wide->step, .decoder_layer = wide->decoder_layer
+	};
+	struct kernel_launch cone;
+	return test_linear_expect_status(
+		       router_wide_cone_prepare(
+			       &description, wide->picks, wide->row_count,
+			       card->arena_byte_count, &router_kernels.dispatch,
+			       &cone),
+		       STATUS_OK, "the cone's launch is prepared") &&
+	       test_linear_card_load(card) &&
+	       test_linear_card_run(
+		       card, &wide->launches[ROUTER_WIDE_SELECT_LAUNCH], 1u) &&
+	       test_linear_card_run(card, &cone, 1u) &&
+	       case_run(card, wide, true) && case_check(card, wide, true);
+}
+
+static bool cone_run(struct test_linear_card *card)
+{
+	static const uint32_t row_counts[] = { 9u, 385u, 1024u, MOST_ROWS };
+	static const uint32_t layers[] = { 0u, 7u, 18u, 19u };
+	struct wide_case *const wide = &wide_cases[0];
+	uint32_t cases = 0, failed = 0;
+	for (size_t at = 0; at < COUNT_OF(row_counts) * COUNT_OF(layers);
+	     at++) {
+		const uint32_t rows = row_counts[at / COUNT_OF(layers)],
+			       first_end = rows / CONE_END_DIVISOR + 1u;
+		wide->row_count = rows;
+		wide->live_rows = rows - 1u;
+		wide->reference_order = false;
+		wide->decoder_layer = layers[at % COUNT_OF(layers)];
+		scores_make(wide, PLAIN, CONE_STREAM + at);
+		uint32_t left_alone = 0;
+		for (uint32_t row = 0; row < rows; row++) {
+			wide->rows_given[row].flags = cone_flags(
+				row < first_end ?
+					first_end - 1u - row :
+					rows + CONE_ROWS_LEFT - 1u - row);
+			left_alone += STEP_ROW_CONE_SKIPS(
+					      wide->rows_given[row].flags,
+					      wide->decoder_layer) ?
+					      1u :
+					      0u;
+		}
+		test_linear_context("card %" PRIu32 ", %" PRIu32
+				    " rows, %" PRIu32
+				    " of them left alone at decoder layer %" PRIu32,
+				    card->card_index, rows, left_alone,
+				    wide->decoder_layer);
+		const bool passed = case_lay_out(card, wide, false) &&
+				    cone_case_run(card, wide);
+		cases++;
+		failed += passed ? 0u : 1u;
+	}
+	memset(wide->rows_given, 0, sizeof(wide->rows_given));
+	wide->decoder_layer = 0;
+	(void)printf("card %" PRIu32 ": %" PRIu32
+		     " cases of the prefill cone, %" PRIu32 " failed\n",
+		     card->card_index, cases, failed);
+	return failed == 0;
+}
+
 static bool padding_run(struct test_linear_card *card)
 {
 	static const uint32_t capacities[] = { 1024u, 2048u };
@@ -898,6 +995,7 @@ int main(int argument_count, char **arguments)
 				    STATUS_OK,
 				    "the router's kernels are prepared");
 		    is_passed = is_passed && synthetic_run(&card);
+		    is_passed = is_passed && cone_run(&card);
 		    is_passed = is_passed && (!is_padded || padding_run(&card));
 		    is_passed = is_passed &&
 				(capture == NULL || replay_run(&card, capture));

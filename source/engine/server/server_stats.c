@@ -601,32 +601,34 @@ void server_stats_final(struct http_server *server, uint32_t session_slot,
 	text_copy(request->phase, sizeof(request->phase), "finishing");
 	const bool failed = event->event_kind == GENERATION_EVENT_FAILED ||
 			    adapter_failed;
-	const bool cancelled = !failed &&
-			       event->event_kind == GENERATION_EVENT_CANCELLED;
 	const bool stopped_visibly =
 		(connection != NULL && connection->answer.stop_matched) ||
 		strcmp(request->finish_reason, "stop") == 0 ||
 		strcmp(request->finish_reason, "tool_calls") == 0;
+	/* an answer that a stop string or a finished tool call ended was served whole: the server cancelled what the
+	 * engine still wrote behind it */
+	const bool cancelled = !failed && !stopped_visibly &&
+			       event->event_kind == GENERATION_EVENT_CANCELLED;
 	server->live.failed_requests += failed ? 1u : 0u;
 	server->live.cancelled_requests += cancelled ? 1u : 0u;
-	server->live.served_requests +=
-		!failed && (!cancelled || stopped_visibly) ? 1u : 0u;
+	server->live.served_requests += !failed && !cancelled ? 1u : 0u;
 	const uint32_t user = user_index(&server->live, request->user);
 	if (user < server->live.user_count) {
-		server->live.users[user].served_requests += !failed && (!cancelled || stopped_visibly) ? 1u : 0u;
+		server->live.users[user].served_requests +=
+			!failed && !cancelled ? 1u : 0u;
 		user_tokens_added(&server->live.users[user], request);
 	}
 	const char *const reason =
-		failed			      ? "error" :
-		cancelled && !stopped_visibly ? "cancelled" :
+		failed	  ? "error" :
+		cancelled ? "cancelled" :
 		!stopped_visibly && event->event_kind ==
 					    GENERATION_EVENT_FINISHED_AT_LIMIT ?
-						"length" :
+			    "length" :
 		(connection != NULL && connection->answer.call_count != 0) ||
 				strcmp(request->finish_reason, "tool_calls") ==
 					0 ?
-						"tool_calls" :
-						"stop";
+			    "tool_calls" :
+			    "stop";
 	text_copy(request->finish_reason, sizeof(request->finish_reason),
 		  reason);
 	if (failed) {

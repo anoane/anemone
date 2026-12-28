@@ -102,16 +102,17 @@ MUST_CHECK result_status engram_hot_start(void)
 
 /* Step I/O's default and its guards, once the storage profile was applied: a profile's turbo_engram puts the tables
  * on disk (it sets engram_ram_percent), and --engram_step_io and the hot set are no profile argument, so they keep it.
- * Serving PP5, PP5_A4NX, TP4_PRO, TP4_EXL3 or TP4_FITQ from the disk store reads a step's blocks at submit by default,
- * every stream identical to all-RAM. PP5 (8-9 Nov 2026): cold prefill 27.38 against 27.18 s all-RAM at 131k tokens
- * and 1.75x today's per-row path; decode C1 172.2 against 176.0 tok/s, C4 and C8 equal; 0.8 cores, hybrid and pinned.
- * TP4_PRO (9 Nov 2026, two runs): decode C1 4.6-5.9 % over the per-row path; cold prefill 9.87 / 35.18 s at 8180 /
- * 32782 tokens against 9.74 / 35.08 s all-RAM and 12.63 / 37.98 s per-row. TP4_FITQ (21 Dec 2026, K3 map layout_k3
- * 36127962, three cold prompts of 53,763 / 53,764 tokens, texts equal): 14.06-14.13 s against 13.91-13.94 s all-RAM and
- * 593.4 s per-row. TP4_EXL3 (23 Dec 2026, 1214's 2.9 bpw map 6645f0bf, texts equal): three cold prompts of 53,764 /
- * 53,765 tokens 13.28-13.40 s against 13.17-13.20 s all-RAM, one of 7,413 tokens 2.67 s against 2.54 s and 82.6 s
- * per-row. --engram_step_io=0 keeps the per-row path; other GPU splits keep it until measured there. Returns false,
- * with its reason printed, for step I/O or a hot set with every table in RAM. */
+ * Serving a split whose policy says so (model_split_support.engram_step_io_default: every one but TP4_A4NX and the TP2
+ * splits) from the disk store reads a step's blocks at submit by default, every stream identical to all-RAM. PP5 (8-9
+ * Nov 2026): cold prefill 27.38 against 27.18 s all-RAM at 131k tokens and 1.75x today's per-row path; decode C1 172.2
+ * against 176.0 tok/s, C4 and C8 equal; 0.8 cores, hybrid and pinned. TP4_PRO (9 Nov 2026, two runs): decode C1 4.6-5.9
+ * % over the per-row path; cold prefill 9.87 / 35.18 s at 8180 / 32782 tokens against 9.74 / 35.08 s all-RAM and 12.63
+ * / 37.98 s per-row. TP4_FITQ (21 Dec 2026, K3 map layout_k3 36127962, three cold prompts of 53,763 / 53,764 tokens,
+ * texts equal): 14.06-14.13 s against 13.91-13.94 s all-RAM and 593.4 s per-row. TP4_EXL3 (23 Dec 2026, 1214's 2.9 bpw
+ * map 6645f0bf, texts equal): three cold prompts of 53,764 / 53,765 tokens 13.28-13.40 s against 13.17-13.20 s all-RAM,
+ * one of 7,413 tokens 2.67 s against 2.54 s and 82.6 s per-row. --engram_step_io=0 keeps the per-row path; other GPU
+ * splits keep it until measured there. Returns false, with its reason printed, for step I/O or a hot set with every
+ * table in RAM. */
 static void engram_step_io_default_apply(void)
 {
 	if (engram_step_io_default && is_serving &&
@@ -362,10 +363,16 @@ MUST_CHECK result_status engram_steps_start_or_fall_back(void)
 MUST_CHECK result_status engram_sources_prepare(void)
 {
 	const char *paths[STORAGE_MAXIMUM_COPIES] = { 0 };
+	const char *const *given = copy_paths;
 	uint32_t count = copy_count;
 	char *text = NULL;
 	result_status status = STATUS_OK;
-	if (storage_operations == &storage_snapshot) {
+	/* over a FITQ 2.0 folder the tables are the original pack's, read from its copies */
+	const bool is_beside = fitq2_source_is_open() &&
+			       !snapshot_source_is_open();
+	if (is_beside)
+		count = fitq2_original_paths(&given);
+	if (storage_operations == &storage_snapshot && !is_beside) {
 		(void)fprintf(
 			stderr,
 			"engram: refused: a --safetensors_dir folder without an EXL3 map serves its Engram tables from "
@@ -397,7 +404,7 @@ MUST_CHECK result_status engram_sources_prepare(void)
 			next = comma != NULL ? comma + 1 : NULL;
 		}
 	} else {
-		if (storage_operations != &storage_direct) {
+		if (storage_operations != &storage_direct && !is_beside) {
 			(void)fprintf(
 				stderr,
 				"engram: refused: n-gram tables on disk need a flat pack, not an EXL3 map: give one "
@@ -405,7 +412,7 @@ MUST_CHECK result_status engram_sources_prepare(void)
 			return STATUS_UNSUPPORTED;
 		}
 		for (uint32_t copy = 0; copy < count; copy++)
-			paths[copy] = copy_paths[copy];
+			paths[copy] = given[copy];
 	}
 	struct local_device_description devices[STORAGE_MAXIMUM_COPIES];
 	uint32_t accepted = 0;

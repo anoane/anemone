@@ -39,15 +39,23 @@
  *     more of its tokens. A command that keeps its checkpoint then gives the card back what it held behind that.
  *   - The same where another process took the card's memory meanwhile: it ends as failed, and a line in every build
  *     says which slot, where it stood and why.
+ *   - Who reads these lines may be slow: a cancel of that session, or of the one beside it, returns while the line is
+ *     being written, for a session that cannot be paused, one that cannot come back and one that is paused as the
+ *     engine fails.
  *   - A card that refuses a session's next granule inside the budget (another process took the memory): that command
  *     ends as failed with OUT_OF_MEMORY and leaves the pool nothing held, so that the other session, which grows
  *     behind it, draws what it draws alone; the slot takes a new conversation; with one slot, with several, through a
  *     pipeline, beside a decode lane and with drafts. Memory that a slot taken back still holds is no refusal.
+ *   - A command that runs to its limit, its reserve one token below a block's end, between the front end's two calls
+ *     for another slot: engine_session_room finds room beside it and none for a block more, it ends, engine_submit is
+ *     not refused, and the pool holds both. With and without drafts, a growing reserve, a pipeline and a decode lane.
  *   - A prompt whose image is refused ends alone, too.
  * Before the fix the flights path never trimmed (slot 0 kept its holds and slot 1 its longest reach), a session
  * command grew its slot while slot 0 still held its granules, a command that never stepped left its slot's holds
  * above the reserve published for it, and a waiting command's slot kept them while a later one grew. */
 #include <poll.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -158,6 +166,9 @@ enum waiting_final { BUSY_FINAL, WAITING_FINAL, LOAD_FINAL, WAITING_FINALS };
 #define RESUMED_FLUSH_TOKENS 16u
 #define RESUMED_LOG_BYTES (1u << 16u)
 #define RESUMED_LINE_BYTES 128u
+/* the engine fails this many of the older one's tokens behind the younger one's pause */
+#define RESUMED_FAILS_BEHIND 16u
+#define SLOW_READER_MILLISECONDS 2000u /* for a cancel to return in */
 #define RESERVED_TOKENS \
 	300u /* 10 or 11 granules: no room beside them for GROWN_TOKENS */
 #define HELD_MILLISECONDS 300 /* without a token: the command waits */
@@ -182,6 +193,12 @@ enum picture_final { PICTURE_FINAL, OTHER_FINAL, PICTURE_FINALS };
 #define REACH_POSITION 128u
 #define DROP_POSITION \
 	120u /* the cards stop before slot 0's row there until slot 1 is taken back */
+/* a command whose reserve is the last below a block's end, 31 tokens, and one of WHOLE_PROMPT that fits the pool beside
+ * it and beside nothing larger: 3 and 15 granules (session_range_granules, of the reach ahead) */
+#define ENDING_LIMIT (AHEAD_TOKENS - 1u - SHORT_PROMPT)
+#define ENDING_HELD_POSITION \
+	(AHEAD_TOKENS - 12u) /* the cards stop behind its row there */
+#define ENDING_BUDGET_GRANULES 18u
 #define SLOT_MULTIPLIER 11u
 #define TOKEN_MULTIPLIER 37u
 #define BYTE_TOKENS 256u
@@ -1242,11 +1259,41 @@ static void growing_run(struct inference_engine *engine, int descriptor,
 			session->kind = event.event_kind;
 			session->held = event.session_token_count;
 			session->status = event.status;
+			expect(event.session_token_count != 0 ||
+				       !engine_session_covered(
+					       engine, event.request_tag - 1u,
+					       1u),
+			       "a slot that holds nothing keeps no room");
 			left--;
 		}
 	}
 	expect(left == 0, "every command ended");
 }
+
+#if CHECKING_HOOKS_ENABLED
+/* The engine's lines into a file from here on: the place of its own that lines_end gives back */
+static int lines_begin(int *captured)
+{
+	(void)fflush(stderr);
+	const int saved = dup(STDERR_FILENO);
+	*captured = memfd_create("engine_pool_test", 0);
+	expect(saved >= 0 && *captured >= 0 &&
+		       dup2(*captured, STDERR_FILENO) == STDERR_FILENO,
+	       "the engine's lines go to a file");
+	return saved;
+}
+
+static bool lines_end(int saved, int captured, const char *line)
+{
+	static char text[RESUMED_LOG_BYTES];
+	(void)fflush(stderr);
+	const bool is_back = dup2(saved, STDERR_FILENO) == STDERR_FILENO,
+		   is_there = test_log_capture_read(captured, text,
+						    sizeof(text)) > 0 &&
+			      strstr(text, line) != NULL;
+	return close(saved) == 0 && close(captured) == 0 && is_back && is_there;
+}
+#endif
 
 /* Three commands at once against each alone, one engine each; lane: the decoders' steps on a second queue, so a pause
  * waits for both queues' steps. */
@@ -1291,13 +1338,19 @@ static void growing_reserve_run(uint32_t depth, uint32_t drafts, uint32_t lane,
 						 "pool_page",
 					 1),
 			       "no memory");
+		int captured = -1;
+		const int saved = is_fault ? lines_begin(&captured) : -1;
 #endif
 		if (pass == 1u)
 			growing_run(engine, descriptor, 0, GROWING_SLOTS, what,
 				    together);
 #if CHECKING_HOOKS_ENABLED
-		if (is_fault)
+		if (is_fault) {
 			expect(fault_disarm() != 0, "a pause was tried");
+			expect(lines_end(saved, captured,
+					 "'s session could not be paused at "),
+			       "and a line says that it ends, in every build");
+		}
 #endif
 		expect(engine_failure(engine) == STATUS_OK,
 		       "a session that could not be paused fails alone");
@@ -1514,12 +1567,18 @@ static bool resumed_submitted(struct inference_engine *engine, uint32_t slot,
 			 "a session admitted");
 }
 
+enum resumed_way {
+	RESUMED_BACK,
+	RESUMED_REFUSED, /* no card memory is left for it */
+	RESUMED_FAILED /* the engine fails while it is paused */
+};
+
 /* The younger session behind so many tokens of the older one, both to their ends; the older one's slot is taken back as
- * it ends. is_refused: no card memory is left for the younger one then. *paused_at_out: the tokens it was paused at,
- * 0 where it was not. False where a session was not admitted. */
+ * it ends. *paused_at_out: the tokens it was paused at, 0 where it was not. False where a session was not admitted. */
 static bool resumed_beside(struct inference_engine *engine, int descriptor,
 			   uint32_t prompt_tokens, uint32_t behind,
-			   bool is_refused, struct growing_session *sessions,
+			   enum resumed_way way,
+			   struct growing_session *sessions,
 			   uint32_t *paused_at_out)
 {
 	const uint64_t pauses = growing_stats(engine).pool_pauses;
@@ -1549,12 +1608,19 @@ static bool resumed_beside(struct inference_engine *engine, int descriptor,
 			break;
 		const struct engine_stats stats = growing_stats(engine);
 		if (stats.pool_pauses != pauses &&
-		    stats.pool_resumes != stats.pool_pauses && !is_dropped)
+		    stats.pool_resumes != stats.pool_pauses && !is_dropped) {
+			if (way == RESUMED_FAILED && *paused_at_out == 0)
+				test_serving_set_fault_position(
+					stats.slots[RESUMED_OLDER].position +
+					RESUMED_FAILS_BEHIND);
 			*paused_at_out = stats.slots[RESUMED_SLOT].position;
+		}
 		if (sessions[RESUMED_OLDER].kind != GENERATION_EVENT_TOKEN &&
 		    !is_dropped) {
 			test_serving_set_pool_foreign(
-				is_refused ? OCCUPIED_BUDGET_GRANULES : 0);
+				way == RESUMED_REFUSED ?
+					OCCUPIED_BUDGET_GRANULES :
+					0);
 			expect(engine_session_drop(engine, RESUMED_OLDER) ==
 				       STATUS_OK,
 			       "the older one's slot is taken back");
@@ -1626,7 +1692,8 @@ static void resumed_run(uint32_t depth, uint32_t lane, uint32_t flush_tokens,
 					    STATUS_OK,
 				    "the younger one's slot is taken back") &&
 			  resumed_beside(engine, descriptor, prompt_tokens,
-					 behind, false, beside, &paused_at) &&
+					 behind, RESUMED_BACK, beside,
+					 &paused_at) &&
 			  is_set_up(engine_session_state(engine, RESUMED_SLOT,
 							 &state) == STATUS_OK,
 				    "the younger one's state");
@@ -1692,7 +1759,8 @@ static void unresumed_run(void)
 	       "the engine's lines go there");
 	uint32_t paused_at = 0;
 	const bool is_made = resumed_beside(engine, descriptor, RESUMED_INSIDE,
-					    0, true, beside, &paused_at);
+					    0, RESUMED_REFUSED, beside,
+					    &paused_at);
 	(void)fflush(stderr);
 	expect(dup2(saved, STDERR_FILENO) == STDERR_FILENO, "and back");
 	expect(is_made && paused_at != 0 &&
@@ -1715,6 +1783,144 @@ static void unresumed_run(void)
 	       "its slot takes a new conversation");
 	test_serving_close();
 	expect(close(saved) == 0 && close(captured) == 0, "the files close");
+	test_serving_set_pool_growth(0);
+	test_serving_set_function_model(false, 0);
+}
+
+/* A slow reader of the engine's lines: it takes the awaited one, and goes on once a cancel sent meanwhile is back */
+enum slow_state { LINE_AWAITED, LINE_TAKEN, CANCEL_BACK, LINES_OVER };
+struct slow_reader {
+	struct inference_engine *engine;
+	const char *line;
+	uint32_t cancelled;
+	atomic_uint state;
+	bool is_in_time; /* the cancel came back before the reader went on */
+};
+
+static ssize_t slow_read(void *cookie, const char *text, size_t bytes)
+{
+	struct slow_reader *const reader = cookie;
+	if (atomic_load(&reader->state) == LINE_AWAITED &&
+	    memmem(text, bytes, reader->line, strlen(reader->line)) != NULL) {
+		atomic_store(&reader->state, LINE_TAKEN);
+		for (uint32_t waited = 0;
+		     waited < SLOW_READER_MILLISECONDS &&
+		     atomic_load(&reader->state) == LINE_TAKEN;
+		     waited++)
+			(void)usleep(MICROSECONDS_PER_MILLISECOND);
+		reader->is_in_time = atomic_load(&reader->state) == CANCEL_BACK;
+	}
+	return write(STDERR_FILENO, text, bytes);
+}
+
+static void *slow_cancel(void *context)
+{
+	struct slow_reader *const reader = context;
+	while (atomic_load(&reader->state) == LINE_AWAITED)
+		(void)usleep(MICROSECONDS_PER_MILLISECOND);
+	uint32_t taken = LINE_TAKEN;
+	if (engine_cancel(reader->engine, reader->cancelled) == STATUS_OK)
+		(void)atomic_compare_exchange_strong(&reader->state, &taken,
+						     CANCEL_BACK);
+	return NULL;
+}
+
+enum told_case {
+	TOLD_NOT_PAUSED,
+	TOLD_NOT_BACK,
+	TOLD_ENGINE_FAILED,
+	TOLD_CASES
+};
+
+/* A cancel while the line of a session that ends is written: the engine's lock is free, every command ends once, and
+ * the engine goes on, unless it failed. */
+static void told_run(uint32_t depth, uint32_t lane, enum told_case what,
+		     uint32_t cancelled)
+{
+	static struct growing_session beside[SEVERAL_SLOTS];
+	static const enum resumed_way ways[] = {
+		[TOLD_NOT_PAUSED] = RESUMED_BACK,
+		[TOLD_NOT_BACK] = RESUMED_REFUSED,
+		[TOLD_ENGINE_FAILED] = RESUMED_FAILED
+	};
+	struct slow_reader reader = {
+		.line = what == TOLD_NOT_PAUSED ?
+				"session could not be paused" :
+				"paused session cannot go on",
+		.cancelled = cancelled
+	};
+	int descriptor = -1;
+	pthread_t canceller;
+	FILE *const lines = stderr, *const slow = fopencookie(
+					    &reader, "w",
+					    (cookie_io_functions_t){
+						    .write = slow_read });
+	test_serving_set_engine(SEVERAL_SLOTS, depth, TEST_SERVING_MOST_ROWS,
+				0);
+	test_serving_set_function_model(true, GROWING_PROMPT);
+	resumed_pool(RESUMED_INSIDE);
+	test_serving_set_lane(lane);
+	if (!is_set_up(slow != NULL && setvbuf(slow, NULL, _IOLBF, BUFSIZ) == 0,
+		       "a slow reader"))
+		return;
+	stderr = slow; /* no thread of an engine runs here */
+	const bool is_open =
+		test_serving_open(CONTEXT_TOKENS, scripts, 1, &reader.engine) ==
+			STATUS_OK &&
+		engine_event_descriptor(reader.engine, &descriptor) ==
+			STATUS_OK &&
+		pthread_create(&canceller, NULL, slow_cancel, &reader) == 0;
+	if (is_open) {
+		uint32_t paused_at = 0;
+		test_serving_set_step_delay(GROWING_STEP_NS);
+#if CHECKING_HOOKS_ENABLED
+		expect(what != TOLD_NOT_PAUSED || fault_arm("pool_page", 1),
+		       "no memory for the page");
+#endif
+		const bool is_run = resumed_beside(reader.engine, descriptor,
+						   RESUMED_INSIDE, 0,
+						   ways[what], beside,
+						   &paused_at);
+#if CHECKING_HOOKS_ENABLED
+		expect(what != TOLD_NOT_PAUSED || fault_disarm() != 0,
+		       "a pause was tried");
+#endif
+		uint32_t awaited = LINE_AWAITED;
+		(void)atomic_compare_exchange_strong(&reader.state, &awaited,
+						     LINES_OVER);
+		expect(pthread_join(canceller, NULL) == 0 &&
+			       awaited != LINE_AWAITED,
+		       "the line was written");
+		expect(reader.is_in_time,
+		       "a cancel comes back while a slow reader takes the line");
+		expect(is_run && beside[RESUMED_SLOT].kind ==
+					 GENERATION_EVENT_FAILED,
+		       "the session of the line ends as failed");
+		expect(what == TOLD_ENGINE_FAILED ?
+			       beside[RESUMED_OLDER].kind ==
+				       GENERATION_EVENT_FAILED :
+		       what == TOLD_NOT_PAUSED && cancelled == RESUMED_OLDER ?
+			       beside[RESUMED_OLDER].kind ==
+				       GENERATION_EVENT_CANCELLED :
+			       is_finish(beside[RESUMED_OLDER].kind),
+		       "the one beside it ends as it was made to");
+		expect((engine_failure(reader.engine) == STATUS_OK) ==
+			       (what != TOLD_ENGINE_FAILED),
+		       "the engine goes on, unless it failed");
+		test_serving_set_fault_position(UINT32_MAX);
+		test_serving_set_pool_foreign(0);
+		expect(what == TOLD_ENGINE_FAILED ||
+			       conversation_run(reader.engine, descriptor,
+						RESUMED_SLOT, SHORT_PROMPT,
+						SESSION_TAG),
+		       "the slot takes a new conversation");
+	}
+	test_serving_close();
+	stderr = lines;
+	const bool is_closed = fclose(slow) == 0;
+	expect(is_open && is_closed,
+	       "an engine with a slow reader of its lines");
+	test_serving_set_lane(0);
 	test_serving_set_pool_growth(0);
 	test_serving_set_function_model(false, 0);
 }
@@ -1858,6 +2064,62 @@ static void refused_run(uint32_t slots, uint32_t depth, uint32_t lane,
 	if (slots != 1u && depth == 1u && lane == 0 && drafts == 0)
 		dropped_run(engine, descriptor, held, alone, again);
 	test_serving_close();
+	test_serving_set_function_model(false, 0);
+}
+
+/* Slot 0's command runs to its limit after the front end was told of room for slot 1's and before it submits it. */
+static void ending_run(uint32_t depth, uint32_t lane, uint32_t drafts,
+		       uint32_t growth)
+{
+	struct inference_engine *engine = NULL;
+	int descriptor = -1;
+	test_serving_set_engine(SEVERAL_SLOTS, depth, TEST_SERVING_MOST_ROWS,
+				drafts);
+	test_serving_set_function_model(true, SHORT_PROMPT);
+	test_serving_set_pool(GRANULE_BYTES,
+			      ENDING_BUDGET_GRANULES * GRANULE_BYTES,
+			      AHEAD_TOKENS);
+	test_serving_set_pool_growth(growth);
+	test_serving_set_lane(lane);
+	expect(test_serving_open(CONTEXT_TOKENS, scripts, 1, &engine) ==
+			       STATUS_OK &&
+		       engine_event_descriptor(engine, &descriptor) ==
+			       STATUS_OK,
+	       "an engine over the pool");
+	test_serving_set_lane(0);
+	if (engine != NULL) {
+		const struct generation_command_record ending = {
+			.new_token_ids = prompt,
+			.new_token_count = SHORT_PROMPT,
+			.generated_token_limit = ENDING_LIMIT,
+			.sampler_top_p = 1.0f,
+			.request_tag = 1u
+		};
+		test_serving_hold_behind(ENDING_HELD_POSITION);
+		expect(engine_submit(engine, &ending) == STATUS_OK &&
+			       test_serving_steps_awaited(),
+		       "slot 0's command runs, near its end");
+		const uint32_t room = engine_command_room(engine, WHOLE_PROMPT,
+							  GENERATED_LIMIT);
+		expect(engine_session_room(engine, 1u, room + AHEAD_TOKENS) !=
+				       ENGINE_ROOM_FITS &&
+			       engine_session_room(engine, 1u, room) ==
+				       ENGINE_ROOM_FITS,
+		       "slot 1's command finds just the room it needs");
+		test_serving_steps_released();
+		expect(final_kind(engine, descriptor, 1u) ==
+			       GENERATION_EVENT_FINISHED_AT_LIMIT,
+		       "slot 0's command ends at its limit");
+		expect(conversation_run(engine, descriptor, 1u, WHOLE_PROMPT,
+					SECOND_REQUEST_TAG),
+		       "slot 1's command is admitted and ends well");
+		expect(test_serving_pool_holds(0) != 0 &&
+			       test_serving_pool_peak() <=
+				       ENDING_BUDGET_GRANULES,
+		       "the pool holds both and never more than its budget");
+		test_serving_close();
+	}
+	test_serving_set_pool_growth(0);
 	test_serving_set_function_model(false, 0);
 }
 
@@ -2167,6 +2429,33 @@ int main(void)
 			}
 	context_text = "no memory for a session that comes back";
 	unresumed_run();
+	static const char *const told[] = { [TOLD_NOT_PAUSED] = "not paused",
+					    [TOLD_NOT_BACK] = "not back",
+					    [TOLD_ENGINE_FAILED] =
+						    "engine failed" };
+	for (uint32_t queue = 0; queue < sizeof(queues) / sizeof(*queues);
+	     queue++)
+		for (uint32_t what = CHECKING_HOOKS_ENABLED ? TOLD_NOT_PAUSED :
+							      TOLD_NOT_BACK;
+		     what < TOLD_CASES; what++)
+			for (uint32_t slot = 0; slot < SEVERAL_SLOTS; slot++) {
+				/* the older one has ended before the younger one comes back */
+				if (what == TOLD_NOT_BACK &&
+				    slot == RESUMED_OLDER)
+					continue;
+				(void)snprintf(
+					text, sizeof(text),
+					"a line, %s, depth %u%s, cancel %u",
+					told[what], queues[queue].depth,
+					queues[queue].lane != 0 ?
+						" and a lane" :
+						"",
+					slot);
+				context_text = text;
+				told_run(queues[queue].depth,
+					 queues[queue].lane,
+					 (enum told_case)what, slot);
+			}
 	context_text = "no memory for a session, 1 slot";
 	refused_run(1u, 1u, 0u, 0u);
 	for (uint32_t queue = 0; queue < sizeof(queues) / sizeof(*queues);
@@ -2182,6 +2471,20 @@ int main(void)
 			context_text = text;
 			refused_run(SEVERAL_SLOTS, queues[queue].depth,
 				    queues[queue].lane, drafts);
+			for (uint32_t growth = 0; growth <= GROWTH_TOKENS;
+			     growth += GROWTH_TOKENS) {
+				(void)snprintf(
+					text, sizeof(text),
+					"an end before a submit, depth %u%s, drafts %u%s",
+					queues[queue].depth,
+					queues[queue].lane != 0 ?
+						" and a lane" :
+						"",
+					drafts, growth != 0 ? ", growing" : "");
+				context_text = text;
+				ending_run(queues[queue].depth,
+					   queues[queue].lane, drafts, growth);
+			}
 		}
 	test_serving_set_pool(0, 0, 0);
 	(void)printf("engine_pool_test: %u failures\n", failures);

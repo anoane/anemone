@@ -466,10 +466,9 @@ int main(void)
 		DS41F_TEST_MIXED_TWO_PAIRS, true,
 		"a mixed-width layer is served by TP4_FITQ's tensor-core MoE alone",
 		"a layer of two width pairs without the TC MoE is refused");
-	check_refused(
-		DS41F_TEST_MIXED_THIRD_PAIR, false,
-		"a layer holds at most two (gate and up, down) width pairs",
-		"a layer of a third width pair is refused");
+	check_refused(DS41F_TEST_MIXED_THIRD_PAIR, false,
+		      "a layer holds at most 2 (gate and up, down) width pairs",
+		      "a layer of a third width pair is refused");
 	check_refused(
 		DS41F_TEST_MIXED_UP_APART, false,
 		"an expert's gate and up matrices are one width",

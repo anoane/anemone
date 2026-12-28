@@ -268,7 +268,7 @@ int main(void)
 		{ { "serve", "--placement=tp4_pro", "--speculative=2",
 		    "--rows=8", "--pipeline_steps=2", "--draft_block=7",
 		    "--draft_sampled_block=5", "tables", "pack.anemone" },
-		  "refused: --draft_sampled_block: PP5's and PP5_A4NX's: the TP splits cut the draft's "
+		  "refused: --draft_sampled_block: the pipelines': the TP splits cut the draft's "
 		  "rows over their cards\n",
 		  false,
 		  false },
@@ -323,7 +323,7 @@ int main(void)
 		  false },
 		{ { "serve", "--placement=tp4_pro", "--layout=vision: card 0",
 		    "tables", "pack.anemone" },
-		  "refused: --layout: the pipeline splits' (PP5, PP5_A4NX) alone\n",
+		  "refused: --layout: the pipeline splits' (PP5, PP5_A4NX, PP5_FITQ2) alone\n",
 		  false,
 		  false },
 		/* the tensor table: its first row and its last */
@@ -340,7 +340,7 @@ int main(void)
 		/* the draft's copy of embed.weight by codes: the PP splits' alone */
 		{ { "serve", "--placement=tp4_pro",
 		    "--draft_quantized_embedding=1", "tables", "pack.anemone" },
-		  "refused: --draft_quantized_embedding: PP5's and PP5_A4NX's: the TP splits' stages copy "
+		  "refused: --draft_quantized_embedding: the pipelines': the TP splits' stages copy "
 		  "embed.weight in bfloat16",
 		  false,
 		  false },

@@ -17,8 +17,9 @@
  *     reference[order] of every row for both orders: false behind a failure line.
  *   - A plan (struct ds41f_test_attention_plan) is one launch: rows source_rows[0 ..] of the case as its rows 0 ..,
  *     program_rows of them prepared, step_rows of them in its step; from step_rows on, the selections name
- *     DS41F_TEST_ATTENTION_FAR_ENTRY where far_selections_behind (no launch may read them). The two breaks of the test:
- *     window_one_later puts each step row's position one later on the card than the case's where the context
+ *     DS41F_TEST_ATTENTION_FAR_ENTRY where far_selections_behind (no launch may read them). is_step: the launches of
+ *     ds41f_attention_core_step_prepare, output_out [program_rows][head_count][512] in front. The two breaks of the
+ *     test: window_one_later puts each step row's position one later on the card than the case's where the context
  *     allows; largest_word sets one FP16 word of the newest window row of the case's row 0 to 65504 on the card,
  *     where the plan's row 0 is the case's.
  *   - ds41f_test_attention_plan_run lays the plan out on a card (a case's pool_records in place of its pool, the
@@ -83,6 +84,7 @@ struct ds41f_test_attention_plan {
     bool block_window;                          /* the draft's block core (ds41f_attention_core_records.h) */
     bool softmax_once; /* the reference order's softmax once a row: three launches on class 80 */
     bool row_blocks; /* with it, a row's scores and its values by one block each */
+    bool is_step; /* a tensor-parallel rank's step: compact output rows of head_count heads, prepared as a step's */
 };
 
 bool ds41f_test_attention_case_hold(struct ds41f_test_attention_case *data);

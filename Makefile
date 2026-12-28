@@ -98,8 +98,10 @@ MODEL_LIST := $(BUILD)/model_list.c
 # folder of its own).
 MODELS_STAMP := $(BUILD)/models.stamp
 MODELS_STAMPED := $(strip $(MODELS) $(MODEL_DIRECTORIES))
-# The kernel modules as one C table (tools/build/embed_kernel_images.c), linked into every program: the release set
-# into profile and release, the checked set into debug and thread (see Kernels).
+# The kernel modules as one C table (tools/build/embed_kernel_images.c): the release set for profile and release, the
+# checked set for debug and thread (see Kernels). anemone carries the table itself. The test programs load it from one
+# shared library a set, beside them or in the set's folder: the table is over 100 MB, and there are hundreds of tests.
+TEST_KERNEL_IMAGES := libkernel_images.so
 KERNEL_SET_debug := kernels_checked
 KERNEL_SET_thread := kernels_checked
 KERNEL_SET_profile := kernels
@@ -213,9 +215,12 @@ endef
 $(foreach build_type,$(BUILD_TYPES),$(eval $(call BUILD_RULES,$(build_type))))
 # A test program is named by its file's name: $(BUILD)/<build>/<name>_test, wherever below tests/ it lies.
 define TEST_PROGRAM_RULE
-$(BUILD)/$(1)/$(basename $(notdir $(2))): $(BUILD)/$(1)/$(2:.c=.o) $$(ENGINE_OBJECTS_$(1)) \
-    $$(TEST_SUPPORT_OBJECTS_$(1)) Makefile
-	$$(CC) $$(COMMON_FLAGS) $$(COMPILE_$(1)) $$(LINK_$(1)) $$(filter %.o,$$^) $$(LIBRARIES) -o $$@
+$(BUILD)/$(1)/$(basename $(notdir $(2))): $(BUILD)/$(1)/$(2:.c=.o) \
+    $$(filter-out %/kernel_images.o,$$(ENGINE_OBJECTS_$(1))) $$(TEST_SUPPORT_OBJECTS_$(1)) \
+    $(BUILD)/$(1)/$(BUILD)/$$(KERNEL_SET_$(1))/kernel_images_asked.o \
+    $(BUILD)/$$(KERNEL_SET_$(1))/$$(TEST_KERNEL_IMAGES) Makefile
+	$$(CC) $$(COMMON_FLAGS) $$(COMPILE_$(1)) $$(LINK_$(1)) $$(filter %.o %.so,$$^) $$(LIBRARIES) \
+	    -Wl,-rpath,'$$$$ORIGIN:$$$$ORIGIN/../$$(KERNEL_SET_$(1))' -o $$@
 endef
 $(foreach build_type,$(BUILD_TYPES),$(foreach test,$(TEST_PROGRAM_SOURCES),\
     $(eval $(call TEST_PROGRAM_RULE,$(build_type),$(test)))))
@@ -329,6 +334,15 @@ $(BUILD)/$(1)/kernel_images.c: $(call KERNEL_MODULES_OF,$(1)) $(EMBED_KERNEL_IMA
 	$(EMBED_KERNEL_IMAGES) $$@ $(call KERNEL_MODULES_OF,$(1))
 endef
 $(foreach kernel_set,$(KERNEL_SETS),$(eval $(call KERNEL_IMAGES_RULE,$(kernel_set))))
+# The library names its table by the table's digest (a second symbol, kernel_images_of_<digest>), and a test program
+# holds that symbol's address: the loader does not start a test with other kernels than those of its own build.
+KERNEL_IMAGES_NAME = kernel_images_of_$$(sha256sum $< | cut -c1-16)
+$(KERNEL_SETS:%=$(BUILD)/%/$(TEST_KERNEL_IMAGES)): $(BUILD)/%/$(TEST_KERNEL_IMAGES): $(BUILD)/%/kernel_images.c Makefile
+	$(CC) $(COMMON_FLAGS) -fPIC -shared -Wl,-soname,$(notdir $@) \
+	    -Wl,--defsym,$(KERNEL_IMAGES_NAME)=cuda_kernel_images $< -o $@
+$(KERNEL_SETS:%=$(BUILD)/%/kernel_images_asked.c): $(BUILD)/%/kernel_images_asked.c: $(BUILD)/%/kernel_images.c Makefile
+	name=$(KERNEL_IMAGES_NAME); printf 'extern const char %s;\n%s = &%s;\n' $$name \
+	    '__attribute__((used)) static const char *const asked' $$name > $@
 kernels: $(KERNEL_MODULES)
 # A cubin's dependency file is <module>.cubin.d, with a phony target a header (-MP): a <module>.d the flat tree
 # wrote names sources that moved, and is never read.
