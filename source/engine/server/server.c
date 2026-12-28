@@ -1536,14 +1536,14 @@ static bool chat_answered(struct http_server *server,
 				    original_body,
 				    connection->head.body_byte_count,
 				    server->description.model_name,
-				    server->model_alias, &server->defaults,
+				    server->model_aliases, &server->defaults,
 				    &connection->request,
 				    &connection->responses_input,
 				    &connection->responses_fields, &refusal) :
 			    chat_request_read(
 				    body, connection->head.body_byte_count,
 				    server->description.model_name,
-				    server->model_alias, &server->defaults,
+				    server->model_aliases, &server->defaults,
 				    &connection->request, &refusal)) == 0) {
 		body = (responses || messages) ?
 			       connection->responses_input.bytes :
@@ -1764,7 +1764,7 @@ static bool head_answered(struct http_server *server,
 	    return response_sent(server, connection, now);
     }
     chat_listing_write(output, head->route, server->description.model_name,
-		       server->model_alias, server->started_seconds,
+		       server->model_aliases, server->started_seconds,
 		       server->description.context_token_limit);
     return response_sent(server, connection, now);
 }
@@ -2320,7 +2320,8 @@ result_status server_open(const struct server_options *options,
 	(options->model_alias != NULL &&
 	 (options->model_alias[0] == '\0' ||
 	  strnlen(options->model_alias, PACK_MODEL_NAME_CAPACITY) ==
-		  PACK_MODEL_NAME_CAPACITY))) {
+		  PACK_MODEL_NAME_CAPACITY ||
+	  !chat_alias_list_valid(options->model_alias)))) {
 	    LOG_ERROR(
 		    "server: refused: no options, address or output, an invalid port or queue depth, or an alias "
 		    "that is empty or longer than a model name, or snapshots incompatible with the prefix "
@@ -2383,7 +2384,11 @@ result_status server_open(const struct server_options *options,
     server->image_tokens = options->image_tokens;
     server->image_whole = options->image_whole;
     server->anthropic_messages = options->anthropic_messages;
-    server->model_alias = options->model_alias;
+    server->model_aliases = options->model_alias;
+    if (options->model_alias != NULL) {
+	    memcpy(server->model_alias_first, options->model_alias, chat_alias_first_length(options->model_alias));
+	    server->model_alias = server->model_alias_first;
+    }
     server->disable_prefix_reuse = options->disable_prefix_reuse;
     server->prefix_reuse_tokens = options->prefix_reuse_tokens;
     server->exact_prefix_reuse = options->exact_prefix_reuse;

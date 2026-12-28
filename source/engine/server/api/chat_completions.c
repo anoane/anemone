@@ -21,8 +21,51 @@
 #include <sys/random.h>
 
 #include "models/model_prompt.h"
+#include "engine/formats/pack/pack.h"
 #include "engine/input/image/request_images.h"
 #include "common/hooks.h"
+
+#define ALIAS_SEPARATOR ','
+
+size_t chat_alias_first_length(const char *aliases)
+{
+	const char *const separator = strchr(aliases, ALIAS_SEPARATOR);
+	return separator != NULL ? (size_t)(separator - aliases) : strlen(aliases);
+}
+
+bool chat_alias_list_valid(const char *aliases)
+{
+	for (;;) {
+		const size_t length = chat_alias_first_length(aliases);
+		if (length == 0) {
+			return false;
+		}
+		if (aliases[length] == '\0') {
+			return true;
+		}
+		aliases += length + 1;
+	}
+}
+
+/* Whether a value is a string that is one of the names of a comma-separated list. */
+static bool alias_is_listed(struct json_scratch *scratch, struct json_value value, const char *aliases)
+{
+	char name[PACK_MODEL_NAME_CAPACITY];
+	for (;;) {
+		const size_t length = chat_alias_first_length(aliases);
+		if (length < sizeof(name)) {
+			memcpy(name, aliases, length);
+			name[length] = '\0';
+			if (json_string_is(scratch, value, name)) {
+				return true;
+			}
+		}
+		if (aliases[length] == '\0') {
+			return false;
+		}
+		aliases += length + 1;
+	}
+}
 #include "common/json.h"
 #include "engine/runtime/constraint/json_constraint.h"
 #include "server_responses.h"
@@ -694,7 +737,7 @@ static void member_read(struct reading *reading, struct json_value key, struct j
 	    const bool canonical = json_string_is(scratch, value, model_name);
 	    request->uses_model_alias =
 		    !canonical && reading->model_alias != NULL &&
-		    json_string_is(scratch, value, reading->model_alias);
+		    alias_is_listed(scratch, value, reading->model_alias);
 	    if (!canonical && !request->uses_model_alias) {
 		    refuse(reading, HTTP_NOT_FOUND,
 			   "no such model: /v1/models lists this server's",
@@ -1067,37 +1110,33 @@ void chat_refusal_write(struct byte_buffer *output,
 						 "Allow: GET\r\n");
 }
 
+/* One model of the listing, as an object of its own behind a comma unless it is the first. */
+static void listing_entry_write(struct byte_buffer *output, const char *name, size_t length, bool is_first,
+				int64_t created_seconds, uint32_t context_token_limit)
+{
+	byte_buffer_text(output, is_first ? "{\"id\":" : ",{\"id\":");
+	byte_buffer_string(output, name, length);
+	byte_buffer_text(output, ",\"object\":\"model\",\"created\":");
+	byte_buffer_number(output, created_seconds > 0 ? (uint64_t)created_seconds : 0);
+	byte_buffer_text(output, ",\"owned_by\":\"anemone\",\"context_length\":");
+	byte_buffer_number(output, context_token_limit);
+	byte_buffer_text(output, ",\"input_modalities\":[\"text\",\"image\"]}");
+}
+
 void chat_listing_write(struct byte_buffer *output, uint32_t route,
 			const char *model_name, const char *model_alias,
 			int64_t created_seconds, uint32_t context_token_limit)
 {
-    const char *const names[] = {model_name, model_alias};
     body_begin(output);
     if (route == CHAT_ROUTE_HEALTH) {
 	    byte_buffer_text(output, "{\"status\":\"ok\"}\n");
     } else {
 	    byte_buffer_text(output, "{\"object\":\"list\",\"data\":[");
-	    for (uint32_t index = 0;
-		 index <
-		 (model_alias != NULL ? sizeof(names) / sizeof(names[0]) : 1u);
-		 index++) {
-		    byte_buffer_text(output,
-				     index == 0 ? "{\"id\":" : ",{\"id\":");
-		    byte_buffer_string(output, names[index],
-				       strlen(names[index]));
-		    byte_buffer_text(output,
-				     ",\"object\":\"model\",\"created\":");
-		    byte_buffer_number(output,
-				       created_seconds > 0 ?
-					       (uint64_t)created_seconds :
-					       0);
-		    byte_buffer_text(
-			    output,
-			    ",\"owned_by\":\"anemone\",\"context_length\":");
-		    byte_buffer_number(output, context_token_limit);
-		    byte_buffer_text(
-			    output,
-			    ",\"input_modalities\":[\"text\",\"image\"]}");
+	    listing_entry_write(output, model_name, strlen(model_name), true, created_seconds, context_token_limit);
+	    for (const char *alias = model_alias; alias != NULL;) {
+		    const size_t length = chat_alias_first_length(alias);
+		    listing_entry_write(output, alias, length, false, created_seconds, context_token_limit);
+		    alias = alias[length] == '\0' ? NULL : alias + length + 1;
 	    }
 	    byte_buffer_text(output, "]}\n");
     }
