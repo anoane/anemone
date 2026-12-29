@@ -208,7 +208,7 @@ static void engram_section_apply(char reason[STORAGE_PROFILE_REASON_BYTES],
 		.header = pack_header_of(pack),
 		.copy_keys = (const char (*)[SHA256_HEX_BYTES])keys,
 		.copy_count = engram_copy_count,
-		.steps = 1u + STEP_PIPELINE_MOST,
+		.steps = 2u + 2u * STEP_PIPELINE_MOST,
 		.slots = ENGRAM_STEP_SLOTS,
 		.ram_percent = engram_ram_percent,
 		.explicit_threads = explicit_engram_threads,
@@ -238,7 +238,7 @@ MUST_CHECK result_status engram_steps_start(void)
 	engram_section_apply(reason, &choice);
 	struct engram_steps_options options = {
 		.threads_per_copy = engram_io_threads,
-		.steps = 1u + STEP_PIPELINE_MOST,
+		.steps = 2u + 2u * STEP_PIPELINE_MOST,
 		.slots_per_step = ENGRAM_STEP_SLOTS,
 		.rows_most = effective_row_capacity(),
 		.spin_nanoseconds =
