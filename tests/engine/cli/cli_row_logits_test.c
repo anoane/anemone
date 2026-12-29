@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* cli_row_logits_test: where a step's rows of the head's logits are looked for (row_logits_parts_choose), on programs
- * of two cards that sample half a vocabulary each: the thin program of the most rows; BATCH programs, whose samplers
- * read a view of the step each. Refused: BATCH programs that keep the rows in two places, one whose second view's
- * sampler reads at the first's place, or has none; without a word: no program that draws, a BATCH program that names no
- * area. */
+ * of two cards that sample half a vocabulary each: the thin program of the most rows, but none of two slabs, whose
+ * second leaves its logits in the first's place; BATCH programs, whose samplers read a view of the step each. Refused:
+ * BATCH programs that keep the rows in two places, one whose second view's sampler reads at the first's place, or has
+ * none; without a word: no program that draws, a BATCH program that names no area. */
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -112,16 +112,25 @@ chosen(const struct execution_program *const *programs, uint32_t count,
 
 int main(void)
 {
-	static struct made_program one, thin, wide, small, batch;
+	static struct made_program one, thin, slabs, wide, small, batch;
 	struct row_logits_parts parts;
 	program_made(&one, PROGRAM_THIN, 1u, THIN_LOGITS);
 	program_made(&thin, PROGRAM_THIN, THIN_ROWS, THIN_LOGITS);
+	program_made(&slabs, PROGRAM_THIN, VIEWS * VIEW_ROWS, THIN_LOGITS);
+	for (uint32_t card = 0; card < CARDS; card++) {
+		struct sampler_shard_arguments second;
+		memcpy(&second, slabs.launches[card][1].argument,
+		       sizeof(second));
+		second.logits_offset = THIN_LOGITS;
+		memcpy(slabs.launches[card][1].argument, &second,
+		       sizeof(second));
+	}
 	program_made(&wide, PROGRAM_WIDE, THIN_ROWS, THIN_LOGITS);
 	program_made(&small, PROGRAM_BATCH, VIEW_ROWS, BATCH_LOGITS);
 	program_made(&batch, PROGRAM_BATCH, VIEWS * VIEW_ROWS, BATCH_LOGITS);
-	const struct execution_program *const thins[] = { &one.program,
-							  &thin.program,
-							  &wide.program };
+	const struct execution_program *const thins[] = {
+		&slabs.program, &one.program, &thin.program, &wide.program
+	};
 	const struct execution_program *const prompts[] = { &wide.program };
 	const struct execution_program *const batches[] = { &small.program,
 							    &batch.program,
@@ -138,6 +147,8 @@ int main(void)
 		       chosen(thins, 0, &parts) == STATUS_UNSUPPORTED &&
 		       parts.part_count == 0,
 	       "no program that draws: none");
+	expect(chosen(thins, 1, &parts) == STATUS_UNSUPPORTED,
+	       "a program of two slabs alone: none");
 	program_made(&small, PROGRAM_BATCH, VIEW_ROWS, THIN_LOGITS);
 	expect(chosen(batches, DRAWING, &parts) == STATUS_INVALID_ARGUMENT &&
 		       parts.part_count == 0,

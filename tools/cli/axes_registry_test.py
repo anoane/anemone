@@ -192,10 +192,26 @@ class AxisNumericalContractTest(unittest.TestCase):
     @staticmethod
     def focus_serve(split, focus):
         """What an Original split's focus value adds on serve alone: PP5's ttft the lead prompt's chunks (v0.0.17), its
-        decode the holds of a prompt's chunk for the decode lane, its prefill chunks of one kind of rows (v0.0.18)."""
-        return {('pp5', 'ttft'): ['--prefill_lead_chunks=3'],
+        decode the holds of a prompt's chunk for the decode lane, its prefill chunks of one kind of rows (v0.0.18); ttft
+        and prefill two steps of the decode lane where the base has five (v0.0.23)."""
+        return {('pp5', 'ttft'): ['--prefill_lead_chunks=3', '--decode_lane=2'],
                 ('pp5', 'decode'): ['--decode_lane_hold=100'],
-                ('pp5', 'prefill'): ['--prefill_mixed_chunks=0']}.get((split, focus), [])
+                ('pp5', 'prefill'): ['--prefill_mixed_chunks=0', '--decode_lane=2']}.get((split, focus), [])
+
+    def serve_words(self, split, focus):
+        """focus_serve's words, then the base's serve settings that they do not give."""
+        words = self.focus_serve(split, focus)
+        given = {GENERATOR.option_key(word) for word in words}
+        return words + [word for word in self.base(split)['serve_settings'] if GENERATOR.option_key(word) not in given]
+
+    def test_pp5_serves_with_five_steps_of_the_lane_but_for_a_prompt_focus(self):
+        """v0.0.23: every non-held PP5 row below the exact reference serves with --decode_lane=5, focus=ttft and
+        focus=prefill with 2; no other split's rows give the knob."""
+        for row in GENERATOR.make_choices(GENERATOR.validate_registry(registry())):
+            lanes = [word for word in row['serve_settings'].splitlines() if word.startswith('--decode_lane=')]
+            wanted = [] if row['split'] != 'pp5' or row['hold'] or row['values'][1] == 'exact' else [
+                '--decode_lane=2' if row['values'][3] in ('ttft', 'prefill') else '--decode_lane=5']
+            self.assertEqual(lanes, wanted, (row['split'], row['values']))
 
     def test_only_one_focus_of_pp5_gives_each_serve_knob(self):
         """The lead prompt's chunks (focus=ttft) and the chunk's holds (focus=decode) are measured on PP5 only and cost
@@ -265,7 +281,7 @@ class AxisNumericalContractTest(unittest.TestCase):
                 # settings it does not give (prompt chunks)
                 self.assertEqual(row['serve_settings'].splitlines(),
                                  self.recipe('original_pp_depth8', 'serve_settings', yielded) +
-                                 ['--expert_scale_bits=4'] + self.focus_serve('pp5', focus) + self.base('pp5')['serve_settings'])
+                                 ['--expert_scale_bits=4'] + self.serve_words('pp5', focus))
                 continue
             middle = ['--rows=8'] if (row['split'], concurrency) == ('pp5', 'single') else []
             given = {GENERATOR.option_key(word) for word in code + middle + decode}
@@ -274,9 +290,7 @@ class AxisNumericalContractTest(unittest.TestCase):
             self.assertEqual(settings, code + fast + middle + decode + base, row['values'])
             # no set pins the context or the slots (9 Nov): the raw defaults serve as many 1M sessions as fit; a serve
             # takes the base's serve settings (PP5's prompt chunks)
-            self.assertEqual(row['serve_settings'].splitlines(),
-                             self.focus_serve(row['split'], focus) + self.base(row['split'])['serve_settings'],
-                             row['values'])
+            self.assertEqual(row['serve_settings'].splitlines(), self.serve_words(row['split'], focus), row['values'])
             self.assertEqual('--draft_policy=0' in settings, row['split'] == 'tp4_pro' and focus != 'decode')
             # v0.0.15: PP5 drafts by rate at every tuple, without the session's acceptance
             self.assertEqual('--draft_session_acceptance=6' in settings, focus == 'decode' and row['split'] == 'tp4_pro')
@@ -310,7 +324,7 @@ class AxisNumericalContractTest(unittest.TestCase):
                 self.assertFalse(any(word.startswith('--draft_session_acceptance=') for word in pp5))
                 self.assertFalse(any(word.startswith('--pipeline_steps=') for word in pp5))
                 self.assertEqual(rows['pp5', values]['serve_settings'],
-                                 '--decode_lane_hold=100\n--prefill_prompt_chunks=1\n--decode_lane=2\n'
+                                 '--decode_lane_hold=100\n--prefill_prompt_chunks=1\n--decode_lane=5\n'
                                  '--prefix_reuse_tokens=0')
                 tp = rows['tp4_pro', values]['settings'].splitlines()
                 self.assertTrue({'--rows=6', '--draft_policy=1', '--pipeline_steps=2', '--draft_positions=5'} <= set(tp))
@@ -372,7 +386,7 @@ class AxisNumericalContractTest(unittest.TestCase):
         # its T=0 texts keep their bits behind a short one), knobs only serve takes; PP5_A4NX's with prompt chunks and
         # any kept prefix; the TP bases add none, so they keep the raw 64 (a short kept prefix read again)
         self.assertEqual(self.base('pp5')['serve_settings'],
-                         ['--prefill_prompt_chunks=1', '--decode_lane=2', '--prefix_reuse_tokens=0'])
+                         ['--prefill_prompt_chunks=1', '--decode_lane=5', '--prefix_reuse_tokens=0'])
         self.assertEqual(self.base('pp5_a4nx')['serve_settings'], ['--prefill_prompt_chunks=1', '--prefix_reuse_tokens=0'])
         for split in GENERATOR.SPLITS:
             self.assertEqual('--prefix_reuse_tokens=0' in self.base(split)['serve_settings'], split.startswith('pp5'),
@@ -1075,6 +1089,30 @@ class AxisNumericalContractTest(unittest.TestCase):
         arm = baseline['route_arms']['mixed_chunks_r5']
         self.assertTrue(arm['outputs_identical'])
         self.assertEqual(arm['knobs'], ['--prefill_mixed_chunks=1'])
+        for field in ('evidence_sha256', 'control_binary_sha256', 'candidate_binary_sha256'):
+            self.assertRegex(arm[field], r'^[0-9a-f]{64}$')
+
+    def test_every_lane_row_names_its_basis(self):
+        """v0.0.23's five steps of the decode lane on PP5 re-recorded the envelope: each row it changed is a non-held PP5
+        row below the exact reference and keeps its former values under v023_lane_previous. It names lane5_r5 (the
+        all-balanced route, measured with identical outputs), same_parsed_configuration (ttft and prefill keep 2, given
+        by their own sets now) or unmeasured."""
+        baseline = json.loads(ROUTE_BASELINE.read_text())
+        changed = [row for row in baseline['rows'] if 'v023_lane_previous' in row]
+        self.assertEqual(sum('v023_lane_basis' in row for row in baseline['rows']), len(changed))
+        self.assertEqual(len(changed), 96)
+        for row in changed:
+            category, tier, concurrency, focus = row['values']
+            self.assertEqual((row['split'], row['held']), ('pp5', False))
+            self.assertNotEqual(tier, 'exact')
+            self.assertNotEqual(row['v023_lane_previous']['route_sha256'], row['route_sha256'])
+            measured = category != 'code' and (tier, concurrency, focus) == ('balanced',) * 3
+            self.assertEqual(row['v023_lane_basis'],
+                             'same_parsed_configuration' if focus in ('ttft', 'prefill') else
+                             'lane5_r5' if measured else 'unmeasured', row['values'])
+        arm = baseline['route_arms']['lane5_r5']
+        self.assertTrue(arm['outputs_identical'])
+        self.assertEqual(arm['knobs'], ['--decode_lane=5'])
         for field in ('evidence_sha256', 'control_binary_sha256', 'candidate_binary_sha256'):
             self.assertRegex(arm[field], r'^[0-9a-f]{64}$')
 

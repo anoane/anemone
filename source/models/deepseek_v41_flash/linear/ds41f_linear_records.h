@@ -13,6 +13,15 @@
 	"dense_linear_bfloat16_hidden" /* DENSE_FIXED_FORM of DS41F_HIDDEN inputs */
 #define DS41F_KERNEL_DENSE_HIDDEN_12 \
 	"dense_linear_bfloat16_hidden_12" /* DENSE_FIXED_FORM_LAST: 12 rows */
+/* --dense_staged's 64 outputs a block for the router alone, 96 a block: the same record, bits and shared memory of the
+ * launch, on class 80 alone. 128 rows, a rank's share of 512, are 64 blocks: one a multiprocessor. */
+#define DS41F_KERNEL_DENSE_ROUTER "dense_linear_staged_router"
+#define DS41F_DENSE_ROUTER_OUTPUTS 96u
+/* trunk_ordered_wide_bfloat16_64 for two products of the same rows (struct trunk_ordered_pair_arguments): wq_a and wkv
+ * of a tensor split's half */
+#define DS41F_KERNEL_PACKED "trunk_ordered_wide_bfloat16_64_packed"
+#define DS41F_KERNEL_PACKED_WORDS DS41F_KERNEL_PACKED "_words"
+#define DS41F_KERNEL_ORDERED_PAIR "trunk_ordered_wide_bfloat16_64_pair"
 /* trunk_ordered_wide_quantized_64's record and bits at a step's few rows, a block a tile of 16 outputs and 8 rows, on
  * class 80 alone: the draft's wq_a with wkv, and its wo_b */
 #define DS41F_KERNEL_DRAFT_TILE_QKV "trunk_ordered_tile_quantized_4_n20"

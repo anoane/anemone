@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * cli_fitq2.c: a FITQ 2.0 folder beside the original weights (GPU splits TP4_FITQ2 and PP5_FITQ2): --fitq2_dir, and the
- * pack the two are read as (fitq2_pack.h), which storage_snapshot then serves in the original pack's place.
+ * cli_fitq2.c: a FITQ 2.0 folder beside the original weights (GPU splits TP4_FITQ2, PP5_FITQ2 and PP4_FITQ2):
+ * --fitq2_dir, and the pack the two are read as (fitq2_pack.h), which storage_snapshot then serves in the original
+ * pack's place.
  */
 #include <inttypes.h>
 #include <stdio.h>
@@ -401,6 +402,10 @@ MUST_CHECK static result_status original_open(struct original_pack *original,
 	} else {
 		original->bytes = storage_snapshot_in_use();
 	}
+	/* --model_dir's pack is this one, not the one the run serves */
+	if (status == STATUS_OK && model_pack != NULL)
+		status = model_pack_opened(original->storage, original->reader,
+					   pack_header_of(original->pack));
 	original_count = 0;
 	for (uint32_t copy = 0; status == STATUS_OK && copy < copy_count;
 	     copy++)

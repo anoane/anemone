@@ -55,6 +55,11 @@ static bool token_ends_generation(const struct inference_engine *engine,
 	100000l /* between two looks at a queued image while nothing else runs */
 /* added before a truncation, it rounds to the nearest */
 #define ROUNDING_HALF 0.5
+/* a shared step of two slabs: more users for each step in flight than so many, the tokens it is expected to bring at
+ * least and at least so many times the usual step's tokens a second (slabs_may_fly, shared_rate) */
+#define SLABS_USERS_A_STEP 3u
+#define SLABS_LEAST_TOKENS 14.0
+#define SLABS_LEAST_GAIN 1.05
 /* (n + d / ROUNDING_HALVES) / d: n / d rounded to the nearest */
 #define ROUNDING_HALVES 2u
 #define SESSION_ACCEPTANCE_PRIOR \
@@ -895,6 +900,24 @@ static bool lone_session(const struct inference_engine *engine)
 	return live == 1u;
 }
 
+/* The objective a round's depth follows: with draft_round_steps a lone session's rounds are cut by the rate objective
+ * also where several sessions draft by the cost objective. */
+static const struct draft_policy_record *
+round_objective(const struct inference_engine *engine)
+{
+	return engine->description.draft_lone_rounds == DRAFT_LONE_ROUNDS &&
+			       engine->description.draft_round_steps > 1u &&
+			       engine->draft_policy.depth_policy ==
+				       DRAFT_DEPTH_COST &&
+			       engine->depth > 1 && !engine->is_batch &&
+			       engine->draft_positions != 0 &&
+			       engine->description.draft_session_acceptance <
+				       SESSION_RESIDUAL_MODE &&
+			       lone_session(engine) ?
+		       &engine->lone_policy :
+		       &engine->draft_policy;
+}
+
 /* The proposals of an owner whose rows in the step so far end with anchor_position: none unless that row draws; else
  * the drafter's, at most the description's draft positions, the rows left in the step and as many as leave the
  * anchor's draw and theirs within the command's limit and the context (a round never runs past its last token), and
@@ -952,12 +975,14 @@ static uint32_t proposals_taken(struct inference_engine *engine,
 			draft_probe_due(&engine->draft_policy,
 					cursor->rounds_since_device_draft);
 		/* a BATCH step plan of several owners (rows_left its cap) stands for the policy's per-owner depth;
-		 * draft_session_acceptance: the policy's table scaled by the session's factor */
+		 * draft_session_acceptance: the policy's table scaled by the session's factor, but for a lone session's
+		 * cut rounds under the cost objective, whose table is another */
 		struct draft_policy_record session_policy;
-		const struct draft_policy_record *policy =
-			&engine->draft_policy;
+		const struct draft_policy_record *const objective =
+			round_objective(engine);
+		const struct draft_policy_record *policy = objective;
 		if (engine->description.draft_session_acceptance != 0 &&
-		    !step_planned) {
+		    !step_planned && objective == &engine->draft_policy) {
 			session_policy = engine->draft_policy;
 			const uint32_t mode = sampled ? 1u : 0u;
 			for (uint32_t position = 0;
@@ -1045,8 +1070,7 @@ static uint32_t proposals_taken(struct inference_engine *engine,
 		cursor->needs_device_draft_tail =
 			engine->draft_positions != 0 &&
 			(economic_depth != 0 ||
-			 engine->draft_policy.depth_policy ==
-				 DRAFT_DEPTH_RATE ||
+			 objective->depth_policy == DRAFT_DEPTH_RATE ||
 			 engine->draft_policy.probe_rounds == 1u ||
 			 (proposed == 0 &&
 			  (probe ||
@@ -1059,8 +1083,8 @@ static uint32_t proposals_taken(struct inference_engine *engine,
 				lookup_drafted(engine, cursor, anchor_position,
 					       most, lookup_tokens);
 			const uint32_t depth = draft_hybrid_depth(
-				&engine->draft_policy, cursor->draft_confidence,
-				available, sampled,
+				objective, cursor->draft_confidence, available,
+				sampled,
 				cursor->device_draft_depth < available ?
 					cursor->device_draft_depth :
 					available,
@@ -2115,6 +2139,8 @@ static uint32_t shared_turn_rows(const struct inference_engine *engine,
 				       PROGRAM_WIDE);
 }
 
+#define CHAT_HALVES \
+	2u /* prefill_chat_turns (chat_owner): the chunks of half the rows */
 /* prefill_shared_chunks: the rows of the chunk of kind the prompts take together now, in turn from first_slot on, the
  * largest program that their runs (a flight's owners at most) fill and that holds at most a pipeline depth's part of
  * all prompts' rows left (share_out), at least the least chunk; the bound does not fall while a prompt with rows in the
@@ -2149,6 +2175,10 @@ static uint32_t shared_chunk_rows(const struct inference_engine *engine,
 	}
 	share = left / engine->depth > share ? left / engine->depth : share;
 	*share_out = share;
+	/* this chunk alone: the share kept with its prompts stays the whole one */
+	if (engine->chat_half && kind == PROGRAM_FULL &&
+	    share > engine->wide_rows / CHAT_HALVES)
+		share = engine->wide_rows / CHAT_HALVES;
 	return step_chunk_rows(engine->driver, kind,
 			       runs < share ? runs : share);
 }
@@ -3024,6 +3054,54 @@ static uint32_t ending_prompt(struct inference_engine *engine,
 	return slot_count;
 }
 
+/* prefill_chat_turns: the prompt that goes first in the next chunk where every prompt being read goes on with a kept
+ * prefix, by at most CHAT_MOST_CHUNKS wide chunks of new rows, and not all by as many: the one with the fewest rows
+ * left; every CHAT_TURN_PERIOD-th such chunk begins with the prompt whose turn it is by a cursor of its own, so none
+ * waits for all shorter ones that come. slot_count: the ordinary turn, beside a prompt without a prefix or a longer
+ * one, and between equals. chat_half: while CHAT_DRAIN_HALVES half chunks and more wait, the chunk holds half a wide
+ * chunk's rows, so the shortest prompts draw sooner; the rest goes in whole ones. */
+#define CHAT_MOST_CHUNKS 2u
+#define CHAT_TURN_PERIOD 8u
+#define CHAT_DRAIN_HALVES 7u
+static uint32_t chat_owner(struct inference_engine *engine)
+{
+	const uint32_t slot_count = engine->description.session_slot_count;
+	const uint64_t most_rows =
+		(uint64_t)CHAT_MOST_CHUNKS * engine->wide_rows;
+	uint32_t in_turn = slot_count, shortest = slot_count,
+		 least_left = UINT32_MAX, least_new = UINT32_MAX, most_new = 0;
+	uint64_t left = 0;
+	for (uint32_t distance = 0; distance < slot_count; distance++) {
+		const uint32_t slot =
+			(engine->chat_next_slot + distance) % slot_count;
+		const struct command_cursor *const cursor =
+			engine->cursors + slot;
+		if (!reads_prompt(engine, slot))
+			continue;
+		const uint32_t new_rows = cursor->command.new_token_count;
+		if (cursor->command.kept_token_count == 0 ||
+		    new_rows > most_rows ||
+		    next_chunk_kind(cursor) != PROGRAM_FULL)
+			return slot_count;
+		if (shared_run_rows(engine, slot, PROGRAM_FULL) == 0 ||
+		    is_cancelled(engine, slot))
+			continue;
+		const uint32_t rows = command_end(&cursor->command) -
+				      cursor->position - cursor->in_flight;
+		in_turn = in_turn == slot_count ? slot : in_turn;
+		shortest = rows < least_left ? slot : shortest;
+		least_left = rows < least_left ? rows : least_left;
+		least_new = new_rows < least_new ? new_rows : least_new;
+		most_new = new_rows > most_new ? new_rows : most_new;
+		left += rows;
+	}
+	if (most_new <= least_new)
+		return slot_count;
+	engine->chat_half = left * CHAT_HALVES >=
+			    (uint64_t)CHAT_DRAIN_HALVES * engine->wide_rows;
+	return engine->chat_chunks + 1u < CHAT_TURN_PERIOD ? shortest : in_turn;
+}
+
 /* A ready prompt whose next rows belong in one FULL/WIDE chunk. Keep invalid rows on the ordinary failure
  * path: a refused chunk must not strand the command behind a reservation that can never run. */
 static bool prompt_chunk_ready(const struct inference_engine *engine,
@@ -3262,6 +3340,7 @@ static void round_continued(struct inference_engine *engine,
 		before = flight;
 	}
 	first->round_depth = cursor->live_chosen_depth = drafted;
+	engine->worker_live.cut_rounds += first->goes_on ? 1u : 0u;
 }
 
 /* Whether void steps of the session still fly on the other queue than the one asked for. Nothing orders a card's two
@@ -3287,6 +3366,7 @@ static void round_voided(struct inference_engine *engine,
 		flight->is_void = true;
 		cursor->in_flight -= flight->taken[0];
 		cursor->void_steps++;
+		engine->worker_live.void_steps++;
 		cursor->voids_on_lane = queue == &engine->lane;
 	}
 }
@@ -3411,14 +3491,14 @@ static double round_reach(const struct command_cursor *cursor, uint32_t depth)
  * likely to stand; on a tie the later owner's. Every round keeps one. The rows of the step. */
 static uint32_t rounds_cut(const struct inference_engine *engine,
 			   const struct flight *flight, uint32_t count,
-			   uint32_t *kept)
+			   uint32_t limit, uint32_t *kept)
 {
 	uint32_t rows = count;
 	for (uint32_t turn = 0; turn < count; turn++) {
 		kept[turn] = flight->proposed[turn];
 		rows += kept[turn];
 	}
-	for (; rows > engine->most_rows; rows--) {
+	for (; rows > limit; rows--) {
 		uint32_t shortened = 0;
 		double least = 1.0; /* a proposal's worth at most */
 		for (uint32_t turn = 0; turn < count; turn++) {
@@ -3441,26 +3521,70 @@ static uint32_t rounds_cut(const struct inference_engine *engine,
 	return rows;
 }
 
-/* The tokens a step of the flight's first count owners is expected to bring, over its time on the drafting card and the
- * wait beside it (pair_prices) */
-static double shared_rate(const struct inference_engine *engine,
-			  const struct flight *flight, uint32_t count,
-			  bool is_lane)
+/* The tokens a step of the flight's first count owners is expected to bring with the proposals each keeps */
+static double shared_tokens(const struct inference_engine *engine,
+			    const struct flight *flight, uint32_t count,
+			    const uint32_t *kept)
 {
-	const struct shared_step_prices *const prices =
-		&engine->description.pair_prices;
-	uint32_t kept[SHARED_STEP_MOST_USERS];
-	const uint32_t rows = rounds_cut(engine, flight, count, kept);
-	const double time_us =
-		prices->visit_us[count] -
-		prices->row_us * (engine->most_rows - rows) +
-		(is_lane ? prices->lane_wait_us : prices->wait_us);
 	double tokens = count;
 	for (uint32_t turn = 0; turn < count; turn++)
 		for (uint32_t depth = 1; depth <= kept[turn]; depth++)
 			tokens += round_reach(
 				engine->cursors + flight->owners[turn], depth);
-	return time_us > 0 ? tokens / time_us : tokens;
+	return tokens;
+}
+
+static uint32_t lane_most_steps(const struct inference_engine *engine);
+
+/* Whether the queue's next step of count users may take two slabs: its programs have them, it is the last one that may
+ * take off, and more than SLABS_USERS_A_STEP users write for each that may be in flight. */
+static bool slabs_may_fly(const struct inference_engine *engine,
+			  const struct flight_queue *queue, uint32_t count)
+{
+	if (engine->description.pair_prices.slabs_us[count] <= 0 ||
+	    !step_takes_slabs(queue->driver, count))
+		return false;
+	const uint32_t most_steps =
+		queue == &engine->lane ? lane_most_steps(engine) : queue->depth;
+	return queue->count + 1u >= most_steps &&
+	       sessions_counted(engine, queue == &engine->lane).drawing >
+		       SLABS_USERS_A_STEP * most_steps;
+}
+
+/* The tokens a step of the flight's first count owners is expected to bring, over its time on the drafting card and the
+ * wait beside it (pair_prices); kept: the proposals each keeps. In two slabs, with more proposals than the usual step's
+ * rows hold, where that brings SLABS_LEAST_TOKENS and SLABS_LEAST_GAIN times the usual step's rate: they cost their
+ * whole time however few of the proposals stand. */
+static double shared_rate(const struct inference_engine *engine,
+			  const struct flight *flight, uint32_t count,
+			  const struct flight_queue *queue, uint32_t *kept)
+{
+	const struct shared_step_prices *const prices =
+		&engine->description.pair_prices;
+	const bool is_lane = queue == &engine->lane;
+	const uint32_t rows =
+		rounds_cut(engine, flight, count, engine->most_rows, kept);
+	const double time_us =
+		prices->visit_us[count] -
+		prices->row_us * (engine->most_rows - rows) +
+		(is_lane ? prices->lane_wait_us : prices->wait_us);
+	const double tokens = shared_tokens(engine, flight, count, kept);
+	const double rate = time_us > 0 ? tokens / time_us : tokens;
+	uint32_t longer[SHARED_STEP_MOST_USERS];
+	if (!slabs_may_fly(engine, queue, count) ||
+	    rounds_cut(engine, flight, count, SHARED_SLABS_ROWS, longer) <=
+		    engine->most_rows)
+		return rate;
+	const double slab_tokens = shared_tokens(engine, flight, count, longer),
+		     slab_rate = slab_tokens /
+				 (prices->slabs_us[count] +
+				  (is_lane ? prices->slabs_lane_wait_us :
+					     prices->wait_us));
+	if (slab_tokens < SLABS_LEAST_TOKENS ||
+	    slab_rate <= SLABS_LEAST_GAIN * rate)
+		return rate;
+	memcpy(kept, longer, count * sizeof(*kept));
+	return slab_rate;
 }
 
 /* Whether the rounds of a queue's next step may be cut to its rows: only of the last one that may take off, and only
@@ -3478,9 +3602,11 @@ static bool rounds_may_be_cut(const struct inference_engine *engine,
  * whole unless the step is the last that may take off (may_cut), and as a third or fourth where the step then brings
  * more tokens a second. */
 static bool pair_joins(struct inference_engine *engine, struct flight *flight,
-		       uint32_t session_slot, bool may_cut, bool is_lane)
+		       uint32_t session_slot, bool may_cut,
+		       const struct flight_queue *queue)
 {
 	const uint32_t count = flight->owner_count;
+	uint32_t kept[SHARED_STEP_MOST_USERS];
 	if (!pair_round_planned(engine, flight, count, session_slot))
 		return false;
 	flight->owners[count] = session_slot;
@@ -3489,8 +3615,8 @@ static bool pair_joins(struct inference_engine *engine, struct flight *flight,
 		rows += flight->proposed[turn];
 	return (may_cut || rows <= engine->most_rows) &&
 	       (count < SHARED_STEP_LEAST_USERS ||
-		shared_rate(engine, flight, count + 1u, is_lane) >
-			shared_rate(engine, flight, count, is_lane));
+		shared_rate(engine, flight, count + 1u, queue, kept) >
+			shared_rate(engine, flight, count, queue, kept));
 }
 
 /* The planned step takes off: flight's owners with the rows each takes (engine->slot_taken), row_count in all, or the
@@ -3514,8 +3640,9 @@ static void flight_submitted(struct inference_engine *engine,
 	uint32_t caps[FLIGHT_MOST_OWNERS] = { 0 };
 	const bool by_owner = engine->is_batch || flight->is_pair;
 	if (flight->is_pair) {
-		uint32_t kept[SHARED_STEP_MOST_USERS];
-		(void)rounds_cut(engine, flight, flight->owner_count, kept);
+		uint32_t kept[SHARED_STEP_MOST_USERS] = { 0 };
+		(void)shared_rate(engine, flight, flight->owner_count, queue,
+				  kept);
 		for (uint32_t turn = 0; turn < flight->owner_count; turn++) {
 			engine->worker_live.pair_left_out +=
 				flight->proposed[turn] - kept[turn];
@@ -3687,7 +3814,7 @@ static void flight_submitted(struct inference_engine *engine,
 }
 
 /* The decode lane's steps in flight at most: fewer while a prompt's step is, and with lane_pair_steps while so many
- * sessions draw that its steps take two */
+ * sessions draw that its steps take several, one more of those from lane_more_steps_from sessions on */
 static uint32_t lane_most_steps(const struct inference_engine *engine)
 {
 	const uint32_t most = engine->steps.count != 0 &&
@@ -3697,10 +3824,13 @@ static uint32_t lane_most_steps(const struct inference_engine *engine)
 				      engine->lane.depth,
 		       from = engine->description.lane_pair_users_from,
 		       pairs = engine->description.lane_pair_steps;
-	return from != 0 && pairs != 0 && pairs < most &&
-			       sessions_counted(engine, true).drawing >= from ?
-		       pairs :
-		       most;
+	if (from == 0 || pairs == 0 || pairs >= most)
+		return most;
+	const uint32_t drawing = sessions_counted(engine, true).drawing,
+		       more_from = engine->description.lane_more_steps_from;
+	return drawing < from			      ? most :
+	       more_from != 0 && drawing >= more_from ? pairs + 1u :
+							pairs;
 }
 
 /* The decode lane's next step: the next owner in turn past its prompt with nothing in flight, its draw and the
@@ -3748,7 +3878,8 @@ static bool lane_flight_taken_off(struct inference_engine *engine)
 		}
 		if (flight->owner_count != 0 &&
 		    !pair_joins(engine, flight, session_slot,
-				rounds_may_be_cut(engine, queue, most), true)) {
+				rounds_may_be_cut(engine, queue, most),
+				queue)) {
 			passed = passed < slot_count ? passed : session_slot;
 			continue;
 		}
@@ -4040,6 +4171,16 @@ static bool flight_taken_off(struct inference_engine *engine,
 	/* a prompt's last rows out of turn: the turn stays where it was */
 	const uint32_t turn_slot = engine->next_slot;
 	const uint32_t ending = ending_prompt(engine, first_slot);
+	/* prefill_chat_turns: on turns that are the prompts' alone */
+	const uint32_t chat =
+		engine->description.prefill_chat_turns != 0 &&
+				ending == slot_count &&
+				(has_lane ||
+				 sessions_counted(engine, false).drawing == 0) ?
+			chat_owner(engine) :
+			slot_count;
+	if (chat < slot_count)
+		first_slot = chat;
 	const bool ends_out_of_turn = ending < slot_count &&
 				      ending != first_slot;
 	if (ends_out_of_turn)
@@ -4048,7 +4189,6 @@ static bool flight_taken_off(struct inference_engine *engine,
 	flight->is_pair = false;
 	if (engine->is_batch) {
 		memset(flight->drafts, 0, sizeof(flight->drafts));
-		flight->round_valid_mask = 0;
 	}
 	const uint32_t decode_rows =
 		has_lane ? 0 : engine->description.prefill_decode_rows;
@@ -4147,6 +4287,14 @@ static bool flight_taken_off(struct inference_engine *engine,
 			(first_slot + distance) % slot_count;
 		is_wide = chunk_flight_taken(engine, session_slot, flight);
 	}
+	if (chat < slot_count) {
+		engine->chat_half = false;
+		if (is_wide && flight->rows[0].session_slot == chat &&
+		    ++engine->chat_chunks == CHAT_TURN_PERIOD) {
+			engine->chat_next_slot = (chat + 1u) % slot_count;
+			engine->chat_chunks = 0;
+		}
+	}
 	/* the chunks' round: past the chunk's owner */
 	if (is_wide && chunk_round)
 		engine->chunk_next_slot =
@@ -4244,7 +4392,7 @@ static bool flight_taken_off(struct inference_engine *engine,
 			pair_joins(engine, flight, session_slot,
 				   rounds_may_be_cut(engine, &engine->steps,
 						     engine->steps.depth),
-				   false);
+				   &engine->steps);
 		/* passed over by the step's make-up: a pipeline's drawing row taken, or a row of another front or
 		 * image kind */
 		if ((!engine->is_batch && !is_prompt && engine->depth > 1 &&
@@ -4390,33 +4538,32 @@ MUST_CHECK static result_status rounds_checked(struct inference_engine *engine,
 					       struct flight *flight)
 {
 	struct step_round pending[STEP_BATCH_MOST_SLOTS] = { 0 };
-	uint32_t mask = 0;
-	for (uint32_t slot = 0; slot < STEP_BATCH_MOST_SLOTS; slot++)
-		pending[slot].session_slot = STEP_NO_SESSION;
-	for (uint32_t anchor = 0; anchor < flight->row_count; anchor++) {
-		const uint32_t slot = flight->rows[anchor].session_slot;
+	if (flight->owner_count > STEP_BATCH_MOST_SLOTS)
+		return STATUS_DEVICE_ERROR;
+	for (uint32_t turn = 0, row = 0; turn < flight->owner_count; turn++) {
+		const uint32_t slot = flight->owners[turn];
+		row += flight->taken[turn];
+		const uint32_t anchor = row - 1u - flight->proposed[turn];
+		pending[turn].session_slot = STEP_NO_SESSION;
 		if ((flight->rows[anchor].flags & STEP_ROW_DRAFTS) == 0)
 			continue;
 		const result_status status = step_round_take_for_session(
-			driver, slot, &pending[slot]);
+			driver, slot, &pending[turn]);
 		if (status != OK)
 			return status;
-		if (!round_is_right(engine, flight, anchor, &pending[slot]))
+		if (!round_is_right(engine, flight, anchor, &pending[turn]))
 			return STATUS_DEVICE_ERROR;
-		mask |= 1u << slot;
 	}
 	memcpy(flight->rounds, pending, sizeof(pending));
-	flight->round_valid_mask = mask;
 	return OK;
 }
 
 static void drafted_rows_reached(struct inference_engine *engine,
 				 const struct flight *flight)
 {
-	for (uint32_t slot = 0; slot < engine->description.session_slot_count;
-	     slot++)
-		if ((flight->round_valid_mask & (1u << slot)) != 0)
-			round_reached(engine, &flight->rounds[slot]);
+	for (uint32_t turn = 0; turn < flight->owner_count; turn++)
+		if (flight->rounds[turn].session_slot != STEP_NO_SESSION)
+			round_reached(engine, &flight->rounds[turn]);
 }
 
 /* draft_learned_acceptance: a reached device draft's outcome joins its cell (sampling mode, position, confidence bin),
@@ -4711,8 +4858,8 @@ static void step_time_kept(struct inference_engine *engine,
  * shared failed work), then each owner's rows join its position and the owner of a row with logits takes its token:
  * a verifier, its anchor's draw and, while each draw is the proposal of the row behind it and no end token, that
  * row's draw too (keyed match), each a token as a step of one row gives it, its row joining the position; then the
- * driver's history of it is cut back to its position. Owners of a failed step fail; they end once nothing of theirs
- * is in flight. */
+ * driver's history of it is cut back to its position. Owners of a failed step fail, and those of any step once the
+ * engine has failed; they end once nothing of theirs is in flight. */
 void engine_flight_landed(struct inference_engine *engine,
 			  struct flight_queue *queue)
 {
@@ -4738,6 +4885,10 @@ void engine_flight_landed(struct inference_engine *engine,
 	queue->first = (queue->first + 1u) % queue->depth;
 	queue->count--;
 	queue->is_barred = queue->count != 0 && queue->is_barred;
+	/* behind a failure on the other queue its owners fail as well (front_end_seam.h) */
+	(void)pthread_mutex_lock(&engine->lock);
+	status = status == OK ? engine->failure : status;
+	(void)pthread_mutex_unlock(&engine->lock);
 	if (status == OK && engine->depth == 1 && !engine->is_batch) {
 		rows_run(engine, flight->rows, flight->row_count);
 	}
@@ -4808,8 +4959,7 @@ void engine_flight_landed(struct inference_engine *engine,
 		const uint32_t proposed = flight->proposed[turn];
 		cursor->runs_again = false;
 		const struct step_round *const owner_round =
-			by_owner ? &flight->rounds[flight->owners[turn]] :
-				   &round;
+			by_owner ? &flight->rounds[turn] : &round;
 		row += flight->taken[turn];
 		cursor->in_flight -= flight->taken[turn];
 		/* an owner's row with logits is its last in flight but for a round's later steps */
@@ -4852,7 +5002,10 @@ void engine_flight_landed(struct inference_engine *engine,
 				    cursor, engine->description.end_token_id,
 				    &cursor->token_id)) {
 				is_replaced = true;
+				/* two slabs leave the second one's logits alone */
 				if (queue->count != 0 ||
+				    (flight->is_pair &&
+				     flight->row_count > LINEAR_MAXIMUM_ROWS) ||
 				    (engine->description.row_logits_on_flag &&
 				     (flight->rows[anchor_row].flags &
 				      STEP_ROW_WHOLE) == 0)) {
@@ -5292,7 +5445,8 @@ static void *stepping_thread(void *argument)
 		}
 		if (file_moves) {
 			(void)pthread_mutex_unlock(&engine->lock);
-			const bool went = engine_session_moved(engine, is_beside);
+			const bool went =
+				engine_session_moved(engine, is_beside);
 			(void)pthread_mutex_lock(&engine->lock);
 			if (went) {
 				if (engine->metrics_enabled) {
@@ -5571,7 +5725,6 @@ result_status engine_create(struct step_driver *driver,
 	     (is_batch || step_pipeline_depth(driver) == 1u ||
 	      description->speculative_depth == 0 ||
 	      most_rows < SERVING_PAIR_LEAST_ROWS ||
-	      description->session_slot_count > STEP_BATCH_MOST_SLOTS ||
 	      (description->draft_policy != NULL &&
 	       description->draft_policy->depth_policy ==
 		       DRAFT_DEPTH_ADAPTIVE))) ||
@@ -5620,6 +5773,13 @@ result_status engine_create(struct step_driver *driver,
 	    (description->prefill_order_wait != 0 &&
 	     description->prefill_order < PREFILL_ORDER_SHORTEST) ||
 	    description->prefill_lead_chunks > PREFILL_LEAD_MOST_CHUNKS ||
+	    description->prefill_chat_turns > 1u ||
+	    (description->prefill_chat_turns != 0 &&
+	     (description->prefill_mixed_chunks == 0 ||
+	      description->prefill_lead_chunks > 1u ||
+	      step_chunk_rows(driver, PROGRAM_FULL,
+			      description->wide_rows / CHAT_HALVES) !=
+		      description->wide_rows / CHAT_HALVES)) ||
 	    description->prefill_shared_chunks > 1u ||
 	    (description->prefill_shared_chunks != 0 &&
 	     (is_batch || step_cmp_order(driver) != CMP_ORDER_REFERENCE ||
@@ -5718,8 +5878,15 @@ result_status engine_create(struct step_driver *driver,
 	const uint32_t chunk_rows = description->wide_rows > full_rows ?
 					    description->wide_rows :
 					    full_rows;
-	const uint32_t row_capacity = chunk_rows > most_rows ? chunk_rows :
-							       most_rows;
+	const bool has_slabs =
+		step_takes_slabs(driver, SHARED_SLABS_LEAST_USERS) ||
+		step_takes_slabs(step_lane_of(driver),
+				 SHARED_SLABS_LEAST_USERS);
+	const uint32_t step_rows = has_slabs && most_rows < SHARED_SLABS_ROWS ?
+					   SHARED_SLABS_ROWS :
+					   most_rows;
+	const uint32_t row_capacity = chunk_rows > step_rows ? chunk_rows :
+							       step_rows;
 	struct inference_engine *const engine =
 		FAULT_POINT(engine_resources) ?
 			NULL :
@@ -5771,6 +5938,9 @@ result_status engine_create(struct step_driver *driver,
 	engine->model = *model;
 	engine_cone_layers_fill(model, engine->cone_layers_of_behind);
 	engine->live.started_ns = engine_now_ns();
+	engine->live.report_slabs = has_slabs;
+	engine->live.report_lone_rounds =
+		description->draft_lone_rounds == DRAFT_LONE_ROUNDS;
 	engine->live.speculation_mode =
 		description->speculative_depth == 0 ? STATS_SPECULATION_OFF :
 		description->hybrid_lookup_min != 0 ? STATS_SPECULATION_HYBRID :
@@ -5781,6 +5951,8 @@ result_status engine_create(struct step_driver *driver,
 		engine->draft_policy = *description->draft_policy;
 	}
 	engine->description.draft_policy = &engine->draft_policy;
+	engine->lone_policy = engine->draft_policy;
+	draft_policy_lone(&engine->lone_policy);
 	memcpy(engine->acceptance_prior, engine->draft_policy.acceptance,
 	       sizeof(engine->acceptance_prior));
 	engine->cone_rows =

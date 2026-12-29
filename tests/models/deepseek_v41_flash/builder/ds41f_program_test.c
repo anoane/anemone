@@ -4785,6 +4785,7 @@ static const char *const span_kernels[] = {
 	DS41F_KERNEL_INDEX_SPLIT_OUTPUT,
 	DS41F_KERNEL_ATTENTION_CORE_SCORES,
 	DS41F_KERNEL_ATTENTION_CORE_ROW_SCORES,
+	DS41F_KERNEL_ATTENTION_CORE_SPAN_SCORES,
 	DS41F_KERNEL_ATTENTION_CORE_SOFTMAX,
 	DS41F_KERNEL_ATTENTION_CORE_VALUES,
 	DS41F_KERNEL_ATTENTION_CORE_WEIGHTED_VALUES,
@@ -4815,7 +4816,9 @@ overlay_walk_of(uint32_t card_index, const struct program_card_record *card,
 			kernel_name(card_index, launch, &kernel);
 		const bool row_form =
 			strcmp(name, DS41F_KERNEL_ATTENTION_CORE_ROW_SCORES) ==
-			0;
+				0 ||
+			strcmp(name, DS41F_KERNEL_ATTENTION_CORE_SPAN_SCORES) ==
+				0;
 		if (row_form ||
 		    strcmp(name, DS41F_KERNEL_ATTENTION_CORE_SCORES) == 0) {
 			walk.row_cores += row_form ? 1u : 0u;
@@ -5087,6 +5090,118 @@ static void joined_expect(const struct execution_program *without,
 	}
 }
 
+/* Launch `at` of the card is the scores of a pooled layer's whole span in the ten blocks a row: with the softmax and
+ * the values behind it --core_row_blocks=4 replaces it beside decoders. */
+static bool is_tiled_span(uint32_t card,
+			  const struct program_card_record *launches,
+			  uint32_t at)
+{
+	static const char *const names[] = {
+		DS41F_KERNEL_ATTENTION_CORE_SCORES,
+		DS41F_KERNEL_ATTENTION_CORE_SOFTMAX,
+		DS41F_KERNEL_ATTENTION_CORE_WEIGHTED_VALUES
+	};
+	struct ds41f_attention_core_arguments_record record;
+	bool is_span = at + COUNT_OF(names) <= launches->launch_count;
+	for (uint32_t index = 0; is_span && index < COUNT_OF(names); index++) {
+		const struct kernel_launch *const launch =
+			&launches->launches[at + index];
+		struct test_host_memory_backend_kernel kernel;
+		is_span = launch->kernel != BACKEND_COPY &&
+			  launch->grid[0] == DS41F_SPAN_ROWS &&
+			  strcmp(kernel_name(card, launch, &kernel),
+				 names[index]) == 0;
+	}
+	if (!is_span)
+		return false;
+	memcpy(&record, launches->launches[at].argument, sizeof(record));
+	return record.pool_ratio == DS41F_POOLED_RATIO;
+}
+
+/* --core_row_blocks=4: the first form is value 3's byte for byte. Its second form, `joined`, is value 3's, `tiled`,
+ * byte for byte too but for the three launches of a pooled layer's whole spans on the cards of class 80: in their place
+ * the scores by two blocks a row and the joined values. */
+static void joined_beside_expect(
+	const struct execution_program *first,
+	const struct execution_program *first_joined,
+	const struct execution_program *tiled,
+	const struct execution_program *joined, const struct ds41f_plan *plan,
+	const struct card_description_record *descriptions, uint32_t rows)
+{
+	uint32_t replaced = 0;
+	bool has_spans = false;
+	expect((tiled != NULL) == (joined != NULL),
+	       "values 3 and 4 have a second form of the same programs");
+	for (uint32_t card = 0; card < plan->card_count; card++) {
+		const struct ds41f_card *const planned = &plan->cards[card];
+		expect(launches_are_same(&first->cards[card],
+					 &first_joined->cards[card], true),
+		       "values 3 and 4 have the same first form");
+		if (tiled == NULL || joined == NULL)
+			continue;
+		const struct program_card_record
+			*const was = &tiled->cards[card],
+			       *const is = &joined->cards[card];
+		const bool is_replaced = planned->core_span_rows != 0 &&
+					 descriptions[card].arithmetic_class ==
+						 ARITHMETIC_CLASS_SM_80;
+		uint32_t at = 0, index = 0;
+		bool same = true;
+		while (same && at < was->launch_count &&
+		       index < is->launch_count) {
+			struct test_host_memory_backend_kernel scores, values;
+			if (!is_replaced || !is_tiled_span(card, was, at)) {
+				same = memcmp(&was->launches[at++],
+					      &is->launches[index++],
+					      sizeof(was->launches[0])) == 0;
+				continue;
+			}
+			const struct kernel_launch *const pair =
+				&is->launches[index];
+			same = index + 1u < is->launch_count &&
+			       strcmp(kernel_name(card, &pair[0], &scores),
+				      DS41F_KERNEL_ATTENTION_CORE_SPAN_SCORES) ==
+				       0 &&
+			       strcmp(kernel_name(card, &pair[1], &values),
+				      DS41F_KERNEL_ATTENTION_CORE_ROW_JOINED_VALUES) ==
+				       0 &&
+			       pair[0].grid[0] == DS41F_SPAN_ROWS &&
+			       pair[1].grid[0] == DS41F_SPAN_ROWS;
+			if (same) {
+				struct ds41f_attention_core_arguments_record
+					of_tiles,
+					of_blocks[DS41F_ATTENTION_CORE_REFERENCE_LAUNCHES];
+				memcpy(&of_tiles, was->launches[at].argument,
+				       sizeof(of_tiles));
+				memcpy(&of_blocks[0], pair[0].argument,
+				       sizeof(of_blocks[0]));
+				memcpy(&of_blocks[1], pair[1].argument,
+				       sizeof(of_blocks[1]));
+				of_tiles.heads_per_block = DS41F_HEADS_VALUE;
+				same = memcmp(&of_blocks[0], &of_tiles,
+					      sizeof(of_tiles)) == 0 &&
+				       memcmp(&of_blocks[1], &of_tiles,
+					      sizeof(of_tiles)) == 0;
+			}
+			at += DS41F_ATTENTION_CORE_MOST_LAUNCHES;
+			index += DS41F_ATTENTION_CORE_REFERENCE_LAUNCHES;
+			replaced++;
+		}
+		const struct overlay_walk walk = overlay_walk_of(
+			card, is, planned->core_span_offset,
+			planned->core_span_offset +
+				planned->core_span_rows * SPAN_ROW_BYTES);
+		expect(same && at == was->launch_count &&
+			       index == is->launch_count,
+		       "value 4's second form: value 3's but for the pooled layers' whole spans");
+		expect(walk.broken == 0 && walk.most_rows <= DS41F_SPAN_ROWS,
+		       "their scratch lies in the pair arrays as before");
+		has_spans = has_spans || is_replaced;
+	}
+	expect((replaced != 0) == (has_spans && rows >= DS41F_SPAN_ROWS),
+	       "every chunk with a whole span beside decoders has them");
+}
+
 /* --core_row_blocks=2 where no core has the row form, though the plan has its spans: the fixed sum order, and a pool of
  * FP4 records (PP5's exactness=fast). A second form would be the first again, without its step graphs: none is made. */
 static void
@@ -5168,9 +5283,10 @@ static void test_row_blocks(const struct model_program_operations *model,
 	cards_open(cards, descriptions);
 	for (size_t index = 0; placed != NULL && index < COUNT_OF(cases);
 	     index++) {
-		struct ds41f_plan *plans[] = { NULL, NULL, NULL, NULL };
-		struct execution_program *made[] = { NULL, NULL, NULL, NULL },
-					 *beside = NULL;
+		struct ds41f_plan *plans[] = { NULL, NULL, NULL, NULL, NULL };
+		struct execution_program *made[] = { NULL, NULL, NULL, NULL,
+						     NULL },
+					 *beside = NULL, *beside_joined = NULL;
 		for (uint32_t with = 0; with < COUNT_OF(plans); with++) {
 			ds41f_core_row_blocks = with;
 			plans[with] = interleaved_plan_of(
@@ -5234,6 +5350,25 @@ static void test_row_blocks(const struct model_program_operations *model,
 					made[0], beside,
 					plans[DS41F_CORE_ROW_BLOCKS_JOINED],
 					descriptions, false);
+			if (made[DS41F_CORE_ROW_BLOCKS_BESIDE] != NULL) {
+				expect_status(
+					ds41f_beside_program_prepare(
+						plans[DS41F_CORE_ROW_BLOCKS_BESIDE],
+						&test_host_memory_backend,
+						cards, descriptions,
+						cases[index].kind,
+						cases[index].rows, false,
+						&beside_joined),
+					STATUS_OK,
+					"value 4's second form is made");
+				joined_beside_expect(
+					made[DS41F_CORE_ROW_BLOCKS_JOINED],
+					made[DS41F_CORE_ROW_BLOCKS_BESIDE],
+					beside, beside_joined,
+					plans[DS41F_CORE_ROW_BLOCKS_BESIDE],
+					descriptions, cases[index].rows);
+				model->program_destroy(beside_joined);
+			}
 			model->program_destroy(beside);
 		}
 		for (uint32_t with = 0; with < COUNT_OF(plans); with++) {

@@ -295,6 +295,7 @@ struct ds41f_plan {
 	uint32_t lane_rows; /* the decode lane's most rows a step (--decode_lane); 0: no lane */
 	uint32_t lane_hold; /* a chunk's holds for the lane, in percent of its own time (--decode_lane_hold) */
 	uint32_t pair_max_users; /* the prepared thin drafts, at most four */
+	uint32_t pair_target_rows; /* the most rows of a step that several users share (--pair_target_rows) */
 	uint32_t round_slots; /* the draft rounds the result card keeps, one a session slot, where two sessions may
 			       * draft in one step (--pair_users_from, --lane_pair_users_from); 0: one round */
 	bool borrows_images; /* a lane's plan: its cards' images and packing are the plan's it was made from */
@@ -317,6 +318,12 @@ struct ds41f_plan {
 			       * inputs and results in whole words on a CMP card (--core_row_blocks=3) */
 	bool core_by_load; /* with it: the chunks beside enough decoders keep the core's other form
 			    * (ds41f_beside_program_prepare), over the same arrays */
+	bool core_joined_beside; /* with both: there a pooled layer's spans take two launches as well, the scores by two
+				  * blocks a row (--core_row_blocks=4) */
+	bool chunk_products; /* paired projections, staged router and atomic masks */
+	bool slice_kernels; /* TP4_FITQ2 halves only */
+	bool core_rank_joined; /* a TP stage's: a wide chunk's pooled halves of a FITQ 2.0 map take a rank's row form
+				* (any --core_row_blocks but 0) */
 	bool exl3_tc_only; /* a TP stage whose EXL3 layers take the tensor-core MoE in every program (exl3_tc_moe on
 			    * the BF16 recipe, chunks of at most EXL3_TCP_CHUNK_ROWS): no cold passes' scratch */
 	bool pairs_narrow; /* exl3_tc_only with every layer EXL3: no routed expert of a chunk takes the pair arrays,
@@ -512,8 +519,9 @@ MUST_CHECK result_status ds41f_image_program_prepare(
 
 /* With core_by_load: the second form of a chunk's program, beside decoders (model_program.h's
  * beside_program_prepare): the ordinary one, or with has_images the image one, but that its attention cores on the CMP
- * cards take spans of DS41F_SPAN_ROWS rows and the launches without the row form; the same plan, so the same arrays and
- * bits. *program_out NULL: no card's core of such a program has the row form. */
+ * cards take spans of DS41F_SPAN_ROWS rows and the launches without the row form (with core_joined_beside a pooled
+ * layer's whole spans DS41F_ATTENTION_CORE_ROWS_SPAN); the same plan, so the same arrays and bits. *program_out NULL:
+ * no card's core of such a program has the row form. */
 MUST_CHECK result_status ds41f_beside_program_prepare(
 	const struct ds41f_plan *plan, const struct backend_operations *backend,
 	struct device_card *const *cards,

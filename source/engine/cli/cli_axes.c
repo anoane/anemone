@@ -234,6 +234,25 @@ static bool split_key_taken(const char *split, const struct axis_choice *choice,
 	return false;
 }
 
+/* Whether the GPU split row runs the rows of a split with another count of cards: PP4_FITQ2 */
+static bool rows_of_other_cards(const struct gpu_split *row)
+{
+	const struct gpu_split *const rows =
+		row != NULL ? gpu_split_named(row->axes_of) : NULL;
+	return rows != NULL && rows->card_count != row->card_count;
+}
+
+/* Whether word, of an axis set that split takes from a split with another count of cards, names cards: it is left out,
+ * the cards and the cuts being split's own (gpu_split_cards_select, map_layout). */
+static bool names_other_cards(const char *split, const char *word)
+{
+	static const char order_key[] = "--card_order=",
+			  layout_key[] = "--layout=";
+	return rows_of_other_cards(gpu_split_named(split)) &&
+	       (strncmp(word, order_key, strlen(order_key)) == 0 ||
+		strncmp(word, layout_key, strlen(layout_key)) == 0);
+}
+
 /* The class of choice, a row the GPU split named split runs, and why it is held, both as that split prints them: on
  * another split's rows in its own words */
 static const char *row_class(const struct axis_choice *choice,
@@ -1232,7 +1251,9 @@ bool axis_expand(int count, char **values, struct axis_arguments_record *result)
 			free(storage);
 			return false;
 		}
-		if (serving && split_key_taken(split, result->choice, setting))
+		if (names_other_cards(split, setting) ||
+		    (serving &&
+		     split_key_taken(split, result->choice, setting)))
 			continue;
 		const char *const here =
 			split_word(split, result->choice, setting);
@@ -1273,19 +1294,46 @@ bool axis_expand(int count, char **values, struct axis_arguments_record *result)
 			result->inserted_count++;
 		}
 	}
-	/* the words the split takes with these axis values */
-	for (const struct axis_split_word *own = split_words(split);
-	     serving && own != NULL && own->here != NULL; own++)
-		if (own->word == NULL &&
-		    split_word_taken(own, result->choice) &&
-		    !explicit_key(own->here, count, values) &&
-		    words_used < AXIS_BOUND_WORDS_MOST) {
-			expanded[expanded_count++] =
-				memcpy(words + (size_t)(words_used++ *
-							AXIS_BOUND_WORD_BYTES),
-				       own->here, strlen(own->here) + 1u);
-			result->inserted_count++;
-		}
+	const struct model_split_support *const share_split =
+		borrowed_rows_support(split);
+	bool given_share = false;
+	const char *const share =
+		serving && share_split != NULL &&
+				share_split->focus_shares != NULL ?
+			final_value("--prefill_focus_share=", result->choice,
+				    serving, count, values, &given_share) :
+			NULL;
+	bool given_batch = false;
+	const char *const batch =
+		serving && share_split != NULL &&
+				share_split->batch_words != NULL ?
+			final_value("--batch_rows=", result->choice, serving,
+				    count, values, &given_batch) :
+			NULL;
+	const struct axis_split_word *const sets[] = {
+		split_words(split),
+		given_share && share != NULL &&
+				strtoul(share, NULL, AXIS_DECIMAL_BASE) ==
+					PREFILL_FOCUS_SHARE ?
+			share_split->focus_shares :
+		batch != NULL && strtoul(batch, NULL, AXIS_DECIMAL_BASE) != 0 ?
+			share_split->batch_words :
+			NULL
+	};
+	for (size_t set = 0; set < sizeof(sets) / sizeof(sets[0]); set++)
+		/* the words the split takes with these axis values */
+		for (const struct axis_split_word *own = sets[set];
+		     serving && own != NULL && own->here != NULL; own++)
+			if (own->word == NULL &&
+			    split_word_taken(own, result->choice) &&
+			    !explicit_key(own->here, count, values) &&
+			    words_used < AXIS_BOUND_WORDS_MOST) {
+				expanded[expanded_count++] = memcpy(
+					words + (size_t)(words_used++ *
+							 AXIS_BOUND_WORD_BYTES),
+					own->here, strlen(own->here) + 1u);
+				result->inserted_count++;
+			}
 	for (int index = AXIS_OPTION_START; index < count; index++)
 		if (index >= option_end || axis_option(values[index]) < 0)
 			expanded[expanded_count++] = values[index];
@@ -1459,12 +1507,17 @@ static void borrowed_rows_help(FILE *stream)
 		(void)fprintf(stream, "\n%s, on the rows of %s:\n",
 			      gpu_splits[split].name,
 			      gpu_splits[split].axes_of);
+		if (rows_of_other_cards(&gpu_splits[split]))
+			(void)fputs(
+				"  no --card_order and no --layout: its four cards and its cuts are its own\n",
+				stream);
 		for (const struct axis_split_word *own =
 			     split_words(gpu_splits[split].name);
 		     own != NULL && own->here != NULL; own++)
 			(void)fprintf(
 				stream, "  %s%s%s%s%s%s%s\n", own->here,
-				own->word != NULL ? " in place of " : "",
+				own->word != NULL ? " in place of " :
+						    " (serve only)",
 				own->word != NULL ? own->word : "",
 				own->focus != NULL ? ", focus=" : "",
 				own->focus != NULL ? own->focus : "",

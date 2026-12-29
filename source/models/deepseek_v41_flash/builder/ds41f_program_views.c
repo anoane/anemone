@@ -73,6 +73,9 @@ _Static_assert(
 	"the attention output's TP join, the model's widest, fits a join row");
 /* half views count from 1 behind the slabs': the second behind the first's block and rows */
 #define SECOND_HALF_VIEW 2u
+/* the chunks whose products of bfloat16 rows write whole words without --core_row_blocks=3 too, as measured */
+#define CHUNK_WORDS_ROWS_LEAST 1024u
+#define CHUNK_WORDS_ROWS_MOST 2048u
 _Static_assert(
 	DS41F_COMPRESSOR_SESSION_BYTES == DS41F_ATTENTION_SLOTS_SESSION_BYTES,
 	"ds41f_tensors.h sizes the compressor's slots as ds41f_attention_state_records.h lays them out");
@@ -549,6 +552,7 @@ MUST_CHECK result_status ds41f_card_select(struct ds41f_builder *b,
 		b->descriptions[card].arithmetic_class;
 	b->arithmetic_class = arithmetic_class;
 	b->unequal_ring_kernel = BACKEND_NO_KERNEL;
+	b->staged_router_kernel = BACKEND_NO_KERNEL;
 	result_status status = experts_kernels_prepare(
 		b, opened, arithmetic_class, &b->linear);
 	status = DS41F_THEN(
@@ -557,6 +561,26 @@ MUST_CHECK result_status ds41f_card_select(struct ds41f_builder *b,
 		b->backend, opened, DS41F_MODULE_DENSE_LINEAR, &b->dense));
 	status = DS41F_THEN(
 		ds41f_router_kernels_prepare(b->backend, opened, &b->router));
+	const bool products = b->plan->chunk_products &&
+			      arithmetic_class == ARITHMETIC_CLASS_SM_80 &&
+			      b->program_rows > LINEAR_MAXIMUM_ROWS;
+	if (products) {
+		status = DS41F_THEN(b->backend->kernel_prepare(
+			opened, DS41F_MODULE_ROUTER,
+			KERNEL_ROUTER_WIDE_COUNT "_atomic",
+			ROUTER_WIDE_ARGUMENT_BYTES,
+			&b->router.dispatch.wide_count));
+		status = DS41F_THEN(b->backend->kernel_prepare(
+			opened, DS41F_MODULE_ROUTER,
+			KERNEL_ROUTER_WIDE_PLACE "_atomic",
+			ROUTER_WIDE_ARGUMENT_BYTES,
+			&b->router.dispatch.wide_place));
+		status = DS41F_THEN(b->backend->kernel_prepare(
+			opened, DS41F_MODULE_ROUTER,
+			KERNEL_ROUTER_WIDE_SMALL "_atomic",
+			ROUTER_WIDE_ARGUMENT_BYTES,
+			&b->router.dispatch.wide_small));
+	}
 	status = DS41F_THEN(ds41f_attention_state_kernels_prepare(
 		b->backend, opened, &b->state));
 	/* chunk_core's window writes: the window kernel (the draft's, ds41f_dspark.h) on every card of a chunked
@@ -655,6 +679,13 @@ MUST_CHECK result_status ds41f_card_select(struct ds41f_builder *b,
 					b->plan->dense_staged :
 					0u,
 			&b->dense));
+		if (status == DS41F_OK && products &&
+		    b->dense.staged_products[DENSE_STAGED_WIDTHS - 1u] !=
+			    BACKEND_NO_KERNEL)
+			status = b->backend->kernel_prepare(
+				opened, DS41F_MODULE_DENSE_LINEAR,
+				DS41F_KERNEL_DENSE_ROUTER, DENSE_ARGUMENT_BYTES,
+				&b->staged_router_kernel);
 		if (b->tensor_layer != NULL || b->draft_wide_kernels)
 			status = DS41F_THEN(
 				linear_wide_reference_kernels_prepare(
@@ -699,6 +730,14 @@ MUST_CHECK result_status ds41f_card_select(struct ds41f_builder *b,
 			KERNEL_ACTIVATION_QUANTIZE_WORDS,
 			ACTIVATION_QUANTIZE_ARGUMENT_BYTES,
 			&b->linear.activation_quantize));
+	} else if (products && b->plan->cards[card].layers != 0) {
+		const bool words = b->program_rows == CHUNK_WORDS_ROWS_LEAST ||
+				   b->program_rows == CHUNK_WORDS_ROWS_MOST;
+		status = DS41F_THEN(b->backend->kernel_prepare(
+			opened, DS41F_MODULE_TRUNK_RELAXED,
+			words ? DS41F_KERNEL_PACKED_WORDS : DS41F_KERNEL_PACKED,
+			TRUNK_RELAXED_BFLOAT16_ARGUMENT_BYTES,
+			&b->relaxed.ordered_wide_bfloat16[RELAXED_TILE_SMALL]));
 	}
 	status = arithmetic_class == ARITHMETIC_CLASS_SM_80 &&
 				 b->plan->cards[card].layers != 0 &&
@@ -780,7 +819,8 @@ MUST_CHECK result_status ds41f_card_select(struct ds41f_builder *b,
 		b->tensor_layer != NULL &&
 		(b->tensor_layer->exact_output_shards ||
 		 ds41f_bf16_rows_layer(b->plan, b->tensor_layer->layer_index));
-	if ((b->slab_count == 1u || tensor_slab_front) &&
+	if ((b->slab_count == 1u || tensor_slab_front ||
+	     b->draft_sessions > 1u) &&
 	    b->plan->cards[card].layers != 0) {
 		status = DS41F_THEN(ds41f_site_front_kernels_prepare(
 			b->backend, opened, &b->fronts));

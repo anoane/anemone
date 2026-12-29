@@ -115,7 +115,8 @@ static bool kernel_is_long(const struct ds41f_builder *b, uint32_t kernel)
 				     expert->ordered_wide_small_down };
 	/* 0 is a family this card has not prepared, and as a kernel the load's own */
 	return kernel != 0 &&
-	       (kernel_among(kernel, b->fitq2_products,
+	       (kernel == b->staged_router_kernel ||
+		kernel_among(kernel, b->fitq2_products,
 			     b->fitq2_product_count) ||
 		kernel_among(kernel, experts,
 			     sizeof(experts) / sizeof(experts[0])) ||
@@ -231,6 +232,52 @@ static bool visit_begins_layers(const struct ds41f_builder *b, uint32_t unit,
 			   unit <= DS41F_LAYERS && card != b->card;
 }
 
+/* The walk's end: the draft of each drafting session behind the head, over all of the step's rows. */
+MUST_CHECK static result_status visit_drafts(struct ds41f_builder *b)
+{
+	const struct ds41f_plan *const plan = b->plan;
+	result_status status = DS41F_OK;
+	const bool is_pair = b->draft_sessions > 1u;
+	b->batch_draft = is_pair;
+	for (uint32_t session = 0;
+	     session < b->draft_sessions && plan->limits.draft_positions != 0;
+	     session++) {
+		b->batch_verifier = session;
+		status = DS41F_THEN(ds41f_draft_walk(b));
+	}
+	b->batch_draft = false;
+	if (is_pair)
+		status = DS41F_THEN(ds41f_pair_drafts_join(b));
+	return DS41F_THEN(visit_hold(b, false));
+}
+
+/* The end of a shared step of two slabs: the head over each, whose results lie in an area of its own, then the drafts,
+ * whose rounds may reach from one slab into the next. */
+MUST_CHECK static result_status slabs_head(struct ds41f_builder *b)
+{
+	const uint32_t first = b->made->cards[b->card].launch_count;
+	const uint64_t results =
+		b->plan->cards[b->card].array_offset[DS41F_ARRAY_RESULT];
+	result_status status = DS41F_OK;
+	for (uint32_t slab = 0; slab < b->slab_count && status == DS41F_OK;
+	     slab++) {
+		ds41f_slab_select(b, slab);
+		b->arrays[DS41F_ARRAY_RESULT] = (struct linear_range){
+			results + (uint64_t)slab *
+					  PROGRAM_BATCH_SLAB_RESULT_BYTES,
+			PROGRAM_BATCH_SLAB_RESULT_BYTES
+		};
+		b->sampler_call = slab;
+		status = ds41f_head_launches(b);
+	}
+	b->sampler_call = 0;
+	ds41f_segment_add(b, SEGMENT_NO_LAYER, first);
+	ds41f_chunk_select(b);
+	b->batch_slabs = b->slab_count;
+	b->slab_count = 1u;
+	return DS41F_THEN(visit_drafts(b));
+}
+
 /* The walk: the embedding (unit 0), layer l (unit l + 1), the head (the last unit). Where the card changes, the stage
  * does and the card is selected; a visit that holds a layer begins with its step segment. */
 MUST_CHECK static result_status program_walk(struct ds41f_builder *b)
@@ -321,18 +368,7 @@ MUST_CHECK static result_status program_walk(struct ds41f_builder *b)
 			}
 		}
 	}
-	const bool is_pair = b->draft_sessions > 1u;
-	b->batch_draft = is_pair;
-	for (uint32_t session = 0;
-	     session < b->draft_sessions && plan->limits.draft_positions != 0;
-	     session++) {
-		b->batch_verifier = session;
-		status = DS41F_THEN(ds41f_draft_walk(b));
-	}
-	b->batch_draft = false;
-	if (is_pair)
-		status = DS41F_THEN(ds41f_pair_drafts_join(b));
-	return DS41F_THEN(visit_hold(b, false));
+	return DS41F_THEN(visit_drafts(b));
 }
 
 /* The steps of layer (enum layer_step) over each slab of the chunk in turn, through its view, the queries
@@ -487,7 +523,8 @@ MUST_CHECK static result_status chunk_walk(struct ds41f_builder *b,
 						  plan->layer_card[layer];
 		const bool begins_layers = visit_begins_layers(b, unit, card);
 		if (unit != 0 && card != b->card) {
-			status = visit_hold(b, true);
+			status = visit_hold(b, b->made->program.kind !=
+						       PROGRAM_THIN);
 			stage_hand_off(b, card);
 		}
 		status = unit != 0 && card == b->card ?
@@ -583,6 +620,8 @@ MUST_CHECK static result_status chunk_walk(struct ds41f_builder *b,
 			}
 		}
 	}
+	if (b->made->program.kind == PROGRAM_THIN)
+		return DS41F_THEN(slabs_head(b));
 	return DS41F_THEN(visit_hold(b, true));
 }
 
@@ -708,8 +747,20 @@ MUST_CHECK static result_status program_prepare_mode(
 	}
 	const bool is_wide = kind != PROGRAM_THIN,
 		   is_full = kind == PROGRAM_FULL; /* chunked */
-	if (is_wide ? row_count < STEP_WIDE_LEAST_ROWS :
-		      row_count > ds41f_slab_rows(plan->limits.row_capacity)) {
+	/* a thin step of two slabs, which walks them as a full chunk does */
+	const bool shared = !is_wide && row_count == SHARED_SLABS_ROWS &&
+			    plan->pair_target_rows == row_count &&
+			    plan->limits.cmp_order == CMP_ORDER_REFERENCE &&
+			    draft_sessions >= SHARED_SLABS_LEAST_USERS &&
+			    draft_sessions <= DS41F_DRAFT_GROUP &&
+			    !plan->original_head.enabled && !vision_active &&
+			    plan->result_card ==
+				    plan->layer_card[DS41F_LAYERS - 1u];
+	const bool uses_slabs = is_wide || shared;
+	if (is_wide ?
+		    row_count < STEP_WIDE_LEAST_ROWS :
+		    !shared && row_count > ds41f_slab_rows(
+						   plan->limits.row_capacity)) {
 		LOG_ERROR("program_prepare: a %s program of %" PRIu32
 			  " rows: a thin one takes at most %" PRIu32
 			  ", a chunked one at least %u",
@@ -747,9 +798,10 @@ MUST_CHECK static result_status program_prepare_mode(
 	}
 	/* the layers a chunk's walk takes: a wide one layers 0 to 20 (20's front), a full one all */
 	const uint64_t chunk_layers =
-		is_full ? UINT64_MAX :
-			  (1ull << (DS41F_DECODER_FIRST_LAYER + 1u)) - 1u;
-	for (uint32_t layer = 0; layer < DS41F_LAYERS && is_wide; layer++) {
+		(is_full || shared) ?
+			UINT64_MAX :
+			(1ull << (DS41F_DECODER_FIRST_LAYER + 1u)) - 1u;
+	for (uint32_t layer = 0; layer < DS41F_LAYERS && uses_slabs; layer++) {
 		if ((chunk_layers >> layer & 1u) != 0 &&
 		    plan->host_expert_count[layer] != 0) {
 			LOG_ERROR(
@@ -760,9 +812,9 @@ MUST_CHECK static result_status program_prepare_mode(
 			return STATUS_UNSUPPORTED;
 		}
 	}
-	const uint32_t slabs = is_wide ? (row_count + LINEAR_MAXIMUM_ROWS -
-					  1u) / LINEAR_MAXIMUM_ROWS :
-					 1u;
+	const uint32_t slabs = uses_slabs ? (row_count + LINEAR_MAXIMUM_ROWS -
+					     1u) / LINEAR_MAXIMUM_ROWS :
+					    1u;
 	uint32_t launch_capacity[BACKEND_MAXIMUM_CARDS] = { 0 },
 		 launch_total = 0;
 	for (uint32_t card = 0; card < plan->card_count;
@@ -771,11 +823,12 @@ MUST_CHECK static result_status program_prepare_mode(
 			plan->cards[card].layers &
 			(is_wide ? chunk_layers : UINT64_MAX));
 		launch_capacity[card] =
-			is_wide ? layers * (slabs * DS41F_LAYER_MOST_LAUNCHES +
-					    CHUNK_LAUNCHES) +
-					  slabs * DS41F_CARD_MOST_LAUNCHES :
-				  layers * DS41F_LAYER_MOST_LAUNCHES +
-					  DS41F_CARD_MOST_LAUNCHES;
+			uses_slabs ?
+				layers * (slabs * DS41F_LAYER_MOST_LAUNCHES +
+					  CHUNK_LAUNCHES) +
+					slabs * DS41F_CARD_MOST_LAUNCHES :
+				layers * DS41F_LAYER_MOST_LAUNCHES +
+					DS41F_CARD_MOST_LAUNCHES;
 		for (uint32_t layer = 0; layer < DS41F_LAYERS; layer++) {
 			if ((plan->cards[card].layers >> layer & 1u) != 0 &&
 			    ds41f_bf16_rows_layer(plan, layer))
@@ -857,7 +910,7 @@ MUST_CHECK static result_status program_prepare_mode(
 		const struct ds41f_card *const planned = &plan->cards[card];
 		const uint64_t *const arrays = planned->array_offset,
 				      nowhere = PROGRAM_NOWHERE;
-		const bool has_views = is_wide &&
+		const bool has_views = uses_slabs &&
 				       (card == plan->embedding_card ||
 					(planned->layers & chunk_layers) != 0);
 		b->launches[card] = made->launches + base;
@@ -896,8 +949,8 @@ MUST_CHECK static result_status program_prepare_mode(
 				nowhere
 		};
 	}
-	result_status status = is_wide ? chunk_walk(b, is_full) :
-					 program_walk(b);
+	result_status status = uses_slabs ? chunk_walk(b, is_full || shared) :
+					    program_walk(b);
 	status = DS41F_THEN(ds41f_records_kept(b));
 	if (status == DS41F_OK) {
 		const uint32_t draft_first =

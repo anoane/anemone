@@ -763,12 +763,60 @@ static void check_calls(uint32_t card, uint32_t inner, uint32_t rows,
 		}
 }
 
+/* Every two-column read of gate, up or down has two writers' words, including a partial job's padding.
+ * Enumerate the writes in row order and the reads in product order, up to a whole run. */
+static void check_quantum_rows(uint32_t inputs)
+{
+	enum { MOST_ROWS = FITQ2_PRO_GROUPS * FITQ2_GROUP_ROWS, COLUMNS = 2 };
+	const uint32_t blocks = inputs / FITQ2_BLOCK;
+	for (uint32_t count = 1u; count <= MOST_ROWS; count++) {
+		uint32_t writes[MOST_ROWS * (DS41F_HIDDEN / FITQ2_BLOCK)] = {
+			0
+		};
+		const uint32_t rows = fitq2_chunk_quantum_rows(count);
+		bool covered = rows <= MOST_ROWS && rows >= count &&
+			       rows - count < FITQ2_GROUP_ROWS;
+		for (uint32_t row = 0; covered && row < rows; row++)
+			for (uint32_t block = 0; block < blocks; block++) {
+				const uint32_t index =
+					fitq2_chunk_quantum_index(row, block,
+								  blocks);
+				if (index >= rows * blocks) {
+					covered = false;
+					break;
+				}
+				writes[index]++;
+			}
+		for (uint32_t first = 0; first < count;
+		     first += FITQ2_GROUP_ROWS)
+			for (uint32_t block = 0; block < blocks; block++)
+				for (uint32_t column = 0;
+				     column < FITQ2_GROUP_ROWS;
+				     column += COLUMNS) {
+					const uint32_t index =
+						first * blocks +
+						block * FITQ2_GROUP_ROWS +
+						column;
+					covered = covered &&
+						  writes[index] == 1u &&
+						  writes[index + 1u] == 1u;
+				}
+		expect(covered,
+		       &(struct call){ .card = PRO_CARD,
+				       .inner = inputs,
+				       .rows = count },
+		       "both columns of every pair have exactly one factor");
+	}
+}
+
 int main(void)
 {
 	static const uint32_t slices[] = { DS41F_FITQ2_NARROW_SLICE,
 					   DS41F_FITQ2_WIDE_SLICE,
 					   DS41F_FITQ2_FULL_SLICE };
 	bool is_open = true;
+	check_quantum_rows(DS41F_HIDDEN);
+	check_quantum_rows(DS41F_FITQ2_FULL_SLICE);
 	test_host_memory_backend_reset(CARDS, CARD_BYTES);
 	for (uint32_t card = 0; card < CARDS; card++) {
 		test_host_memory_backend_set_arithmetic_class(card,

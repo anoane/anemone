@@ -79,7 +79,12 @@ void engine_live_step(struct inference_engine *engine,
 	const uint32_t *run_graphs = NULL;
 	const struct execution_program *const program = step_program_for_rows(
 		engine->driver, rows, row_count, &run_graphs);
-	const uint32_t kind = program != NULL && program->kind == PROGRAM_FULL ?
+	/* a shared step of two slabs, on the lane too, whose programs the driver may not have */
+	const bool slabs = !engine->is_batch &&
+			   row_count > LINEAR_MAXIMUM_ROWS &&
+			   step_draft_count(rows, row_count) > 1u;
+	const uint32_t kind = slabs ? STATS_THIN_KINDS - 1u :
+			      program != NULL && program->kind == PROGRAM_FULL ?
 				      STATS_FULL_KIND :
 			      program != NULL && program->kind == PROGRAM_WIDE ?
 				      STATS_WIDE_KIND :
@@ -93,6 +98,7 @@ void engine_live_step(struct inference_engine *engine,
 									  0u;
 	if (!engine->is_batch) {
 		const uint32_t drafts = step_draft_count(rows, row_count);
+		worker->slab_steps += slabs ? 1u : 0u;
 		if (drafts <= SHARED_STEP_MOST_USERS)
 			worker->drafting_steps[drafts]++;
 	}
@@ -145,7 +151,10 @@ void engine_live_publish(struct inference_engine *engine)
 		live->steps_landed = worker->steps_landed;
 		memcpy(live->drafting_steps, worker->drafting_steps,
 		       sizeof(live->drafting_steps));
+		live->slab_steps = worker->slab_steps;
 		live->pair_left_out = worker->pair_left_out;
+		live->cut_rounds = worker->cut_rounds;
+		live->void_steps = worker->void_steps;
 		live->prefill_tokens = worker->prefill_tokens;
 		live->step_ring_count = worker->step_ring_count;
 		live->step_ring_next = worker->step_ring_next;

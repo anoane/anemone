@@ -192,6 +192,14 @@ struct trunk_relaxed_bfloat16_arguments {
 	uint32_t reserved_zero;
 };
 
+/* Two products of the same bfloat16 rows in one launch of the wide form of 64 rows in the reference order: the first's
+ * record, then the second's matrix and results, whose outputs are the blocks of grid y behind the first's. All else the
+ * second's record says is the first's. */
+struct trunk_ordered_pair_arguments {
+	struct trunk_relaxed_bfloat16_arguments first;
+	uint64_t second_weights_offset, second_output_offset;
+};
+
 /* trunk_mma's _64 form with its own reduce (kernel_trunk_mma.cu trunk_mma_64_fused): the wide record, then the
  * counters of its output blocks (uint32, one a block of 128 outputs, zero between launches). Each split writes its
  * partials as the _64 form does; the block's last split adds them as trunk_relaxed_reduce does (output_scale

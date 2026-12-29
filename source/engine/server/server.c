@@ -829,6 +829,27 @@ static bool is_passed(const struct passed_requests *passed, uint32_t index)
 	return false;
 }
 
+/* The poll thread owns both lists. A turn of an explicit session follows every earlier turn, including
+ * one whose client went away before the engine's final event. */
+static bool session_ahead(const struct http_server *server, uint32_t place)
+{
+	const struct cache_namespace *const session =
+		&server->connections[server->waiting[place]].cache_namespace;
+	if (!server->queue_pass_loads || !session->has_session)
+		return false;
+	for (uint32_t i = 0; i < place; i++)
+		if (server_cache_namespace_equal(
+			    session, &server->connections[server->waiting[i]]
+					      .cache_namespace))
+			return true;
+	for (uint32_t i = 0; i < server->description.session_slot_count; i++)
+		if (server->active[i].token_ids != NULL &&
+		    server_cache_namespace_equal(
+			    session, &server->active[i].cache_namespace))
+			return true;
+	return false;
+}
+
 /* Lifetime username ordinals survive key reloads. The first matching index is that user's FIFO head; a request of
  * passed (next_started's pool waits) is not, and the user's next one is, unless the passed one is a granted turn. */
 static uint32_t waiting_head(const struct http_server *server,
@@ -847,7 +868,8 @@ static uint32_t waiting_head(const struct http_server *server,
 	    if (connection->prefix_computed_tokens != 0 &&
 		slot < server->description.session_slot_count &&
 		server->active[slot].token_ids == NULL &&
-		!is_passed(passed, server->waiting[place])) {
+		!is_passed(passed, server->waiting[place]) &&
+		!session_ahead(server, place)) {
 		    for (uint32_t user = 0; user < count; user++) {
 			    if (strcmp(connection->live.user,
 				       server->live.users[user].user) == 0) {
@@ -858,10 +880,13 @@ static uint32_t waiting_head(const struct http_server *server,
 	    }
     }
     for (uint32_t round = 0; round < count; round++) {
+        bool passed_load = false;
         const uint32_t user = (first + round) % count;
         for (uint32_t place = 0; place < server->waiting_count; place++) {
             const struct connection *const connection = &server->connections[server->waiting[place]];
             if (strcmp(connection->live.user, server->live.users[user].user) == 0) {
+                if (passed_load && !connection->cache_namespace.has_session)
+                    break;
                 const uint32_t slot = connection->waiting_snapshot_slot;
 		/* a granted slot that another request took while this one waited for room is no grant */
 		const bool is_granted =
@@ -874,6 +899,8 @@ static uint32_t waiting_head(const struct http_server *server,
 				break; /* none of the user's later requests overtakes its granted turn */
 			continue; /* it waits for the pool's room this round */
 		}
+		if (slot >= WAITING_SNAPSHOT_READY && session_ahead(server, place))
+			continue;
 		if (is_granted) {
 			if (!server->slot_read_leased[slot -
 						      WAITING_SNAPSHOT_READY]) {
@@ -888,6 +915,11 @@ static uint32_t waiting_head(const struct http_server *server,
                     server->active[slot].request_tag == connection->waiting_snapshot_tag) {
 			if (server->active[slot].is_shared_prefix)
 				continue; /* its beginning is computed: the user's others need not wait for that */
+			if (server->queue_pass_loads && server->active[slot].operation == SESSION_LOAD &&
+			    connection->cache_namespace.has_session) {
+				passed_load = true;
+				continue;
+			}
 			break; /* the user's later requests cannot overtake its waiting FIFO head */
 		}
 		if (chosen == server->waiting_count) {
@@ -928,6 +960,11 @@ void server_waiting_joined(struct http_server *server, uint32_t index)
 			&server->connections[server->waiting[ahead - 1u]];
 		if (strcmp(other->live.user, connection->live.user) != 0)
 			continue; /* the users take turns wherever theirs lie */
+		if (server->queue_pass_loads &&
+		    connection->cache_namespace.has_session &&
+		    server_cache_namespace_equal(&other->cache_namespace,
+						 &connection->cache_namespace))
+			break;
 		if (other->overtaken >= server->queue_overtakes ||
 		    other->waiting_snapshot_slot != NO_WAITING_SNAPSHOT ||
 		    other->tokens_to_read / QUEUE_OVERTAKE_TIMES <
@@ -1219,7 +1256,8 @@ static void next_started(struct http_server *server, double now)
 			.request_tag = request_tag,
 			.prompt_token_count = connection->token_count,
 			.images = connection->images,
-			.constraint = connection->constraint
+			.constraint = connection->constraint,
+			.cache_namespace = connection->cache_namespace
 		};
 		connection->images = NULL;
 		connection->constraint = NULL;
@@ -2357,6 +2395,9 @@ result_status server_open(const struct server_options *options,
 	options->bind_address == NULL || options->port == 0 ||
 	options->port > SERVER_MOST_PORT ||
 	options->queue_depth > SERVER_MOST_WAITING ||
+	options->queue_pass_loads > SERVER_PASS_LOADS ||
+	(options->queue_pass_loads != 0 &&
+	 options->cache_scope != SERVER_CACHE_SESSION) ||
 	options->queue_overtakes > SERVER_MOST_WAITING ||
 	options->exact_prefix_reuse > SERVER_PREFIX_COLD_PLAN ||
 	((options->disable_prefix_reuse || options->exact_prefix_reuse) &&
@@ -2428,9 +2469,12 @@ result_status server_open(const struct server_options *options,
 	    options->key_file == NULL ?
 		    server->queue_depth :
 		    server->queue_depth / SERVER_USER_QUEUE_FRACTION;
+    server->queue_pass_loads = options->queue_pass_loads;
     server->queue_overtakes = options->queue_overtakes;
-    server->user_queue_depth = options->user_queue_depth != 0 ? options->user_queue_depth
-                                                             : default_user_depth != 0 ? default_user_depth : 1u;
+    server->user_queue_depth = options->user_queue_depth != 0 ?
+				       options->user_queue_depth :
+			       default_user_depth != 0 ? default_user_depth :
+							 1u;
     server->last_waiting_user = UINT32_MAX;
     server->pool_held = NO_CONNECTION;
     server->defaults = options->defaults;

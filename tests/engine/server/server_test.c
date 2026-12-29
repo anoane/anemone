@@ -220,6 +220,7 @@
 #define POOL_SNAPSHOT_TOKENS 64u /* worth a save, and a load */
 #define POOL_LATE_TOKENS \
 	128u /* the same, where a session of the resident letters is not worth one */
+#define LOAD_BESIDE 8u /* short sessions whose answers must precede the load */
 #define POOL_LIMIT_MS 1000u /* of a folder that answers late, or not at all */
 #define POOL_PAST_LIMIT_NANOSECONDS 1200000000ull
 #define SHARING_CONTEXT 8192u
@@ -4421,6 +4422,41 @@ static void test_snapshot_fifo_selection(void)
 	expect(server_next_waiting(server, NO_CONNECTION, &user) == BOB_FIRST &&
 		       user == 1,
 	       "pending save blocks its user's head and later requests, while another user stays eligible");
+	/* A load alone may be passed, by a different explicit session. */
+	struct cache_namespace *const one =
+		&server->connections[ALICE_FIRST].cache_namespace;
+	struct cache_namespace *const two =
+		&server->connections[ALICE_NEXT].cache_namespace;
+	one->has_session = one->byte_count = 1;
+	*two = *one;
+	two->bytes[0] = 1;
+	server->active[0].operation = SESSION_LOAD;
+	expect(server_next_waiting(server, NO_CONNECTION, &user) == BOB_FIRST,
+	       "a load keeps its place by default");
+	server->queue_pass_loads = SERVER_PASS_LOADS;
+	expect(server_next_waiting(server, NO_CONNECTION, &user) == ALICE_NEXT,
+	       "another session can pass a load");
+	*two = *one;
+	expect(server_next_waiting(server, NO_CONNECTION, &user) == BOB_FIRST,
+	       "the same session cannot pass its earlier turn");
+	two->bytes[0] = 1;
+	server->active[1] = (struct active_command){
+		.token_ids = &token, .cache_namespace = *two
+	};
+	/* past a load with a slot free: the served case (turns_in_order) has two slots, and a load holds one */
+	expect(server_next_waiting(server, NO_CONNECTION, &user) == BOB_FIRST,
+	       "the same session cannot overlap its active turn");
+	server->active[1] = (struct active_command){ 0 };
+	*two = (struct cache_namespace){ 0 };
+	expect(server_next_waiting(server, NO_CONNECTION, &user) == BOB_FIRST,
+	       "a request without a session cannot pass");
+	*two = *one;
+	two->bytes[0] = 1;
+	server->active[0].operation = SESSION_SAVE;
+	expect(server_next_waiting(server, NO_CONNECTION, &user) == BOB_FIRST,
+	       "a save keeps its place");
+	server->queue_pass_loads = 0;
+	*one = *two = (struct cache_namespace){ 0 };
 	server->connections[BOB_FIRST].waiting_snapshot_slot = 1;
 	server->connections[BOB_FIRST].waiting_snapshot_tag = 0;
 	server->active[1] = (struct active_command){
@@ -5421,16 +5457,22 @@ static void test_pool_itself(const struct text_tokenizer *tokenizer)
 }
 
 /* pool_requested's session of the named user's, sent on a connection of its own, and time for the server to take it */
-static int pool_sent(const char *key, char letter, uint32_t length)
+static int turn_sent(const char *key, char letter, uint32_t length, bool named)
 {
 	static char body[LAG_REQUEST_CAPACITY],
 		request[LAG_REQUEST_CAPACITY + LAG_HEAD_BYTES];
 	char content[POOL_CONTEXT] = { 0 };
+	char identity[] = "\"session_id\":\"a\",";
+	if (named)
+		*strchr(identity, 'a') = letter;
+	else
+		identity[0] = 0;
 	memset(content, letter, length);
-	(void)snprintf(body, sizeof(body),
-		       "{\"messages\":[{\"role\":\"user\",\"content\":\"%s\"}],"
-		       "\"max_tokens\":1}",
-		       content);
+	(void)snprintf(
+		body, sizeof(body),
+		"{%s\"messages\":[{\"role\":\"user\",\"content\":\"%s\"}],"
+		"\"max_tokens\":1}",
+		identity, content);
 	(void)snprintf(
 		request, sizeof(request),
 		"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\n"
@@ -5438,8 +5480,14 @@ static int pool_sent(const char *key, char letter, uint32_t length)
 		key, strlen(body), body);
 	const int descriptor = connected();
 	sent(descriptor, request);
-	pause_for(SETTLE_NANOSECONDS);
+	if (!named)
+		pause_for(SETTLE_NANOSECONDS);
 	return descriptor;
+}
+
+static int pool_sent(const char *key, char letter, uint32_t length)
+{
+	return turn_sent(key, letter, length, false);
 }
 
 /* Its answer: the tokens it kept */
@@ -5533,9 +5581,58 @@ static void saves_in_turn(char keys[NAMED_USERS][SERVER_NAMED_KEY_BYTES])
 		       "each user's session was saved before its slot went");
 }
 
+/* Two slots. Evict one long turn, then hold its load. The second turn of that session stays behind it.
+ * The other slot answers eight distinct short requests, each for one token, before we release the file. */
+static void turns_beside_load(const char *key)
+{
+	(void)pool_answered(turn_sent(key, 'a', POOL_SESSION_LETTERS, true));
+	(void)pool_answered(turn_sent(key, 'b', POOL_BESIDE_LETTERS, true));
+	(void)pool_answered(turn_sent(key, 'c', POOL_BESIDE_LETTERS, true));
+	held_set(0, DISK_HANGS);
+	const int loading = turn_sent(key, 'a', POOL_SESSION_LETTERS, true);
+	for (uint32_t n = 0; n < DISK_QUIET_LOOKS && held_calls(0) == 0; n++)
+		pause_for(DISK_LOOK_NANOSECONDS);
+	expect(held_calls(0) != 0, "the load reached the held file");
+	const int same = turn_sent(key, 'a', POOL_SESSION_LETTERS, true);
+	int short_request[LOAD_BESIDE];
+	for (uint32_t i = 0; i < LOAD_BESIDE; i++)
+		short_request[i] = turn_sent(key, (char)('d' + i),
+					     POOL_BESIDE_LETTERS, true);
+	uint32_t done = 0;
+	for (; done < LOAD_BESIDE; done++) {
+		struct pollfd answered = { .fd = short_request[done],
+					   .events = POLLIN };
+		if (poll(&answered, 1, POOL_LIMIT_MS) <= 0)
+			break;
+		(void)pool_answered(short_request[done]);
+	}
+	expect(done == LOAD_BESIDE && nothing_received(loading) &&
+		       nothing_received(same),
+	       "eight other sessions answer while both turns of the loading session wait");
+	held_set(0, DISK_ANSWERS);
+	expect(pool_answered(loading) >= POOL_SESSION_LETTERS,
+	       "the first turn used its snapshot");
+	(void)pool_answered(same);
+	while (done < LOAD_BESIDE)
+		(void)pool_answered(short_request[done++]);
+}
+
+/* Two slots and two turns of one session at once: the second waits for the first one's answer beside a free slot, and
+ * keeps its whole prompt. */
+static void turns_in_order(const char *key)
+{
+	test_serving_set_step_delay(SLOW_STEP_NANOSECONDS);
+	const int first = turn_sent(key, 'p', POOL_SESSION_LETTERS, true),
+		  second = turn_sent(key, 'p', POOL_SESSION_LETTERS, true);
+	(void)pool_answered(first);
+	expect(pool_answered(second) >= POOL_SESSION_LETTERS,
+	       "a session's second turn goes on from its first one");
+	test_serving_set_step_delay(0);
+}
+
 /* Two users of two keys on two slots, with the elastic pool and without */
 static void test_two_users(const struct text_tokenizer *tokenizer,
-			   bool has_pool)
+			   bool has_pool, bool pass_loads)
 {
 	static const char *const names[NAMED_USERS] = { "alice", "bob", "ops" };
 	char keys[NAMED_USERS][SERVER_NAMED_KEY_BYTES] = { { 0 } },
@@ -5556,7 +5653,7 @@ static void test_two_users(const struct text_tokenizer *tokenizer,
 		test_serving_set_pool(POOL_GRANULE_BYTES,
 				      POOL_BUDGET_GRANULES * POOL_GRANULE_BYTES,
 				      POOL_AHEAD_TOKENS);
-	test_serving_set_file_limit(POOL_LIMIT_MS);
+	test_serving_set_file_limit(pass_loads ? END_LIMIT_MS : POOL_LIMIT_MS);
 	expect(test_serving_open(POOL_CONTEXT, scripts, SCRIPTS, &engine) ==
 		       STATUS_OK,
 	       "a two-slot engine opens");
@@ -5572,10 +5669,16 @@ static void test_two_users(const struct text_tokenizer *tokenizer,
 		.session_directory = directory,
 		.session_directory_bytes = SESSION_BUDGET,
 		.session_save_tokens = POOL_LATE_TOKENS,
-		.session_load_tokens = POOL_LATE_TOKENS
+		.session_load_tokens = POOL_LATE_TOKENS,
+		.queue_pass_loads = pass_loads ? SERVER_PASS_LOADS : 0u
 	};
 	if (engine != NULL && server_started(&running, &options)) {
-		if (has_pool) {
+		if (pass_loads) {
+			context_text = "two turns of a session at once";
+			turns_in_order(keys[0]);
+			context_text = "other sessions beside a held load";
+			turns_beside_load(keys[0]);
+		} else if (has_pool) {
 			pool_loads_longer(engine, keys);
 			pool_loads_late(engine, keys);
 		} else
@@ -6119,8 +6222,9 @@ int main(void)
 	test_shared_beginnings(tokenizer);
 	test_shared_beginnings_owners(tokenizer);
 	test_pool_itself(tokenizer);
-	test_two_users(tokenizer, true);
-	test_two_users(tokenizer, false);
+	test_two_users(tokenizer, true, false);
+	test_two_users(tokenizer, false, false);
+	test_two_users(tokenizer, false, true);
 	tokenizer_close(tokenizer);
 	free(tables);
 	(void)printf(

@@ -25,6 +25,7 @@
 #include "models/deepseek_v41_flash/hyper_connection/ds41f_hyper_connection_records.h"
 #include "models/deepseek_v41_flash/hyper_connection/ds41f_site_front_records.h"
 #include "models/deepseek_v41_flash/indexer/ds41f_index_scan_records.h"
+#include "models/deepseek_v41_flash/linear/ds41f_linear_records.h"
 #include "models/deepseek_v41_flash/support/ds41f_attention_flow.h"
 #include "models/deepseek_v41_flash/support/ds41f_span_names.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_stage.h"
@@ -43,10 +44,11 @@
 #define FLOW_EXPERTS_STEM "exl3_tcp_" /* the EXL3 experts of a prompt's chunk */
 #define FLOW_SMALL_EXPERTS_STEM \
 	"exl3_tc_" /* and those of steps and small chunks */
-/* FITQ 2.0's experts, whose records all begin with fitq2_moe_record: the plain launches, a chunk's, the PRO's and a
- * step's */
+/* FITQ 2.0's experts, whose records all begin with fitq2_moe_record: the plain launches, a chunk's, those of a tensor
+ * split's slices, the PRO's and a step's */
 #define FLOW_FITQ2_PLAIN_STEM "fitq2_moe_"
 #define FLOW_FITQ2_CHUNK_STEM "fitq2_chunk_"
+#define FLOW_FITQ2_SLICE_STEM "fitq2_slice_"
 #define FLOW_FITQ2_PRO_STEM "fitq2_pro_"
 #define FLOW_FITQ2_STEP_STEM "fitq2_rows_"
 /* its dense products: the operands' launch, then the outputs', by the matrix's code */
@@ -206,6 +208,12 @@ static const struct flow_access {
 		  false),
 	FLOW_CORE(DS41F_KERNEL_ATTENTION_CORE_WEIGHTED_VALUES, output_offset,
 		  true),
+	FLOW_CORE(DS41F_KERNEL_ATTENTION_CORE_RANK_SCORES, queries_offset,
+		  false),
+	FLOW_CORE(DS41F_KERNEL_ATTENTION_CORE_RANK_SCORES, scores_offset, true),
+	FLOW_CORE(DS41F_KERNEL_ATTENTION_CORE_RANK_VALUES, scores_offset,
+		  false),
+	FLOW_CORE(DS41F_KERNEL_ATTENTION_CORE_RANK_VALUES, output_offset, true),
 	{ DS41F_KERNEL_ATTENTION_GROUPS_STEM,
 	  FLOW_COUNTED(ds41f_attention_groups_arguments, values_offset), false,
 	  0 },
@@ -286,6 +294,9 @@ static const struct flow_access {
 	{ KERNEL_ORDERED_WIDE_BFLOAT16_SMALL,
 	  FLOW_COUNTED(trunk_relaxed_bfloat16_arguments, output_offset), true,
 	  0 },
+	{ DS41F_KERNEL_ORDERED_PAIR,
+	  FLOW_AT(trunk_ordered_pair_arguments, second_output_offset),
+	  FLOW_AT(trunk_ordered_pair_arguments, first.row_count), true, 0 },
 	{ KERNEL_RELAXED_REDUCE,
 	  FLOW_COUNTED(trunk_relaxed_reduce_arguments, partials_offset), false,
 	  0 },
@@ -301,6 +312,7 @@ static const struct flow_access {
 	  FLOW_WORKSPACE, true, sizeof(struct exl3_tc_record) },
 	FLOW_FITQ2_WORKSPACE(FLOW_FITQ2_PLAIN_STEM),
 	FLOW_FITQ2_WORKSPACE(FLOW_FITQ2_CHUNK_STEM),
+	FLOW_FITQ2_WORKSPACE(FLOW_FITQ2_SLICE_STEM),
 	FLOW_FITQ2_WORKSPACE(FLOW_FITQ2_PRO_STEM),
 	FLOW_FITQ2_WORKSPACE(FLOW_FITQ2_STEP_STEM),
 	FLOW_FITQ2_DENSE(FLOW_FITQ2_OPERANDS_STEM, values_offset, false),
@@ -331,6 +343,8 @@ static const struct flow_idle {
 	FLOW_IDLE(DS41F_KERNEL_ATTENTION_CORE_SOFTMAX, output_offset),
 	FLOW_IDLE(FLOW_VALUES_STEM, queries_offset),
 	FLOW_IDLE(DS41F_KERNEL_ATTENTION_CORE_WEIGHTED_VALUES, queries_offset),
+	FLOW_IDLE(DS41F_KERNEL_ATTENTION_CORE_RANK_SCORES, output_offset),
+	FLOW_IDLE(DS41F_KERNEL_ATTENTION_CORE_RANK_VALUES, queries_offset),
 	{ FLOW_FITQ2_OPERANDS_STEM,
 	  FLOW_AT(fitq2_dense_record, output_offset) },
 	{ FLOW_FITQ2_CODES_STEM, FLOW_AT(fitq2_dense_record, values_offset) },

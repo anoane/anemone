@@ -69,9 +69,8 @@ struct flight {
 		[FLIGHT_MOST_OWNERS]; /* of them, the proposals behind its anchor, by owner */
 	uint32_t proposal_tokens[FLIGHT_MOST_OWNERS][SERVING_DRAFT_MOST];
 	bool drafts[FLIGHT_MOST_OWNERS]; /* indexed by owner turn */
-	/* BATCH only (its engine takes at most STEP_BATCH_MOST_SLOTS slots): indexed by session slot */
+	/* By owner turn, for BATCH (at most one owner a slot) and shared thin steps (at most four). */
 	struct step_round rounds[STEP_BATCH_MOST_SLOTS];
-	uint32_t round_valid_mask; /* of rounds; published only after every owner validates */
 	/* A round in several steps (draft_round_steps): the drafts verified before this one's, its own first row with
 	 * them; in its first step the drafts of the whole round; whether the queue's next flight is its next step;
 	 * whether a step before it refused a draft, so that its rows are nobody's */
@@ -116,7 +115,8 @@ struct inference_engine {
 		lookups; /* [session slot] with speculative_depth, else NULL: the stepping thread's */
 	pthread_t thread;
 	struct draft_policy_record
-		draft_policy; /* pinned at create (draft_learned_acceptance: its table learned) */
+		draft_policy, /* pinned at create (draft_learned_acceptance: its table learned) */
+		lone_policy; /* draft_policy_lone of it: a lone session's cut rounds under the cost objective */
 	/* draft_learned_acceptance: the given table (the prior) and the outcomes of reached device drafts a cell */
 	uint32_t acceptance_prior[DRAFT_SAMPLING_MODES]
 				 [DRAFT_CALIBRATION_POSITIONS]
@@ -185,6 +185,8 @@ struct inference_engine {
 		command_count; /* a ring of session_slot_count commands */
 	uint32_t event_first, event_count;
 	uint32_t next_slot;
+	uint32_t chat_next_slot,
+		chat_chunks; /* prefill_chat_turns: the prompts' own turn, and the chunks since one had it */
 	uint32_t next_image_slot; /* image queues: behind the slot whose image was queued last */
 	uint32_t head_chunks_in_row; /* prefill_decode_every: the prompt head's chunk steps since a decoding step */
 	uint32_t prefill_chunk_limit; /* current flight's exact whole-granule cap; zero: the original plan */
@@ -210,6 +212,7 @@ struct inference_engine {
 	bool is_ending;
 	/* no flight follows a prompt's last row until its checkpoint is copied: where it does not ride on the step */
 	bool checkpoint_barrier;
+	bool chat_half; /* prefill_chat_turns: the chunk being taken holds half a wide chunk's rows at most */
 	/* engine_submit_forced's continuation, NULL for every other command: written under the lock by a forced submit
 	 * and by its command's end, read by the stepping thread. The two gaps, never written, keep every other byte 64
 	 * or more from it: every member before it and the arrays engine_open lays after the struct (the queued commands
@@ -348,7 +351,8 @@ struct session_transfer {
 	off_t from; /* below 0: the file takes nothing */
 	_Atomic uint64_t bytes, digest; /* of the pieces moved */
 	atomic_bool is_damaged; /* a load's bytes have another digest */
-	atomic_bool has_failed; /* the system refused a call: without it a move that fails had no answer */
+	atomic_bool
+		has_failed; /* the system refused a call: without it a move that fails had no answer */
 };
 struct session_transfer *engine_transfer_made(int descriptor, bool is_write,
 					      bool has_digest);

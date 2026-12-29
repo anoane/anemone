@@ -30,7 +30,8 @@ struct run_captures {
 };
 
 /* The thin program of program's rows that drafts for one session, where program drafts for several: up to the draft
- * their launches are the same ones. Its index; the driver's program count: none. */
+ * their launches are the same ones. Of two slabs, which no program of one session has, one that drafts for fewer. Its
+ * index; the driver's program count: none. */
 static uint32_t single_program_of(const struct step_driver *driver,
 				  const struct execution_program *program)
 {
@@ -38,7 +39,10 @@ static uint32_t single_program_of(const struct step_driver *driver,
 							driver->program_count;
 	while (index < driver->program_count &&
 	       (driver->programs[index]->kind != PROGRAM_THIN ||
-		driver->programs[index]->draft_sessions > 1u ||
+		(step_slab_results(program) ?
+			 driver->programs[index]->draft_sessions >=
+				 program->draft_sessions :
+			 driver->programs[index]->draft_sessions > 1u) ||
 		driver->programs[index]->row_count != program->row_count ||
 		driver->programs[index]->segment_count !=
 			program->segment_count))

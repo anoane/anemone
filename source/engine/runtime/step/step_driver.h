@@ -135,7 +135,7 @@ struct step_driver {
 	struct step_round
 		last_round; /* last successfully finished step; NO_SESSION without DRAFTS */
 	struct step_round_table
-		last_rounds; /* fixed session-indexed BATCH result publication */
+		last_rounds; /* BATCH by slot, shared thin by drafting turn */
 	uint32_t round_end_token_id;
 	bool round_domain_attached;
 	bool batch_eager_started; /* cold depth-one declaration; never starts queued workers */

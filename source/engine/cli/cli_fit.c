@@ -537,7 +537,7 @@ static bool image_choices_made(const struct session_fit_cards *fit_cards,
 		.rows_most = is_fixed ? image_session_rows : range.most,
 		.rows_granule = range.granule
 	};
-	if (image_encoder_by_fit != 0 && !layout_given() &&
+	if (image_encoder_by_fit != 0 && !word_given("--layout=") &&
 	    fit_cards->layout_text != NULL &&
 	    placement_vision_card(fit_cards->layout_text, &stated) &&
 	    stated < fit_cards->card_count)

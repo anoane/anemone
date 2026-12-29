@@ -26,6 +26,7 @@ enum gpu_split_code {
 	GPU_SPLIT_PP5_A4NX, /* PP5 with the CMPs' layers on an A4NX map, the PRO's original (owner, 2 Dec 2026) */
 	GPU_SPLIT_TP4_FITQ2, /* TP4_EXL3's engine over a FITQ 2.0 folder (owner, 26 Dec 2026) */
 	GPU_SPLIT_PP5_FITQ2, /* PP5 with the CMPs' layers from a FITQ 2.0 folder (owner, 26 Dec 2026) */
+	GPU_SPLIT_PP4_FITQ2, /* the same pipeline over the four CMPs alone, no PRO (28 Dec 2026) */
 	GPU_SPLITS /* the splits' count: a row each in gpu_splits[], in the codes' order */
 };
 #define GPU_SPLIT_PIPELINE 0u /* layers in sequence over the cards */
@@ -55,7 +56,8 @@ struct gpu_split {
 	const char *
 		name; /* --placement's value: "pp5", "tp4_pro", "tp4_exl3", ... */
 	uint32_t shape; /* GPU_SPLIT_PIPELINE or GPU_SPLIT_TENSOR */
-	uint32_t card_count; /* MACHINE_MOST_CARDS, or MACHINE_CMP_CARDS: the TP4 map splits' four class-80 cards */
+	/* MACHINE_MOST_CARDS, or MACHINE_CMP_CARDS: four class-80 cards alone, the TP4 map splits' and PP4_FITQ2's */
+	uint32_t card_count;
 	/* a tensor split's rank group, GPU_SPLIT_TP2_RANKS or GPU_SPLIT_TP4_RANKS; 0 on the pipeline split, and on tp5,
 	 * whose design this build does not hold (its policy refuses it) */
 	uint32_t group_ranks;
@@ -69,7 +71,8 @@ struct gpu_split {
 	/* its choice is the map's opt-in (its help states the measured quality); false: the map's own record decides */
 	bool map_is_opt_in;
 	enum split_original_layers original_layers;
-	/* the split whose axis rows it takes (--category and the others) in place of its own; NULL: it has its own */
+	/* the split whose axis rows it takes (--category and the others) in place of its own; NULL: it has its own. Of
+	 * rows for another count of cards it takes no word that names cards (--card_order, --layout) */
 	const char *axes_of;
 };
 
@@ -83,10 +86,10 @@ bool gpu_split_tp4_exl3_engine(enum gpu_split_code split);
 const struct gpu_split *gpu_split_named(const char *name);
 
 /* With no --card_order, the split's cards in logical order, of the cards_found the backend numbers: a split of
- * MACHINE_CMP_CARDS cards (the TP4 splits without a tail) takes class-80 cards whatever their name, read from their
- * descriptions alone (a PRO is skipped without opening its arena): those with the most memory, the earlier of equal
- * ones, in the backend's order, and STATUS_UNSUPPORTED for fewer than that many; whether the model fits them is the
- * plan's to say. Every other split takes every card, 0 .. cards_found - 1. Refused (STATUS_INVALID_ARGUMENT): a
+ * MACHINE_CMP_CARDS cards (the TP4 splits without a tail, PP4_FITQ2) takes class-80 cards whatever their name, read
+ * from their descriptions alone (a PRO is skipped without opening its arena): those with the most memory, the earlier
+ * of equal ones, in the backend's order, and STATUS_UNSUPPORTED for fewer than that many; whether the model fits them
+ * is the plan's to say. Every other split takes every card, 0 .. cards_found - 1. Refused (STATUS_INVALID_ARGUMENT): a
  * missing argument, or more cards than BACKEND_MAXIMUM_CARDS. The outputs are written only on success. */
 MUST_CHECK result_status gpu_split_cards_select(
 	const struct gpu_split *split, const struct backend_operations *backend,

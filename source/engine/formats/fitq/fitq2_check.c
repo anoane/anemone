@@ -153,10 +153,12 @@ static bool receipts_append(const struct check *check)
 	if (path == NULL ||
 	    snprintf(folder, sizeof(folder), "%s", path) >= PATH_MAX)
 		return false;
-	char *const slash = strrchr(folder, '/');
-	if (slash != NULL && slash != folder) {
+	/* its folder with every parent: a new home has none of them */
+	for (char *slash = strchr(folder, '/'); slash != NULL;
+	     slash = strchr(slash + 1u, '/')) {
 		*slash = '\0';
 		(void)mkdir(folder, FOLDER_MODE);
+		*slash = '/';
 	}
 	const int descriptor = open(
 		path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, FILE_MODE);

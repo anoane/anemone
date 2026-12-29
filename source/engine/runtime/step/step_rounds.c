@@ -242,6 +242,18 @@ step_rounds_validate(const struct step_round_description *description,
 	return STATUS_OK;
 }
 
+uint32_t step_round_index(const struct step_round_table *table,
+			  uint32_t session_slot)
+{
+	for (uint32_t present = table->valid_mask; present != 0;
+	     present &= present - 1u) {
+		const uint32_t index = (uint32_t)__builtin_ctz(present);
+		if (table->rounds[index].session_slot == session_slot)
+			return index;
+	}
+	return STEP_BATCH_MOST_SLOTS;
+}
+
 bool step_rounds_is_batch(const struct step_driver *driver)
 {
 	return driver != NULL && driver->program_count != 0 &&
@@ -270,6 +282,36 @@ result_status step_rounds_domain_attach(struct step_driver *driver,
 	return STATUS_OK;
 }
 
+bool step_slab_read(uint32_t prepared, const unsigned char *result_bytes,
+		    uint64_t sequence, uint32_t row_count,
+		    struct step_row_result *results)
+{
+	const uint32_t slab_count =
+		(prepared + STEP_BATCH_SLAB_ROWS - 1u) / STEP_BATCH_SLAB_ROWS;
+	uint32_t total = 0;
+	for (uint32_t slab = 0; slab < slab_count; slab++) {
+		struct step_result part;
+		const unsigned char *const area =
+			result_bytes +
+			(size_t)slab * STEP_BATCH_SLAB_RESULT_BYTES;
+		memcpy(&part, area, sizeof(part));
+		const uint32_t first = slab * STEP_BATCH_SLAB_ROWS;
+		const uint32_t remaining =
+			row_count > first ? row_count - first : 0u;
+		const uint32_t count = remaining < STEP_BATCH_SLAB_ROWS ?
+					       remaining :
+					       STEP_BATCH_SLAB_ROWS;
+		if (part.sequence != sequence || part.row_count != count ||
+		    part.reserved_zero != 0)
+			return false;
+		if (count != 0)
+			memcpy(&results[first], area + STEP_RESULT_BYTES,
+			       (size_t)count * sizeof(results[0]));
+		total += count;
+	}
+	return total == row_count;
+}
+
 result_status step_batch_result_take(struct step_driver *driver,
 				     const unsigned char *result_bytes,
 				     uint64_t sequence,
@@ -294,33 +336,10 @@ result_status step_batch_result_take(struct step_driver *driver,
 	struct step_round rounds[STEP_BATCH_MOST_SLOTS];
 	if (capacity == 0 || capacity > STEP_BATCH_MOST_SLOTS)
 		return STATUS_INVALID_ARGUMENT;
-	const uint32_t slab_count =
-		(program->row_count + STEP_BATCH_SLAB_ROWS - 1u) /
-		STEP_BATCH_SLAB_ROWS;
-	uint32_t total = 0;
-	for (uint32_t slab = 0; slab < slab_count; slab++) {
-		struct step_result part;
-		const unsigned char *const area =
-			result_bytes +
-			(size_t)slab * STEP_BATCH_SLAB_RESULT_BYTES;
-		memcpy(&part, area, sizeof(part));
-		const uint32_t first = slab * STEP_BATCH_SLAB_ROWS;
-		const uint32_t remaining =
-			row_count > first ? row_count - first : 0u;
-		const uint32_t count = remaining < STEP_BATCH_SLAB_ROWS ?
-					       remaining :
-					       STEP_BATCH_SLAB_ROWS;
-		if (part.sequence != sequence || part.row_count != count ||
-		    part.reserved_zero != 0)
-			return STATUS_DEVICE_ERROR;
-		if (count != 0)
-			memcpy(&results[first], area + STEP_RESULT_BYTES,
-			       (size_t)count * sizeof(results[0]));
-		total += count;
-	}
-	if (total != row_count)
+	if (!step_slab_read(program->row_count, result_bytes, sequence,
+			    row_count, results))
 		return STATUS_DEVICE_ERROR;
-	header = (struct step_result){ sequence, total, 0 };
+	header = (struct step_result){ sequence, row_count, 0 };
 	const bool drafts = step_drafts(rows, row_count);
 	if (drafts) {
 		const struct program_card_record *const card =

@@ -6,6 +6,34 @@
 #include "engine/library/block_scaled_linear/kernel_trunk_relaxed.cuh"
 #include "engine/library/block_scaled_linear/kernel_ordered_tile.cuh"
 
+/* DS41F_KERNEL_ORDERED_PAIR: grid y the blocks of 128 outputs of the first product, then those of the second, each
+ * block that of its own launch; the results in whole words */
+extern "C" __global__ void __launch_bounds__(WIDE_THREADS_SMALL,
+					     WIDE_BLOCKS_ORDERED_SMALL)
+	trunk_ordered_wide_bfloat16_64_pair(
+		struct trunk_ordered_pair_arguments pair, unsigned char *arena)
+{
+	struct trunk_relaxed_bfloat16_arguments own = pair.first;
+	const uint32_t first_blocks = own.output_size / RELAXED_WIDE_OUTPUTS;
+	struct relaxed_block_place place = relaxed_block_place_of();
+	if (place.output_block >= first_blocks) {
+		place.output_block -= first_blocks;
+		own.weights_offset = pair.second_weights_offset;
+		own.output_offset = pair.second_output_offset;
+		own.output_size =
+			(gridDim.y - first_blocks) * RELAXED_WIDE_OUTPUTS;
+	}
+	if (relaxed_cone_skips<WARPS_ALONG_ROWS_SMALL>(
+		    own.step_offset, own.cone_layer, arena, place.row_tile,
+		    own.row_count))
+		return;
+	const struct relaxed_wide_plan plan = relaxed_bfloat16_plan(
+		&own, arena, place.output_block * WIDE_TILES);
+	relaxed_wide_block<WARPS_ALONG_ROWS_SMALL, WARP_ROW_GROUPS,
+			   REFERENCE_ORDER, BFLOAT16_ROWS, true, true>(
+		&plan, place.row_tile);
+}
+
 /* The ordered instance's products of a draft step's few rows (--step_shell_kernels), on class 80 alone: grid (tiles
  * of both matrices, groups of 8 rows), linear_ordered_tile in place of a stage of 64 rows. A column past the rows
  * takes its group's first one again and stores nothing. */

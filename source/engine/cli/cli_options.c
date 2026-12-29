@@ -34,6 +34,7 @@
 #include "engine/program/numerics.h"
 #include "engine/program/step_records.h"
 #include "engine/topology/gpu_splits.h"
+#include "engine/topology/machine_topology.h"
 #include "engine/storage/io/storage_exl3.h"
 #include "engine/library/exl3/exl3_tc_records.h"
 #include "cli_model_folder.h"
@@ -302,6 +303,7 @@ uint32_t prefill_order =
 	16u /* --prefill_order_wait: with --prefill_order=2, the steps before the oldest's */
 #define PREFILL_ORDER_MOST_WAIT 1024u
 uint32_t prefill_order_wait = PREFILL_ORDER_DEFAULT_WAIT;
+uint32_t prefill_chat_turns; /* --prefill_chat_turns: the short turns of several chats first (front_end_seam.h) */
 uint32_t prefill_lead_chunks =
 	1u; /* --prefill_lead_chunks: the lead prompt's chunks a turn (front_end_seam.h) */
 uint32_t prefill_shared_chunks =
@@ -320,6 +322,7 @@ uint32_t prefill_chunk_rows;
 uint32_t prefill_decode_rows = PREFILL_SCHEDULING_AUTO;
 uint32_t prefill_decode_rounds = PREFILL_SCHEDULING_AUTO;
 uint32_t prefill_decode_waiters = PREFILL_SCHEDULING_AUTO;
+uint32_t prefill_focus_share;
 uint32_t prefill_decode_share = PREFILL_SCHEDULING_AUTO;
 uint32_t engram_shared; /* TP host gathers: identical table masks share one immutable staging block */
 uint32_t engram_ahead =
@@ -362,6 +365,7 @@ uint32_t draft_lone_fixed = 1;
 /* a lone session's round in up to so many steps that follow each other down the pipeline, two sessions' in up to two
  * each (draft_policy.h) */
 uint32_t draft_round_steps = 1;
+uint32_t draft_lone_rounds; /* 1: a lone session's also under the cost objective (draft_policy_lone) */
 uint32_t batch_plan_ties; /* the BATCH step plan cuts only between drafts of unequal reach (drafts only) */
 uint32_t wide_rows; /* 0: no wide steps; else a wide program of so many rows (model_program.h) */
 /* --rows: the most rows of an ordinary step, and (0: none) those of a narrower program beside it, which a step takes
@@ -404,6 +408,7 @@ const char *
 	layout_text; /* placement.h's layout text in place of the fill; NULL: the fill */
 uint32_t port = SERVER_DEFAULT_PORT;
 uint32_t queue_depth = SERVER_DEFAULT_QUEUE_DEPTH;
+uint32_t queue_pass_loads;
 uint32_t queue_overtakes; /* 0: a user's requests start in their order */
 uint32_t user_queue_depth; /* zero: half the global queue, at least one; all of it without a key file */
 const char *draft_usage = "compact";
@@ -538,13 +543,12 @@ void parse_given_words(int count, char *const *values)
 }
 
 /* cli_state.h */
-bool layout_given(void)
+bool word_given(const char *key)
 {
 	bool is_given = false;
 	for (int index = 0; index < given_word_count; index++)
 		is_given = is_given ||
-			   strncmp(given_words[index],
-				   "--layout=", strlen("--layout=")) == 0;
+			   strncmp(given_words[index], key, strlen(key)) == 0;
 	return is_given;
 }
 
@@ -561,7 +565,7 @@ static bool layout_as_needed(void)
 	if (needed == NULL || execution_placement != GPU_SPLIT_PP5 ||
 	    (layout_text != NULL && strcmp(layout_text, needed) == 0))
 		return true;
-	if (layout_given()) {
+	if (word_given("--layout=")) {
 		(void)fprintf(
 			stderr,
 			"refused: --layout: %s plans on this layout alone: %s\n",
@@ -582,17 +586,21 @@ result_status map_layout_as_needed(const struct pack_record *map_pack,
 	const char *tail_layout = NULL, *name = NULL;
 	if (gpu_splits[execution_placement].original_layers !=
 		    ORIGINAL_LAYERS_NEEDED ||
-	    model_options()->map_layout == NULL || layout_given())
+	    model_options()->map_layout == NULL || word_given("--layout="))
 		return STATUS_OK;
 	if (!model_options()->map_layout(
-		    map_pack, focus != NULL && strcmp(focus, "prefill") == 0,
-		    &tail, &tail_layout, &name)) {
+		    map_pack, &gpu_splits[execution_placement],
+		    focus != NULL && strcmp(focus, "prefill") == 0, &tail,
+		    &tail_layout, &name)) {
 		(void)fprintf(
 			stderr,
 			"refused: --layout: no layout of %s is measured for a map whose original tail starts at "
-			"layer %" PRIu32
-			": give --layout, the PRO holding only the map's original layers\n",
-			gpu_splits[execution_placement].name, tail);
+			"layer %" PRIu32 ": give --layout%s\n",
+			gpu_splits[execution_placement].name, tail,
+			gpu_splits[execution_placement].card_count ==
+					MACHINE_CMP_CARDS ?
+				"" :
+				", the PRO holding only the map's original layers");
 		return STATUS_UNSUPPORTED;
 	}
 	if (tail_layout != NULL) {
@@ -1249,6 +1257,11 @@ void session_defaults(uint32_t sessions)
 		prefill_decode_share = thin_rounds && prefill_decode_rows != 0 ?
 					       PREFILL_DECODE_DEFAULT_SHARE :
 					       0u;
+	/* The axis words supply the split's exceptions. Keep an explicit share, including zero, through a fit rerun. */
+	if (!decode_share_was_given && prefill_focus_share != 0 &&
+	    support->decode_share_several != 0 && prefill_decode_rows != 0 &&
+	    (thin_rounds || (batch_rows[0] != 0 && prefill_decode_share != 0)))
+		prefill_decode_share = support->decode_share_several;
 	/* TP4_FITQ (t3a, t5p, 13 Dec 2026): a 50K first token 0.4 to 1.0 % sooner from a launcher a card; t5n's trace
 	 * put the decode cost (-0.25 to -0.4 % one-stream) on the decode steps' launches, which front steps leave.
 	 * TP4_EXL3 (23 Dec 2026): a 53,865-token first token 13.304 s against 13.368, a 16,000-token
@@ -1386,6 +1399,8 @@ bool parse_arguments(int argument_count, char **arguments)
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--draft_lone_fixed=", &draft_lone_fixed, 0, 1, 1,
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
+		{ "--draft_lone_rounds=", &draft_lone_rounds, 0,
+		  DRAFT_LONE_ROUNDS, 1, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--draft_round_steps=", &draft_round_steps, 1,
 		  DRAFT_ROUND_STEPS, 1, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--chunks_in_flight=", &chunks_in_flight, 1,
@@ -1401,6 +1416,8 @@ bool parse_arguments(int argument_count, char **arguments)
 		  PREFILL_ORDER_SERIAL_TIES, 1, TAKEN_BY_SERVE },
 		{ "--prefill_order_wait=", &prefill_order_wait, 0,
 		  PREFILL_ORDER_MOST_WAIT, 1, TAKEN_BY_SERVE },
+		{ "--prefill_chat_turns=", &prefill_chat_turns, 0, 1, 1,
+		  TAKEN_BY_SERVE },
 		{ "--prefill_lead_chunks=", &prefill_lead_chunks, 1,
 		  PREFILL_LEAD_MOST_CHUNKS, 1, TAKEN_BY_SERVE },
 		{ "--prefill_shared_chunks=", &prefill_shared_chunks, 0, 1, 1,
@@ -1413,6 +1430,8 @@ bool parse_arguments(int argument_count, char **arguments)
 		  TAKEN_BY_SERVE },
 		{ "--prefill_decode_rounds=", &prefill_decode_rounds, 1,
 		  PREFILL_DECODE_MOST_ROUNDS, 1, TAKEN_BY_SERVE },
+		{ "--prefill_focus_share=", &prefill_focus_share, 0,
+		  PREFILL_FOCUS_SHARE, 1, TAKEN_BY_SERVE },
 		{ "--prefill_decode_share=", &prefill_decode_share, 0,
 		  PREFILL_DECODE_MOST_SHARE, 1, TAKEN_BY_SERVE },
 		{ "--prefill_chunk_rows=", &prefill_chunk_rows, 0,
@@ -1479,6 +1498,8 @@ bool parse_arguments(int argument_count, char **arguments)
 		  TAKEN_BY_SERVE },
 		{ "--queue_depth=", &queue_depth, 1, SERVER_MOST_WAITING, 1,
 		  TAKEN_BY_SERVE },
+		{ "--queue_pass_loads=", &queue_pass_loads, 0,
+		  SERVER_PASS_LOADS, 1, TAKEN_BY_SERVE },
 		{ "--queue_overtakes=", &queue_overtakes, 0,
 		  SERVER_MOST_WAITING, 1, TAKEN_BY_SERVE },
 		{ "--user_queue_depth=", &user_queue_depth, 1,
@@ -1598,6 +1619,9 @@ bool parse_arguments(int argument_count, char **arguments)
 	bool words_given[WORD_OPTIONS] = { false };
 	for (size_t option = 0; option < WORD_OPTIONS; option++)
 		*word_options[option].value = 0;
+	bool draft_lone_rounds_given = false;
+	bool prefill_chat_turns_given = false;
+	bool prefill_focus_share_given = false;
 	bool placement_was_given = false;
 	bool speculative_was_given = false;
 	bool depth_was_given = false;
@@ -1749,6 +1773,15 @@ bool parse_arguments(int argument_count, char **arguments)
 				decode_share_was_given ||
 				(is_taken && scanned[index]->numbers ==
 						     &prefill_decode_share);
+			if (is_taken &&
+			    scanned[index]->numbers == &draft_lone_rounds)
+				draft_lone_rounds_given = true;
+			if (is_taken &&
+			    scanned[index]->numbers == &prefill_chat_turns)
+				prefill_chat_turns_given = true;
+			if (is_taken &&
+			    scanned[index]->numbers == &prefill_focus_share)
+				prefill_focus_share_given = true;
 			parallel_launch_was_given =
 				parallel_launch_was_given ||
 				(is_taken && scanned[index]->numbers ==
@@ -2195,29 +2228,53 @@ bool parse_arguments(int argument_count, char **arguments)
 	if (startup_policy_prepare(&policy_request, &policy) != STATUS_OK)
 		return parse_refused(
 			"--numerics",
-			"exact needs the reference CMP order and runs on PP5, PP5_A4NX, PP5_FITQ2, TP4_PRO and "
-			"TP4_EXL3 alone (the TP2 and TP5 splits, TP4_A4NX, TP4_FITQ and TP4_FITQ2 take relaxed or "
+			"exact needs the reference CMP order and runs on PP5, PP5_A4NX, PP5_FITQ2, PP4_FITQ2, TP4_PRO "
+			"and TP4_EXL3 alone (the TP2 and TP5 splits, TP4_A4NX, TP4_FITQ and TP4_FITQ2 take relaxed or "
 			"fast)");
+	if (prefill_focus_share_given &&
+	    model_options()->splits[execution_placement].focus_shares == NULL)
+		return parse_refused("--prefill_focus_share",
+				     "this split has no shares by focus");
+	if (draft_lone_rounds_given &&
+	    gpu_splits[execution_placement].shape != GPU_SPLIT_PIPELINE)
+		return parse_refused("--draft_lone_rounds",
+				     "only on a pipeline");
 	if (gpu_splits[execution_placement].shape != GPU_SPLIT_PIPELINE &&
 	    layout_text != NULL)
 		return parse_refused(
 			"--layout",
-			"the pipeline splits' (PP5, PP5_A4NX, PP5_FITQ2) alone");
+			"the pipeline splits' (PP5, PP5_A4NX, PP5_FITQ2, PP4_FITQ2) alone");
 	if (!layout_as_needed())
 		return false;
 	numerics = policy.numerics;
 	cmp_order = policy.cmp_order;
+	if (prefill_chat_turns_given &&
+	    model_options()->splits[execution_placement].mixed_chunks_default ==
+		    0)
+		return parse_refused("--prefill_chat_turns",
+				     "only on splits with mixed chunks");
 	if (prefill_shared_chunks == 1u && !shared_chunks_are_possible())
 		return parse_refused(
 			"--prefill_shared_chunks",
-			"PP5's and PP5_FITQ2's alone, with the reference CMP order (--cmp_order=relaxed sums by a "
-			"step's rows: another prompt would change an answer), in turns (--prefill_order=0, "
+			"PP5's, PP5_FITQ2's and PP4_FITQ2's alone, with the reference CMP order (--cmp_order=relaxed "
+			"sums by a step's rows: another prompt would change an answer), in turns (--prefill_order=0, "
 			"--prefill_prompt_chunks=1), with the exact plan and no cap on its chunks");
 	if (prefill_mixed_chunks_applied() != 0 &&
 	    prefill_shared_chunks_applied() == 0)
 		return parse_refused(
 			"--prefill_mixed_chunks",
 			"with chunks that hold several prompts' rows alone (--prefill_shared_chunks=1)");
+	if (prefill_chat_turns != 0 &&
+	    (prefill_mixed_chunks_applied() == 0 ||
+	     prefill_ladder_halves == 0 || prefill_lead_chunks != 1u))
+		return parse_refused(
+			"--prefill_chat_turns",
+			"with --prefill_mixed_chunks=1 or 2, --prefill_ladder_halves=1 and --prefill_lead_chunks=1");
+	if (prefill_chat_turns != 0 && !serve_half_chunk_is_made())
+		return parse_refused(
+			"--prefill_chat_turns",
+			"with full steps of half --wide_rows: --wide_rows of 128 or more, and --prefill_ladder_1024=1 "
+			"above 1536");
 	if (prefill_ladder_halves == 1u && prefill_shared_chunks_applied() == 0)
 		return parse_refused(
 			"--prefill_ladder_halves",
@@ -2227,6 +2284,9 @@ bool parse_arguments(int argument_count, char **arguments)
 		return false;
 	if (!model_refusals_none(MODEL_REFUSALS_TENSOR))
 		return false;
+	if (queue_pass_loads != 0 && cache_scope != SERVER_CACHE_SESSION)
+		return parse_refused("--queue_pass_loads",
+				     "requires --cache_scope=0");
 	if (session_fork != 0 && cache_scope != SERVER_CACHE_SESSION)
 		return parse_refused("--session_fork", "needs --cache_scope=0");
 	if (!model_refusals_none(MODEL_REFUSALS_PREFIX))

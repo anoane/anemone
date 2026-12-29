@@ -267,17 +267,23 @@ bool ds41f_test_attention_plan_run(struct test_linear_card *card,
     description.head_count = plan->head_count;
     description.order = order;
     description.arithmetic_class = card->arithmetic_class;
-    description.window_mode = plan->block_window ? DS41F_ATTENTION_CORE_WINDOW_BLOCK :
-						   DS41F_ATTENTION_CORE_WINDOW_CAUSAL;
+    description.window_mode = plan->block_window ?
+				      DS41F_ATTENTION_CORE_WINDOW_BLOCK :
+				      DS41F_ATTENTION_CORE_WINDOW_CAUSAL;
     description.softmax_once = plan->softmax_once ? 1u : 0u;
     description.row_blocks = plan->row_blocks;
-    description.output_compact = plan->is_step ? 1u : 0u;
+    description.output_compact = plan->is_step || plan->is_compact ? 1u : 0u;
     const bool in_three = plan->softmax_once &&
 			  order == LINEAR_ORDER_REFERENCE &&
 			  card->arithmetic_class == ARITHMETIC_CLASS_SM_80;
-    const bool is_joined = plan->row_blocks ==
-				   DS41F_ATTENTION_CORE_ROWS_JOINED &&
-			   plan->head_count == DS41F_HEADS_VALUE;
+    const bool is_span = plan->row_blocks == DS41F_ATTENTION_CORE_ROWS_SPAN;
+    const bool is_rank = plan->row_blocks == DS41F_ATTENTION_CORE_ROWS_RANK;
+    const bool is_row_form =
+	    plan->row_blocks != 0 &&
+	    plan->head_count ==
+		    (is_rank ? DS41F_STEP_CORE_HEADS : DS41F_HEADS_VALUE);
+    const bool is_joined = is_row_form &&
+			   plan->row_blocks >= DS41F_ATTENTION_CORE_ROWS_JOINED;
     return test_linear_card_has_room(card) &&
 	   plan_lay_out(card, data, plan, &description) &&
 	   test_linear_expect_status(
@@ -301,10 +307,17 @@ bool ds41f_test_attention_plan_run(struct test_linear_card *card,
 					    DS41F_ATTENTION_CORE_MOST_LAUNCHES),
 		   "the softmax once a row: three launches, two joined") &&
 	   test_linear_expect(
-		   !in_three || plan->row_blocks == 0 ||
-			   plan->head_count != DS41F_HEADS_VALUE ||
-			   launches[0].kernel ==
-				   kernels->attention_core_row_scores,
+		   !in_three || !is_row_form ||
+			   (launches[0].kernel ==
+				    (is_rank ?
+					     kernels->attention_core_rank_scores :
+				     is_span ?
+					     kernels->attention_core_span_scores :
+					     kernels->attention_core_row_scores) &&
+			    launches[0].grid[LAUNCH_DIMENSIONS - 1] ==
+				    (is_span || is_rank ?
+					     DS41F_ATTENTION_CORE_SPAN_SCORE_BLOCKS :
+					     1u)),
 		   "the row form's kernels") &&
 	   (!plan->scores_held ||
 	    scores_hold(card, &description, launches, launch_count)) &&

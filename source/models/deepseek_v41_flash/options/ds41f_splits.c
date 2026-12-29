@@ -81,6 +81,10 @@ static const char *const tp4_fitq_batch_fit_rungs[] = {
  * and no context: the hybrid map of 1214 holds two sessions of 1M on the rotation rung, and with the lane none (21 Dec
  * 2026); one session has nothing to run beside it */
 #define TP4_FITQ_SPARE_WORD "--decode_lane=0"
+/* Shared chunks on PP5 keep one chunk a turn. PP5_FITQ2 also gives shorter prompts longer turns. */
+#define PP5_MIXED_CHUNKS 1u
+#define PP5_FITQ2_MIXED_CHUNKS 2u
+
 /* the screened head's 84 MiB on the PRO (knob_defaults sets it): no default costs a session */
 #define PP5_SPARE_WORD "--head_screen=0"
 
@@ -160,6 +164,22 @@ static const char *const tp4_exl3_memory_keys[] = {
 	.fit_rung_order_note = TP4_FITQ_ORDER_NOTE,                    \
 	.fit_spare_word = TP4_FITQ_SPARE_WORD
 
+/* --prefill_focus_share=1 on TP4_FITQ2: the decoders' share of the time beside a prompt by --focus; any other focus has
+ * DS41F_FITQ2_FOCUS_SHARE */
+static const struct axis_split_word tp4_fitq2_shares[] = {
+	{ NULL, "decode", NULL, "--prefill_decode_share=60" },
+	{ NULL, "prefill", NULL, "--prefill_decode_share=22" },
+	{ NULL, NULL, NULL, NULL }
+};
+
+/* TP4_FITQ2's BATCH without it: the prompt's part of the time as v0.0.22-beta had it, where --focus asks for the prompt
+ * (DS41F_FITQ2_DECODE_SHARE) */
+static const struct axis_split_word tp4_fitq2_batch_words[] = {
+	{ NULL, "prefill", NULL, "--prefill_decode_share=22" },
+	{ NULL, "ttft", NULL, "--prefill_decode_share=22" },
+	{ NULL, NULL, NULL, NULL }
+};
+
 /* TP4_FITQ2's BATCH: the rotation four ways by layer in place of the set's three ways, beside its draft layers on every
  * card. The ranks' weights are level, so at 1M the four sessions keep chunks of 2,048 rows (167 MiB over the budget at
  * least; the three-way set holds 3 there, and 4 at 1,024 rows with the draft on card 0; host fit, 27 Dec 2026): 60K
@@ -181,7 +201,7 @@ static const struct axis_split_word tp4_fitq2_words[] = {
 	{ NULL, NULL, NULL, NULL }
 };
 
-/* PP5_FITQ2's words of its own (3.25 bpw map, 28 Dec 2026).
+/* PP5_FITQ2's words of its own (3.25 bpw map, 28 Dec 2026), PP4_FITQ2's too: the figures are PP5_FITQ2's.
  * Its decode lane by --focus, beside its defaults (DS41F_PP5_FITQ2_DECODE_LANE): prefill and ttft have two steps in
  * flight: a cold 60K's first token after 14.4 to 15.7 s, 3 | 5 | 8 | 12 | 15 users beside it at 129 | 219 | 299 | 249 |
  * 259 tok/s.
@@ -190,7 +210,10 @@ static const struct axis_split_word tp4_fitq2_words[] = {
  * values keep the split's own draft.
  * --concurrency=multiple keeps the default's five steps in flight: the rows' eight are of a split whose steps take one
  * user each, and a step takes several here only while more sessions are ready than steps can still leave
- * (DS41F_PP5_FITQ2_PAIR_USERS). */
+ * (DS41F_PP5_FITQ2_PAIR_USERS).
+ * --draft_probe_rounds where the cost objective may choose the depth: a round it gives no draft computes none for the
+ * next, which then has none either, until the probe. At 8 one weak draft costs a user seven rounds.
+ * --concurrency=single, whose rate objective has a draft computed every round, keeps 8. */
 static const struct axis_split_word pp5_fitq2_words[] = {
 	{ NULL, "prefill", NULL, "--decode_lane=2" },
 	{ NULL, "ttft", NULL, "--decode_lane=2" },
@@ -204,6 +227,8 @@ static const struct axis_split_word pp5_fitq2_words[] = {
 	{ NULL, NULL, "single", "--draft_row_us=1450" },
 	{ NULL, NULL, "single", "--draft_round_steps=2" },
 	{ NULL, NULL, "single", "--draft_session_acceptance=0" },
+	{ NULL, NULL, "balanced", "--draft_probe_rounds=3" },
+	{ NULL, NULL, "multiple", "--draft_probe_rounds=3" },
 	{ NULL, NULL, "multiple", "--pipeline_steps=5" },
 	{ NULL, NULL, NULL, NULL }
 };
@@ -222,7 +247,8 @@ static const struct axis_split_word pp5_fitq2_words[] = {
 		"lossy (R&D); the exact reference runs on GPU split PP5."
 
 /* startup_policy_prepare and startup_policy_admit: PP5 is admitted at either CMP order, the TP splits at the
- * reference order (TP5 is not admitted); exact numerics are served on PP5, PP5_A4NX, PP5_FITQ2, TP4_PRO and TP4_EXL3;
+ * reference order (TP5 is not admitted); exact numerics are served on PP5, PP5_A4NX, PP5_FITQ2, PP4_FITQ2, TP4_PRO and
+ * TP4_EXL3;
  * without --cmp_order exact numerics and the TP splits take the reference order, the pipelines' and TP5's relaxed or
  * fast ones the relaxed order; TP4_A4NX, TP4_FITQ and TP4_FITQ2 take relaxed numerics without --numerics; a serve of
  * several sessions with the device draft runs PP5's flights or the TP depth, TP4_EXL3 takes the rate objective there,
@@ -235,7 +261,7 @@ const struct model_split_support ds41f_splits[GPU_SPLITS] = {
 			    .pipeline_steps_several =
 				    DS41F_ORIGINAL_PP5_MULTI_PIPELINE_STEPS,
 			    .engram_step_io_default = true,
-			    .shares_chunks = true,
+			    .mixed_chunks_default = PP5_MIXED_CHUNKS,
 			    .fit_spare_word = PP5_SPARE_WORD },
 	[GPU_SPLIT_TP5] = { .cmp_order_default = CMP_ORDER_RELAXED },
 	[GPU_SPLIT_TP4_PRO] = { .admitted_at_reference = true,
@@ -284,6 +310,10 @@ const struct model_split_support ds41f_splits[GPU_SPLITS] = {
 	[GPU_SPLIT_TP4_FITQ] = { TP4_FITQ_SUPPORT },
 	[GPU_SPLIT_TP4_FITQ2] = { TP4_FITQ_SUPPORT, .batch_every_session = true,
 				  .axis_words = tp4_fitq2_words,
+				  .focus_shares = tp4_fitq2_shares,
+				  .batch_words = tp4_fitq2_batch_words,
+				  .decode_share_several =
+					  DS41F_FITQ2_FOCUS_SHARE,
 				  FITQ2_AXIS_TEXTS("TP4_FITQ2", "TP4_FITQ") },
 	/* PP5's pipeline over a hybrid map (the CMPs' routed experts A4NX, the PRO's original): PP5's policy, its
 	 * attention and shared experts PP5's arithmetic */
@@ -300,10 +330,23 @@ const struct model_split_support ds41f_splits[GPU_SPLITS] = {
 				  .pipeline_steps_several =
 					  DS41F_ORIGINAL_PP5_MULTI_PIPELINE_STEPS,
 				  .engram_step_io_default = true,
-				  .shares_chunks = true,
+				  .mixed_chunks_default =
+					  PP5_FITQ2_MIXED_CHUNKS,
 				  .fit_spare_word = PP5_SPARE_WORD,
 				  .axis_words = pp5_fitq2_words,
 				  FITQ2_AXIS_TEXTS("PP5_FITQ2", "PP5_A4NX") },
+	/* PP5_FITQ2 without the PRO: its policy and its words over four cards */
+	[GPU_SPLIT_PP4_FITQ2] = { .admitted = true,
+				  .admits_exact = true,
+				  .cmp_order_default = CMP_ORDER_RELAXED,
+				  .pipeline_steps_several =
+					  DS41F_ORIGINAL_PP5_MULTI_PIPELINE_STEPS,
+				  .engram_step_io_default = true,
+				  .mixed_chunks_default =
+					  PP5_FITQ2_MIXED_CHUNKS,
+				  .fit_spare_word = PP5_SPARE_WORD,
+				  .axis_words = pp5_fitq2_words,
+				  FITQ2_AXIS_TEXTS("PP4_FITQ2", "PP5_A4NX") },
 };
 
 _Static_assert(DS41F_LADDER_FINE_COUNT <= MODEL_LADDER_FINE_MOST,

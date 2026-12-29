@@ -120,12 +120,14 @@ extern uint32_t prefill_order;
 extern uint32_t prefill_decode_rows;
 extern uint32_t prefill_decode_rounds;
 extern uint32_t prefill_decode_waiters;
+extern uint32_t prefill_focus_share;
 extern uint32_t prefill_decode_share;
 extern uint32_t prefill_first;
 extern uint32_t prefill_prompt_chunks;
 extern uint32_t draft_learned_acceptance;
 extern uint32_t draft_session_acceptance;
 extern uint32_t draft_lone_fixed;
+extern uint32_t draft_lone_rounds;
 extern uint32_t draft_round_steps;
 extern uint32_t batch_plan_ties;
 extern uint32_t wide_rows;
@@ -169,7 +171,7 @@ void snapshot_source_loaded(struct pack_record *opened_pack);
 void snapshot_source_close(void);
 bool snapshot_source_is_open(void);
 
-/* cli_fitq2.c: a FITQ 2.0 folder beside the original weights (GPU splits TP4_FITQ2 and PP5_FITQ2). */
+/* cli_fitq2.c: a FITQ 2.0 folder beside the original weights (GPU splits TP4_FITQ2, PP5_FITQ2 and PP4_FITQ2). */
 bool take_fitq2_dir(const char *argument); /* --fitq2_dir=FOLDER[,FOLDER...] */
 bool fitq2_dir_is_given(void);
 bool fitq2_split_selected(void);
@@ -361,8 +363,9 @@ bool sessions_refused(const struct slot_fit *fit,
 	       tails' and --prefill_thin_tail's six and twelve past the slack */
 #define MOST_PROGRAMS                                                         \
 	(MOST_THIN_PROGRAMS + PROGRAM_BATCH_COSTS + 2 * MOST_CHUNK_PROGRAMS + \
-	 EXTRA_CHUNK_PROGRAMS + SHARED_STEP_MOST_USERS -                      \
-	 1u) /* and wide and full ones, the knobs', and those of two to four drafting sessions */
+	 EXTRA_CHUNK_PROGRAMS + SHARED_STEP_MOST_USERS - 1u +                 \
+	 SHARED_STEP_MOST_USERS - SHARED_SLABS_LEAST_USERS +                  \
+	 1u) /* and wide and full ones, the knobs', and those of two to four drafting sessions, in two slabs too */
 enum serve_program_rule {
 	SERVE_BATCH_ROWS, /* --batch_rows on a TP split, in place of the thin ones */
 	SERVE_THIN_ROWS, /* 1, 2, --rows' second count and the most rows a step */
@@ -388,6 +391,13 @@ struct serve_programs {
 	bool verifiers_given; /* --batch_verifiers, each BATCH program's not 0 */
 };
 void serve_programs_choose(bool tensor, struct serve_programs *chosen);
+/* Whether a pipeline's serve has a FULL program of half --wide_rows, which --prefill_chat_turns takes. */
+bool serve_half_chunk_is_made(void);
+/* Final fitted queues. users and lane_users are the prepared drafting widths. */
+void serve_pair_notices(FILE *out,
+			const struct engine_description_record *description,
+			uint32_t rows, uint32_t users, uint32_t lane_users,
+			uint32_t beside);
 bool model_images_are_enabled(const struct model_program_operations *model,
 			      const struct model_plan *model_plan);
 /* The cards a serve takes, numbered and described by backend, and their arithmetic (run_program's card step) */
@@ -433,7 +443,7 @@ MUST_CHECK result_status plan_grown(struct model_plan *grown_plan);
 
 /* REUSE-IgnoreStart: the tag below is the printed notice's, not this file's */
 #define PROGRAM_ATTRIBUTION_NOTICE                                                               \
-	"Anemone v0.0.22-beta\nCopyright (C) 2026 Fabiano Anemone <fabiano.anemone@gmail.com>\n" \
+	"Anemone v0.0.23-beta\nCopyright (C) 2026 Fabiano Anemone <fabiano.anemone@gmail.com>\n" \
 	"SPDX-License-Identifier: AGPL-3.0-or-later\n" /* REUSE-IgnoreEnd */
 #define NANOSECONDS_PER_SECOND 1e9
 #define DECIMAL_BASE 10
@@ -523,6 +533,7 @@ extern uint32_t session_directory_mib;
 extern uint32_t prefill_margin;
 extern uint32_t prefill_fast_plan;
 extern uint32_t prefill_order_wait;
+extern uint32_t prefill_chat_turns;
 extern uint32_t prefill_lead_chunks;
 #define PREFILL_SHARED_CHUNKS_AUTO \
 	UINT32_MAX /* prefill_shared_chunks_applied */
@@ -557,6 +568,7 @@ extern const char *session_directory;
 extern uint32_t port;
 extern uint32_t queue_depth;
 extern uint32_t user_queue_depth;
+extern uint32_t queue_pass_loads;
 extern uint32_t queue_overtakes;
 extern const char *draft_usage;
 extern const char *calls_parsing;
@@ -617,13 +629,13 @@ MUST_CHECK result_status map_descriptor_check(const char *tables,
  * is kept; a tail with no measured layout is refused, naming --layout */
 MUST_CHECK result_status
 map_layout_as_needed(const struct pack_record *map_pack, const char *focus);
-/* A --layout word is among the user's own (parse_given_words) */
-bool layout_given(void);
+/* A word that starts with key ("--layout=") is among the user's own (parse_given_words) */
+bool word_given(const char *key);
 bool tensor_placement_selected(void);
 bool image_prefix_is_off(void);
 /* whether the run's split, CMP order and prefill values let chunks hold several prompts' rows; and
  * --prefill_shared_chunks as the engine takes it: the given value, else 1 for such a serve; and --prefill_mixed_chunks:
- * the given value, else 1 with shared chunks (PREFILL_MIXED_CHUNKS_DEFAULT) */
+ * the given value, else the split's mixed_chunks_default with shared chunks, else 0 */
 bool shared_chunks_are_possible(void);
 uint32_t prefill_shared_chunks_applied(void);
 uint32_t prefill_mixed_chunks_applied(void);

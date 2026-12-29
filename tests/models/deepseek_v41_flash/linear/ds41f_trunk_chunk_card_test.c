@@ -5,7 +5,9 @@
  * linear.h's direct prepare functions; the selected reference order must match every output byte at 64, 256 and
  * 1,024 rows. Joined projections and the complete shared expert also compare every intermediate, including the
  * unchanged quantizer's codes, exponents and operands. All of it runs twice: with the reference order's kernels as a
- * chunk has them, and with those that write whole words (--core_row_blocks=3), the quantizer's too. Attention, routed
+ * chunk has them, and with those that write whole words (--core_row_blocks=3), the quantizer's too. Then
+ * wq_a and wkv of a tensor split's half, 512 and 1,024 bfloat16 rows, by one launch (DS41F_KERNEL_ORDERED_PAIR)
+ * against the base's two. Attention, routed
  * experts and recurrent state are outside this trunk fixture; the host program test holds their slab order and data
  * flow. --time adds base/ordered/relaxed products and one-row decode, after an L2 flush, with trace markers for GPU
  * timing (the host wait has a polling floor).
@@ -761,6 +763,102 @@ static void every_product_run(struct test_linear_card *card, bool is_timed)
 	}
 }
 
+/* wq_a and wkv over the same bfloat16 rows: one launch of the pair kernel against the base's launch of each. */
+static void pair_run(struct test_linear_card *card)
+{
+	static const struct trunk_shape both = {
+		"pair wq_a+wkv",	  { 1280, 512 }, 5120, 1, 1, 1,
+		LINEAR_WIDE_GROUP_BLOCKS, true
+	};
+	static const struct trunk_shape alone[MATRICES] = {
+		{ "wq_a",
+		  { 1280, 0 },
+		  5120,
+		  1,
+		  1,
+		  1,
+		  LINEAR_WIDE_GROUP_BLOCKS,
+		  true },
+		{ "wkv",
+		  { 512, 0 },
+		  5120,
+		  1,
+		  1,
+		  1,
+		  LINEAR_WIDE_GROUP_BLOCKS,
+		  true }
+	};
+	static const uint32_t half_rows[] = { MOST_ROWS / 2u, MOST_ROWS };
+	struct shape_case made = { .shape = &both };
+	uint32_t pair_kernel = BACKEND_NO_KERNEL;
+	test_linear_context("%s", both.name);
+	test_linear_card_clear(card);
+	bool is_ready =
+		test_linear_expect_status(
+			backend_cuda_value.kernel_prepare(
+				card->card, DS41F_MODULE_TRUNK_RELAXED,
+				DS41F_KERNEL_ORDERED_PAIR,
+				sizeof(struct trunk_ordered_pair_arguments),
+				&pair_kernel),
+			STATUS_OK, "the pair kernel is prepared") &&
+		shape_lay_out(card, &made, COUNT_OF(shapes)) &&
+		test_linear_card_load(card);
+	for (uint32_t index = 0; index < COUNT_OF(half_rows) && is_ready;
+	     index++) {
+		const uint32_t rows = half_rows[index];
+		struct kernel_launch base[MATRICES], ordered[MATRICES];
+		struct trunk_relaxed_bfloat16_arguments records[MATRICES];
+		for (uint32_t matrix = 0; matrix < MATRICES && is_ready;
+		     matrix++) {
+			struct shape_case own = made;
+			own.shape = &alone[matrix];
+			own.matrix_count = 1u;
+			own.matrices[0] = made.matrices[matrix];
+			for (uint32_t variant = 0; variant < VARIANTS;
+			     variant++)
+				own.outputs[variant][0] =
+					made.outputs[variant][matrix];
+			is_ready =
+				launch_prepare(card, &own, rows, BASE,
+					       &base[matrix]) &&
+				launch_prepare(card, &own, rows, ORDERED,
+					       &ordered[matrix]) &&
+				test_linear_expect(
+					ordered[matrix].argument_byte_count ==
+						sizeof(records[matrix]),
+					"an ordered wide launch has the wide record");
+			if (is_ready)
+				memcpy(&records[matrix],
+				       ordered[matrix].argument,
+				       sizeof(records[matrix]));
+		}
+		if (!is_ready)
+			break;
+		const struct trunk_ordered_pair_arguments pair = {
+			records[0], records[1].weights_offset,
+			records[1].output_offset
+		};
+		struct kernel_launch joined = ordered[0];
+		joined.kernel = pair_kernel;
+		joined.grid[1] += ordered[1].grid[1];
+		joined.argument_byte_count = sizeof(pair);
+		memcpy(joined.argument, &pair, sizeof(pair));
+		is_ready = test_linear_card_run(card, base, MATRICES) &&
+			   test_linear_card_run(card, &joined, 1) &&
+			   test_linear_card_fetch(card) &&
+			   joined_outputs_compare(card, &made, rows);
+		if (is_ready)
+			(void)printf("PAIR rows=%" PRIu32
+				     ": every output byte equals base\n",
+				     rows);
+	}
+	if (is_ready) {
+		(void)test_linear_card_expect_untouched(
+			card, made.values, "the pair's rows are only read");
+		(void)test_linear_card_expect_weights_untouched(card);
+	}
+}
+
 int main(int argument_count, char **arguments)
 {
 	static struct test_linear_card card;
@@ -836,6 +934,7 @@ int main(int argument_count, char **arguments)
 				"WORDS: the kernels that write whole words\n");
 			every_product_run(&card, is_timed);
 		}
+		pair_run(&card);
 	}
 	test_linear_card_close(&card);
 	if (test_linear_failures() != 0) {

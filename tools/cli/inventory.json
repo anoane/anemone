@@ -368,6 +368,14 @@
     "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
   },
   {
+    "name": "draft_lone_rounds",
+    "variable": "&draft_lone_rounds",
+    "least": "0",
+    "most": "DRAFT_LONE_ROUNDS",
+    "count": "1",
+    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
+  },
+  {
     "name": "draft_round_steps",
     "variable": "&draft_round_steps",
     "least": "1",
@@ -424,6 +432,14 @@
     "commands": "TAKEN_BY_SERVE"
   },
   {
+    "name": "prefill_chat_turns",
+    "variable": "&prefill_chat_turns",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_SERVE"
+  },
+  {
     "name": "prefill_lead_chunks",
     "variable": "&prefill_lead_chunks",
     "least": "1",
@@ -468,6 +484,14 @@
     "variable": "&prefill_decode_rounds",
     "least": "1",
     "most": "ANEMONE_PREFILL_DECODE_MOST_ROUNDS",
+    "count": "1",
+    "commands": "TAKEN_BY_SERVE"
+  },
+  {
+    "name": "prefill_focus_share",
+    "variable": "&prefill_focus_share",
+    "least": "0",
+    "most": "PREFILL_FOCUS_SHARE",
     "count": "1",
     "commands": "TAKEN_BY_SERVE"
   },
@@ -740,6 +764,14 @@
     "variable": "&queue_depth",
     "least": "1",
     "most": "ANEMONE_SERVER_MOST_WAITING",
+    "count": "1",
+    "commands": "TAKEN_BY_SERVE"
+  },
+  {
+    "name": "queue_pass_loads",
+    "variable": "&queue_pass_loads",
+    "least": "0",
+    "most": "SERVER_PASS_LOADS",
     "count": "1",
     "commands": "TAKEN_BY_SERVE"
   },

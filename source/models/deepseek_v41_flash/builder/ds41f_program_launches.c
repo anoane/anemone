@@ -368,6 +368,18 @@ static bool cone_step_of(const struct ds41f_builder *b,
 	return true;
 }
 
+/* The rows of a router's product at which DS41F_KERNEL_DENSE_ROUTER was measured faster than 64 outputs a block: a
+ * rank's share of a half of 512 or 1,024 rows, a pipeline's chunk. */
+static bool router_rows_measured(uint32_t rows)
+{
+	static const uint32_t measured[] = { 128u, 256u, 1024u };
+	const uint32_t count = sizeof(measured) / sizeof(measured[0]);
+	uint32_t index = 0;
+	while (index < count && measured[index] != rows)
+		index++;
+	return index < count;
+}
+
 /* A dense product; with cone_layer (a full program's decoder layer) and a wide launch, DENSE_CONE_ROWS. */
 MUST_CHECK result_status ds41f_dense_cone(struct ds41f_builder *b,
 					  const struct ds41f_tensor *weights,
@@ -407,6 +419,16 @@ MUST_CHECK result_status ds41f_dense_cone(struct ds41f_builder *b,
 	struct kernel_launch *const launch = ds41f_slots(b, 1);
 	const result_status status =
 		dense_linear_prepare(&description, b->arena, &b->dense, launch);
+	if (status == DS41F_OK &&
+	    b->staged_router_kernel != BACKEND_NO_KERNEL &&
+	    launch->kernel ==
+		    b->dense.staged_products[DENSE_STAGED_WIDTHS - 1u] &&
+	    shape->input_size == DS41F_HIDDEN &&
+	    shape->output_size == DS41F_EXPERTS &&
+	    output_type == DS41F_ELEMENT_F32 && router_rows_measured(b->rows)) {
+		launch->kernel = b->staged_router_kernel;
+		launch->grid[0] = DS41F_EXPERTS / DS41F_DENSE_ROUTER_OUTPUTS;
+	}
 	if (status == DS41F_OK)
 		ds41f_step_shell_dense(b, &description, launch);
 	if (status == DS41F_OK &&

@@ -21,11 +21,17 @@
 #include "models/deepseek_v41_flash/hyper_connection/ds41f_hyper_connection_records.h"
 #include "engine/library/block_scaled_linear/linear_records.h"
 #include "engine/program/step_records.h"
+#include "engine/cli/cli_row_logits.h"
 #include "engine/library/product_records.h"
 #include "engine/storage/load/loader.h"
 #include "engine/library/block_scaled_linear/relaxed_linear_records.h"
 #include "models/deepseek_v41_flash/moe/ds41f_router_records.h"
 #include "engine/library/sampling/sampler_records.h"
+#include "engine/library/exl3/exl3_tc_records.h"
+#include "engine/runtime/step/step.h"
+#include "engine/runtime/step/step_validation.h"
+#include "support/engram_pack.h"
+#include "support/step_model_numbers.h"
 #include "support/host_memory_backend.h"
 #include "support/memory_storage.h"
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
@@ -58,6 +64,8 @@
 #define PAIR_USERS_FROM 7u
 #define LANE_PAIR_USERS_FROM 9u
 #define LANE_PAIR_STEPS 3u
+#define CARD_WAIT_NANOSECONDS 1000000000u
+#define STEP_FLOOR 0x1p-7f /* of a FITQ 2.0 layer's rows */
 #define COUNT_OF(table) ((uint32_t)(sizeof(table) / sizeof((table)[0])))
 
 static int failures;
@@ -501,7 +509,8 @@ static void check_draft(const struct ds41f_plan *plan,
 	       "each draft stage has block attention and 128/3 routing, with one kept final");
 	uint32_t at = head + DRAFT_HEAD_LAUNCHES;
 	for (uint32_t position = 0; position < DS41F_DRAFT_BLOCK; position++) {
-		struct ds41f_draft_markov_bias_arguments markov;
+		/* As for confidence below, keep GCC's 64-byte move off ASan's fake stack. */
+		static struct ds41f_draft_markov_bias_arguments markov;
 		struct sampler_arguments sampler;
 		launch = launch_at(program, first, at++);
 		memcpy(&markov, launch->argument, sizeof(markov));
@@ -763,10 +772,11 @@ static void check_pair(const struct ds41f_plan *plan,
 	       "a pair's program has the ordinary one's segments and hand-offs");
 	expect(pair->cards[RESULT_CARD].round_offset ==
 			       single->cards[RESULT_CARD].round_offset &&
-		       plan->round_slots == SESSIONS &&
+		       plan->round_slots == pair->limits.session_capacity &&
 		       arrays[DS41F_ARRAY_SESSIONS] -
 				       arrays[DS41F_ARRAY_ROUND] >=
-			       (uint64_t)SESSIONS * STEP_ROUND_BYTES,
+			       (uint64_t)pair->limits.session_capacity *
+				       STEP_ROUND_BYTES,
 	       "the result card keeps a round a session slot");
 	bool same = pair->segment_count == single->segment_count;
 	for (uint32_t segment = 0; same && segment < tail; segment++) {
@@ -809,7 +819,8 @@ static void check_pair(const struct ds41f_plan *plan,
 			expect(verify.verifier == index / count &&
 				       verify.flags ==
 					       DS41F_DRAFT_ROUND_TABLE &&
-				       verify.round_capacity == SESSIONS,
+				       verify.round_capacity ==
+					       pair->limits.session_capacity,
 			       "each verify takes its own DRAFTS row and the table of rounds");
 			verify.verifier = verify.flags = verify.round_capacity =
 				0;
@@ -903,6 +914,78 @@ static void check_one_expert(const struct model_program_operations *model,
 	free(trial);
 }
 
+/* The programs of two slabs, for three and four sessions: each fits a driver beside the usual one's, has a view a slab,
+ * and its verification reads both result areas; a constrained answer's logits are the usual one's. */
+static void check_slabs(const struct model_program_operations *model,
+			const struct ds41f_plan *plan,
+			struct device_card *const *cards,
+			const struct card_description_record *descriptions,
+			const struct execution_program *single)
+{
+	struct execution_program *made[SHARED_STEP_MOST_USERS + 1u] = { NULL };
+	const struct execution_program *list[SHARED_STEP_MOST_USERS] = {
+		single
+	};
+	uint32_t count = 1;
+	struct engram_record *engram = NULL;
+	unsigned char *data = NULL;
+	expect(test_engram_pack_open(&data, &engram) == STATUS_OK,
+	       "test table metadata");
+	for (uint32_t users = SHARED_SLABS_LEAST_USERS;
+	     users <= SHARED_STEP_MOST_USERS; users++) {
+		static struct pair_step_choice choice;
+		choice = (struct pair_step_choice){ .sessions = users };
+		expect(model->pair_program_prepare(
+			       (const void *)plan, &test_host_memory_backend,
+			       cards, descriptions, SHARED_SLABS_ROWS,
+			       &made[users], &choice) == STATUS_OK &&
+			       made[users] != NULL &&
+			       choice.target_rows == ds41f_pair_target_rows,
+		       "a program of two slabs");
+		const struct execution_program *const program = made[users];
+		if (program == NULL)
+			continue;
+		bool is_unsupported = false;
+		const char *const problem = step_program_problem(
+			program, single, cards, engram, &is_unsupported);
+		expect(problem == NULL,
+		       problem == NULL ? "it fits a driver" : problem);
+		static struct ds41f_verify_matches_arguments verify;
+		memcpy(&verify,
+		       launch_at(program, program->draft_segment_first, 0)
+			       ->argument,
+		       sizeof(verify));
+		expect(program->draft_sessions == users &&
+			       program->cards[RESULT_CARD].view_count ==
+				       SHARED_SLABS_ROWS /
+					       LINEAR_MAXIMUM_ROWS &&
+			       (verify.flags & DS41F_DRAFT_SLAB_RESULTS) != 0 &&
+			       verify.row_count == SHARED_SLABS_ROWS,
+		       "a view a slab, and the verification reads both areas");
+		list[count++] = program;
+	}
+	struct row_logits_parts parts = { .part_count = 0 };
+	expect(row_logits_parts_choose(list, count, DS41F_VOCABULARY_VALUE,
+				       &parts) == STATUS_OK &&
+		       parts.row_count == single->row_count,
+	       "a row's logits are looked for where the usual step leaves them");
+	struct step_driver *driver = NULL;
+	expect(step_driver_create(&test_host_memory_backend, cards, list, count,
+				  engram, &test_step_model_numbers,
+				  CARD_WAIT_NANOSECONDS, &driver) == STATUS_OK,
+	       "both on one driver");
+	for (uint32_t users = 0; users <= SHARED_STEP_MOST_USERS; users++)
+		expect(step_takes_slabs(driver, users) ==
+			       (driver != NULL &&
+				users >= SHARED_SLABS_LEAST_USERS),
+		       "the driver names its users");
+	step_driver_destroy(driver);
+	for (uint32_t users = 0; users <= SHARED_STEP_MOST_USERS; users++)
+		model->program_destroy(made[users]);
+	engram_close(engram);
+	free(data);
+}
+
 /* The program of two drafting sessions beside that thin one of the plan, or none without a round a slot */
 static void check_pair_of(const struct model_program_operations *model,
 			  const struct ds41f_plan *plan,
@@ -939,6 +1022,9 @@ static void check_pair_of(const struct model_program_operations *model,
 		}
 		model->program_destroy(pair);
 	}
+	if (single->row_count == LINEAR_MAXIMUM_ROWS &&
+	    plan->pair_target_rows > LINEAR_MAXIMUM_ROWS)
+		check_slabs(model, plan, cards, descriptions, single);
 }
 
 /* The decode lane's: the same over areas of its own, behind the card's. */
@@ -1003,6 +1089,7 @@ check_pair_refused(const struct model_program_operations *model,
 	ds41f_plan_destroy(lane);
 }
 
+static bool is_fitq2; /* run_case's pack: a FITQ 2.0 folder's experts */
 static void run_case(const struct model_program_operations *model,
 		     const struct pack_record *pack, uint32_t arithmetic_class,
 		     enum linear_order_code order, uint32_t capacity,
@@ -1013,20 +1100,27 @@ static void run_case(const struct model_program_operations *model,
 	struct ds41f_plan *plan = NULL;
 	struct device_card *cards[CARDS] = { NULL };
 	struct card_description_record descriptions[CARDS];
-	const struct program_limits limits = { CONTEXT,
-					       capacity,
-					       SESSIONS,
-					       STATE_WIDTH_16,
-					       LINEAR_PROFILE_PRECISION,
-					       order,
-					       CMP_ORDER_REFERENCE,
-					       DS41F_DRAFT_BLOCK,
-					       { { 0, 0 } } };
+	struct program_limits limits = {
+		CONTEXT,
+		capacity,
+		by_codes ? STEP_BATCH_MOST_SLOTS + SESSIONS : SESSIONS,
+		STATE_WIDTH_16,
+		LINEAR_PROFILE_PRECISION,
+		order,
+		CMP_ORDER_REFERENCE,
+		DS41F_DRAFT_BLOCK,
+		{ { 0, 0 } }
+	};
+	if (is_fitq2)
+		DS41F_PP_EXL3_TC(limits) = 1u + EXL3_TC_FORM_F16;
 	ds41f_test_model_v41_five_cards(placement, 0, 0);
 	ds41f_test_model_v41_draft_place(placement, RESULT_CARD);
 	result_status status = load_layout_create(
 		pack, placement, COUNT_OF(placement), CARDS, &layout);
 	/* a round a slot by either queue's knob */
+	ds41f_pair_target_rows = with_pair && capacity == CAPACITY && by_codes ?
+					 SHARED_SLABS_ROWS :
+					 LINEAR_MAXIMUM_ROWS;
 	ds41f_pair_max_users = DS41F_DRAFT_GROUP;
 	ds41f_pair_users_from = with_pair && !by_codes ? PAIR_USERS_FROM : 0u;
 	ds41f_lane_pair_users_from =
@@ -1039,6 +1133,9 @@ static void run_case(const struct model_program_operations *model,
 	ds41f_draft_quantized_head = ds41f_pair_users_from =
 		ds41f_lane_pair_users_from = ds41f_decode_lane = 0;
 	expect(status == STATUS_OK, "draft plan admitted");
+	for (uint32_t layer = 0;
+	     is_fitq2 && plan != NULL && layer < DS41F_LAYERS; layer++)
+		plan->fitq2_step_floor[layer] = STEP_FLOOR;
 	test_host_memory_backend_reset(CARDS, HOST_BYTES);
 	for (uint32_t card = 0; card < CARDS; card++) {
 		test_host_memory_backend_set_arithmetic_class(
@@ -1160,6 +1257,19 @@ int main(void)
 		run_case(model, pack, classes[index], LINEAR_ORDER_FIXED,
 			 SMALL_CAPACITY, true, true);
 	}
+	pack_close(pack);
+	test_memory_storage_reset();
+	is_fitq2 = true;
+	pack = NULL;
+	expect(ds41f_test_model_v41_draft_pack_open(
+		       (struct ds41f_test_model_v41_change){
+			       .kind = DS41F_TEST_MODEL_V41_CHANGE_FITQ2,
+			       .value = DS41F_TEST_FITQ2_THREE_CODES },
+		       &pack) == STATUS_OK,
+	       "FITQ 2.0 with draft");
+	if (pack != NULL && model != NULL)
+		run_case(model, pack, ARITHMETIC_CLASS_SM_120,
+			 LINEAR_ORDER_FIXED, CAPACITY, true, true);
 	pack_close(pack);
 	test_memory_storage_reset();
 	(void)printf("draft fusion programs: maximum prepared kernels %" PRIu32

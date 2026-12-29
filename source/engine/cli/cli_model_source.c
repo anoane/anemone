@@ -281,10 +281,12 @@ model_pack_opened(const struct storage_operations_record *storage,
 	return STATUS_OK;
 }
 
-/* The pack's reader: in the folder form its fixed name sets it, never a link target's suffix. */
+/* The pack's reader: a FITQ 2.0 folder's once it is open, whatever form gave the original pack; else in the folder form
+ * its fixed name sets it, never a link target's suffix. */
 const struct storage_operations_record *pack_storage(void)
 {
-	return model_pack == NULL ? storage_for_path(copy_paths[0]) :
+	return fitq2_source_is_open() ? &storage_snapshot :
+	       model_pack == NULL     ? storage_for_path(copy_paths[0]) :
 	       model_pack == &model_files[CLI_MODEL_FILE_EXL3] ?
 				    &storage_exl3 :
 				    &storage_direct;

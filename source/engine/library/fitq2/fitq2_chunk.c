@@ -142,6 +142,37 @@ static bool is_step_by_jobs(const struct fitq2_moe_description *description)
 	       description->down_codes == FITQ2_THREE_CODES(FITQ2_FQ3);
 }
 
+/* The kernels of a tensor split's slices in a chunk's half, with the runs of the chunk's own set of the same codes */
+struct slice_set {
+	const char *gate_up, *down;
+	uint32_t codes, rows;
+};
+#define SLICE_SET(name, codes, gate_groups, down_groups, resident)        \
+	{ "fitq2_slice_gate_up_" #name, "fitq2_slice_down_" #name, codes, \
+	  FITQ2_SLICE_ROWS },
+#define TALL_SLICE_SET(name, codes, resident) \
+	{ NULL, "fitq2_slice_down_tall_" #name, codes, FITQ2_TALL_SLICE_ROWS },
+static const struct slice_set slice_sets[] = { FITQ2_SLICE_SETS(
+	SLICE_SET) FITQ2_TALL_SLICE_SETS(TALL_SLICE_SET) };
+
+/* The set's kernel for a slice, or NULL */
+static const char *
+slice_kernel_of(const struct fitq2_moe_description *description,
+		const struct chunk_set *set, bool is_down)
+{
+	if (!description->slice_kernels ||
+	    description->arithmetic_class != ARITHMETIC_CLASS_SM_80 ||
+	    description->intermediate > WIDER_SLICE)
+		return NULL;
+	for (uint32_t at = 0; at < sizeof(slice_sets) / sizeof(slice_sets[0]);
+	     at++)
+		if (slice_sets[at].codes == set->codes &&
+		    slice_sets[at].rows == description->row_count)
+			return is_down ? slice_sets[at].down :
+					 slice_sets[at].gate_up;
+	return NULL;
+}
+
 /* A product's kernel for a chunk of rows: the runs, the form its block's shared memory has, the grid's columns */
 struct chunk_product {
 	const char *name;
@@ -205,6 +236,9 @@ product_of(const struct fitq2_moe_description *description,
 			FITQ2_PRO_GROUPS, outputs,
 			is_down ? FITQ2_CHUNK_THREADS : FITQ2_PRO_GATE_THREADS
 		};
+	const char *const of_slice = slice_kernel_of(description, set, is_down);
+	if (of_slice != NULL)
+		product.name = of_slice;
 	return product;
 }
 

@@ -153,11 +153,15 @@ enum test_serving_pairs {
 	TEST_SERVING_PAIRS_SWAPPED,
 	TEST_SERVING_PAIRS_MISSING
 };
+/* Before open, kept until set again: programs of two slabs for three and four sessions, whose drafts are all but
+ * certain; the second slab's result area another step's */
+void test_serving_set_two_slabs(bool enabled, bool bad_header);
 void test_serving_set_pair_width(uint32_t width);
 void test_serving_set_pairs(uint32_t users_from, enum test_serving_pairs kind);
-/* Likewise the description's lane_pair_users_from and lane_pair_steps (0, 0, the default: none), for the lane's steps,
- * with the same program. */
-void test_serving_set_lane_pairs(uint32_t users_from, uint32_t most_steps);
+/* Likewise the description's lane_pair_users_from, lane_pair_steps and lane_more_steps_from (0, the default: none), for
+ * the lane's steps, with the same program. */
+void test_serving_set_lane_pairs(uint32_t users_from, uint32_t most_steps,
+				 uint32_t more_from);
 /* Before open: one confidence score is negative (5: none); or report a structurally valid wrong emitted count on a
  * round with proposals, testing the engine's authoritative keyed-match check before publishing any flight token. */
 void test_serving_set_device_confidence(uint32_t low_position);
@@ -176,6 +180,7 @@ void test_serving_set_start_economic(bool economic);
 /* Before open, kept until set again: the engine's draft_lone_fixed. */
 void test_serving_set_lone_fixed(bool lone_fixed);
 /* Before open, kept until set again: the engine's draft_round_steps. */
+void test_serving_set_lone_rounds(bool enabled);
 void test_serving_set_round_steps(uint32_t steps);
 /* Before open, kept until set again: the engine's draft_sampled_block. */
 void test_serving_set_sampled_block(uint32_t positions);

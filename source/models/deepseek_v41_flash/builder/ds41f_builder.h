@@ -251,7 +251,7 @@ struct ds41f_builder {
 	uint32_t batch_core_once; /* a BATCH step's core (2: and window writes) once */
 	uint32_t front_branch; /* coefficient fronts as side branches: 1 attention, 2 both */
 	uint32_t core_heads; /* the reference order's core: at most so many heads a block */
-	bool core_tiles; /* core_by_load's second form: no core of the chunk takes the row form */
+	bool core_tiles; /* core_by_load's second form: no core of the chunk takes the row form's longer spans */
 	uint32_t batch_draft_wide; /* a batched draft's sites summed and posted once (1) */
 	/* batch_draft_rows' walk (draft_slab_select): its slab count and rows */
 	uint32_t draft_slab_count, draft_rows;
@@ -264,6 +264,7 @@ struct ds41f_builder {
 					  [TRUNK_MMA_FORMS];
 	/* their pair forms (two products a launch, --tp_launch_trims) of TRUNK_MMA_PAIR_FORM: 8 rows, then 16 .. 48 */
 	uint32_t trunk_mma_pair_kernels[TRUNK_MMA_GROUPED_FORMS + 1u];
+	uint32_t ordered_pair_kernel; /* DS41F_KERNEL_ORDERED_PAIR, as those */
 	/* --step_shell_kernels: a decode step's forms of fixed shapes, prepared when first taken */
 	uint32_t step_shell_kernels[DS41F_STEP_SHELL_KERNELS];
 	uint32_t router_mma_kernel,
@@ -294,6 +295,7 @@ struct ds41f_builder {
 	struct expert_relaxed_kernels expert;
 	struct ds41f_hyper_kernels_record hyper;
 	struct dense_linear_kernels dense;
+	uint32_t staged_router_kernel;
 	struct ds41f_official_hc_kernels official_hc;
 	struct ds41f_router_kernels_record router;
 	struct ds41f_attention_state_kernels state;

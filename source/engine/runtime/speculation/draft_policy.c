@@ -78,6 +78,18 @@ void draft_policy_default(struct draft_policy_record *policy)
 	draft_policy_priors(policy);
 }
 
+void draft_policy_lone(struct draft_policy_record *policy)
+{
+	if (policy == NULL)
+		return;
+	struct draft_policy_record cost;
+	draft_policy_default(&cost);
+	policy->depth_policy = DRAFT_DEPTH_RATE;
+	if (memcmp(policy->acceptance, cost.acceptance,
+		   sizeof(cost.acceptance)) == 0)
+		draft_policy_priors(policy);
+}
+
 bool draft_policy_valid(const struct draft_policy_record *policy)
 {
 	if (policy == NULL || policy->depth_policy > DRAFT_DEPTH_ADAPTIVE ||

@@ -117,6 +117,8 @@
 #define SERVER_DEFAULT_PORT 8321u
 #define SERVER_MOST_PORT 65535u
 #define SERVER_USER_QUEUE_FRACTION 2u
+#define SERVER_PASS_LOADS \
+	1u /* let independent named sessions pass a pending load */
 #define SERVER_MOST_WAITING 64u
 #define SERVER_DEFAULT_QUEUE_DEPTH \
 	SERVER_MOST_WAITING /* a waiting request holds host memory alone */
@@ -194,6 +196,7 @@ struct server_options {
 	uint32_t queue_depth; /* 0 selects the default; otherwise 1..SERVER_MOST_WAITING */
 	uint32_t user_queue_depth; /* 0 selects max(1, queue_depth / USER_QUEUE_FRACTION), queue_depth without a
 				    * key_file; otherwise 1..queue_depth */
+	uint32_t queue_pass_loads; /* 1: independent named sessions may pass a snapshot load */
 	uint32_t queue_overtakes; /* how many shorter requests of its user may pass a waiting one; 0: none */
 	uint32_t live_stats_interval_ms; /* 0: printing off; else 100..60000; counters and endpoint always available */
 	bool metrics; /* default off; GET /metrics follows stats auth/ACL, anonymous without key_file */

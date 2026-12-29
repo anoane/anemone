@@ -366,6 +366,8 @@ MUST_CHECK result_status step_round_take_for_session(
 /* The most sessions that may draw in one step of so many rows: the driver has a thin program for that number
  * (execution_program's draft_sessions) and for every one from two on; 1: none, or a NULL driver. */
 uint32_t step_drafting_users(const struct step_driver *driver, uint32_t rows);
+/* Whether so many sessions may draw in one step of two slabs (SHARED_SLABS_ROWS); false for a NULL driver */
+bool step_takes_slabs(const struct step_driver *driver, uint32_t users);
 /* The admitted device draft block's positions; 0 without a device drafter or with a NULL driver. */
 uint32_t step_draft_positions(const struct step_driver *driver);
 

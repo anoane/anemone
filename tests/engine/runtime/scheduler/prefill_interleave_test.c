@@ -130,6 +130,13 @@
 #define KEPT_LIMIT 4u /* and the tokens each draws */
 #define KEPT_PROMPTS 8u
 #define KEPT_PAIR 2u /* the prompts of an ordered pair, one behind the other */
+#define CHATS 4u /* chat_turns_run: its prompts */
+#define CHAT_ROWS 1024u /* its wide chunk, and the new rows of chats alike */
+#define CHAT_KEPT (CHAT_ROWS + CHAT_ROWS)
+#define LEAST_CHUNK_ROWS 64u
+#define CHAT_LONG_ROWS (CHAT_KEPT - LEAST_CHUNK_ROWS)
+#define CHAT_CONE_ROWS \
+	2414u /* with PREFILL_MARGIN PP5's last 2,541 rows, which go in full chunks */
 /* image_windows_run: small images, each behind a row of text, and text behind the last; a window holds the rows of
  * IMAGE_RESIDENT of them */
 #define IMAGE_TOKEN (VOCABULARY - 2u)
@@ -347,6 +354,8 @@ static uint32_t lead_chunks; /* for the next open: prefill_lead_chunks */
 static struct kernel_launch image_launch; /* an image's: it counts */
 static const struct chat_images
 	*slot_images; /* for submit: the images of IMAGE_SLOT's prompt */
+static bool chat_turns,
+	chat_cone; /* for the next open: prefill_chat_turns; a cone of CHAT_CONE_ROWS */
 static bool shared_chunks; /* for the next open: prefill_shared_chunks */
 static bool
 	ladder_halves; /* for the next open: --prefill_ladder_halves' programs */
@@ -1191,7 +1200,7 @@ static void open_fixture(struct fixture *fixture, bool batch, uint32_t order,
 			.row_count = rows,
 			.kind = kind,
 			.front_segment_count = 1,
-			.cone_rows = 1,
+			.cone_rows = chat_cone ? CHAT_CONE_ROWS : 1u,
 			.draft_segment_first = index == 0 ? DRAFT : segments,
 			.session_ranges = keeps_windows ? &states : NULL,
 			.session_range_count = keeps_windows ? 1u : 0u,
@@ -1268,6 +1277,7 @@ static void open_fixture(struct fixture *fixture, bool batch, uint32_t order,
 		.prefill_decode_share = decode_share != 0 ? decode_share :
 							    lane_share,
 		.prefix_thin_qualified = 1,
+		.prefill_chat_turns = chat_turns ? 1u : 0u,
 		.prefill_lead_chunks = lead_chunks,
 		.prefill_shared_chunks = shared_chunks ? 1u : 0u,
 		.prefill_mixed_chunks = mixed_chunks,
@@ -1811,6 +1821,110 @@ static void mixed_turns_run(uint32_t wide, uint32_t small, bool lead)
 	}
 	one_form = shared_chunks = false;
 	mixed_chunks = 0;
+	chunk_rows = CHUNK_ROWS;
+}
+
+/* --prefill_chat_turns: CHATS prompts released together behind a short one that holds the pipeline, each by itself and
+ * then all with 0 and with 1: every one its own events. Chats that go on by unlike numbers of rows: with 1 the last
+ * one, the shortest, draws in an earlier step. Chats alike, or one of them without a prefix or with more new rows than
+ * two wide chunks: every first token in the step it has with 0. */
+static const struct chat_case {
+	const char *title;
+	uint32_t kept[CHATS], rows[CHATS];
+	bool is_reordered;
+} chat_cases[] = { { "unlike",
+		     { CHAT_KEPT, CHAT_KEPT, CHAT_KEPT, CHAT_KEPT },
+		     { CHAT_LONG_ROWS, CHAT_LONG_ROWS - LEAST_CHUNK_ROWS,
+		       CHAT_ROWS + LEAST_CHUNK_ROWS, CHAT_ROWS / HALVING },
+		     true },
+		   { "alike",
+		     { CHAT_KEPT, CHAT_KEPT, CHAT_KEPT, CHAT_KEPT },
+		     { CHAT_ROWS, CHAT_ROWS, CHAT_ROWS, CHAT_ROWS },
+		     false },
+		   { "one without a prefix",
+		     { 0u, CHAT_KEPT, CHAT_KEPT, CHAT_KEPT },
+		     { CHAT_LONG_ROWS, CHAT_LONG_ROWS, CHAT_ROWS,
+		       CHAT_ROWS / HALVING },
+		     false },
+		   { "one longer",
+		     { CHAT_KEPT, CHAT_KEPT, CHAT_KEPT, CHAT_KEPT },
+		     { CHAT_ROWS + CHAT_ROWS + LEAST_CHUNK_ROWS, CHAT_LONG_ROWS,
+		       CHAT_ROWS, CHAT_ROWS / HALVING },
+		     false } };
+
+static void chat_case_run(const struct chat_case *chats)
+{
+	static const uint32_t slots[CHATS] = { FILL_SLOT + 1u, LONG_SLOT, 0u,
+					       SECOND_LONG_SLOT };
+	static struct trace solo[SESSIONS], traces[SESSIONS];
+	uint32_t draws[SWITCH_VALUES][CHATS] = { { 0 } };
+	memset(solo, 0, sizeof(solo));
+	for (uint32_t run = 0; run < CHATS + SWITCH_VALUES; run++) {
+		struct fixture fixture;
+		const bool alone = run < CHATS;
+		const uint32_t value = alone ? 0u : run - CHATS;
+		chat_turns = value != 0;
+		open_fixture(&fixture, false, 0, 0, 0, PIPELINE_DEPTH, 1u, 0,
+			     true);
+		for (uint32_t chat = 0; chat < CHATS; chat++) {
+			memset(traces, 0, sizeof(traces));
+			if ((alone && chat != run) || chats->kept[chat] == 0)
+				continue;
+			submit_rows(&fixture, slots[chat], prompt, 0,
+				    chats->kept[chat], 1u);
+			while (!take(&fixture, traces))
+				;
+		}
+		memset(traces, 0, sizeof(traces));
+		memset(fixture.first_draws, 0, sizeof(fixture.first_draws));
+		if (!alone) {
+			atomic_store(&fixture.is_held, true);
+			submit_rows(&fixture, FILL_SLOT, prompt, 0,
+				    SHORT_PROMPT, 1u);
+			pipeline_held(&fixture, 1u);
+		}
+		for (uint32_t chat = 0; chat < CHATS; chat++)
+			if (!alone || chat == run)
+				submit_rows(&fixture, slots[chat], prompt,
+					    chats->kept[chat],
+					    chats->kept[chat] +
+						    chats->rows[chat],
+					    KEPT_LIMIT);
+		atomic_store(&fixture.is_held, false);
+		for (uint32_t finals = 0; finals < (alone ? 1u : CHATS + 1u);)
+			finals += take(&fixture, alone ? solo : traces) ? 1u :
+									  0u;
+		close_fixture(&fixture);
+		if (alone)
+			continue;
+		printf("--prefill_chat_turns=%u, chats %s: first tokens in steps",
+		       value, chats->title);
+		for (uint32_t chat = 0; chat < CHATS; chat++) {
+			draws[value][chat] = fixture.first_draws[slots[chat]];
+			printf(" %u", draws[value][chat]);
+			REQUIRE(draws[value][chat] != 0 &&
+				same_events(&solo[slots[chat]],
+					    &traces[slots[chat]]));
+		}
+		printf("\n");
+	}
+	if (chats->is_reordered)
+		REQUIRE(draws[1][CHATS - 1u] < draws[0][CHATS - 1u]);
+	else
+		REQUIRE(memcmp(draws[0], draws[1], sizeof(draws[0])) == 0);
+}
+
+static void chat_turns_run(void)
+{
+	chunk_rows = CHAT_ROWS;
+	mixed_chunks = one_form = ladder_halves = shared_chunks = chat_cone =
+		true;
+	lead_chunks = 1u;
+	for (size_t at = 0; at < sizeof(chat_cases) / sizeof(chat_cases[0]);
+	     at++)
+		chat_case_run(&chat_cases[at]);
+	mixed_chunks = one_form = ladder_halves = shared_chunks = chat_cone =
+		chat_turns = false;
 	chunk_rows = CHUNK_ROWS;
 }
 
@@ -3719,6 +3833,7 @@ int main(void)
 	mixed_turns_run(CHUNK_ROWS, TURNS_FEW_TOKENS, false);
 	mixed_turns_run(TURNS_NARROW_ROWS, TURNS_LEAD_TOKENS, true);
 	mixed_turns_run(TURNS_NARROW_ROWS, TURNS_LIKE_TOKENS, false);
+	chat_turns_run();
 	shared_chunks_run();
 	mixed_chunks_run();
 	mixed_first_run();

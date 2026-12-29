@@ -286,6 +286,7 @@ MUST_CHECK result_status ds41f_tp2_program_select(
 				BACKEND_NO_KERNEL;
 	for (uint32_t form = 0; form <= TRUNK_MMA_GROUPED_FORMS; form++)
 		build->trunk_mma_pair_kernels[form] = BACKEND_NO_KERNEL;
+	build->ordered_pair_kernel = BACKEND_NO_KERNEL;
 	for (uint32_t form = 0; form < TRUNK_MMA_FORMS; form++)
 		build->trunk_mma_kernels[form] =
 			BACKEND_NO_KERNEL; /* prepared when first taken (trunk_mma_swap) */

@@ -375,20 +375,29 @@ static void test_pair_program_refusals(void)
 		step_driver_destroy(driver);
 		test_graph_close();
 	}
-	/* the rounds' mask has a bit a session slot */
-	for (uint32_t more = 0; more <= 1u; more++) {
+	/* Thin rounds need one mask bit a drafting turn even above the BATCH slot limit. */
+	static const uint32_t capacities[] = {
+		STEP_BATCH_MOST_SLOTS, STEP_BATCH_MOST_SLOTS + 1u,
+		STEP_BATCH_RESULT_SPAN_MOST / STEP_ROUND_BYTES + 1u
+	};
+	for (uint32_t index = 0;
+	     index < sizeof(capacities) / sizeof(capacities[0]); index++) {
 		static struct segment_record segments[PROGRAMS][SEGMENTS + 1u];
 		const uint32_t kernel = cards_open();
 		device_fixture_build(&fixture, segments, kernel);
 		device_pair_build(&fixture, kernel, &pair);
-		pair.program.limits.session_capacity =
-			STEP_BATCH_MOST_SLOTS + more;
+		pair.program.limits.session_capacity = capacities[index];
+		/* Leave the streams in place even when the rounds alone exceed the former download limit. */
+		pair.program_cards[LAST_CARD].result_offset = FAR_OFFSET;
+		pair.program_cards[LAST_CARD].round_offset =
+			FAR_OFFSET +
+			(DEVICE_DRAFT_ROUND_OFFSET - RESULT_OFFSET);
 		bool is_unsupported = false;
 		const char *const problem =
 			step_program_problem(&pair.program, &pair.program,
 					     cards, engram, &is_unsupported);
-		expect((problem == NULL) == (more == 0),
-		       "as many session slots as the mask has bits, no more");
+		expect(problem == NULL,
+		       "shared steps admit high session slots");
 		test_graph_close();
 	}
 }

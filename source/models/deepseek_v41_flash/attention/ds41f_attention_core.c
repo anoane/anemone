@@ -94,6 +94,7 @@ result_status ds41f_attention_core_kernels_prepare(
 		BACKEND_NO_KERNEL, BACKEND_NO_KERNEL, BACKEND_NO_KERNEL,
 		BACKEND_NO_KERNEL, BACKEND_NO_KERNEL, BACKEND_NO_KERNEL,
 		BACKEND_NO_KERNEL, BACKEND_NO_KERNEL, BACKEND_NO_KERNEL,
+		BACKEND_NO_KERNEL, BACKEND_NO_KERNEL, BACKEND_NO_KERNEL,
 		BACKEND_NO_KERNEL, BACKEND_NO_KERNEL
 	};
 	if (backend == NULL || backend->kernel_prepare == NULL ||
@@ -142,6 +143,21 @@ result_status ds41f_attention_core_kernels_prepare(
 			backend, card, file_name,
 			DS41F_KERNEL_ATTENTION_CORE_ROW_JOINED_VALUES,
 			&kernels.attention_core_row_joined_values);
+	}
+	if (status == STATUS_OK && softmax_once) {
+		status = kernel_prepare(backend, card, file_name,
+					DS41F_KERNEL_ATTENTION_CORE_SPAN_SCORES,
+					&kernels.attention_core_span_scores);
+	}
+	if (status == STATUS_OK && softmax_once) {
+		status = kernel_prepare(backend, card, file_name,
+					DS41F_KERNEL_ATTENTION_CORE_RANK_SCORES,
+					&kernels.attention_core_rank_scores);
+	}
+	if (status == STATUS_OK && softmax_once) {
+		status = kernel_prepare(backend, card, file_name,
+					DS41F_KERNEL_ATTENTION_CORE_RANK_VALUES,
+					&kernels.attention_core_rank_values);
 	}
 	if (status == STATUS_OK) {
 		*kernels_out = kernels;
@@ -295,19 +311,53 @@ softmax_fill(const struct ds41f_attention_core_description *description,
 			    DS41F_ATTENTION_CORE_ARGUMENT_BYTES);
 }
 
-/* row_blocks where it applies: where the softmax runs once a row, every head in one launch. */
+/* row_blocks where it applies: where the softmax runs once a row, every head in one launch, or a rank's. */
 static bool
 row_blocks_apply(const struct ds41f_attention_core_description *description,
 		 const struct ds41f_attention_core_kernels *kernels)
 {
-	return description->row_blocks != 0 &&
-	       softmax_once_applies(description, kernels) &&
-	       description->first_head == 0 &&
+	if (description->row_blocks == 0 ||
+	    !softmax_once_applies(description, kernels))
+		return false;
+	if (description->row_blocks == DS41F_ATTENTION_CORE_ROWS_RANK)
+		return description->head_count == DS41F_STEP_CORE_HEADS &&
+		       kernels->attention_core_rank_scores !=
+			       BACKEND_NO_KERNEL &&
+		       kernels->attention_core_rank_values != BACKEND_NO_KERNEL;
+	return description->first_head == 0 &&
 	       description->head_count == DS41F_HEADS_VALUE &&
 	       kernels->attention_core_row_scores != BACKEND_NO_KERNEL &&
 	       kernels->attention_core_row_values != BACKEND_NO_KERNEL &&
-	       (description->row_blocks != DS41F_ATTENTION_CORE_ROWS_JOINED ||
-		kernels->attention_core_row_joined_values != BACKEND_NO_KERNEL);
+	       (description->row_blocks < DS41F_ATTENTION_CORE_ROWS_JOINED ||
+		kernels->attention_core_row_joined_values !=
+			BACKEND_NO_KERNEL) &&
+	       (description->row_blocks != DS41F_ATTENTION_CORE_ROWS_SPAN ||
+		kernels->attention_core_span_scores != BACKEND_NO_KERNEL);
+}
+
+/* The launches of a rank's row form (ds41f_attention_core_records.h), their count. */
+static uint32_t rank_blocks_fill(
+	const struct ds41f_attention_core_description *description,
+	const struct ds41f_attention_core_kernels *kernels,
+	struct ds41f_attention_core_arguments_record *record,
+	struct kernel_launch launches_out[DS41F_ATTENTION_CORE_MOST_LAUNCHES])
+{
+	record->heads_per_block = DS41F_STEP_CORE_HEADS;
+	prepare_launch_fill(&launches_out[0],
+			    kernels->attention_core_rank_scores,
+			    description->row_count, 1,
+			    DS41F_ATTENTION_CORE_THREADS,
+			    DS41F_ATTENTION_CORE_RANK_SCORES_SHARED_BYTES,
+			    record, DS41F_ATTENTION_CORE_ARGUMENT_BYTES);
+	launches_out[0].grid[LAUNCH_DIMENSIONS - 1] =
+		DS41F_ATTENTION_CORE_SPAN_SCORE_BLOCKS;
+	prepare_launch_fill(&launches_out[1],
+			    kernels->attention_core_rank_values,
+			    description->row_count, 1,
+			    DS41F_ATTENTION_CORE_ROW_VALUE_THREADS,
+			    DS41F_ATTENTION_CORE_RANK_VALUES_SHARED_BYTES,
+			    record, DS41F_ATTENTION_CORE_ARGUMENT_BYTES);
+	return DS41F_ATTENTION_CORE_REFERENCE_LAUNCHES;
 }
 
 /* The row form's launches (ds41f_attention_core_records.h), their count: the softmax's block is the softmax once a
@@ -318,14 +368,23 @@ static uint32_t row_blocks_fill(
 	struct ds41f_attention_core_arguments_record *record,
 	struct kernel_launch launches_out[DS41F_ATTENTION_CORE_MOST_LAUNCHES])
 {
+	const bool is_span = description->row_blocks ==
+			     DS41F_ATTENTION_CORE_ROWS_SPAN;
+	if (description->row_blocks == DS41F_ATTENTION_CORE_ROWS_RANK)
+		return rank_blocks_fill(description, kernels, record,
+					launches_out);
 	record->heads_per_block = DS41F_HEADS_VALUE;
 	prepare_launch_fill(&launches_out[0],
-			    kernels->attention_core_row_scores,
+			    is_span ? kernels->attention_core_span_scores :
+				      kernels->attention_core_row_scores,
 			    description->row_count, 1,
 			    DS41F_ATTENTION_CORE_ROW_SCORE_THREADS,
 			    DS41F_ATTENTION_CORE_ROW_SCORES_SHARED_BYTES,
 			    record, DS41F_ATTENTION_CORE_ARGUMENT_BYTES);
-	if (description->row_blocks == DS41F_ATTENTION_CORE_ROWS_JOINED) {
+	if (is_span)
+		launches_out[0].grid[LAUNCH_DIMENSIONS - 1] =
+			DS41F_ATTENTION_CORE_SPAN_SCORE_BLOCKS;
+	if (description->row_blocks >= DS41F_ATTENTION_CORE_ROWS_JOINED) {
 		prepare_launch_fill(
 			&launches_out[1],
 			kernels->attention_core_row_joined_values,
@@ -387,14 +446,14 @@ result_status ds41f_attention_core_prepare(
 	}
 	if (description->output_compact > 1u ||
 	    description->softmax_once > 1u ||
-	    description->row_blocks > DS41F_ATTENTION_CORE_ROWS_JOINED ||
+	    description->row_blocks > DS41F_ATTENTION_CORE_ROWS_RANK ||
 	    (description->cone_layer != 0 &&
 	     (description->cone_layer < DS41F_DECODER_FIRST_LAYER ||
 	      description->cone_layer >= DS41F_LAYERS))) {
 		LOG_ERROR("%s: output_compact %" PRIu32
 			  ": 0 or 1; softmax_once %" PRIu32
 			  ": 0 or 1; row_blocks %" PRIu32
-			  ": 0, 1 or 2; cone_layer %" PRIu32
+			  ": 0 to 4; cone_layer %" PRIu32
 			  ": 0 or a decoder layer",
 			  what, description->output_compact,
 			  description->softmax_once, description->row_blocks,

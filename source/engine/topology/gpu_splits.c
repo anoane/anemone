@@ -87,6 +87,15 @@ const struct gpu_split gpu_splits[GPU_SPLITS] = {
 				  .map_format = WEIGHT_FORMAT_FITQ2,
 				  .original_layers = ORIGINAL_LAYERS_NEEDED,
 				  .axes_of = "pp5_a4nx" },
+	/* no PRO: every layer's experts from the folder unless --fitq2_original_from keeps some; NEEDED for the
+	 * layouts of its own, which a map's original tail and width choose */
+	[GPU_SPLIT_PP4_FITQ2] = { .name = "pp4_fitq2",
+				  .shape = GPU_SPLIT_PIPELINE,
+				  .card_count = MACHINE_CMP_CARDS,
+				  .weights_family = WEIGHTS_FITQ2,
+				  .map_format = WEIGHT_FORMAT_FITQ2,
+				  .original_layers = ORIGINAL_LAYERS_NEEDED,
+				  .axes_of = "pp5_a4nx" },
 };
 
 bool gpu_split_tp4_exl3_engine(enum gpu_split_code split)

@@ -910,6 +910,10 @@ static void batch_draft_select(struct ds41f_builder *b)
 	if (b->reads_draft_step)
 		b->arrays[DS41F_ARRAY_STEP] = b->arrays[DS41F_ARRAY_DRAFT_STEP];
 	if (stage == NULL) {
+		if (b->batch_slabs > 1u)
+			b->arrays[DS41F_ARRAY_RESULT].byte_count =
+				(uint64_t)b->batch_slabs *
+				PROGRAM_BATCH_SLAB_RESULT_BYTES;
 		b->arrays[DS41F_ARRAY_ROUND].byte_count =
 			(uint64_t)b->plan->round_slots * STEP_ROUND_BYTES;
 		if (is_own && b->reads_draft_step)
@@ -974,7 +978,8 @@ MUST_CHECK result_status ds41f_draft_walk(struct ds41f_builder *b)
 	const struct program_limits *const limits = &b->plan->limits;
 	batch_draft_select(b);
 	const uint32_t flags = (b->batch_draft ? DS41F_DRAFT_ROUND_TABLE : 0u) |
-			       (b->batch_draft && b->batch_stage != NULL ?
+			       (b->batch_draft && (b->batch_stage != NULL ||
+						   b->batch_slabs > 1u) ?
 					DS41F_DRAFT_SLAB_RESULTS :
 					0u);
 	const struct ds41f_verify_matches_description verify = {

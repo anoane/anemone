@@ -471,6 +471,14 @@ bool ds41f_card_lay_out_attention(struct ds41f_plan *plan,
 	}
 	for (uint32_t array = 0; array < DS41F_ARRAY_COUNT; array++) {
 		const uint64_t bytes =
+			array == DS41F_ARRAY_RESULT &&
+					plan->pair_target_rows >
+						LINEAR_MAXIMUM_ROWS &&
+					(card->holders &
+					 DS41F_BIT(DS41F_HOLDER_RESULT)) != 0 ?
+				(uint64_t)(plan->pair_target_rows /
+					   LINEAR_MAXIMUM_ROWS) *
+					PROGRAM_BATCH_SLAB_RESULT_BYTES :
 			array == DS41F_ARRAY_ROUND && plan->round_slots != 0 ?
 				(uint64_t)plan->round_slots * STEP_ROUND_BYTES :
 				array_bytes_of(&plan->limits,
@@ -1422,8 +1430,11 @@ result_status ds41f_plan_create(const struct pack_record *pack,
 				     ds41f_core_row_blocks >=
 					     DS41F_CORE_ROW_BLOCKS_BY_LOAD;
 		plan->core_row_joined = plan->core_row_blocks &&
-					ds41f_core_row_blocks ==
+					ds41f_core_row_blocks >=
 						DS41F_CORE_ROW_BLOCKS_JOINED;
+		plan->core_joined_beside = plan->core_row_joined &&
+					   ds41f_core_row_blocks ==
+						   DS41F_CORE_ROW_BLOCKS_BESIDE;
 		plan->index_scan_segments = ds41f_index_scan_segments;
 		plan->index_span_kernels = ds41f_index_span_kernels;
 		plan->pair_draft_top1 = ds41f_pair_draft_top1;
@@ -1439,8 +1450,11 @@ result_status ds41f_plan_create(const struct pack_record *pack,
 		const bool plain_head = ds41f_official_reference == 0 &&
 					ds41f_original_head_offload == 0;
 		plan->head_screen = plain_head ? ds41f_head_screen : 0u;
+		plan->pair_target_rows = ds41f_pair_target_rows;
 		plan->lane_rows = plain_head && ds41f_decode_lane != 0 ?
-					  LINEAR_MAXIMUM_ROWS :
+					  (ds41f_lane_pair_users_from != 0 ?
+						   plan->pair_target_rows :
+						   LINEAR_MAXIMUM_ROWS) :
 					  0;
 		plan->lane_hold =
 			plan->lane_rows != 0 ? ds41f_decode_lane_hold : 0u;
@@ -1454,9 +1468,7 @@ result_status ds41f_plan_create(const struct pack_record *pack,
 					 (ds41f_lane_pair_users_from != 0 &&
 					  plan->lane_rows != 0)) &&
 					limits->draft_positions != 0 &&
-					limits->session_capacity > 1u &&
-					limits->session_capacity <=
-						STEP_BATCH_MOST_SLOTS ?
+					limits->session_capacity > 1u ?
 				limits->session_capacity :
 				0u;
 		status = plan_build(pack, layout, plan);

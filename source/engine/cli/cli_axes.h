@@ -9,6 +9,8 @@
 
 #include "models/model_options.h"
 
+#define PREFILL_FOCUS_SHARE 1u /* select a split's shares by focus */
+
 struct axis_domain {
 	const char *name, *prefix, *meaning;
 	const char *const *values;

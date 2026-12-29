@@ -315,6 +315,11 @@ struct engine_description_record {
 	 * other still one, so its last steps run beside the others' chunks. A prompt's bits are the same; its chunks
 	 * begin elsewhere only with prefill_shared_chunks. */
 	uint32_t prefill_lead_chunks;
+	/* 1: of several prompts that all go on with a kept prefix by a few rows, the one with the fewest left goes
+	 * first in a shared chunk, and the chunks are halves while many rows wait (scheduler_flights.c chat_owner); a
+	 * prompt's bits are the same. Needs prefill_mixed_chunks, a program of half of wide_rows and a chunk a turn
+	 * (prefill_lead_chunks 1). 0: the turns alone */
+	uint32_t prefill_chat_turns;
 	/* 1: a wide or full chunk holds the next rows of as many prompts as fill its program (whole kept granules
 	 * of each, the prompt whose turn it is first), and its size follows the rows all prompts still have: at most
 	 * a pipeline depth's part of them, so every card has a step (scheduler_flights.c shared_chunk_rows). No
@@ -422,9 +427,11 @@ struct engine_description_record {
 	/* A lone live session's round in up to so many steps that follow each other down the pipeline (draft_policy.h
 	 * draft_round_cut; DRAFT_ROUND_STEPS at most); with two sessions or more one step each (two decoders' cut
 	 * rounds lost 3 % on PP5: 224.7 -> 218.0 tok/s, 20 Dec 2026). A refused draft ends the round with the step
-	 * that holds it, and the steps behind that one are void. 0 and 1: one step. The rate objective's, with a
-	 * pipeline; drafts only */
+	 * that holds it, and the steps behind that one are void. 0 and 1: one step. With a pipeline and the rate
+	 * objective, or the cost objective, which then holds for several sessions alone: a lone session's rounds are
+	 * cut by the rate objective's table (draft_policy_lone), draft_session_acceptance aside; drafts only */
 	uint32_t draft_round_steps;
+	uint32_t draft_lone_rounds; /* opt in to the cost objective extension */
 	/* From so many sessions past their prompts on, and with more of them ready than steps may still take off, a
 	 * step of the pipeline takes several of them, each with its proposals and a draft behind them: the first in
 	 * turn and the next ones, at most as many as a program drafts for (step_drafting_users), and one is left for
@@ -440,6 +447,8 @@ struct engine_description_record {
 	/* The lane's steps in flight at most while so many sessions draw, so that a prompt keeps its share of the
 	 * cards; no effect without lane_pair_users_from. 0: as many as with fewer */
 	uint32_t lane_pair_steps;
+	/* From so many sessions that draw on, one step more than those. 0: never */
+	uint32_t lane_more_steps_from;
 	struct shared_step_prices
 		pair_prices; /* a third and a fourth session's */
 	/* 1: the BATCH step plan cuts its list of drafts (most probable first) only between drafts of unequal reach,

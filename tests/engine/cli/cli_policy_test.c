@@ -1,10 +1,11 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
-/* Numerical contract admission and strict values. No card is opened. */
+/* Numerical contract admission and strict values; the cards a split takes on stand-in machines. No card is opened. */
 #include <stdio.h>
 #include <string.h>
 
 #include "engine/backend/backend_seam.h"
 #include "engine/cli/cli_policy.h"
+#include "engine/cli/cli_state.h"
 #include "engine/topology/machine_topology.h"
 #include "engine/program/numerics.h"
 #include "engine/topology/gpu_splits.h"
@@ -12,6 +13,10 @@
 
 #define COUNT_OF(table) (sizeof(table) / sizeof((table)[0]))
 #define INVALID_ENUMERATOR 99
+#define ORDINAL_2 2u /* the workstation's PRO, by the backend's number */
+#define ORDINAL_3 3u
+#define ORDINAL_4 4u
+#define NO_PRO MACHINE_MOST_CARDS
 
 static int failures;
 _Static_assert(
@@ -64,6 +69,7 @@ static void test_text(void)
 				 { "pp5_a4nx", GPU_SPLIT_PP5_A4NX },
 				 { "tp4_fitq2", GPU_SPLIT_TP4_FITQ2 },
 				 { "pp5_fitq2", GPU_SPLIT_PP5_FITQ2 },
+				 { "pp4_fitq2", GPU_SPLIT_PP4_FITQ2 },
 				 { "tp2_pp2_pro", GPU_SPLIT_TP2_PP2_PRO },
 				 { "tp2_single_single_pro",
 				   GPU_SPLIT_TP2_SINGLE_SINGLE_PRO } };
@@ -74,7 +80,8 @@ static void test_text(void)
 		"tp2",	     "tp2xpp2_pro", "TP2_PP2_PRO", "tp2_pp2_pro ",
 		"TP4_EXL3",  "tp4_exl3 ",   "TP4_A4NX",	   "tp4_a4nx ",
 		"TP4_FITQ",  "tp4_fitq ",   "PP5_A4NX",	   "pp5_a4nx ",
-		"PP5_FITQ2", "pp5_fitq",    "tp4_fitq3",   "fitq2"
+		"PP5_FITQ2", "pp5_fitq",    "tp4_fitq3",   "fitq2",
+		"PP4_FITQ2", "pp4",	    "pp4_a4nx"
 	};
 	for (uint32_t index = 0; index < COUNT_OF(numerical_values); index++) {
 		enum numerics_code numerical = NUMERICS_FAST;
@@ -374,12 +381,157 @@ static void test_policy(void)
 	}
 }
 
+static uint32_t
+	machine_pro; /* the stand-in machine's class-120 card, or NO_PRO; the others are class 80 */
+
+MUST_CHECK static result_status machine_card_count(uint32_t *card_count_out)
+{
+	*card_count_out = MACHINE_MOST_CARDS;
+	return STATUS_OK;
+}
+
+MUST_CHECK static result_status
+machine_card_describe(uint32_t ordinal,
+		      struct card_description_record *description_out)
+{
+	*description_out = (struct card_description_record){
+		.arithmetic_class = ordinal == machine_pro ?
+					    ARITHMETIC_CLASS_SM_120 :
+					    ARITHMETIC_CLASS_SM_80
+	};
+	return ordinal < MACHINE_MOST_CARDS ? STATUS_OK :
+					      STATUS_INVALID_ARGUMENT;
+}
+
+#define FOUR_CARDS MACHINE_CMP_CARDS
+#define FIVE_CARDS MACHINE_MOST_CARDS
+#define WORKSTATION { 0, 1, ORDINAL_3, ORDINAL_4, ORDINAL_2 }
+#define BY_NUMBER { 0, 1, ORDINAL_2, ORDINAL_3, ORDINAL_4 }
+
+/* serve_cards_describe on five cards, with the axis rows' order (rows: a serve with axes), without one (load,
+ * --axes=off) and with the user's: a five-card pipeline without --card_order takes the class-120 card last wherever it
+ * lies, a given order, a tensor split and five class-80 cards stay as they are; the splits of four class-80 cards
+ * refuse another class by either way of naming it */
+static void test_split_cards(void)
+{
+	static char order_word[] = "--card_order=";
+	static char *const user_words[] = { order_word };
+	static const struct {
+		enum gpu_split_code split;
+		bool user; /* the order is the user's word */
+		uint32_t pro, count; /* 0: no order before the look */
+		uint32_t before[MACHINE_MOST_CARDS];
+		uint32_t cards; /* 0: refused */
+		uint32_t order[MACHINE_MOST_CARDS];
+	} cases[] = {
+		{ GPU_SPLIT_PP5,
+		  false,
+		  0,
+		  FIVE_CARDS,
+		  WORKSTATION,
+		  FIVE_CARDS,
+		  { 1, ORDINAL_2, ORDINAL_3, ORDINAL_4, 0 } },
+		{ GPU_SPLIT_PP5, false, ORDINAL_2, FIVE_CARDS, WORKSTATION,
+		  FIVE_CARDS, WORKSTATION },
+		{ GPU_SPLIT_PP5_FITQ2, false, ORDINAL_4, FIVE_CARDS,
+		  WORKSTATION, FIVE_CARDS, BY_NUMBER },
+		{ GPU_SPLIT_PP5_FITQ2, true, ORDINAL_4, FIVE_CARDS, WORKSTATION,
+		  FIVE_CARDS, WORKSTATION },
+		{ GPU_SPLIT_TP5, false, ORDINAL_4, FIVE_CARDS, WORKSTATION,
+		  FIVE_CARDS, WORKSTATION },
+		{ GPU_SPLIT_PP5, false, NO_PRO, FIVE_CARDS, WORKSTATION,
+		  FIVE_CARDS, WORKSTATION },
+		{ GPU_SPLIT_PP5,
+		  false,
+		  ORDINAL_2,
+		  0,
+		  { 0 },
+		  FIVE_CARDS,
+		  WORKSTATION },
+		{ GPU_SPLIT_PP5_FITQ2,
+		  false,
+		  0,
+		  0,
+		  { 0 },
+		  FIVE_CARDS,
+		  { 1, ORDINAL_2, ORDINAL_3, ORDINAL_4, 0 } },
+		{ GPU_SPLIT_PP5, false, NO_PRO, 0, { 0 }, FIVE_CARDS, BY_NUMBER },
+		{ GPU_SPLIT_TP5,
+		  false,
+		  ORDINAL_2,
+		  0,
+		  { 0 },
+		  FIVE_CARDS,
+		  BY_NUMBER },
+		{ GPU_SPLIT_PP5, true, ORDINAL_2, FIVE_CARDS, BY_NUMBER,
+		  FIVE_CARDS, BY_NUMBER },
+		{ GPU_SPLIT_PP4_FITQ2,
+		  false,
+		  ORDINAL_2,
+		  0,
+		  { 0 },
+		  FOUR_CARDS,
+		  { 0, 1, ORDINAL_3, ORDINAL_4 } },
+		{ GPU_SPLIT_PP4_FITQ2,
+		  true,
+		  ORDINAL_2,
+		  FOUR_CARDS,
+		  { ORDINAL_4, ORDINAL_3, 1, 0 },
+		  FOUR_CARDS,
+		  { ORDINAL_4, ORDINAL_3, 1, 0 } },
+		{ GPU_SPLIT_PP4_FITQ2,
+		  true,
+		  ORDINAL_2,
+		  FOUR_CARDS,
+		  { 0, 1, ORDINAL_3, ORDINAL_2 },
+		  0,
+		  { 0 } },
+		{ GPU_SPLIT_TP4_FITQ2,
+		  true,
+		  ORDINAL_2,
+		  FOUR_CARDS,
+		  { 0, 1, ORDINAL_3, ORDINAL_2 },
+		  0,
+		  { 0 } },
+		{ GPU_SPLIT_PP5_FITQ2,
+		  true,
+		  ORDINAL_2,
+		  FOUR_CARDS,
+		  { 0, 1, ORDINAL_3, ORDINAL_2 },
+		  FOUR_CARDS,
+		  { 0, 1, ORDINAL_3, ORDINAL_2 } },
+	};
+	struct backend_operations backend = { 0 };
+	backend.card_count = machine_card_count;
+	backend.card_describe = machine_card_describe;
+	for (size_t index = 0; index < COUNT_OF(cases); index++) {
+		execution_placement = cases[index].split;
+		machine_pro = cases[index].pro;
+		card_count = cases[index].count;
+		(void)memcpy(card_order, cases[index].before,
+			     sizeof(cases[index].before));
+		parse_given_words(cases[index].user ? 1 : 0, user_words);
+		const result_status status = serve_cards_describe(&backend);
+		expect(cases[index].cards == 0 ?
+			       status == STATUS_UNSUPPORTED :
+			       status == STATUS_OK &&
+				       card_count == cases[index].cards &&
+				       memcmp(card_order, cases[index].order,
+					      card_count *
+						      sizeof(card_order[0])) ==
+					       0,
+		       "a split's cards");
+	}
+	parse_given_words(0, NULL);
+}
+
 int main(void)
 {
 	if (test_no_model()) /* make no_models: its one refusal */
 		return test_no_model_refused() ? 0 : 1;
 	test_text();
 	test_policy();
+	test_split_cards();
 	(void)printf("startup numerical/placement policy: %s\n",
 		     failures == 0 ? "PASS" : "FAIL");
 	return failures == 0 ? 0 : 1;

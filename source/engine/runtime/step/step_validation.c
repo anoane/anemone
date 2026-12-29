@@ -208,7 +208,7 @@ static const char *views_problem(const struct execution_program *program)
 {
 	const bool is_wide = program->kind == PROGRAM_WIDE ||
 			     program->kind == PROGRAM_FULL ||
-			     (program->kind == PROGRAM_BATCH &&
+			     (step_slab_results(program) &&
 			      program->row_count > LINEAR_MAXIMUM_ROWS);
 	const struct program_card_record *same =
 		NULL; /* the first with views */
@@ -234,7 +234,7 @@ static const char *views_problem(const struct execution_program *program)
 				STEP_BLOCK_BYTES_VALUE +
 				(uint64_t)own->row_limit * STEP_ROW_BYTES_VALUE;
 			is_valid =
-				(program->kind != PROGRAM_BATCH ||
+				(!step_slab_results(program) ||
 				 (own->first_row ==
 					  view * STEP_BATCH_SLAB_ROWS &&
 				  (view + 1u == card->view_count ||
@@ -247,8 +247,7 @@ static const char *views_problem(const struct execution_program *program)
 				own->first_row == first_row &&
 				own->first_row < program->row_count &&
 				tiling < VIEW_TILINGS &&
-				(tiling == 0 ||
-				 program->kind != PROGRAM_BATCH) &&
+				(tiling == 0 || !step_slab_results(program)) &&
 				own->row_limit - 1u <
 					(tiling == 0 ? LINEAR_MAXIMUM_ROWS :
 						       LINEAR_WIDE_MOST_ROWS) &&
@@ -326,8 +325,8 @@ const char *step_program_problem(const struct execution_program *program,
 	    (program->draft_sessions > 1u &&
 	     (program->kind != PROGRAM_THIN || !has_draft ||
 	      program->draft_sessions > limits->session_capacity ||
-	      limits->session_capacity > STEP_BATCH_MOST_SLOTS)) ||
-	    (!is_chunked && !is_batch &&
+	      program->draft_sessions > SHARED_STEP_MOST_USERS)) ||
+	    (!is_chunked && !step_slab_results(program) &&
 	     program->row_count > LINEAR_MAXIMUM_ROWS) ||
 	    (is_chunked && first->kind != PROGRAM_THIN &&
 	     first->kind != PROGRAM_BATCH) ||
@@ -473,11 +472,20 @@ const char *step_program_problem(const struct execution_program *program,
 	if (has_draft) {
 		const uint64_t round = result->round_offset;
 		const uint64_t round_bytes = step_round_bytes(program);
-		const uint64_t span_most = step_rounds_by_slot(program) ?
-						   STEP_BATCH_RESULT_SPAN_MOST :
-						   STEP_RESULT_SPAN_MOST;
+		/* A shared thin step may have more slots than BATCH. Only the extra records extend the
+		 * span, never the gap before the table. */
+		const uint64_t extra =
+			limits->session_capacity > STEP_BATCH_MOST_SLOTS ?
+				(uint64_t)(limits->session_capacity -
+					   STEP_BATCH_MOST_SLOTS) *
+					STEP_ROUND_BYTES :
+				0u;
+		const uint64_t span_most =
+			step_rounds_by_slot(program) ?
+				STEP_BATCH_RESULT_SPAN_MOST + extra :
+				STEP_RESULT_SPAN_MOST;
 		const uint64_t thin_results =
-			is_batch ?
+			step_slab_results(program) ?
 				step_result_bytes(program, program->row_count) :
 				STEP_RESULT_BYTES +
 					(uint64_t)LINEAR_MAXIMUM_ROWS *
@@ -485,6 +493,7 @@ const char *step_program_problem(const struct execution_program *program,
 		if (round % LINEAR_OFFSET_ALIGNMENT_BYTES != 0 ||
 		    round < result->result_offset ||
 		    round - result->result_offset < thin_results ||
+		    round_bytes > span_most ||
 		    round - result->result_offset > span_most - round_bytes ||
 		    !step_range_fits(round, 1, round_bytes,
 				     result->arena_byte_count) ||

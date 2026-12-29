@@ -56,6 +56,8 @@ static const struct moe_kernel moe_kernels[] = {
 	  4 },
 	{ "fitq2_chunk_down_few_", OVER_HIDDEN, 8 * BLOCK, 1, 0, 0, A_TILE, 4 },
 	{ "fitq2_chunk_down_", OVER_HIDDEN, BLOCK, 1, 0, 0, A_TILE, 4 },
+	{ "fitq2_slice_gate_up_", OVER_INNER, BLOCK, 1, 0, 0, A_TILE, 4 },
+	{ "fitq2_slice_down_", OVER_HIDDEN, 8 * BLOCK, 1, 0, 0, A_TILE, 4 },
 	{ "fitq2_chunk_combine", OVER_ROW_VALUES, 4 * BLOCK, 1, 0, 0, ONE_LINE,
 	  4 },
 	/* a wide step's: a gate and up block has half the inputs */

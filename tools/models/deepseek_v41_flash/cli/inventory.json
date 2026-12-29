@@ -480,6 +480,14 @@
     "commands": "TAKEN_BY_ALL | CHANGES_BITS"
   },
   {
+    "name": "tp_chunk_kernels",
+    "variable": "&ds41f_tp_chunk_kernels",
+    "least": "0",
+    "most": "DS41F_TP_CHUNK_ALL",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
     "name": "tp_chunk_core",
     "variable": "&ds41f_tp_chunk_core",
     "least": "0",
@@ -800,6 +808,14 @@
     "commands": "TAKEN_BY_SERVE"
   },
   {
+    "name": "pair_target_rows",
+    "variable": "&ds41f_pair_target_rows",
+    "least": "LINEAR_MAXIMUM_ROWS",
+    "most": "SHARED_SLABS_ROWS",
+    "count": "1",
+    "commands": "TAKEN_BY_SERVE"
+  },
+  {
     "name": "pair_draft_top1",
     "variable": "&ds41f_pair_draft_top1",
     "least": "0",
@@ -828,6 +844,14 @@
     "variable": "&ds41f_lane_pair_steps",
     "least": "0",
     "most": "DECODE_LANE_MOST",
+    "count": "1",
+    "commands": "TAKEN_BY_SERVE"
+  },
+  {
+    "name": "lane_more_steps_from",
+    "variable": "&ds41f_lane_more_steps_from",
+    "least": "0",
+    "most": "STEP_BATCH_MOST_SLOTS",
     "count": "1",
     "commands": "TAKEN_BY_SERVE"
   },
@@ -891,7 +915,7 @@
     "name": "core_row_blocks",
     "variable": "&ds41f_core_row_blocks",
     "least": "0",
-    "most": "DS41F_CORE_ROW_BLOCKS_JOINED",
+    "most": "DS41F_CORE_ROW_BLOCKS_BESIDE",
     "count": "1",
     "commands": "TAKEN_BY_ALL"
   },

@@ -259,8 +259,26 @@ relaxed_stage_copy(const struct relaxed_wide_plan *plan, uint32_t first_row,
 	}
 }
 
+/* linear_place_bfloat16's two halves by one conversion of class 80: a bfloat16 is the float32 with 16 zero bits behind
+ * it, and the first source goes into the upper half. */
+#define RELAXED_PAIR_CONVERSION_ARCHITECTURE 800
+__device__ static __forceinline__ uint32_t relaxed_place_pair(uint32_t pair)
+{
+#if defined(__CUDA_ARCH__) && \
+	__CUDA_ARCH__ == RELAXED_PAIR_CONVERSION_ARCHITECTURE
+	uint32_t placed;
+	asm("cvt.rn.f16x2.f32 %0, %1, %2;"
+	    : "=r"(placed)
+	    : "f"(__uint_as_float(pair & UPPER_HALF_MASK)),
+	      "f"(__uint_as_float(pair << BITS_PER_HALF)));
+	return placed;
+#else
+	return linear_place_bfloat16(pair);
+#endif
+}
+
 /* The rows of a stage of bfloat16 values as 16-bit floats, in place: the reference's conversion of each value. */
-template <uint32_t row_tile, uint32_t threads>
+template <uint32_t row_tile, uint32_t threads, bool packed>
 __device__ __forceinline__ void relaxed_stage_to_half(unsigned char *stage)
 {
 	constexpr uint32_t row_passes = row_tile * ROW_CHUNKS / threads;
@@ -274,10 +292,16 @@ __device__ __forceinline__ void relaxed_stage_to_half(unsigned char *stage)
 					  RELAXED_STAGE_ROW_PITCH +
 				  (size_t)(chunk % ROW_CHUNKS) * CHUNK_BYTES);
 		const uint4 pairs = *place;
-		*place = make_uint4(linear_place_bfloat16(pairs.x),
-				    linear_place_bfloat16(pairs.y),
-				    linear_place_bfloat16(pairs.z),
-				    linear_place_bfloat16(pairs.w));
+		if constexpr (packed)
+			*place = make_uint4(relaxed_place_pair(pairs.x),
+					    relaxed_place_pair(pairs.y),
+					    relaxed_place_pair(pairs.z),
+					    relaxed_place_pair(pairs.w));
+		else
+			*place = make_uint4(linear_place_bfloat16(pairs.x),
+					    linear_place_bfloat16(pairs.y),
+					    linear_place_bfloat16(pairs.z),
+					    linear_place_bfloat16(pairs.w));
 	}
 }
 
@@ -350,7 +374,7 @@ __device__ static __forceinline__ uint16_t relaxed_converted_bits(float value)
 /* A block of the wide form: see the top. In words (has_words, the reference order's tiles of 64 rows): the results of
  * both types of rows leave in whole chunks, rounded by the card's conversion. */
 template <uint32_t warps_along_rows, uint32_t warp_row_groups, int order,
-	  int rows, bool has_words = false>
+	  int rows, bool has_words = false, bool packed = false>
 __device__ __forceinline__ void
 relaxed_wide_block(const struct relaxed_wide_plan *plan,
 		   uint32_t row_tile_index)
@@ -419,7 +443,7 @@ relaxed_wide_block(const struct relaxed_wide_plan *plan,
 		}
 		relaxed_copies_commit();
 		if (rows == BFLOAT16_ROWS) {
-			relaxed_stage_to_half<row_tile, threads>(stage);
+			relaxed_stage_to_half<row_tile, threads, packed>(stage);
 			__syncthreads();
 		}
 		const unsigned char *const group_rows =
@@ -839,6 +863,42 @@ extern "C" __global__ void __launch_bounds__(WIDE_THREADS_SMALL,
 		&arguments, arena, place.output_block * WIDE_TILES);
 	relaxed_wide_block<WARPS_ALONG_ROWS_SMALL, WARP_ROW_GROUPS,
 			   REFERENCE_ORDER, BFLOAT16_ROWS, true>(
+		&plan, place.row_tile);
+}
+
+extern "C" __global__ void __launch_bounds__(WIDE_THREADS_SMALL,
+					     WIDE_BLOCKS_ORDERED_SMALL)
+	trunk_ordered_wide_bfloat16_64_packed_words(
+		struct trunk_relaxed_bfloat16_arguments arguments,
+		unsigned char *arena)
+{
+	const struct relaxed_block_place place = relaxed_block_place_of();
+	if (relaxed_cone_skips<WARPS_ALONG_ROWS_SMALL>(
+		    arguments.step_offset, arguments.cone_layer, arena,
+		    place.row_tile, arguments.row_count))
+		return;
+	const struct relaxed_wide_plan plan = relaxed_bfloat16_plan(
+		&arguments, arena, place.output_block * WIDE_TILES);
+	relaxed_wide_block<WARPS_ALONG_ROWS_SMALL, WARP_ROW_GROUPS,
+			   REFERENCE_ORDER, BFLOAT16_ROWS, true, true>(
+		&plan, place.row_tile);
+}
+
+extern "C" __global__ void __launch_bounds__(WIDE_THREADS_SMALL,
+					     WIDE_BLOCKS_ORDERED_SMALL)
+	trunk_ordered_wide_bfloat16_64_packed(
+		struct trunk_relaxed_bfloat16_arguments arguments,
+		unsigned char *arena)
+{
+	const struct relaxed_block_place place = relaxed_block_place_of();
+	if (relaxed_cone_skips<WARPS_ALONG_ROWS_SMALL>(
+		    arguments.step_offset, arguments.cone_layer, arena,
+		    place.row_tile, arguments.row_count))
+		return;
+	const struct relaxed_wide_plan plan = relaxed_bfloat16_plan(
+		&arguments, arena, place.output_block * WIDE_TILES);
+	relaxed_wide_block<WARPS_ALONG_ROWS_SMALL, WARP_ROW_GROUPS,
+			   REFERENCE_ORDER, BFLOAT16_ROWS, false, true>(
 		&plan, place.row_tile);
 }
 

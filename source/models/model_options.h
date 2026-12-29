@@ -255,18 +255,23 @@ struct model_split_support {
 	/* on another split's axis rows (gpu_splits.h axes_of): this split's own words, up to the one without here;
 	 * NULL: none */
 	const struct axis_split_word *axis_words;
-	/* there too: the class a start prints and the refusal of exactness=exact in this split's own words, for the
-	 * rows name the other split and its map's figures; NULL on a split with rows of its own */
+	/* its words with --prefill_focus_share=1, NULL: it has none (decode_share_several, below) */
+	const struct axis_split_word *focus_shares;
+	/* and without that, on a serve that runs BATCH; NULL: none */
+	const struct axis_split_word *batch_words;
+	/* on another split's axis rows too: the class a start prints and the refusal of exactness=exact in this split's
+	 * own words, for the rows name the other split and its map's figures; NULL on a split with rows of its own */
 	const char *axis_class, *axis_exact_refusal;
 	bool engram_step_io_default; /* Engram step I/O by default (measured there), --engram_step_io unset */
 	/* --tp_parallel_launch unset: TP_PARALLEL_LAUNCH_FRONT_STEPS (a front step's groups from a launcher a card);
 	 * false: 0 */
 	bool parallel_launch_front;
-	/* under the reference CMP order a row's bits follow neither its launch's row count nor the rows beside it:
-	 * chunks may hold several prompts' rows (--prefill_shared_chunks, 1 there unless given) */
-	bool shares_chunks;
 	/* a tensor split whose kept prefixes with images are measured: --image_prefix is 1 there unless given */
 	bool image_prefixes;
+	/* under the reference CMP order a row's bits follow neither its launch's row count nor the rows beside it:
+	 * chunks may hold several prompts' rows (--prefill_shared_chunks, 1 there unless given) */
+	uint32_t mixed_chunks_default; /* 0 without shared chunks, else --prefill_mixed_chunks there */
+	uint32_t decode_share_several; /* with focus_shares: the decode share where none of them applies */
 	/* the least context (tokens) at which --session_slots=max weighs the rung its ladder gives (fit_rungs, below)
 	 * also where the run's settings hold sessions, and takes it where it holds more than they do and than the
 	 * BATCH concurrency=balanced takes next (cli_fit.c rung_weighed, fit_rung_over,
@@ -379,6 +384,8 @@ struct model_options_operations {
 			       FILE *out, FILE *errors);
 	/* its line for a serve that starts no decode lane: which of its knobs are without effect there (NULL: none) */
 	void (*lane_idle)(FILE *out);
+	/* An explicit sharing choice left idle on both fitted queues. */
+	void (*pair_idle)(FILE *out);
 	/* its measured recipes, which parse_arguments' defaults take where it writes them: the tail programs, the
 	 * bounded BATCH scheduling, the wide expert pass, and the BATCH recipe its default costs were measured on */
 	bool (*tail_program_applies)(const struct engine_option_values *values);
@@ -425,11 +432,13 @@ struct model_options_operations {
 	/* optional (NULL: none): the PP5 layout its chosen knobs plan on alone, with the knob (*knob_out), or NULL; the
 	 * cli runs it in place of an axis layout or none, and refuses another layout the user gave */
 	const char *(*layout_needed)(const char **knob_out);
-	/* optional (NULL: none): PP5_A4NX's layout for the hybrid map in pack, by its original tail (its first layer in
-	 * *tail_out): *layout_out that tail's measured layout (focus_prefill: focus=prefill's where one is measured),
-	 * its name in *name_out, or NULL on the tail the axis table's layouts keep on the PRO; false where no layout is
-	 * measured for the tail. The cli runs it in place of an axis layout or none, never of the user's. */
-	bool (*map_layout)(const struct pack_record *pack, bool focus_prefill,
+	/* optional (NULL: none): split's layout (a pipeline of a map, over its card_count cards) for the hybrid map in
+	 * pack, by its original tail (its first layer in *tail_out): *layout_out that tail's measured layout
+	 * (focus_prefill: focus=prefill's where one is measured), its name in *name_out, or NULL on the tail the axis
+	 * table's layouts keep on the PRO; false where no layout is measured for the tail. The cli runs it in place of
+	 * an axis layout or none, never of the user's. */
+	bool (*map_layout)(const struct pack_record *pack,
+			   const struct gpu_split *split, bool focus_prefill,
 			   uint32_t *tail_out, const char **layout_out,
 			   const char **name_out);
 	/* optional (NULL: none has): the knobs, by name, that save memory of the cards only for a count of sessions

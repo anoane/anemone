@@ -12,9 +12,9 @@
  *   and slot rule; a held row inserts none and is counted), named by its first row and run at --session_slots=8 where
  *   the row applies only there; then the knob cases below, which no axis row reaches (among them the prefill caps
  *   between a ladder's rungs, so the list's cap insertion is dumped), TP4_FITQ's on FITQ maps whose layers hold one
- *   suh each (suh_cases): on every one the TC MoE's launches of a card must name that card's own suh; and TP4_FITQ2's
- *   and PP5_FITQ2's on FITQ 2.0 maps (fitq2_maps). Every row that is not held must parse, or the run fails. A case
- *   whose programs equal an earlier case's byte for byte is dumped as that case's.
+ *   suh each (suh_cases): on every one the TC MoE's launches of a card must name that card's own suh; and TP4_FITQ2's,
+ *   PP5_FITQ2's and PP4_FITQ2's on FITQ 2.0 maps (fitq2_maps). Every row that is not held must parse, or the run
+ *   fails. A case whose programs equal an earlier case's byte for byte is dumped as that case's.
  * - A case runs in a child of its own (pristine cli state): its serve's options axis-expanded and parsed as
  *   the cli does, on the model's tables (ds41f_test_pack.h, with the draft; an EXL3 row's in their EXL3 form, a
  *   PP5_A4NX row's in the hybrid form of R5: layers 29 to 39, the PRO's, original). Its
@@ -87,6 +87,7 @@
 #include "common/sha256.h"
 #include "engine/cli/cli_state.h"
 #include "engine/topology/gpu_splits.h"
+#include "engine/topology/machine_topology.h"
 #include "models/deepseek_v41_flash/options/ds41f_options.h"
 #include "engine/cli/cli.h"
 
@@ -169,8 +170,8 @@ static const char pro_name[] =
 static const char *const axis_prefixes[AXIS_COUNT] = {
 	"--category=", "--exactness=", "--concurrency=", "--focus="
 };
-/* The PP5 base's layout text places the tower first; the model's tables hold none, so the statement is left out. */
-static const char vision_statement[] = "vision: card 0; ";
+/* A pipeline's layout text places the tower first; the model's tables hold none, so the statement is left out. */
+static const char vision_statement[] = "vision: card ";
 
 /* The two TP2 splits have no axis base: tp4_pro's machine and draft lines, in its words */
 #define TP2_OPTIONS                                               \
@@ -533,7 +534,8 @@ static const char *const suh_contexts[] = { "--context_tokens=32768",
  * (2,048 rows: the long tiles' launches), with the map's dense matrices and with a part of them, on the plain launches,
  * for several users; TP4's with its last four layers original, at the rotation four ways by layer (several users' set)
  * and three ways; PP5's with the map's routed experts below its first original layer and in every layer, and in the
- * relaxed CMP order, whose folds are the original layers' and tensors' alone */
+ * relaxed CMP order, whose folds are the original layers' and tensors' alone; PP4_FITQ2's on its own cuts, by the
+ * map's bits a weight */
 static const struct fitq2_map {
 	const char *name, *placement;
 	const char *options[DUMP_FITQ2_MOST_WORDS];
@@ -699,6 +701,24 @@ static const struct fitq2_map {
 	  DS41F_TEST_FITQ2_ORIGINAL_FROM(DUMP_PP5_FITQ2_ORIGINAL_FIRST),
 	  false,
 	  DUMP_FOLDS_ADMITTED },
+	{ "pp4_fitq2",
+	  "--placement=pp4_fitq2",
+	  { NULL },
+	  0u,
+	  true,
+	  DUMP_FOLDS_REFUSED },
+	{ "pp4_fitq2_wide",
+	  "--placement=pp4_fitq2",
+	  { NULL },
+	  EXL3_FITQ2_FQ4,
+	  false,
+	  DUMP_FOLDS_REFUSED },
+	{ "pp4_fitq2_single",
+	  "--placement=pp4_fitq2",
+	  { "--concurrency=single", "--wide_rows=2048" },
+	  0u,
+	  false,
+	  DUMP_FOLDS_REFUSED },
 };
 
 /* The grid's WIDE and FULL rows: the engine start's ladder, its tails and thin tails, and the wide rows it takes */
@@ -1171,13 +1191,22 @@ pipeline_plan(const struct model_program_operations *model,
 		calloc(unit_count, sizeof(*card_of_unit));
 	uint32_t on_demand_units = 0;
 	struct load_layout *plan_layout = NULL;
-	const char *const text =
+	/* four cards: the axis rows' layout is of five, and the start takes the split's own for the map */
+	const result_status laid = gpu_splits[execution_placement].card_count ==
+						   MACHINE_CMP_CARDS ?
+					   map_layout_as_needed(pack, NULL) :
+					   STATUS_OK;
+	const char *const tower_end =
 		layout_text != NULL &&
 				strncmp(layout_text, vision_statement,
 					sizeof(vision_statement) - 1u) == 0 ?
-			layout_text + sizeof(vision_statement) - 1u :
-			layout_text;
+			strstr(layout_text, "; ") :
+			NULL;
+	const char *const text = tower_end != NULL ? tower_end + strlen("; ") :
+						     layout_text;
 	result_status status =
+		laid != STATUS_OK ?
+			laid :
 		card_of_unit == NULL ?
 			STATUS_OUT_OF_MEMORY :
 		text != NULL ?

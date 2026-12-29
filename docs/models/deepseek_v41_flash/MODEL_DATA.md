@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-# Model data for Anemone v0.0.22-beta
+# Model data for Anemone v0.0.23-beta
 
 The release can prepare its model data on a CPU machine from two public,
 revision-pinned Hugging Face snapshots. The converters are separate from the
@@ -304,9 +304,10 @@ serves it as the map's opt-in, and TP4_EXL3 only with `--exl3_unrated_map=1`.
 
 ### A FITQ 2.0 folder
 
-A FITQ 2.0 folder (R&D, opt-in: GPU splits PP5_FITQ2 and TP4_FITQ2) needs no conversion and no map: the engine reads
-`fitq_manifest.json` and the shards as they were downloaded, and checks each shard it needs against the manifest's
-SHA-256 at the first start. The original pack, or the original folder with `--safetensors_dir`, gives everything else.
+A FITQ 2.0 folder (R&D, opt-in: GPU splits PP5_FITQ2, PP4_FITQ2 and TP4_FITQ2) needs no conversion and no map: the
+engine reads `fitq_manifest.json` and the shards as they were downloaded, and checks each shard it needs against the
+manifest's SHA-256 at the first start. The original pack, or the original folder with `--safetensors_dir`, gives
+everything else.
 Of the 2.60 bpw folder the engine needs neither the draft's shards (45 to 51) nor the packed n-gram tables (53 and 54):
 without them it is 181 GB.
 
@@ -328,8 +329,8 @@ snapshot_download('AdrienBrault/DeepSeek-V4.1-Flash-1214-FITQ2-3.25bpw', revisio
                   allow_patterns=['fitq_manifest.json', *(f'model-{n:05d}-of-00065.safetensors' for n in range(1, 56))])
 ```
 
-`--fitq2_dir` names the folder ([USAGE.md](../../USAGE.md)). With the pack, give `tokenizer.bin` and `original.anemone`
-as the last two arguments: v0.0.22-beta does not take them from `--model_dir` on these two splits.
+`fitq2` beside `original.anemone` is the name `--model_dir` reads; any other place goes into `--fitq2_dir`
+([USAGE.md](../../USAGE.md)). v0.0.22-beta took the pack on these splits from the last two arguments alone.
 
 ### A FITQ 1.0 map
 

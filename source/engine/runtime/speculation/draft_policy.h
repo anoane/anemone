@@ -34,6 +34,7 @@
 #define DRAFT_MOST_PROBE_ROUNDS 1048576u
 #define DRAFT_DEFAULT_LOOKUP_PRIOR 500u
 #define DRAFT_DEPTH_COUNTS (DRAFT_STAT_POSITIONS + 1u)
+#define DRAFT_LONE_ROUNDS 1u /* allow the cost objective to cut a lone round */
 #define DRAFT_ROUND_STEPS 4u /* draft_round_cut's most steps */
 
 enum draft_source_code { DRAFT_LOOKUP, DRAFT_DEVICE, DRAFT_SOURCES };
@@ -79,6 +80,9 @@ struct draft_statistics {
 void draft_policy_default(struct draft_policy_record *policy);
 /* The default acceptance table of the record's depth policy: again after another policy is chosen. */
 void draft_policy_priors(struct draft_policy_record *policy);
+/* Turns a record of the cost objective into the one a lone session's rounds are cut by (draft_round_cut): the rate
+ * objective, with its default table where the record's was the cost objective's; a given table stays. */
+void draft_policy_lone(struct draft_policy_record *policy);
 bool draft_policy_valid(const struct draft_policy_record *policy);
 /* Finite score required; a nonfinite score maps to the lowest bin. */
 uint32_t draft_confidence_bin(float score);

@@ -1,6 +1,106 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Validation and evidence boundaries
 
+## v0.0.23-beta
+
+The v0.0.23-beta release executable, built from source `9a10547ec45fc77592afa43a30ec61b3f21db827`, has SHA256:
+
+```text
+caaf100426b3f3cae94aa43d45e9410ccf6bcfa432397ca43f27aff4e34936d6
+```
+
+The whole `make check` ran on 29 December 2026 (`env -i`, `HOME` an empty folder, no visible GPU) at that source, every
+program with its own exit code: 252 native host programs in each of the four builds (v0.0.22-beta's 251), 19 python test
+programs (19), the lints, 1,194 header compilations (1,194), cppcheck and clang-tidy (0 findings), the layering check,
+the build without models, the second model's build and the audit of 155 CUDA modules (155). All 1,008 runs of the host
+programs passed the first time.
+
+The published source differs from the release source in nine files, all under the manuals: BUILD, INSTALL, README,
+RELEASE_NOTES, USAGE, VALIDATION, MODEL_DATA, SERVER_PROFILES and the list of the profiles' commands. A clean `make
+release` of it gave the SHA256 above. The server-profile parser check with the release executable: 9 of 9 passed.
+
+GPU evidence, checkpoint 1214: original weights on PP5, the public 2.9 bpw EXL3 map on TP4_EXL3, Morrowmake's 2.60 bpw
+FITQ 2.0 folder (revision `7909f6e2e8`, "the 2.60 map") and AdrienBrault's 3.25 bpw one (revision `41d8f8f3b3`, "the
+3.25 map") on PP5_FITQ2, PP4_FITQ2 and TP4_FITQ2. Not every run was made with the release executable; each is named by
+the first eight digits of its SHA-256. All of these are built from the release's kernel sources.
+
+| Executable | What it ran |
+| --- | --- |
+| `caaf1004`, the release | the logits against the earlier releases', answers held to a JSON schema, the speed table, the stability runs |
+| `106bfbb9`, built to write out the logits | decode steps of 8 rows; one user whom others join and leave |
+| `f9be5162`, built to write out the logits | the index scan's kernels for long prompts |
+| `f6e6841c` | PP4_FITQ2 with both maps, a chat and a picture |
+
+- **The release executable's logits:** the release executable gives the logits of the releases before in every bit, one
+  session at a time. Golden 54 (54 cases, 7,969 positions) on PP5, TP4_EXL3, PP5_FITQ2 and TP4_FITQ2 with the 2.60 map,
+  against v0.0.21-beta's executable. The 28 long prompts (3,584 positions) on PP5_FITQ2 and TP4_FITQ2 with the 2.60 map,
+  against v0.0.21-beta's logits, and with the 3.25 map, against v0.0.22-beta's kernels. Golden 54 on PP4_FITQ2 with the
+  2.60 map, against v0.0.22-beta's executable with the same layout by hand. `anemone capture` runs these prompts, one
+  session without a server and without drafts, so this comparison covers the kernels and their arithmetic. It does not
+  reach a server's defaults, as the decode lane, shared steps, the chunks a turn and the draft's probe. For those the
+  answers at temperature 0 were compared as texts, v0.0.22-beta's with this release's and `--draft_probe_rounds` 8 with
+  3, and the stability runs ask them at 1M.
+- **Long prompts.** `--index_span_kernels` 1 against 0 with one user on plain PP5 and on TP4_FITQ2 with the 2.60 map:
+  cold prompts of 60K and 500K tokens and 8K more behind 500K kept, 656 drawn tokens a start: every token's logit the
+  same in all 32 bits, in one pair of starts on PP5 and two on TP4_FITQ2. A planted fault was seen.
+- **Decode steps of 8 rows.** `--step_shell_kernels` 32 against 0 with one user and with eight on PP5_FITQ2 (the 3.25
+  map) and PP4_FITQ2 (the 2.60 map), 6,912 tokens each, and with one and four on plain PP5, 3,840 tokens: 0 with
+  another logit. A planted fault changed all 18 answers of its start.
+- **One user whom others join and leave** on PP5_FITQ2 with the 3.25 map, against the same requests with one user and
+  one step a round: a story and a program of 2,048 tokens each, beside which one, two and seven others came and went,
+  and a user alone; 9,600 tokens with the split's own draft and 9,600 with rounds cut in several steps (993 later
+  steps, 618 of them void): 0 with another logit. A planted fault changed all 8 answers of the user alone.
+- **Answers held to a JSON schema** on the release executable, PP5_FITQ2 with the 3.25 map and eight slots, with the
+  default start, with `--pair_target_rows=16`, and with that and no shared steps: 18 of 18 answers fit the schema. With
+  eight slots no step of 16 rows can run. What such a step does to a held answer is checked by host tests alone.
+- **A card's failure.** `engine_pair_test` fails a prompt's step while another user's step flies on the decode lane.
+  With the code before the mend that user got tokens behind the failure and an ordinary end; now the answer ends as
+  failed.
+- **The RTX PRO 6000's FITQ 2.0 chunk kernels** under NVIDIA's checkers: racecheck finds nothing at 16, 17 and 64 rows
+  for one expert and initcheck nothing at 1, 7 and 8. Without the two mends racecheck counts 39,937 errors at 17 rows
+  and 241,156 at 64, initcheck 10,240 at one row. The held form under memcheck and initcheck: nothing at 7, 8, 17, 25
+  and 32 rows.
+- **PP4_FITQ2** found the four CMP cards by itself, with 10 sessions of 1M on the 2.60 map and 2 on the 3.25 map, and
+  answered a chat and a picture on both. Against the original weights its logits on golden 54 (7,969
+  positions) give KL 0.0162 nats a token with the 2.60 map, captured with v0.0.22-beta's executable and the same layout
+  by hand and equal in every bit on the release executable, and KL 0.0099, top-1 97.73 % and NLL 0.0970 beside 0.0859
+  with the 3.25 map, captured with the release executable. Long prompts are not scored there.
+- **The draft's probe.** `--draft_probe_rounds` 8 against 3, given by hand on a build of this source without the new
+  default: PP5_FITQ2 with both maps and PP4_FITQ2 with the 2.60 map, two starts of three turns each; the answers at
+  temperature 0 are the same texts ([USAGE.md](USAGE.md#knob-draft_probe_rounds)).
+- **Speed:** the release executable against v0.0.22-beta's on 29 December 2026, in turns, two starts each (three on
+  TP4_FITQ2 with the 2.60 map), nothing else running; README has the table, v0.0.22-beta's figures in brackets. TP4_EXL3
+  did not change: every row within 0.6 %, with four sessions of 524,288 tokens within 1.0 %. Several users gained on
+  PP5_FITQ2: 16 with the 2.60 map 673.5 tok/s (521.7), with the 3.25 map 601.7 (520.7). Two rows are slower, the first
+  token of a cold 60K prompt beside three users: 16.75 s (14.82) on plain PP5, 16.92 s (15.94) on TP4_FITQ2 with the
+  2.60 map. Those three get 158.2 tok/s (117.9) and 88.6 (64.5) meanwhile.
+- **Stability runs:** the release executable at 1M of context, 29 December 2026, mixed users as in v0.0.22-beta's:
+  streams and whole answers, three interfaces, tool calls, constrained JSON, wrong requests, users who leave, one
+  conversation that grows, sessions put away in a folder and brought back, and the process stopped for 25 s in the
+  middle of an answer; images too on the pipelines. No request failed, and every compared text at temperature 0 is the
+  one the prompt gets alone. Plain PP5, six sessions, 1 to 12 users, prompts of up to 199,992 tokens: 10.5 minutes, 901
+  requests, 734 of 734 texts the same, 22 of 22 codes of the growing conversation right up to 183,326 tokens, 154
+  constrained answers, one of them cut at its token limit and the others in their form, 66 sessions put away and 391
+  brought back. PP5_FITQ2 with the 3.25 map, 16 sessions, 22 users and 12 more clients that write long stories, prompts
+  of up to 199,992 tokens: 10.2 minutes, 643 requests, all 16 sessions busy in 178 of 298 seconds, 502 of 502 texts, 12
+  of 12 codes up to 199,992 tokens, 87 constrained answers, 109 sessions put away and 286 brought back. PP4_FITQ2 with
+  the 2.60 map, 10 sessions, 5 and 16 users and 8 such clients, prompts of up to 99,984 tokens: 7.6 minutes, 250
+  requests, all 10 sessions busy in 187 of 214 seconds, 196 of 196 texts, 10 of 10 codes up to 41,660 tokens, 34
+  constrained answers, 59 sessions put away and 105 brought back. TP4_FITQ2 with the 2.60 map, four sessions, 1 to 10
+  users, prompts of up to 99,984 tokens: 7.5 minutes, 393 requests, 330 of 330 texts, 14 of 14 codes up to 58,324
+  tokens, 55 constrained answers, 37 sessions put away and 191 brought back. At temperature 1, 3 of 284 answers lack the
+  code they were asked for, one on PP4_FITQ2 and two on TP4_FITQ2, all to one prompt that is held to JSON while its text
+  asks for the five digits first. Five such answers in v0.0.21-beta's run were the model's own draws; these three were
+  not asked again. Stopped under load the servers left with status 0 after 1.7 to 2.1 seconds, told every open request,
+  and gave back all card memory. They were not started again on their folders this time.
+- **Short prompts beside one user's long answers** on plain PP5: two starts of the release executable at 1M with the
+  pattern of the fault that v0.0.22-beta mended: four answers of 2,048 tokens, two at temperature 0 and two at
+  temperature 1 with a seed, and beside each one or two other users with prompts of 60 to 600 tokens, 140 times in each
+  start, 138 and 136 of them from beginning to end inside the long answer. All 170 answers of each start are the texts
+  their requests get alone. The second start had `--draft_lone_rounds=1`, which on plain PP5 only shows the counters:
+  1,173 rounds ran in several steps, and 770 steps were void. The 169 answers that both starts asked for are the same in
+  both. The counters do not say how often a prompt came while a void step was still running.
+
 ## v0.0.22-beta
 
 The v0.0.22-beta release executable, built from source `984c5051eb46380176cc81e7497869bda382e274`, has SHA256:

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* fitq2_check.h over shards this test writes: each is read once and known afterwards by its receipt; a file written
- * to, one cut short and one with a flipped bit are found; without receipts every start reads; and each fault. */
+ * to, one cut short and one with a flipped bit are found; without receipts every start reads; the receipts' folder is
+ * made with its parent; and each fault. */
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -115,7 +116,8 @@ int main(void)
 	for (uint32_t at = 0; at < MOST_BYTES; at++)
 		bytes[at] = (unsigned char)(at * STEP >> TOP_BYTE);
 	expect(mkdtemp(folder) != NULL, "a folder");
-	(void)snprintf(receipts, sizeof(receipts), "%s/kept/receipts", folder);
+	(void)snprintf(receipts, sizeof(receipts), "%s/new/kept/receipts",
+		       folder);
 	for (uint32_t shard = 0; shard < SHARDS; shard++) {
 		(void)snprintf(paths[shard], sizeof(paths[shard]), "%s/%s",
 			       folder, shards[shard].file_name);
@@ -158,8 +160,10 @@ int main(void)
 		       "a shard removed");
 	expect(unlink(receipts) == 0, "the receipts removed");
 	*strrchr(receipts, '/') = '\0';
+	expect(rmdir(receipts) == 0, "the receipts' folder removed");
+	*strrchr(receipts, '/') = '\0';
 	expect(rmdir(receipts) == 0 && rmdir(folder) == 0,
-	       "the folders removed");
+	       "its parent, made with it, and the shards' folder removed");
 	(void)printf("%s\n", failures == 0 ? "fitq2_check_test: PASS" :
 					     "fitq2_check_test: FAIL");
 	return failures == 0 ? 0 : 1;

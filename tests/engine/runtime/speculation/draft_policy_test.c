@@ -236,6 +236,17 @@ static void test_priors(void)
 	expect(memcmp(rate.acceptance, cost.acceptance,
 		      sizeof(rate.acceptance)) == 0,
 	       "a policy chosen later takes its own table");
+	draft_policy_lone(&rate);
+	fixed.depth_policy = DRAFT_DEPTH_RATE;
+	expect(memcmp(&rate, &fixed, sizeof(rate)) == 0,
+	       "a lone session's rounds take the rate objective and its table");
+	draft_policy_default(&rate);
+	rate.acceptance[0][0][0]++;
+	fixed = rate;
+	fixed.depth_policy = DRAFT_DEPTH_RATE;
+	draft_policy_lone(&rate);
+	draft_policy_lone(NULL);
+	expect(memcmp(&rate, &fixed, sizeof(rate)) == 0, "a given table stays");
 }
 
 /* Acceptances by position, per thousand, and the rows of each step of the best round, by the most steps less 1: worked

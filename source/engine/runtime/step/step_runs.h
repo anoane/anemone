@@ -65,12 +65,27 @@ static inline uint64_t step_round_bytes(const struct execution_program *program)
 			1u);
 }
 
-/* BATCH samplers write one80-byte area per prepared8-row slab, including empty slab headers.
+/* Whether program writes a result area a slab: a BATCH program, and a thin one of two slabs (SHARED_SLABS_ROWS). */
+static inline bool step_slab_results(const struct execution_program *program)
+{
+	return program->kind == PROGRAM_BATCH ||
+	       (program->kind == PROGRAM_THIN &&
+		program->draft_sessions >= SHARED_SLABS_LEAST_USERS &&
+		program->row_count == SHARED_SLABS_ROWS);
+}
+
+/* The rows' results of a program of prepared rows, a result area a slab, into results: false, and results undefined,
+ * where an area is not sequence's or their counts are not row_count's. */
+bool step_slab_read(uint32_t prepared, const unsigned char *result_bytes,
+		    uint64_t sequence, uint32_t row_count,
+		    struct step_row_result *results);
+
+/* Slab samplers write one 80-byte area per eight rows, including empty slab headers.
  * Ordinary THIN retains one flat result area. The actual prepared program selects the slab count. */
 static inline uint64_t
 step_result_bytes(const struct execution_program *program, uint32_t row_count)
 {
-	return program->kind == PROGRAM_BATCH ?
+	return step_slab_results(program) ?
 		       (uint64_t)((program->row_count + STEP_BATCH_SLAB_ROWS -
 				   1u) /
 				  STEP_BATCH_SLAB_ROWS) *

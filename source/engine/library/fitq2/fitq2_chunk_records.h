@@ -142,6 +142,36 @@ enum fitq2_chunk_form {
 	ONCE(fq6, FITQ2_FQ6)     \
 	ONCE(plain8, FITQ2_CODES)
 
+/* A tensor split's slices in a chunk's half of 512 rows, on class 80: most tiles have few rows there, so one of up to
+ * eight runs through its matrices with one group of registers and down's of up to sixteen with two, in place of four,
+ * and a narrow code's that leaves half of the warps no rows gives them up's product, or half of down's cells.
+ * Kernels of their own: a whole matrix's stay as they are. SLICE(name, set, the groups of gate's and up's runs, of
+ * down's, and the blocks a multiprocessor's registers are shared among), as the chunk's own at these rows */
+#define FITQ2_SLICE_ROWS 512u
+#define FITQ2_SLICE_SETS(SLICE)                                                \
+	SLICE(fq2_fq3, FITQ2_THREE_CODES(FITQ2_FQ2), FITQ2_CHUNK_GROUPS,       \
+	      FITQ2_CHUNK_GROUPS, FITQ2_THREE_BLOCKS)                          \
+	SLICE(fq2p5_fq3p5, FITQ2_THREE_CODES(FITQ2_FQ2P5), FITQ2_CHUNK_GROUPS, \
+	      FITQ2_CHUNK_GROUPS, FITQ2_THREE_BLOCKS)                          \
+	SLICE(fq3_fq4, FITQ2_THREE_CODES(FITQ2_FQ3), FITQ2_CHUNK_GROUPS,       \
+	      FITQ2_CHUNK_GROUPS, FITQ2_THREE_BLOCKS)                          \
+	SLICE(fq3p5_fq4p5, FITQ2_THREE_CODES(FITQ2_FQ3P5), FITQ2_CHUNK_GROUPS, \
+	      FITQ2_CHUNK_GROUPS, FITQ2_TWO_BLOCKS)                            \
+	SLICE(fq1p5_fq2, FITQ2_THREE_CODES(FITQ2_FQ1P5),                       \
+	      FITQ2_SHORT_RUN_OF_PAIRS, FITQ2_SHORT_RUN_OF_PAIRS,              \
+	      FITQ2_TWO_BLOCKS)                                                \
+	SLICE(fq1p25_fq1p75, FITQ2_THREE_CODES(FITQ2_FQ1P25),                  \
+	      FITQ2_CHUNK_GROUPS, FITQ2_SHORT_RUN_OF_PAIRS, FITQ2_TWO_BLOCKS)  \
+	SLICE(fq0p5_fq1, FITQ2_THREE_CODES(FITQ2_FQ0P5), FITQ2_CHUNK_GROUPS,   \
+	      FITQ2_SHORT_RUN_OF_PAIRS, FITQ2_TWO_BLOCKS)
+/* The narrow codes' downs in a half of 1,024 rows: SLICE(name, set, blocks a multiprocessor) */
+#define FITQ2_TALL_SLICE_ROWS (2u * FITQ2_SLICE_ROWS)
+#define FITQ2_TALL_SLICE_SETS(SLICE)                                       \
+	SLICE(fq1p5_fq2, FITQ2_THREE_CODES(FITQ2_FQ1P5), FITQ2_TWO_BLOCKS) \
+	SLICE(fq1p25_fq1p75, FITQ2_THREE_CODES(FITQ2_FQ1P25),              \
+	      FITQ2_TWO_BLOCKS)                                            \
+	SLICE(fq0p5_fq1, FITQ2_THREE_CODES(FITQ2_FQ0P5), FITQ2_TWO_BLOCKS)
+
 /* A wide step: a decode step of more rows than FITQ2_MOE_FEW_ROWS over a tensor split's slices, on class 80
  * (kernel_fitq2_wide_step.cuh). A chunk's tiles, record and combine; most of so few rows' tiles have one pair. The
  * parts of gate's and up's inputs are a block each, whose sums meet in the step's scratch: a launch needs it.
@@ -159,6 +189,21 @@ enum fitq2_chunk_form {
 	SET(fq2_fq3, FITQ2_FQ2)          \
 	SET(fq2p5_fq3p5, FITQ2_FQ2P5)    \
 	SET(fq3_fq4, FITQ2_FQ3)
+
+/* A product reads its last group of factors in full pairs. Reserve the whole group even for one row. */
+FITQ2_CHUNK_FUNCTION uint32_t fitq2_chunk_quantum_rows(uint32_t count)
+{
+	return (count + FITQ2_GROUP_ROWS - 1u) / FITQ2_GROUP_ROWS *
+	       FITQ2_GROUP_ROWS;
+}
+
+FITQ2_CHUNK_FUNCTION uint32_t fitq2_chunk_quantum_index(uint32_t row,
+							uint32_t block,
+							uint32_t blocks)
+{
+	return (row / FITQ2_GROUP_ROWS * blocks + block) * FITQ2_GROUP_ROWS +
+	       row % FITQ2_GROUP_ROWS;
+}
 
 struct fitq2_chunk_shared {
 	uint32_t gate_values, quanta, sums, units, byte_count;

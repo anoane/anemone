@@ -238,7 +238,7 @@ static bool draft_block_is_wrong(const struct step_driver *driver,
 static bool several_sessions_draft(const struct step_row_record *rows,
 				   uint32_t row_count)
 {
-	return row_count <= LINEAR_MAXIMUM_ROWS &&
+	return row_count <= SHARED_SLABS_ROWS &&
 	       step_draft_count(rows, row_count) > 1u;
 }
 
@@ -892,12 +892,21 @@ result_status step_result_take(struct step_driver *driver,
 	if (step_rounds_is_batch(driver))
 		return step_batch_result_take(driver, result_bytes, sequence,
 					      rows, row_count, results_out);
-	struct step_result result = { 0 };
-	memcpy(&result, result_bytes, sizeof(result));
-	memcpy(results_out, result_bytes + STEP_RESULT_BYTES,
-	       row_count * sizeof(*results_out));
-	bool answers = result.sequence == sequence &&
-		       result.row_count == row_count;
+	bool answers;
+	if (row_count > LINEAR_MAXIMUM_ROWS &&
+	    several_sessions_draft(rows, row_count)) {
+		answers = step_slab_read(SHARED_SLABS_ROWS, result_bytes,
+					 sequence, row_count, results_out);
+		if (!answers)
+			return STATUS_DEVICE_ERROR;
+	} else {
+		struct step_result result = { 0 };
+		memcpy(&result, result_bytes, sizeof(result));
+		memcpy(results_out, result_bytes + STEP_RESULT_BYTES,
+		       row_count * sizeof(*results_out));
+		answers = result.sequence == sequence &&
+			  result.row_count == row_count;
+	}
 	for (uint32_t row = 0; row < row_count; row++) {
 		const int32_t token = results_out[row].token_id;
 		answers = answers &&
@@ -909,6 +918,12 @@ result_status step_result_take(struct step_driver *driver,
 						    driver->vocabulary_size));
 	}
 	const uint32_t drafts = step_draft_count(rows, row_count);
+	/* On the card the table is still by slot. On the host only this step's drafting turns need bits. */
+	_Static_assert(SHARED_STEP_MOST_USERS <= STEP_BATCH_MOST_SLOTS,
+		       "a round for every drafting turn");
+	if (drafts > SHARED_STEP_MOST_USERS)
+		return STATUS_INVALID_ARGUMENT;
+	uint32_t turn = 0;
 	const struct execution_program *const first = driver->programs[0];
 	const struct program_card_record *const card =
 		&first->cards[first->result_card];
@@ -927,8 +942,9 @@ result_status step_result_take(struct step_driver *driver,
 		answers = round_answers(driver, &round, sequence, rows,
 					row_count, row, results_out);
 		if (drafts > 1u) {
-			table.rounds[slot] = round;
-			table.valid_mask |= 1u << slot;
+			table.rounds[turn] = round;
+			table.valid_mask |= 1u << turn;
+			turn++;
 			round = (struct step_round){ .session_slot =
 							     STEP_NO_SESSION };
 		}
@@ -1685,6 +1701,18 @@ uint32_t step_draft_positions(const struct step_driver *driver)
 	return driver != NULL ? driver->programs[0]->limits.draft_positions : 0;
 }
 
+bool step_takes_slabs(const struct step_driver *driver, uint32_t users)
+{
+	bool takes = false;
+	for (uint32_t index = 0;
+	     driver != NULL && index < driver->program_count; index++)
+		takes = takes ||
+			(driver->programs[index]->kind == PROGRAM_THIN &&
+			 step_slab_results(driver->programs[index]) &&
+			 driver->programs[index]->draft_sessions == users);
+	return takes;
+}
+
 uint32_t step_drafting_users(const struct step_driver *driver, uint32_t rows)
 {
 	bool drafts_for[SHARED_STEP_MOST_USERS + 1u] = { false };
@@ -1738,11 +1766,11 @@ result_status step_round_take_for_session(const struct step_driver *driver,
 		return STATUS_INVALID_ARGUMENT;
 	if (step_rounds_is_batch(driver) ||
 	    driver->last_rounds.valid_mask != 0) {
-		if (session_slot >= STEP_BATCH_MOST_SLOTS ||
-		    (driver->last_rounds.valid_mask & (1u << session_slot)) ==
-			    0)
+		const uint32_t index =
+			step_round_index(&driver->last_rounds, session_slot);
+		if (index == STEP_BATCH_MOST_SLOTS)
 			return STATUS_INVALID_ARGUMENT;
-		*round_out = driver->last_rounds.rounds[session_slot];
+		*round_out = driver->last_rounds.rounds[index];
 	} else {
 		if (driver->last_round.session_slot != session_slot)
 			return STATUS_INVALID_ARGUMENT;

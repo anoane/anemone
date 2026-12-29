@@ -421,6 +421,25 @@ static void test_json(struct live_snapshot *snapshot, struct byte_buffer *json)
 {
 	expect(live_stats_json_entry(snapshot, json) == STATUS_OK,
 	       "snapshot serializes");
+	expect(!contains(json, "rounds_in_several_steps") &&
+		       !contains(json, "void_steps"),
+	       "ordinary rounds keep the statistics schema");
+	expect(!contains(json, "steps_of_two_slabs"),
+	       "ordinary steps keep the statistics schema");
+	snapshot->engine.report_slabs = true;
+	expect(live_stats_json_entry(snapshot, json) == STATUS_OK &&
+		       contains(json, "steps_of_two_slabs") &&
+		       !contains(json, "void_steps"),
+	       "the two slabs report their own counter");
+	snapshot->engine.report_slabs = false;
+	snapshot->engine.report_lone_rounds = true;
+	expect(live_stats_json_entry(snapshot, json) == STATUS_OK &&
+		       contains(json, "rounds_in_several_steps") &&
+		       contains(json, "void_steps"),
+	       "the lone round experiment reports its counters");
+	snapshot->engine.report_lone_rounds = false;
+	expect(live_stats_json_entry(snapshot, json) == STATUS_OK,
+	       "restore the ordinary counters");
 	struct json_value value;
 	expect(json_read_document(json->bytes, json->count, &value) ==
 		       JSON_DOCUMENT_VALID,
@@ -507,6 +526,7 @@ static void test_json(struct live_snapshot *snapshot, struct byte_buffer *json)
 					      "steps_of_three_users",
 					      "steps_of_four_users",
 					      "proposals_left_out",
+
 					      "prompt_checkpoints_saved",
 					      "prompt_checkpoints_restored",
 					      "snapshots_saved",

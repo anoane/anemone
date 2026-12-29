@@ -338,7 +338,7 @@ int main(void)
 		  false },
 		{ { "serve", "--placement=tp4_pro", "--layout=vision: card 0",
 		    "tables", "pack.anemone" },
-		  "refused: --layout: the pipeline splits' (PP5, PP5_A4NX, PP5_FITQ2) alone\n",
+		  "refused: --layout: the pipeline splits' (PP5, PP5_A4NX, PP5_FITQ2, PP4_FITQ2) alone\n",
 		  false,
 		  false },
 		/* the tensor table: its first row and its last */

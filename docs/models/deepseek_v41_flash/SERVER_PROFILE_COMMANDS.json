@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "source_commit": "984c5051eb46380176cc81e7497869bda382e274",
-  "release": "v0.0.22-beta",
-  "binary_sha256": "735177145e32b59a155ef352c27c1a2c6e6555dad395255a91426b1f18839c19",
-  "parser_helper_sha256": "735177145e32b59a155ef352c27c1a2c6e6555dad395255a91426b1f18839c19",
+  "source_commit": "9a10547ec45fc77592afa43a30ec61b3f21db827",
+  "release": "v0.0.23-beta",
+  "binary_sha256": "caaf100426b3f3cae94aa43d45e9410ccf6bcfa432397ca43f27aff4e34936d6",
+  "parser_helper_sha256": "caaf100426b3f3cae94aa43d45e9410ccf6bcfa432397ca43f27aff4e34936d6",
   "scope": "Real axis resolver/parser checks only. At source_commit, the release executable itself ran them (binary_sha256; parser_helper_sha256 names the same file, as no separate helper was used): each positional profile's argv, with its environment, argv[0] replaced and both data paths nonexistent, parsed (parser_exit 0; a refused parse exits 2) and stopped with exit 1 at the first front-end step, \"open the tables and the socket\", before any model, GPU backend, socket or server start; the two --model_dir arrays (original_1214 and fitq_1214, new in v0.0.14-beta; no positional data paths), the folder nonexistent: each parsed, resolved its split's all-balanced row and stopped with exit 1 at the folder's resolution (\"model_dir: ... is no folder\"), before any file, card or socket. 9 of 9 passed; fitq2_1214_pp5 and fitq2_1214_tp4 also ran with the files in place and no card, and stopped at the look at the cards. The runs of the two EXL3 arrays with a prepared 2.9 bpw map and the TP4_A4NX array with a prepared A4NX map last ran at source 519227b876b268abc206d9ac9838c420af19131d (v0.0.13-beta, 8 of 8). The smoke_requests of the four earlier profiles last ran against servers at source 6b9e276 (SERVER_PROFILES.md); a4nx_balanced's are not yet run as smoke requests; original_1214's ran on 14 December 2026 on an executable whose code is the release's (SERVER_PROFILES.md); GPU health/request execution is recorded separately in the comparison matrix.",
   "transport_adaptation": "Replace argv[0] and, in a positional array, the two trailing data paths for the chosen install (in a --model_dir array, the folder after --model_dir=); the map's embedded absolute source paths must remain valid. Record transport substitutions, preserve numerical flags, and validate target backend card ordering before launching. No authentication/key-file input is included.",
   "base_url": "http://127.0.0.1:8321",
@@ -106,7 +106,7 @@
         "--pipeline_order=diagonal",
         "--pipeline_arrival=front",
         "--prefill_prompt_chunks=1",
-        "--decode_lane=2",
+        "--decode_lane=5",
         "--card_memory_kept_free_mib=0",
         "--reasoning_effort=0",
         "--context_tokens=65536",
@@ -566,7 +566,7 @@
         "/opt/anemone/data_1214/original.anemone"
       ],
       "parser_exit": 0,
-      "scope": "Checkpoint DeepSeek-V4.1-Flash-1214 on GPU split PP5_FITQ2 with its defaults: the routed experts of layers 0 to 31 from the FITQ 2.0 folder fitq2/ (Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw at revision 7909f6e2), everything else from original.anemone, the default 1,048,576-token context and as many sessions as fit (18). R&D, opt-in and lossy against the original weights. The smoke requests are not yet run. New in v0.0.21-beta, with --model_dir until v0.0.22-beta, a form these two splits do not take (RELEASE_NOTES.md).",
+      "scope": "Checkpoint DeepSeek-V4.1-Flash-1214 on GPU split PP5_FITQ2 with its defaults: the routed experts of layers 0 to 31 from the FITQ 2.0 folder fitq2/ (Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw at revision 7909f6e2), everything else from original.anemone, the default 1,048,576-token context and as many sessions as fit (18). R&D, opt-in and lossy against the original weights. The smoke requests are not yet run. New in v0.0.21-beta. Since v0.0.23-beta --model_dir=/opt/anemone/data_1214 in place of the folder and the two files gives the same start.",
       "smoke_requests": [
         {
           "name": "health",
@@ -627,7 +627,7 @@
         "/opt/anemone/data_1214/original.anemone"
       ],
       "parser_exit": 0,
-      "scope": "Checkpoint DeepSeek-V4.1-Flash-1214 on GPU split TP4_FITQ2 with its defaults: the routed experts of every layer from the FITQ 2.0 folder fitq2/ (Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw at revision 7909f6e2), everything else from original.anemone, the default 1,048,576-token context and as many sessions as fit (4). R&D, opt-in and lossy against the original weights. The smoke requests are not yet run. New in v0.0.21-beta, with --model_dir until v0.0.22-beta, a form these two splits do not take (RELEASE_NOTES.md).",
+      "scope": "Checkpoint DeepSeek-V4.1-Flash-1214 on GPU split TP4_FITQ2 with its defaults: the routed experts of every layer from the FITQ 2.0 folder fitq2/ (Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw at revision 7909f6e2), everything else from original.anemone, the default 1,048,576-token context and as many sessions as fit (4). R&D, opt-in and lossy against the original weights. The smoke requests are not yet run. New in v0.0.21-beta. Since v0.0.23-beta --model_dir=/opt/anemone/data_1214 in place of the folder and the two files gives the same start.",
       "smoke_requests": [
         {
           "name": "health",

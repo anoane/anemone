@@ -58,6 +58,8 @@
 /* The segments of a step's scan of a whole pool on a CMP card, at most: the launch follows the pool's capacity, and
  * every block past the session's entries starts for nothing. A lone row's blocks take four times the keys */
 #define STEP_INDEX_LONE_SEGMENTS 256u
+#define RANK_CORE_LEAST_ROWS \
+	512u /* half of the least wide chunk that --tp_split_overlap cuts: measured from there */
 #define STEP_INDEX_SEGMENTS 1024u
 #define STEP_SHELL_INDEX_SEGMENTS 256u
 
@@ -303,6 +305,31 @@ static struct linear_range groups_workspace(const struct ds41f_builder *b,
 					  ds41f_no_range);
 }
 
+/* core_joined_beside: whether the core takes DS41F_ATTENTION_CORE_ROWS_SPAN, a pooled layer's span of a chunk beside
+ * decoders (core_tiles). The other terms are ds41f_row_blocks_apply's; the order and the pool's form are checked where
+ * such a program is made (ds41f_beside_program_prepare). */
+static bool span_is_joined(const struct ds41f_builder *b, uint32_t ratio)
+{
+	return b->plan->core_joined_beside && b->core_tiles &&
+	       ds41f_span_core_applies(b) &&
+	       b->plan->cards[b->card].core_span_rows != 0 &&
+	       b->slab_count > 1u && b->rows == DS41F_SPAN_ROWS &&
+	       b->arithmetic_class == ARITHMETIC_CLASS_SM_80 &&
+	       ratio == DS41F_POOLED_RATIO;
+}
+
+/* core_rank_joined: whether the core takes DS41F_ATTENTION_CORE_ROWS_RANK, a pooled layer of a FITQ 2.0 map in a wide
+ * chunk's half, or in one that runs whole. The other terms are ds41f_attention_core_prepare's (class, order, the pool's
+ * form, the heads) */
+static bool rank_is_joined(const struct ds41f_builder *b, uint32_t layer,
+			   uint32_t ratio)
+{
+	return b->plan->core_rank_joined && b->tensor_layer != NULL &&
+	       b->made->program.kind == PROGRAM_WIDE &&
+	       b->rows >= RANK_CORE_LEAST_ROWS && ratio == DS41F_POOLED_RATIO &&
+	       ds41f_fitq2_layer(b->plan, layer);
+}
+
 /* The attention steps of layer with the pool of source, the latest source at or before the layer, and the selection
  * of group, the latest index layer (0 for none: layer 0 is neither). The selections are of the rows the launches
  * take. The site's and the state's launches are prepared again for each call that puts one of them. */
@@ -522,6 +549,9 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 		b->core_row_first,
 		/* a chunk's core; a slab's and a thin step's keep the fewer launches */
 		plan->core_softmax_once && b->rows >= DS41F_SPAN_ROWS ? 1u : 0u,
+		span_is_joined(b, ratio) ? DS41F_ATTENTION_CORE_ROWS_SPAN :
+		rank_is_joined(b, layer, ratio) ?
+					   DS41F_ATTENTION_CORE_ROWS_RANK :
 		!ds41f_row_blocks_apply(b, b->rows) ? 0u :
 		plan->core_row_joined ? DS41F_ATTENTION_CORE_ROWS_JOINED :
 					1u

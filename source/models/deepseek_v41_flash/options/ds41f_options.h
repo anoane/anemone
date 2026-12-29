@@ -40,10 +40,12 @@ extern uint32_t ds41f_index_keys_fp4;
 extern uint32_t ds41f_decode_lane;
 extern uint32_t ds41f_decode_lane_hold;
 extern uint32_t ds41f_pair_max_users;
+extern uint32_t ds41f_pair_target_rows;
 extern uint32_t ds41f_pair_users_from;
 extern uint32_t ds41f_pair_draft_top1;
 extern uint32_t ds41f_lane_pair_users_from;
 extern uint32_t ds41f_lane_pair_steps;
+extern uint32_t ds41f_lane_more_steps_from;
 extern uint32_t ds41f_draft_quantized_head;
 extern uint32_t ds41f_draft_race_percent;
 extern uint32_t ds41f_draft_quantized_embedding;
@@ -57,6 +59,8 @@ extern uint32_t ds41f_core_softmax_once;
 	2u /* the row form while fewer sessions decode than read a prompt */
 #define DS41F_CORE_ROW_BLOCKS_JOINED \
 	3u /* the same, with fewer launches and whole words written */
+#define DS41F_CORE_ROW_BLOCKS_BESIDE \
+	4u /* as 3, and beside decoders a pooled layer's spans of 64 rows with fewer launches too */
 extern uint32_t ds41f_core_row_blocks;
 extern uint32_t ds41f_expert_tile_rows;
 extern uint32_t ds41f_index_scan_segments;
@@ -129,6 +133,12 @@ extern uint32_t ds41f_tp_split_overlap;
 extern uint32_t ds41f_tp_split_least_rows;
 extern uint32_t ds41f_tp_launch_trims;
 extern uint32_t ds41f_tp_full_split_overlap;
+#define DS41F_TP_CHUNK_RANK 1u
+#define DS41F_TP_CHUNK_SLICES 2u
+#define DS41F_TP_CHUNK_PRODUCTS 4u
+#define DS41F_TP_CHUNK_ALL \
+	(DS41F_TP_CHUNK_RANK | DS41F_TP_CHUNK_SLICES | DS41F_TP_CHUNK_PRODUCTS)
+extern uint32_t ds41f_tp_chunk_kernels;
 extern uint32_t ds41f_tp_chunk_core;
 extern uint32_t ds41f_tp_replicated_embedding;
 extern uint32_t ds41f_tp_images;
@@ -186,7 +196,7 @@ extern uint32_t ds41f_prefill_tail_sets;
 #define DS41F_PREFILL_SCHEDULING_WIDE_ROWS_MOST 2048u
 #define DS41F_TAIL_LEAST_WIDE_ROWS \
 	1024u /* the tail programs' least wide rows */
-#define DS41F_NUMBER_OPTIONS 124u /* its rows of the cli's number options */
+#define DS41F_NUMBER_OPTIONS 127u /* its rows of the cli's number options */
 extern const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS];
 #define DS41F_CORE_HEADS_STEP \
 	8u /* the attention core's tile of heads (ds41f_attention_core_records.h) */

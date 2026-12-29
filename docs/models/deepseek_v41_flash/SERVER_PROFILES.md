@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-# Server profiles for Anemone v0.0.22-beta
+# Server profiles for Anemone v0.0.23-beta
 
 The default-off [Messages adapter](../../ANTHROPIC_MESSAGES.md) and shared HTTP
 `top_k` extension are newer than the `6b9e276` option-map snapshots and functional
@@ -9,7 +9,7 @@ enables nor exercises them.
 
 Use this page for the four release launch recipes: original exact, original
 balanced, EXL3 balanced and TP4_A4NX balanced (new in v0.0.10-beta). Each complete command below is checked with the
-real axis resolver and argument parser at source `984c5051eb46380176cc81e7497869bda382e274` (v0.0.22-beta):
+real axis resolver and argument parser at source `9a10547ec45fc77592afa43a30ec61b3f21db827` (v0.0.23-beta):
 9 of 9 passed (the seven arrays that name their data files with these missing, and `original_1214` and `fitq_1214` with
 the folder missing;
 the runs over prepared 1017 maps are not repeated); at source `519227b876b268abc206d9ac9838c420af19131d` (v0.0.13-beta)
@@ -40,7 +40,7 @@ numerical controls when comparing a measurement.
 
 1. Follow [BUILD.md](../../../BUILD.md) from a fresh release export on Linux x86-64.
    The tested CUDA 13.5 V13.5.37 and GCC 14.2.0 release build needs neither Git nor Python nor
-   GPU devices. Check `./build/release/anemone --version` for `v0.0.22-beta`.
+   GPU devices. Check `./build/release/anemone --version` for `v0.0.23-beta`.
 2. Follow [MODEL_DATA.md](MODEL_DATA.md) for the separate CPU Python
    environment, all 112 pinned input files, SHA256 verification and every
    producer command. The official source is
@@ -163,9 +163,10 @@ retirement by mark stay at their raw defaults, off and drain.
 `prefill_prompt_chunks=1` keeps runnable prompt chunks out of the decode steps,
 so a short prompt that arrives during a long prefill starts within seconds; the
 long prompt shares the turns (v0.0.9-beta; 0 mixes them).
-`decode_lane=2` runs the decoders' steps on a second queue of each card, so that
-they pass the chunks of other sessions' prompts, at most two of them in flight
-while a prompt is read (v0.0.15; 0 keeps the cards' one queue).
+`decode_lane=5` runs the decoders' steps on a second queue of each card, so that
+they pass the chunks of other sessions' prompts, at most five of them in flight
+while a prompt is read (v0.0.23; 2 before, which reads the prompt sooner; 0 keeps
+the cards' one queue).
 `prefix_reuse_tokens=0` reuses any prefix a slot kept, as v0.0.15 did: a repeated
 short prompt goes on from its kept tokens, and its T=0 text keeps its bits (the
 raw default 64, the TP splits', reads a kept prefix under 64 tokens again,
@@ -205,7 +206,7 @@ CUDA_DEVICE_ORDER=PCI_BUS_ID ./build/release/anemone serve \
   --pipeline_order=diagonal \
   --pipeline_arrival=front \
   --prefill_prompt_chunks=1 \
-  --decode_lane=2 \
+  --decode_lane=5 \
   --prefix_reuse_tokens=0 \
   --card_memory_kept_free_mib=0 \
   --reasoning_effort=0 \
@@ -296,7 +297,7 @@ CUDA_DEVICE_ORDER=PCI_BUS_ID ./build/release/anemone serve \
 Each profile can name the model folder instead of the last two arguments: `--model_dir=/opt/anemone/data` reads
 `tokenizer.bin` and `original.anemone` from it, or `model.exl3map` with `--weights=exl3` or `--placement=tp4_exl3`
 (USAGE section 3.4). A linked pack is followed to its real path, and startup reports it; the model identity and the
-argv the profile pins are otherwise the same. The two profiles with a FITQ 2.0 folder keep the last two arguments.
+argv the profile pins are otherwise the same.
 
 ### TP4_A4NX balanced
 
@@ -374,18 +375,19 @@ CUDA_DEVICE_ORDER=PCI_BUS_ID ./build/release/anemone serve \
   --model_dir=/opt/anemone/data_1214
 ```
 
-### Checkpoint 1214 with a FITQ 2.0 folder: PP5_FITQ2 and TP4_FITQ2
+### Checkpoint 1214 with a FITQ 2.0 folder: PP5_FITQ2, PP4_FITQ2 and TP4_FITQ2
 
-Both take the routed experts from a FITQ 2.0 folder and everything else from checkpoint 1214's `original.anemone`:
-R&D, opt-in and lossy. `--fitq2_dir` names the FITQ 2.0 folder ([MODEL_DATA.md](MODEL_DATA.md#a-fitq-20-folder)), the
-last two arguments the tokenizer's tables and the pack. These two splits do not take the pack from `--model_dir` in
-v0.0.22-beta ([limits](../../../RELEASE_NOTES.md#limits-of-v0022-beta)); without a pack, `--model_dir` with
-`--safetensors_dir` works ([MODEL_FILES.md](MODEL_FILES.md#serving-without-a-pack)). PP5_FITQ2 needs the four CMP
-cards and the PRO, TP4_FITQ2 the four CMP cards alone. The commands give no recipe knob: 1,048,576 tokens of context
-and as many sessions as fit: with the 2.60 bpw folder of revision `7909f6e2` 18 on PP5_FITQ2 and 4 on TP4_FITQ2, with
-the 3.25 bpw folder of revision `41d8f8f3` 16 and 1. For several users of the 3.25 bpw folder take PP5_FITQ2. The
-arrays are `fitq2_1214_pp5` and `fitq2_1214_tp4` (optional) in
-[SERVER_PROFILE_COMMANDS.json](SERVER_PROFILE_COMMANDS.json).
+All take the routed experts from a FITQ 2.0 folder and everything else from checkpoint 1214's `original.anemone`: R&D,
+opt-in and lossy. `--fitq2_dir` names the FITQ 2.0 folder ([MODEL_DATA.md](MODEL_DATA.md#a-fitq-20-folder)), the last
+two arguments the tokenizer's tables and the pack. Where the folder lies as `fitq2/` beside the pack,
+`--model_dir=/opt/anemone/data_1214` in place of all three gives the same start (since v0.0.23-beta). PP5_FITQ2 needs the four CMP cards and the
+PRO, PP4_FITQ2 and TP4_FITQ2 the four CMP cards alone. The commands give no recipe knob: 1,048,576 tokens of context
+and as many sessions as fit: with the 2.60 bpw folder of revision `7909f6e2` 18 on PP5_FITQ2, 10 on PP4_FITQ2 and 4 on
+TP4_FITQ2, with the 3.25 bpw folder of revision `41d8f8f3` 16, 2 and 1. For several users of the 3.25 bpw folder take
+PP5_FITQ2.
+PP4_FITQ2 (`--placement=pp4_fitq2`, the rest of the command as below) is PP5_FITQ2's pipeline without the PRO: all 40
+layers from the folder, PP5_FITQ2's defaults, and the four cards found without `--card_order`. The arrays are
+`fitq2_1214_pp5` and `fitq2_1214_tp4` (optional) in [SERVER_PROFILE_COMMANDS.json](SERVER_PROFILE_COMMANDS.json).
 
 ```sh
 CUDA_DEVICE_ORDER=PCI_BUS_ID ./build/release/anemone serve \
@@ -898,7 +900,7 @@ their resolved values. Its snapshot and complete command were checked separately
 
 ## Evidence and limits of this setup check
 
-At source `984c5051eb46380176cc81e7497869bda382e274` (v0.0.22-beta), the release executable runs the same
+At source `9a10547ec45fc77592afa43a30ec61b3f21db827` (v0.0.23-beta), the release executable runs the same
 check over the five arrays without data paths and the four 1214 arrays with the folder missing: 9 of 9 passed (the
 runs over prepared 1017 maps are not repeated). At source `519227b876b268abc206d9ac9838c420af19131d` (v0.0.13-beta),
 the release executable ran it: 8 of 8 passed (the five arrays without data paths, and the EXL3 balanced, TP4_A4NX balanced and EXL3 guard

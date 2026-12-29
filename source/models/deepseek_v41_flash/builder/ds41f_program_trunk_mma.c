@@ -52,6 +52,7 @@
 
 #include "engine/library/bf16_linear/trunk_mma_records.h"
 #include "ds41f_builder.h"
+#include "models/deepseek_v41_flash/linear/ds41f_linear_records.h"
 #include "ds41f_program_internal.h"
 
 /* the trunk MMA kernel's counters a card, in bytes (the model's count: ds41f_tp_stage.h) */
@@ -304,9 +305,80 @@ static uint32_t trunk_mma_sets_ready(struct ds41f_builder *b,
 	return *kernel;
 }
 
+#define ORDERED_PAIR_ROWS_LEAST 512u /* a half of a chunk of 1,024 rows */
+#define ORDERED_PAIR_ROWS_MOST 1024u /* of 2,048 */
+
+/* Whether two launches of the wide form of 64 rows in the reference order may be one of DS41F_KERNEL_ORDERED_PAIR: a
+ * half's wq_a and wkv, each whole in one split, which differ in matrix, results and outputs alone. */
+static bool ordered_pair_fits(
+	const struct ds41f_builder *b, const struct kernel_launch *first,
+	const struct kernel_launch *second,
+	struct trunk_relaxed_bfloat16_arguments records[TRUNK_MMA_PAIR_LAUNCHES])
+{
+	if (first->kernel == BACKEND_NO_KERNEL ||
+	    first->kernel !=
+		    b->relaxed.ordered_wide_bfloat16[RELAXED_TILE_SMALL] ||
+	    second->kernel != first->kernel ||
+	    first->argument_byte_count != sizeof(records[0]) ||
+	    second->argument_byte_count != sizeof(records[0]) ||
+	    first->branch != second->branch ||
+	    first->priority != second->priority ||
+	    first->dynamic_shared_byte_count !=
+		    second->dynamic_shared_byte_count ||
+	    first->grid[0] != second->grid[0] ||
+	    first->grid[LAUNCH_DIMENSIONS - 1u] != 1u ||
+	    second->grid[LAUNCH_DIMENSIONS - 1u] != 1u)
+		return false;
+	memcpy(&records[0], first->argument, sizeof(records[0]));
+	memcpy(&records[1], second->argument, sizeof(records[1]));
+	if ((records[0].row_count != ORDERED_PAIR_ROWS_LEAST &&
+	     records[0].row_count != ORDERED_PAIR_ROWS_MOST) ||
+	    records[0].output_size != DS41F_QUERY_RANK ||
+	    records[1].output_size != DS41F_HEAD_DIMS ||
+	    records[0].segment_count != 1u || records[0].k_split_count != 1u ||
+	    first->grid[1] * RELAXED_WIDE_OUTPUTS != records[0].output_size ||
+	    second->grid[1] * RELAXED_WIDE_OUTPUTS != records[1].output_size)
+		return false;
+	struct trunk_relaxed_bfloat16_arguments other = records[1];
+	other.weights_offset = records[0].weights_offset;
+	other.output_offset = records[0].output_offset;
+	other.output_size = records[0].output_size;
+	return memcmp(&other, &records[0], sizeof(other)) == 0;
+}
+
+/* The two as one launch, in the first's place; false where they stay two. */
+static bool ordered_pair_merge(struct ds41f_builder *b,
+			       struct kernel_launch *first,
+			       const struct kernel_launch *second)
+{
+	struct trunk_relaxed_bfloat16_arguments records[TRUNK_MMA_PAIR_LAUNCHES];
+	if (!b->plan->chunk_products ||
+	    !ordered_pair_fits(b, first, second, records))
+		return false;
+	uint32_t *const kernel = &b->ordered_pair_kernel;
+	if (*kernel == BACKEND_NO_KERNEL &&
+	    b->backend->kernel_prepare(
+		    b->cards[b->card], DS41F_MODULE_TRUNK_RELAXED,
+		    DS41F_KERNEL_ORDERED_PAIR,
+		    sizeof(struct trunk_ordered_pair_arguments),
+		    kernel) != DS41F_OK) {
+		*kernel = BACKEND_NO_KERNEL;
+		return false;
+	}
+	const struct trunk_ordered_pair_arguments pair = {
+		records[0], records[1].weights_offset, records[1].output_offset
+	};
+	first->kernel = *kernel;
+	first->grid[1] += second->grid[1];
+	first->argument_byte_count = sizeof(pair);
+	memcpy(first->argument, &pair, sizeof(pair));
+	return true;
+}
+
 /* --tp_launch_trims, a tensor layer's two independent products of one input just launched (wq_a and wkv; the shared
  * expert's gate and up): when both took TRUNK_MMA_PAIR_FORM's 1-8-row or grouped kernel over the same rows, one launch
- * of its pair form in their place (each block the bits of its own launch's: kernel_trunk_mma.cu); else as they are. */
+ * of its pair form in their place (each block the bits of its own launch's: kernel_trunk_mma.cu); a half's wq_a and wkv
+ * of the wide form likewise (ordered_pair_merge); else as they are. */
 void ds41f_trunk_mma_pair_merge(struct ds41f_builder *b)
 {
 	struct program_card_record *const card = &b->made->cards[b->card];
@@ -317,6 +389,10 @@ void ds41f_trunk_mma_pair_merge(struct ds41f_builder *b)
 		&b->launches[b->card]
 			    [card->launch_count - TRUNK_MMA_PAIR_LAUNCHES];
 	const struct kernel_launch *const second = first + 1;
+	if (ordered_pair_merge(b, first, second)) {
+		card->launch_count--;
+		return;
+	}
 	uint32_t form = TRUNK_MMA_GROUPED_FORMS + 1u;
 	if (first->kernel == b->trunk_mma_kernels[TRUNK_MMA_PAIR_FORM])
 		form = 0;

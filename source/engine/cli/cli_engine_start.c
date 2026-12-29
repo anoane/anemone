@@ -276,6 +276,18 @@ void serve_programs_choose(bool tensor, struct serve_programs *chosen)
 				};
 }
 
+bool serve_half_chunk_is_made(void)
+{
+	struct serve_programs chosen;
+	bool made = false;
+	serve_programs_choose(false, &chosen);
+	for (uint32_t index = 0; index < chosen.count; index++)
+		made = made || (chosen.programs[index].kind == PROGRAM_FULL &&
+				chosen.programs[index].rows ==
+					wide_rows / LADDER_HALVING);
+	return made;
+}
+
 /* The step line of a program of the serve's list */
 static const char *serve_program_step(const struct serve_program *own)
 {
@@ -396,25 +408,39 @@ static uint32_t shared_step_most(uint32_t max_users, uint32_t row_count)
 	return max_users < held ? max_users : held;
 }
 
-/* The programs for more sessions than choice's, up to its most, behind the one for that many in list */
+/* The programs for more sessions than choice's, up to its most, behind the one for that many in list: of row_count
+ * rows, and where choice asks for them and the usual steps have a slab of rows, in two slabs too */
 MUST_CHECK static bool
 wider_programs_failed(const struct serve_program_target *target,
 		      uint32_t row_count, struct pair_step_choice choice,
 		      struct execution_program **list, uint32_t *count)
 {
-	const uint32_t most = shared_step_most(choice.max_users, row_count);
+	const uint32_t most = shared_step_most(choice.max_users, row_count),
+		       least = choice.sessions + 1u, /* three: two slabs' */
+		most_rows = row_count == LINEAR_MAXIMUM_ROWS &&
+					    choice.target_rows > row_count ?
+				    choice.target_rows :
+				    row_count;
 	bool failed = false;
-	for (uint32_t sessions = choice.sessions + 1u;
-	     sessions <= most && !failed; sessions++) {
-		choice.sessions = sessions;
-		failed = step_failed(
-			"prepare a program of several drafting sessions",
-			target->model->pair_program_prepare(
-				target->plan, target->backend, target->cards,
-				target->descriptions, row_count, &list[*count],
-				&choice));
-		*count += !failed && list[*count] != NULL ? 1u : 0u;
-	}
+	for (uint32_t rows = row_count; rows <= most_rows && !failed;
+	     rows += LINEAR_MAXIMUM_ROWS)
+		for (uint32_t sessions = least; sessions <= most && !failed;
+		     sessions++) {
+			choice.sessions = sessions;
+			failed = step_failed(
+				"prepare a program of several drafting sessions",
+				target->model->pair_program_prepare(
+					target->plan, target->backend,
+					target->cards, target->descriptions,
+					rows, &list[*count], &choice));
+			*count += !failed && list[*count] != NULL ? 1u : 0u;
+		}
+	if (!failed && most_rows > row_count &&
+	    most >= SHARED_SLABS_LEAST_USERS)
+		(void)printf(
+			"steps of %u users or more: up to %" PRIu32
+			" rows where their proposals are likely to stand\n",
+			SHARED_SLABS_LEAST_USERS, most_rows);
 	return failed;
 }
 
@@ -448,7 +474,7 @@ pair_program_failed(const struct serve_program_target *target,
 		row_count < SERVING_PAIR_LEAST_ROWS ?
 			"it needs --rows=4 or more, for each user the last token and a draft behind it" :
 		made == NULL ?
-			"it needs the draft on the cards, 2 to 32 session slots and the head on its card" :
+			"it needs the draft on the cards, at least 2 session slots and the head on its card" :
 			NULL;
 	if ((choice.users_from | choice.lane_users_from) != 0 && idle != NULL)
 		(void)printf("steps of several users: %" PRIu32
@@ -468,22 +494,92 @@ pair_program_failed(const struct serve_program_target *target,
 	description->pair_users_from = choice.users_from;
 	description->lane_pair_users_from = choice.lane_users_from;
 	description->lane_pair_steps = choice.lane_steps;
+	description->lane_more_steps_from = choice.lane_more_from;
 	description->pair_prices = choice.prices;
 	if (choice.users_from != 0) {
-		(void)printf("steps of up to %" PRIu32 " users: from %" PRIu32
-			     " users who write answers on, %" PRIu32
-			     " rows at most, %" PRIu32 " steps in flight\n",
-			     shared_step_most(choice.max_users, row_count),
-			     choice.users_from > pipeline_steps ?
-				     choice.users_from :
-				     pipeline_steps + 1u,
-			     row_count, pipeline_steps);
 		programs[program_count++] = made;
 		return wider_programs_failed(target, row_count, choice,
 					     programs, &program_count);
 	}
 	target->model->program_destroy(made);
 	return false;
+}
+
+/* Report only after pool_attached has applied the final slot count. A shared step needs a writer beyond
+ * the queue's depth. Beside a prompt one slot belongs to the reader, and at most `beside` steps of the lane fly, of a
+ * pipeline as deep as the driver's. These checks do not change the programs. */
+void serve_pair_notices(FILE *out,
+			const struct engine_description_record *description,
+			uint32_t rows, uint32_t users, uint32_t lane_users,
+			uint32_t beside)
+{
+	beside = beside < pipeline_steps ? beside : pipeline_steps;
+	const uint32_t slots = description->session_slot_count;
+	const uint32_t from = description->pair_users_from;
+	const uint32_t first = from > pipeline_steps ? from :
+						       pipeline_steps + 1u;
+	const bool main_active =
+		from != 0 && users >= SHARED_STEP_LEAST_USERS && first <= slots;
+	if (main_active)
+		(void)fprintf(out,
+			      "steps of up to %" PRIu32 " users: from %" PRIu32
+			      " users who write answers on, %" PRIu32
+			      " rows at most, %" PRIu32 " steps in flight\n",
+			      shared_step_most(users, rows), first, rows,
+			      pipeline_steps);
+	else if (from != 0)
+		(void)fprintf(out,
+			      "--pair_users_from=%" PRIu32
+			      " without effect: no shared step fits %" PRIu32
+			      " slots\n",
+			      from, slots);
+	const uint32_t lane = description->lane_pair_users_from;
+	const uint32_t cap = description->lane_pair_steps;
+	uint32_t steps = cap != 0 && cap < beside ? cap : beside;
+	const uint32_t more = description->lane_more_steps_from;
+	if (steps < beside && more != 0 &&
+	    more <= (lane > steps ? lane : steps + 1u))
+		steps++;
+	const uint32_t lane_first = lane > steps ? lane : steps + 1u;
+	const bool lane_active = lane != 0 && beside != 0 &&
+				 lane_users >= SHARED_STEP_LEAST_USERS &&
+				 lane_first < slots;
+	if (lane_active) {
+		(void)fprintf(out,
+			      "decode lane: steps of up to %" PRIu32
+			      " users from %" PRIu32
+			      " users who write answers on, %" PRIu32
+			      " in flight at most then\n",
+			      shared_step_most(lane_users, rows), lane_first,
+			      steps);
+		if (more > lane_first && more < slots && steps < beside)
+			(void)fprintf(out,
+				      "decode lane: %" PRIu32
+				      " in flight from %" PRIu32
+				      " users who write answers on\n",
+				      steps + 1u, more);
+	} else if (lane != 0)
+		(void)fprintf(
+			out,
+			"--lane_pair_users_from=%" PRIu32
+			" without effect: no shared step fits beside a prompt in %" PRIu32
+			" slots\n",
+			lane, slots);
+	if (!main_active && !lane_active && model_options()->pair_idle != NULL)
+		model_options()->pair_idle(out);
+}
+
+static bool
+pair_steps_reported(const struct engine_description_record *description,
+		    uint32_t rows)
+{
+	if (is_serving)
+		serve_pair_notices(stdout, description, rows,
+				   step_drafting_users(driver, rows),
+				   step_drafting_users(step_lane_of(driver),
+						       rows),
+				   step_lane_beside(driver));
+	return true;
 }
 
 /* The split's card headroom (model_split_support's card_free_mib_least): after the arenas and before the step graphs,
@@ -835,22 +931,9 @@ decode_lane_failed(const struct serve_program_target *target,
 			"decode lane: thin steps on each card's second queue, %" PRIu32
 			" in flight at most, %" PRIu32
 			" while a prompt's step is\n",
-			step_pipeline_depth(lane_driver), most_beside);
-		const uint32_t
-			steps = description->lane_pair_steps != 0 &&
-						description->lane_pair_steps <
-							most_beside ?
-					description->lane_pair_steps :
-					most_beside,
-			from = description->lane_pair_users_from;
-		if (from != 0)
-			(void)printf("decode lane: steps of up to %" PRIu32
-				     " users from %" PRIu32
-				     " users who write answers on, %" PRIu32
-				     " in flight at most then\n",
-				     shared_step_most(choice.max_users,
-						      chosen->most_rows),
-				     from > steps ? from : steps + 1u, steps);
+			step_pipeline_depth(lane_driver),
+			most_beside < pipeline_steps ? most_beside :
+						       pipeline_steps);
 		lane_driver = NULL; /* the driver's */
 	}
 	return failed;
@@ -1243,6 +1326,7 @@ engine_failed_to_start(struct engine_description_record *description)
 	       (session_pool != 0 &&
 		step_failed("attach the elastic session pool",
 			    pool_attached(description))) ||
+	       !pair_steps_reported(description, chosen.most_rows) ||
 	       step_failed("start the engine",
 			   engine_create(driver, description, &model_numbers,
 					 chosen.most_rows, &engine)) ||

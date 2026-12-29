@@ -13,7 +13,8 @@
 #define STATS_TOKEN_RING 64u
 #define STATS_STEP_RING 64u
 #define STATS_ITERATION_BUCKETS 13u
-#define STATS_THIN_KINDS 8u
+#define STATS_THIN_KINDS \
+	8u /* a step's rows; a shared step of two slabs counts with those of eight */
 #define STATS_WIDE_KIND STATS_THIN_KINDS
 #define STATS_FULL_KIND (STATS_WIDE_KIND + 1u)
 #define STATS_DRAFT_KIND (STATS_FULL_KIND + 1u)
@@ -88,7 +89,11 @@ struct engine_stats {
 	uint64_t steps_landed, steps[STATS_STEP_KINDS];
 	/* a pipeline's, by the sessions that drew and drafted in one (description pair_users_from) */
 	uint64_t drafting_steps[SHARED_STEP_MOST_USERS + 1u];
+	uint64_t slab_steps; /* of them those in two slabs (SHARED_SLABS_ROWS) */
 	uint64_t pair_left_out; /* the proposals they gave up to fit in one */
+	/* a lone session's rounds that flew in several steps (draft_round_steps), and of their steps those behind a
+	 * refused draft or the answer's end, whose rows are nobody's */
+	uint64_t cut_rounds, void_steps;
 	/* Computed prompt + emitted generation tokens per landed engine iteration; metrics opt-in. */
 	uint64_t iteration_tokens[STATS_ITERATION_BUCKETS + 1u],
 		iteration_token_sum;
@@ -112,6 +117,7 @@ struct engine_stats {
 	/* By session slot, slot_room entries each (engine_stats_tables); a copy fills slots_total of them. A record
 	 * owns its tables: copy one with engine_stats_copy, never by assignment. */
 	uint32_t slot_room;
+	bool report_lone_rounds, report_slabs; /* expose the experiment counters only when selected */
 	struct engine_slot_stats *slots;
 	struct engine_session_stats *sessions;
 };

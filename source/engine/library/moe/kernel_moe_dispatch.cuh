@@ -117,10 +117,14 @@ router_wide_select(struct router_wide_arguments arguments, unsigned char *arena)
 	}
 }
 
+#define MOE_DISPATCH_ATOMIC_ARCHITECTURE \
+	800 /* six atomic words a row, not five exchanges a group */
 /* The picks of the thread's row (row t of the block; MOE_DISPATCH_NO_EXPERT at or behind the live rows), then
- * masks[w][e], bit l: row 32 w + l chose expert e. A row's choices among each group of 32 experts are a word a lane,
- * which the warp transposes in five exchanges (each swaps the off-diagonal halves of every block of the 32-by-32 bits):
- * lane b then holds the mask of the group's expert b. Every thread reaches the barrier at the end. */
+ * masks[w][e], bit l: row 32 w + l chose expert e. On class 80 a row sets the bits of its picks itself, in masks its
+ * warp cleared. Elsewhere a row's choices among each group of 32 experts are a word a lane, which the warp transposes
+ * in five exchanges (each swaps the off-diagonal halves of every block of the 32-by-32 bits): lane b then holds the
+ * mask of the group's expert b. Every thread reaches the barrier at the end. */
+template <bool use_atomics>
 __device__ static __forceinline__ void
 router_masks(const struct router_wide_arguments *arguments,
 	     const unsigned char *arena, uint32_t live_rows,
@@ -143,35 +147,59 @@ router_masks(const struct router_wide_arguments *arguments,
 	LINEAR_DEVICE_CHECK(row >= live_rows ||
 			    experts[0] == MOE_DISPATCH_NO_EXPERT ||
 			    MOE_DISPATCH_PICKS_IN_ORDER(experts));
-	for (uint32_t group = 0; group < MOE_DISPATCH_EXPERTS_PER_LANE;
-	     group++) {
-		uint32_t bits = 0, lower = MOE_DISPATCH_LOWER_HALVES;
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == MOE_DISPATCH_ATOMIC_ARCHITECTURE
+	if constexpr (use_atomics) {
+		uint32_t *const own = masks[threadIdx.x / THREADS_PER_WARP];
+#pragma unroll
+		for (uint32_t expert = lane; expert < MOE_DISPATCH_EXPERTS;
+		     expert += THREADS_PER_WARP)
+			own[expert] = 0;
+		__syncwarp();
 #pragma unroll
 		for (uint32_t slot = 0; slot < MOE_DISPATCH_PICKS; slot++) {
-			bits |= experts[slot] / THREADS_PER_WARP == group ?
-					1u << (experts[slot] %
-					       THREADS_PER_WARP) :
-					0u;
+			if (experts[slot] < MOE_DISPATCH_EXPERTS)
+				atomicOr(&own[experts[slot]], 1u << lane);
 		}
+	} else
+#endif
+	{
+		for (uint32_t group = 0; group < MOE_DISPATCH_EXPERTS_PER_LANE;
+		     group++) {
+			uint32_t bits = 0, lower = MOE_DISPATCH_LOWER_HALVES;
 #pragma unroll
-		for (uint32_t distance = THREADS_PER_WARP >> 1u; distance != 0;
-		     distance >>= 1u, lower ^= lower << distance) {
-			const uint32_t other = __shfl_xor_sync(
-				MOE_DISPATCH_ALL_LANES, bits, (int)distance);
-			bits = (lane & distance) == 0 ?
-				       (bits & lower) |
-					       ((other & lower) << distance) :
-				       (bits & ~lower) |
-					       ((other >> distance) & lower);
+			for (uint32_t slot = 0; slot < MOE_DISPATCH_PICKS;
+			     slot++) {
+				bits |= experts[slot] / THREADS_PER_WARP ==
+							group ?
+						1u << (experts[slot] %
+						       THREADS_PER_WARP) :
+						0u;
+			}
+#pragma unroll
+			for (uint32_t distance = THREADS_PER_WARP >> 1u;
+			     distance != 0;
+			     distance >>= 1u, lower ^= lower << distance) {
+				const uint32_t other =
+					__shfl_xor_sync(MOE_DISPATCH_ALL_LANES,
+							bits, (int)distance);
+				bits = (lane & distance) == 0 ?
+					       (bits & lower) | ((other & lower)
+								 << distance) :
+					       (bits & ~lower) |
+						       ((other >> distance) &
+							lower);
+			}
+			masks[threadIdx.x / THREADS_PER_WARP]
+			     [group * THREADS_PER_WARP + lane] = bits;
 		}
-		masks[threadIdx.x / THREADS_PER_WARP]
-		     [group * THREADS_PER_WARP + lane] = bits;
 	}
 	__syncthreads();
 }
 
-extern "C" __global__ void
-router_wide_count(struct router_wide_arguments arguments, unsigned char *arena)
+template <bool use_atomics>
+__device__ __forceinline__ void
+router_wide_count_body(struct router_wide_arguments arguments,
+		       unsigned char *arena)
 {
 	__shared__ uint32_t masks[MOE_DISPATCH_SORT_WARPS][MOE_DISPATCH_EXPERTS];
 	const uint32_t live_rows = router_wide_live_rows(&arguments, arena);
@@ -179,8 +207,8 @@ router_wide_count(struct router_wide_arguments arguments, unsigned char *arena)
 	float weights[MOE_DISPATCH_PICKS];
 	LINEAR_DEVICE_CHECK(blockDim.x == MOE_DISPATCH_SORT_ROWS);
 	if (blockIdx.y * MOE_DISPATCH_SORT_ROWS < live_rows) {
-		router_masks(&arguments, arena, live_rows, masks, experts,
-			     weights);
+		router_masks<use_atomics>(&arguments, arena, live_rows, masks,
+					  experts, weights);
 		for (uint32_t warp = 0; warp < MOE_DISPATCH_SORT_WARPS;
 		     warp++) {
 			count += (uint32_t)__popc(masks[warp][threadIdx.x]);
@@ -189,6 +217,19 @@ router_wide_count(struct router_wide_arguments arguments, unsigned char *arena)
 			[blockIdx.y * MOE_DISPATCH_EXPERTS + threadIdx.x] =
 				count;
 	}
+}
+
+extern "C" __global__ void
+router_wide_count(struct router_wide_arguments arguments, unsigned char *arena)
+{
+	router_wide_count_body<false>(arguments, arena);
+}
+
+extern "C" __global__ void
+router_wide_count_atomic(struct router_wide_arguments arguments,
+			 unsigned char *arena)
+{
+	router_wide_count_body<true>(arguments, arena);
 }
 
 /* The sum of value over the block's threads before this one, and over all of them. */
@@ -216,8 +257,10 @@ router_sum_before(uint32_t value, uint32_t *warp_sums, uint32_t *all)
 	return below + inclusive - value;
 }
 
-extern "C" __global__ void
-router_wide_place(struct router_wide_arguments arguments, unsigned char *arena)
+template <bool use_atomics>
+__device__ __forceinline__ void
+router_wide_place_body(struct router_wide_arguments arguments,
+		       unsigned char *arena)
 {
 	__shared__ uint32_t masks[MOE_DISPATCH_SORT_WARPS][MOE_DISPATCH_EXPERTS],
 		starts[MOE_DISPATCH_SORT_WARPS][MOE_DISPATCH_EXPERTS],
@@ -254,7 +297,8 @@ router_wide_place(struct router_wide_arguments arguments, unsigned char *arena)
 		(all & MOE_DISPATCH_PAIRS_MASK) <=
 			live_rows * MOE_DISPATCH_PICKS &&
 		(all & MOE_DISPATCH_PAIRS_MASK) % MOE_DISPATCH_PICKS == 0);
-	router_masks(&arguments, arena, live_rows, masks, experts, weights);
+	router_masks<use_atomics>(&arguments, arena, live_rows, masks, experts,
+				  weights);
 	for (uint32_t other = 0; other < MOE_DISPATCH_SORT_WARPS; other++) {
 		starts[other][expert] = start;
 		start += (uint32_t)__popc(masks[other][expert]);
@@ -318,6 +362,19 @@ router_wide_place(struct router_wide_arguments arguments, unsigned char *arena)
 		const struct wide_expert_tile empty = { 0, 0, 0, 0, 0 };
 		tile_array[tile] = empty;
 	}
+}
+
+extern "C" __global__ void
+router_wide_place(struct router_wide_arguments arguments, unsigned char *arena)
+{
+	router_wide_place_body<false>(arguments, arena);
+}
+
+extern "C" __global__ void
+router_wide_place_atomic(struct router_wide_arguments arguments,
+			 unsigned char *arena)
+{
+	router_wide_place_body<true>(arguments, arena);
 }
 
 /* The job table of the runs: thread e cuts expert e's run in jobs of 8 pairs after the jobs of the lower experts (a
@@ -402,8 +459,10 @@ extern "C" __global__ void __launch_bounds__(ROUTER_CONE_THREADS)
  * Thread t takes row t and expert t; its expert's pairs are its block's masks' count (the count kernel's sum, the
  * counts scratch unwritten), the place's scan and writes as the place's block 0 (no pairs in lower blocks), then
  * behind a barrier (every pair placed) the jobs' as theirs: the same pairs, runs, tiles and jobs. */
-extern "C" __global__ void
-router_wide_small(struct router_wide_arguments arguments, unsigned char *arena)
+template <bool use_atomics>
+__device__ __forceinline__ void
+router_wide_small_body(struct router_wide_arguments arguments,
+		       unsigned char *arena)
 {
 	__shared__ uint32_t masks[MOE_DISPATCH_SORT_WARPS][MOE_DISPATCH_EXPERTS],
 		starts[MOE_DISPATCH_SORT_WARPS][MOE_DISPATCH_EXPERTS],
@@ -417,7 +476,8 @@ router_wide_small(struct router_wide_arguments arguments, unsigned char *arena)
 	LINEAR_DEVICE_CHECK(blockDim.x == MOE_DISPATCH_SORT_ROWS &&
 			    gridDim.y == 1 &&
 			    arguments.row_count <= MOE_DISPATCH_SORT_ROWS);
-	router_masks(&arguments, arena, live_rows, masks, experts, weights);
+	router_masks<use_atomics>(&arguments, arena, live_rows, masks, experts,
+				  weights);
 	for (uint32_t other = 0; other < MOE_DISPATCH_SORT_WARPS; other++) {
 		total += (uint32_t)__popc(masks[other][expert]);
 	}
@@ -523,6 +583,19 @@ router_wide_small(struct router_wide_arguments arguments, unsigned char *arena)
 							 0, { 0 }, { 0 } };
 		job_array[job] = empty;
 	}
+}
+
+extern "C" __global__ void
+router_wide_small(struct router_wide_arguments arguments, unsigned char *arena)
+{
+	router_wide_small_body<false>(arguments, arena);
+}
+
+extern "C" __global__ void
+router_wide_small_atomic(struct router_wide_arguments arguments,
+			 unsigned char *arena)
+{
+	router_wide_small_body<true>(arguments, arena);
 }
 
 #endif

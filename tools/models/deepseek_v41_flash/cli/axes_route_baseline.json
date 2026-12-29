@@ -2,7 +2,7 @@
   "SPDX_License_Identifier": "AGPL-3.0-or-later",
   "schema": 2,
   "source_commit": "5ea26e720c79f85f0d78d8c62a6a3324243756d5",
-  "scope": "Test-only route and hold envelope per GPU split, recorded at the per-split axis tables (8 Nov 2026: baselines are raw engine defaults, explicit --placement pins the split) and re-recorded at stage 2 (category=code depth 7, focus=decode arm 1, TP4_PRO decode rows 6, clamped bounds). Each row stage 2 changed keeps its stage-1 values and names its basis: a route arm below or unmeasured (stage 2's GPU confirmation set covers them). The TP splits' concurrency=balanced repeats the single set until stage 3, so TP4_PRO's balanced rows take their single rows' bases (stage 2 changes no TP4_EXL3 row). The recipes yield their draft knobs (and TP4_PRO's rows) to the stage-2 sets, so each recipe row no stage-2 set reaches is the recipe as measured. A later route-family or schedule change needs recorded native comparison; modifiers also need route-local evidence. Re-recorded at stage 3 (each split's base recipe over the raw defaults; the owner's concurrency=balanced rule; the TP4_EXL3 exact-shaping set): each row stage 3 changed keeps its stage-2 values under stage2 and names stage3_basis (q4_on, r7c_g3, same_parsed_configuration, or unmeasured: the per-split run of 9 Nov 2026). Relabelled (stage 3 review D1): same_parsed_configuration is only TP4_EXL3's single rows, whose serve at the default 1M context fits one session and so takes --session_slots=1's defaults, the stage-2 row's parse (U6 arm A5); TP4_PRO's single rows serve the most sessions that fit (two at 1M) where stage 2 served one, so they are unmeasured (U6). Re-recorded for unbounded sessions (9 Nov: context is the user's choice, default 1M, and serve takes as many sessions as fit; no axis set pins --context_tokens or --session_slots): each row this changed keeps its stage-3 values under stage3 and names unbounded_basis unbounded_defaults (unmeasured until U6). The raw defaults themselves (U5a: 1M context on both commands, serve --session_slots=max) change the geometry of every row that pins neither, without changing its route signature; U6 measures them. Re-recorded at v0.0.9-beta (30 Nov 2026): PP5's base takes the balanced recipe's measured settings over its route (the R5 layout, the draft set of session acceptance 6, draft block 7 and 7 positions, the diagonal order and the arrival gate on front steps), focus=decode adds its recipe's L4 layout and focus=prefill its recipe's Z8 layout and schedule (route arms balanced_r5, decode_l4, prefill_z8; PP5 at pipeline depth 5 with 6 serving slots at 1M, outputs identical to v0.0.8-alpha's release executable's). Each row this changed keeps its v0.0.8 values under v008 and names v009_basis: the arm whose measured recipe it is (concurrency=balanced rows), or unmeasured (concurrency=single, whose 6 rows clamp the draft block; concurrency=multiple, the depth-8 recipe under the base's schedule and the focus layouts). PP5's base also serves with prompt chunks (--prefill_prompt_chunks=1, 30 Nov 2026): the same 96 rows take their new signature, keep their v0.0.8 values and v009_basis, and name v009_serve_basis: prompt_chunks_r5 (the base rows, R5), prompt_chunks_l4 (focus=decode, L4) or unmeasured (focus=prefill's Z8, concurrency single and multiple). Re-recorded for GPU split TP4_A4NX (2 Dec 2026): GPU split TP4_A4NX's rows are added, each a new route (tp4_a4nx_basis new_split) on TP4_EXL3's engine and recipes over the A4NX map with the split's I8X2 default; their measured arms are the A4NX R&D and TP4_EXL3 auto-batching runs of 1-2 Dec 2026 (TP4_EXL3 on the A4NX map with --exl3_unrated_map=1 --exl3_tc_form=1), and exactness=exact is held (no reference recipe). Re-recorded at v0.0.10 (2 Dec 2026): PP5 gains an exactness=fast set, the pool's FP4 records (--attention_pool_fp4=1, lossy with its measured loss) and, under focus=prefill, the PR layout that spends the memory they free in place of Z8. Each PP5 fast row this changed keeps its v0.0.9-beta values under v009_fp16 and names v010_basis: a lossy arm (lossy_arms: fast_base, fast_prefill, fast_multiple; outputs differ by design, their loss measured) or unmeasured (concurrency=single, focus=decode, and concurrency=multiple with focus=decode or prefill). Of a lossy arm, evidence_sha256 is its arm record's and source_commit the build's commit. Re-recorded for GPU split PP5_A4NX (2 Dec 2026): GPU split PP5_A4NX's rows are added, each a new route (pp5_a4nx_basis new_split) on PP5's pipeline and recipes over its hybrid map (the CMPs' layers A4NX on the tensor cores at the full intermediate, the PRO's original) with the split's I8X2 default; exactness=exact is held (no reference recipe) and its fast rows are its balanced rows (no fast set). Re-recorded for GPU split TP4_FITQ (5 Dec 2026, R&D branch rnd/v011-fitq, never a release default): GPU split TP4_FITQ's rows are added, each a new route (tp4_fitq_basis new_split): TP4_A4NX's sets with --placement=tp4_fitq on a FITQ map (weight format 7), unmeasured; exactness=exact is held (no reference recipe). Re-recorded for the PP5 draft (v0.0.15, 19 Dec 2026): the base drafts with block 7 by the rate policy at checkpoint 1214's round costs and acceptance, and concurrency=single and multiple and focus=decode leave the draft to it; the changed rows keep their former values under v014_draft5 and name their basis (v015_basis): draft_rate7 (exactness=balanced, concurrency balanced or single, focus balanced or ttft) or unmeasured. Re-recorded for v0.0.16 fix1 (21 Dec 2026): the PP5 and PP5_A4NX bases serve with --prefix_reuse_tokens=0 (any kept prefix reused, as v0.0.15 did; the raw 64 read a repeated short prompt's kept prefix again); each changed row keeps its former values (after any receipt that took it there) under v016_reuse_previous and names v016_reuse_basis: reuse_any_r5 (the all-balanced PP5 route, measured with identical outputs) or unmeasured (the other PP5 routes; PP5_A4NX, whose map of 1214 is not on the workstation). The change is the serving front's alone: which kept tokens a request goes on from. Re-recorded for v0.0.22's fix of TP4_FITQ's focus=decode (28 Dec 2026): it no longer gives --prefill_decode_rows=2048 and --prefill_decode_rounds=1, which every thin serve of several sessions takes by itself since --prefill_decode_share; each changed row keeps its former values under v022_focus_previous and names v022_focus_basis same_parsed_configuration: the parser gives a serve of several sessions the same values as before. BATCH keeps its recipe's 1,024 rows, now also beside an explicit --wide_rows=2048.",
+  "scope": "Test-only route and hold envelope per GPU split, recorded at the per-split axis tables (8 Nov 2026: baselines are raw engine defaults, explicit --placement pins the split) and re-recorded at stage 2 (category=code depth 7, focus=decode arm 1, TP4_PRO decode rows 6, clamped bounds). Each row stage 2 changed keeps its stage-1 values and names its basis: a route arm below or unmeasured (stage 2's GPU confirmation set covers them). The TP splits' concurrency=balanced repeats the single set until stage 3, so TP4_PRO's balanced rows take their single rows' bases (stage 2 changes no TP4_EXL3 row). The recipes yield their draft knobs (and TP4_PRO's rows) to the stage-2 sets, so each recipe row no stage-2 set reaches is the recipe as measured. A later route-family or schedule change needs recorded native comparison; modifiers also need route-local evidence. Re-recorded at stage 3 (each split's base recipe over the raw defaults; the owner's concurrency=balanced rule; the TP4_EXL3 exact-shaping set): each row stage 3 changed keeps its stage-2 values under stage2 and names stage3_basis (q4_on, r7c_g3, same_parsed_configuration, or unmeasured: the per-split run of 9 Nov 2026). Relabelled (stage 3 review D1): same_parsed_configuration is only TP4_EXL3's single rows, whose serve at the default 1M context fits one session and so takes --session_slots=1's defaults, the stage-2 row's parse (U6 arm A5); TP4_PRO's single rows serve the most sessions that fit (two at 1M) where stage 2 served one, so they are unmeasured (U6). Re-recorded for unbounded sessions (9 Nov: context is the user's choice, default 1M, and serve takes as many sessions as fit; no axis set pins --context_tokens or --session_slots): each row this changed keeps its stage-3 values under stage3 and names unbounded_basis unbounded_defaults (unmeasured until U6). The raw defaults themselves (U5a: 1M context on both commands, serve --session_slots=max) change the geometry of every row that pins neither, without changing its route signature; U6 measures them. Re-recorded at v0.0.9-beta (30 Nov 2026): PP5's base takes the balanced recipe's measured settings over its route (the R5 layout, the draft set of session acceptance 6, draft block 7 and 7 positions, the diagonal order and the arrival gate on front steps), focus=decode adds its recipe's L4 layout and focus=prefill its recipe's Z8 layout and schedule (route arms balanced_r5, decode_l4, prefill_z8; PP5 at pipeline depth 5 with 6 serving slots at 1M, outputs identical to v0.0.8-alpha's release executable's). Each row this changed keeps its v0.0.8 values under v008 and names v009_basis: the arm whose measured recipe it is (concurrency=balanced rows), or unmeasured (concurrency=single, whose 6 rows clamp the draft block; concurrency=multiple, the depth-8 recipe under the base's schedule and the focus layouts). PP5's base also serves with prompt chunks (--prefill_prompt_chunks=1, 30 Nov 2026): the same 96 rows take their new signature, keep their v0.0.8 values and v009_basis, and name v009_serve_basis: prompt_chunks_r5 (the base rows, R5), prompt_chunks_l4 (focus=decode, L4) or unmeasured (focus=prefill's Z8, concurrency single and multiple). Re-recorded for GPU split TP4_A4NX (2 Dec 2026): GPU split TP4_A4NX's rows are added, each a new route (tp4_a4nx_basis new_split) on TP4_EXL3's engine and recipes over the A4NX map with the split's I8X2 default; their measured arms are the A4NX R&D and TP4_EXL3 auto-batching runs of 1-2 Dec 2026 (TP4_EXL3 on the A4NX map with --exl3_unrated_map=1 --exl3_tc_form=1), and exactness=exact is held (no reference recipe). Re-recorded at v0.0.10 (2 Dec 2026): PP5 gains an exactness=fast set, the pool's FP4 records (--attention_pool_fp4=1, lossy with its measured loss) and, under focus=prefill, the PR layout that spends the memory they free in place of Z8. Each PP5 fast row this changed keeps its v0.0.9-beta values under v009_fp16 and names v010_basis: a lossy arm (lossy_arms: fast_base, fast_prefill, fast_multiple; outputs differ by design, their loss measured) or unmeasured (concurrency=single, focus=decode, and concurrency=multiple with focus=decode or prefill). Of a lossy arm, evidence_sha256 is its arm record's and source_commit the build's commit. Re-recorded for GPU split PP5_A4NX (2 Dec 2026): GPU split PP5_A4NX's rows are added, each a new route (pp5_a4nx_basis new_split) on PP5's pipeline and recipes over its hybrid map (the CMPs' layers A4NX on the tensor cores at the full intermediate, the PRO's original) with the split's I8X2 default; exactness=exact is held (no reference recipe) and its fast rows are its balanced rows (no fast set). Re-recorded for GPU split TP4_FITQ (5 Dec 2026, R&D branch rnd/v011-fitq, never a release default): GPU split TP4_FITQ's rows are added, each a new route (tp4_fitq_basis new_split): TP4_A4NX's sets with --placement=tp4_fitq on a FITQ map (weight format 7), unmeasured; exactness=exact is held (no reference recipe). Re-recorded for the PP5 draft (v0.0.15, 19 Dec 2026): the base drafts with block 7 by the rate policy at checkpoint 1214's round costs and acceptance, and concurrency=single and multiple and focus=decode leave the draft to it; the changed rows keep their former values under v014_draft5 and name their basis (v015_basis): draft_rate7 (exactness=balanced, concurrency balanced or single, focus balanced or ttft) or unmeasured. Re-recorded for v0.0.16 fix1 (21 Dec 2026): the PP5 and PP5_A4NX bases serve with --prefix_reuse_tokens=0 (any kept prefix reused, as v0.0.15 did; the raw 64 read a repeated short prompt's kept prefix again); each changed row keeps its former values (after any receipt that took it there) under v016_reuse_previous and names v016_reuse_basis: reuse_any_r5 (the all-balanced PP5 route, measured with identical outputs) or unmeasured (the other PP5 routes; PP5_A4NX, whose map of 1214 is not on the workstation). The change is the serving front's alone: which kept tokens a request goes on from. Re-recorded for v0.0.22's fix of TP4_FITQ's focus=decode (28 Dec 2026): it no longer gives --prefill_decode_rows=2048 and --prefill_decode_rounds=1, which every thin serve of several sessions takes by itself since --prefill_decode_share; each changed row keeps its former values under v022_focus_previous and names v022_focus_basis same_parsed_configuration: the parser gives a serve of several sessions the same values as before. BATCH keeps its recipe's 1,024 rows, now also beside an explicit --wide_rows=2048. Re-recorded for v0.0.23's decode lane (29 Dec 2026): PP5's base serves with --decode_lane=5, focus=ttft and focus=prefill with 2 as before; each changed row keeps its former values under v023_lane_previous and names v023_lane_basis: lane5_r5 (the all-balanced PP5 route, measured with identical outputs), same_parsed_configuration (ttft and prefill: the same words in another order) or unmeasured.",
   "rows": [
     {
       "split": "pp5",
@@ -193,7 +193,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "7855d7ae4640cc00a108c4426ce3a674218823a194a88fdaab0a5ad7b2028026",
+      "route_sha256": "7288bf3869ca2820bf4e59baf95416a60ae23efe5bda66e93758e4e04b1ac5f9",
       "session_values": [
         null,
         null
@@ -252,7 +252,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "7855d7ae4640cc00a108c4426ce3a674218823a194a88fdaab0a5ad7b2028026",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -263,7 +272,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "3ddce44552ef0241223b95c94d31c9b4451d30a5cd2f7f3fa2a3fad2d8350ef0",
+      "route_sha256": "f0fb4ae4bdfc120e4097e51a1824919704dacb0290fb4b210d4acbf3db0874a3",
       "session_values": [
         null,
         null
@@ -331,7 +340,16 @@
           null
         ]
       },
-      "v017_lead_basis": "unmeasured"
+      "v017_lead_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "3ddce44552ef0241223b95c94d31c9b4451d30a5cd2f7f3fa2a3fad2d8350ef0",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -342,7 +360,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "8e42c26d408605a888103c4603d22992273bd02db96ccba275131c12b1beadd3",
+      "route_sha256": "a53f4a0e2d6658b4c333db670f696a29e5df421a543bf61ea8b957ceb6b5fa09",
       "session_values": [
         null,
         null
@@ -410,7 +428,16 @@
           null
         ]
       },
-      "v018_hold_basis": "unmeasured"
+      "v018_hold_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "8e42c26d408605a888103c4603d22992273bd02db96ccba275131c12b1beadd3",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -421,7 +448,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "325198aec71ce9634e0ef3fd23977a1463116a3b57366d0bffac1c7e75879761",
+      "route_sha256": "e8c0a388b8b7449f3d6e26fee9c804a3f4940eaf8b3678f31d912e74865e7bb9",
       "session_values": [
         null,
         null
@@ -489,7 +516,16 @@
           null
         ]
       },
-      "v018_mixed_basis": "unmeasured"
+      "v018_mixed_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "325198aec71ce9634e0ef3fd23977a1463116a3b57366d0bffac1c7e75879761",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -500,7 +536,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "2caf348967d46f36a04f5ad27725a26ddfd2560ffb8b2346d8f827f3dda11fcd",
+      "route_sha256": "00317d275b7194fdde42491f9eabf1f3937e5ce0b8a2ee12fb6bbd7b1183a196",
       "session_values": [
         null,
         null
@@ -559,7 +595,16 @@
           null
         ]
       },
-      "v018_scales_basis": "unmeasured"
+      "v018_scales_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "2caf348967d46f36a04f5ad27725a26ddfd2560ffb8b2346d8f827f3dda11fcd",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -570,7 +615,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "7cdf9f6842df3957b3322d0d8899a849a19ebce5df7899e89ce037c5620dc29d",
+      "route_sha256": "a842f72740ebafa0b3c9f6770ec61beb067f1222a42629b9193d7945f8d67f0d",
       "session_values": [
         null,
         null
@@ -638,7 +683,16 @@
           null
         ]
       },
-      "v018_scales_basis": "unmeasured"
+      "v018_scales_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "7cdf9f6842df3957b3322d0d8899a849a19ebce5df7899e89ce037c5620dc29d",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -649,7 +703,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "323c12ce6d9f5377bd0b414c5d8d345baf064ffcf42232bd32c26f6bcee0cb23",
+      "route_sha256": "4fff9285c54f83a9330409f4d5a2deffd0fb9c2bb2f849e32a8b5c01803935b1",
       "session_values": [
         null,
         null
@@ -717,7 +771,16 @@
           null
         ]
       },
-      "v018_hold_basis": "unmeasured"
+      "v018_hold_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "323c12ce6d9f5377bd0b414c5d8d345baf064ffcf42232bd32c26f6bcee0cb23",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -728,7 +791,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "5184555dfee2e9ef6471c59669a2275407c4dfbdb97242d024665a44e176bcd5",
+      "route_sha256": "e2825e6bb119f08cebd1cd65fca21867afc42cedc666aeb327721f215a3a456f",
       "session_values": [
         null,
         null
@@ -796,7 +859,16 @@
           null
         ]
       },
-      "v018_mixed_basis": "unmeasured"
+      "v018_mixed_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "5184555dfee2e9ef6471c59669a2275407c4dfbdb97242d024665a44e176bcd5",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -807,7 +879,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "b517ca86281f11f80d9304cd3eb35476948889d4cd084a1e9b4fbd01abfa6bff",
+      "route_sha256": "c10b0bf954c51e70efde0286b1b365238deca28899ce7c4bff675683a7bb0ad2",
       "session_values": [
         null,
         null
@@ -866,7 +938,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "b517ca86281f11f80d9304cd3eb35476948889d4cd084a1e9b4fbd01abfa6bff",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -877,7 +958,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "2515de21b5ee8cf379963e89590538277d248be96054d1923a82e14f8aeea649",
+      "route_sha256": "37c2a187d69c0b86c9d0353403011a2b6c459e3f1ca36ab051ef6e74ce418401",
       "session_values": [
         null,
         null
@@ -945,7 +1026,16 @@
           null
         ]
       },
-      "v017_lead_basis": "unmeasured"
+      "v017_lead_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "2515de21b5ee8cf379963e89590538277d248be96054d1923a82e14f8aeea649",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -956,7 +1046,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "0b87ad99891a4c83209f29cf8a7b323ea0c125d6a73ce6690964d8f3979f640e",
+      "route_sha256": "6aa7f8ee3dbfdbd1f1c88d3159bf51fa1ff68f3ea21c191f282ccb1b00cd4ed1",
       "session_values": [
         null,
         null
@@ -1024,7 +1114,16 @@
           null
         ]
       },
-      "v018_hold_basis": "unmeasured"
+      "v018_hold_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "0b87ad99891a4c83209f29cf8a7b323ea0c125d6a73ce6690964d8f3979f640e",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -1035,7 +1134,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "14301722be39e9275adc2bdf6b673cac6f32ad08bf4a2dcdbf7827e8f88d557b",
+      "route_sha256": "3b9540b96fc1770d195884f39eacb393748cb95631de7b02194d8004c5ca081e",
       "session_values": [
         null,
         null
@@ -1103,7 +1202,16 @@
           null
         ]
       },
-      "v018_mixed_basis": "unmeasured"
+      "v018_mixed_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "14301722be39e9275adc2bdf6b673cac6f32ad08bf4a2dcdbf7827e8f88d557b",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -1114,7 +1222,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "d4d21e33613eb5a0d35796644b80e1220c4ab16d22742f6e963531abc7d729c2",
+      "route_sha256": "a6da4c489f864cd3bfc3d5ff5fc720b394513ea54478be4d9cb09e548c8f3d13",
       "session_values": [
         null,
         null
@@ -1182,7 +1290,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "d4d21e33613eb5a0d35796644b80e1220c4ab16d22742f6e963531abc7d729c2",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -1193,7 +1310,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "f880a8cb4a8716d374464bab7ab8fb0e9d91c344c1ee443c41883b716daaad09",
+      "route_sha256": "59f49093969c0f8053cebbb6f7dc001b618b22aab252890ccb6c96162dcf9387",
       "session_values": [
         null,
         null
@@ -1270,7 +1387,16 @@
           null
         ]
       },
-      "v017_lead_basis": "unmeasured"
+      "v017_lead_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "f880a8cb4a8716d374464bab7ab8fb0e9d91c344c1ee443c41883b716daaad09",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -1281,7 +1407,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "fa9c90a1e3af2e1b3ea162cb0024dc7024700557567f0e8da016ecfba2390843",
+      "route_sha256": "1de41522ccfc26c0d42b119ffa8dcde7d170ba66f5eb71fd537b23bfef2bfc99",
       "session_values": [
         null,
         null
@@ -1358,7 +1484,16 @@
           null
         ]
       },
-      "v018_hold_basis": "unmeasured"
+      "v018_hold_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "fa9c90a1e3af2e1b3ea162cb0024dc7024700557567f0e8da016ecfba2390843",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -1369,7 +1504,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "7f4692e0d652c2ca4d72af895b8d3e7f24cbed191cbfb0eb28553e718d7b39ef",
+      "route_sha256": "529444c426e559ff2aa9cd6e32dcfdaaf9bfac05f18b08e887da03a2157e7ab2",
       "session_values": [
         null,
         null
@@ -1446,7 +1581,16 @@
           null
         ]
       },
-      "v018_mixed_basis": "unmeasured"
+      "v018_mixed_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "7f4692e0d652c2ca4d72af895b8d3e7f24cbed191cbfb0eb28553e718d7b39ef",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -1457,7 +1601,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "144955f445770eb8309012e3cf8a081bfa9c80bf3cd999202c959b4e46e3972e",
+      "route_sha256": "d420febc6b6bf21d6345b5525f5883228356e3fbf907971cd3e3bb0940856eb4",
       "session_values": [
         null,
         null
@@ -1525,7 +1669,16 @@
           null
         ]
       },
-      "v018_scales_basis": "unmeasured"
+      "v018_scales_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "144955f445770eb8309012e3cf8a081bfa9c80bf3cd999202c959b4e46e3972e",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -1536,7 +1689,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "a097acdf5a371435e2572eb3bb2a31604a24a72a67b4d40e22090e71d0c36f85",
+      "route_sha256": "41eaa1d9fd01876af51891c82537dca90401a795a456186b29404c288d21aef5",
       "session_values": [
         null,
         null
@@ -1613,7 +1766,16 @@
           null
         ]
       },
-      "v018_scales_basis": "unmeasured"
+      "v018_scales_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "a097acdf5a371435e2572eb3bb2a31604a24a72a67b4d40e22090e71d0c36f85",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -1624,7 +1786,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "7ac1169f34d025984415e4c4ccec7f3e471dbc995022d0f54dd575211fb15c5b",
+      "route_sha256": "dd3aba7a568778b7b72dec9f46c4bf9d23fdd2e0e6e1b4f6f2a6c898233818cb",
       "session_values": [
         null,
         null
@@ -1701,7 +1863,16 @@
           null
         ]
       },
-      "v018_hold_basis": "unmeasured"
+      "v018_hold_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "7ac1169f34d025984415e4c4ccec7f3e471dbc995022d0f54dd575211fb15c5b",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -1712,7 +1883,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "e2a2b865760f81db62c1bd0bca5b158cb2a36886f13d723e56f754a5d7dcebe2",
+      "route_sha256": "715b3c31b35addeda689affe2b39c46d8de9f1c767caafaec1802c1886c445d8",
       "session_values": [
         null,
         null
@@ -1789,7 +1960,16 @@
           null
         ]
       },
-      "v018_mixed_basis": "unmeasured"
+      "v018_mixed_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "e2a2b865760f81db62c1bd0bca5b158cb2a36886f13d723e56f754a5d7dcebe2",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -1800,7 +1980,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "095b9a6ef846edc0756a6e96ae7b6e4f0511164680fe7561fc8e2ed870d63e6d",
+      "route_sha256": "d6951b8adb817146e12eaaf81382fe80e7be993ceade7e305092317f4a048638",
       "session_values": [
         null,
         null
@@ -1868,7 +2048,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "095b9a6ef846edc0756a6e96ae7b6e4f0511164680fe7561fc8e2ed870d63e6d",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -1879,7 +2068,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "b91fa1b6857d890a2b2f8085dd7591773b5a1f4efa2352de5bdab8f22a7a2f55",
+      "route_sha256": "aa29fed3f2eb4c9e583e2796bb587307a6e7458994cfc04e2a85ef562d989d88",
       "session_values": [
         null,
         null
@@ -1956,7 +2145,16 @@
           null
         ]
       },
-      "v017_lead_basis": "unmeasured"
+      "v017_lead_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "b91fa1b6857d890a2b2f8085dd7591773b5a1f4efa2352de5bdab8f22a7a2f55",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -1967,7 +2165,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "78407cb8bc3f6c881f9473df10e9b12eec18c944d923d96516724002f3eeba4a",
+      "route_sha256": "4f7a0111c724802a2c680893c6cbaeade21955b4ce07e92f0acac203337fe80a",
       "session_values": [
         null,
         null
@@ -2044,7 +2242,16 @@
           null
         ]
       },
-      "v018_hold_basis": "unmeasured"
+      "v018_hold_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "78407cb8bc3f6c881f9473df10e9b12eec18c944d923d96516724002f3eeba4a",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -2055,7 +2262,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "07754940beaeeb8574ce3e8853e89125ce26dbe2c05df19856e32629027939b6",
+      "route_sha256": "264df4b31f0ad6c08060ccee5963d45c01f561c407137b18e0417b92b8fe19bf",
       "session_values": [
         null,
         null
@@ -2132,7 +2339,16 @@
           null
         ]
       },
-      "v018_mixed_basis": "unmeasured"
+      "v018_mixed_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "07754940beaeeb8574ce3e8853e89125ce26dbe2c05df19856e32629027939b6",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -2323,7 +2539,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "7b4a7df943ef38c7909e7c8821b07261ded199dcaf80d2d3c71068bd8509b1e6",
+      "route_sha256": "36e4658ee98e9dc6ab89f2c8d0b860128eed8d373241d1f6db462f1bf240ea01",
       "session_values": [
         null,
         null
@@ -2382,7 +2598,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "7b4a7df943ef38c7909e7c8821b07261ded199dcaf80d2d3c71068bd8509b1e6",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -2393,7 +2618,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "a024c6e9e4693580dc2a842872711289e14eda3eb74931e4346f5c0e0b5636a2",
+      "route_sha256": "e5a508d6c0f2ab509410ecbb5d5107cb983ee7a85fb73aa36a13fcac2c6c307a",
       "session_values": [
         null,
         null
@@ -2461,7 +2686,16 @@
           null
         ]
       },
-      "v017_lead_basis": "unmeasured"
+      "v017_lead_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "a024c6e9e4693580dc2a842872711289e14eda3eb74931e4346f5c0e0b5636a2",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -2472,7 +2706,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "8d8af8fa4573b671c26745604ab4efe1d29140914e006167f4297d14a069db72",
+      "route_sha256": "35ec9cc033ff3916da54033a6329af7c9da6bc0c07c7df9de1603fd6213bb29c",
       "session_values": [
         null,
         null
@@ -2549,7 +2783,16 @@
           null
         ]
       },
-      "v018_hold_basis": "unmeasured"
+      "v018_hold_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "8d8af8fa4573b671c26745604ab4efe1d29140914e006167f4297d14a069db72",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -2560,7 +2803,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "b71306d932b6d3f6f9babb3bb3368edea50ffd577c7b5e21b9feb79839c14a93",
+      "route_sha256": "d9d78202dbd3c42db4c66ce54ec4cce725e9c8f7ba34c7d6cd6984af35950b7b",
       "session_values": [
         null,
         null
@@ -2628,7 +2871,16 @@
           null
         ]
       },
-      "v018_mixed_basis": "unmeasured"
+      "v018_mixed_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "b71306d932b6d3f6f9babb3bb3368edea50ffd577c7b5e21b9feb79839c14a93",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -2639,7 +2891,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "057871d298527b16ae05bad3a81442b6dd16e57ff083a694989005a9428e9b27",
+      "route_sha256": "d45df3b02a0ebc693676e42996ad24b78de7f9125b8e0601846135006bec7691",
       "session_values": [
         null,
         null
@@ -2689,7 +2941,16 @@
           null
         ]
       },
-      "v018_scales_basis": "scale_bits4_multiple"
+      "v018_scales_basis": "scale_bits4_multiple",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "057871d298527b16ae05bad3a81442b6dd16e57ff083a694989005a9428e9b27",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -2700,7 +2961,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "c5c7c4a86f7bfde0a89024b7bb52aed54cf231db5fa34dc58fc2081dd47b113d",
+      "route_sha256": "982eab1b409ab94effcde09f3587fcd794382e22bef82510ae2c995a5f8fa0ab",
       "session_values": [
         null,
         null
@@ -2759,7 +3020,16 @@
           null
         ]
       },
-      "v018_scales_basis": "unmeasured"
+      "v018_scales_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "c5c7c4a86f7bfde0a89024b7bb52aed54cf231db5fa34dc58fc2081dd47b113d",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -2770,7 +3040,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "a590c07a3b4fddaa56d98a2acdee027f322ed8f7442e722b9bd1b1d35b92e8a4",
+      "route_sha256": "76f9cafa55df5dd0b6834b5878ab1f843bfaafa5f0685b06f49106412f1dc142",
       "session_values": [
         null,
         null
@@ -2838,7 +3108,16 @@
           null
         ]
       },
-      "v018_hold_basis": "unmeasured"
+      "v018_hold_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "a590c07a3b4fddaa56d98a2acdee027f322ed8f7442e722b9bd1b1d35b92e8a4",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -2849,7 +3128,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "97e4878f5b1fdeb74dd62a29458fa80058557ef6c495f90852a20bffd381b0a1",
+      "route_sha256": "fa93e84676a6bc9308c11a9febc18a3498799e2bce833de2a8afad58d405b264",
       "session_values": [
         null,
         null
@@ -2908,7 +3187,16 @@
           null
         ]
       },
-      "v018_mixed_basis": "unmeasured"
+      "v018_mixed_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "97e4878f5b1fdeb74dd62a29458fa80058557ef6c495f90852a20bffd381b0a1",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -2919,7 +3207,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "24e8d7f2c9ed823947a18021154e9394a82e809af8a7a726384dc5efe8d67d66",
+      "route_sha256": "051568216a2f9f87bd40806a599b71b8790b9ceb2ffad0c4de8f7863dde80caf",
       "session_values": [
         null,
         null
@@ -2978,7 +3266,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "reuse_any_r5"
+      "v016_reuse_basis": "reuse_any_r5",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "24e8d7f2c9ed823947a18021154e9394a82e809af8a7a726384dc5efe8d67d66",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "lane5_r5"
     },
     {
       "split": "pp5",
@@ -2989,7 +3286,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "6e09fcf5e1190b6b2d2a6d66feb184d82248a6033d1363e6d58d314e265eab9d",
+      "route_sha256": "0315cb1e7d5887bf536d430e497f66ae29504f24babf09a19a391e012a15cb65",
       "session_values": [
         null,
         null
@@ -3057,7 +3354,16 @@
           null
         ]
       },
-      "v017_lead_basis": "lead_chunks3_r5"
+      "v017_lead_basis": "lead_chunks3_r5",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "6e09fcf5e1190b6b2d2a6d66feb184d82248a6033d1363e6d58d314e265eab9d",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -3068,7 +3374,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "c9b53fd2e34a5bea5b7be027a1b797a9378fbefff4a54fd2bbc00692a151427c",
+      "route_sha256": "5e29f123ab2c552ee991b88166b44f8e0ac0e6ee033dc0908e3b501dbb923c5b",
       "session_values": [
         null,
         null
@@ -3145,7 +3451,16 @@
           null
         ]
       },
-      "v018_hold_basis": "unmeasured"
+      "v018_hold_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "c9b53fd2e34a5bea5b7be027a1b797a9378fbefff4a54fd2bbc00692a151427c",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -3156,7 +3471,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "6a76a52930ee0acffbff8917701e3d6650a2e2dee0b796c011786f42562d9fc4",
+      "route_sha256": "8908ccf851cfa6c57cb48eeb1e59d3cf568c3ac86a94626881b3ba9d1648220c",
       "session_values": [
         null,
         null
@@ -3224,7 +3539,16 @@
           null
         ]
       },
-      "v018_mixed_basis": "unmeasured"
+      "v018_mixed_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "6a76a52930ee0acffbff8917701e3d6650a2e2dee0b796c011786f42562d9fc4",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -3235,7 +3559,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "fcc98d224197adc95f7f6a97bea9ab348417a8ca97254ccff10ecc2e33bbf52f",
+      "route_sha256": "c15f291bd83c9b69e25f1be2d61e9384c3a71ef1d0469944707b69e2fcd7bc68",
       "session_values": [
         null,
         null
@@ -3303,7 +3627,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "fcc98d224197adc95f7f6a97bea9ab348417a8ca97254ccff10ecc2e33bbf52f",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -3314,7 +3647,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "813843dd511a4236557afa9875e53df62b9669048dccc17c1ab786861df94221",
+      "route_sha256": "97b81b17248afafe254e0300df0bfa491883f601cfd95b796b72e3d9067c106b",
       "session_values": [
         null,
         null
@@ -3391,7 +3724,16 @@
           null
         ]
       },
-      "v017_lead_basis": "unmeasured"
+      "v017_lead_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "813843dd511a4236557afa9875e53df62b9669048dccc17c1ab786861df94221",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -3402,7 +3744,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "9557f3c78a9e43d317387e73453aeec50fd94fd2fe6e3a9de4801d032bffcd4d",
+      "route_sha256": "3636f7aa4202e8c0ec1b8166ca2e181be7f881d253f202e949f8a32e4fba62c7",
       "session_values": [
         null,
         null
@@ -3488,7 +3830,16 @@
           null
         ]
       },
-      "v018_hold_basis": "unmeasured"
+      "v018_hold_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "9557f3c78a9e43d317387e73453aeec50fd94fd2fe6e3a9de4801d032bffcd4d",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -3499,7 +3850,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "feab13fcb92669c1a1969f7fb50eda3b1b29f414ef814bc3ae54547de67d8435",
+      "route_sha256": "8eaadb90cfef21f0ddbcfd77c3952f59c5d0c2b4b9a6078464269adcaf4a06b5",
       "session_values": [
         null,
         null
@@ -3576,7 +3927,16 @@
           null
         ]
       },
-      "v018_mixed_basis": "unmeasured"
+      "v018_mixed_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "feab13fcb92669c1a1969f7fb50eda3b1b29f414ef814bc3ae54547de67d8435",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -3587,7 +3947,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "502f0ceb7c99a00e9bd1d8025794c9fd46ebb7c99baceb584c10b4adf547f54b",
+      "route_sha256": "2ce5b8d3714f94427b0efb30ff97f6d8b353ce41cca907ec69a53cdd8cb9aead",
       "session_values": [
         null,
         null
@@ -3646,7 +4006,16 @@
           null
         ]
       },
-      "v018_scales_basis": "unmeasured"
+      "v018_scales_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "502f0ceb7c99a00e9bd1d8025794c9fd46ebb7c99baceb584c10b4adf547f54b",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -3657,7 +4026,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "cf4917de4557880ace491a44947ff6d2b9bdca9a1187776d8055f78a9c4e8d1e",
+      "route_sha256": "77ebea7f45db16a9918c6d93f89c662296f616b68381e36c2fc4a01c24398743",
       "session_values": [
         null,
         null
@@ -3725,7 +4094,16 @@
           null
         ]
       },
-      "v018_scales_basis": "unmeasured"
+      "v018_scales_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "cf4917de4557880ace491a44947ff6d2b9bdca9a1187776d8055f78a9c4e8d1e",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -3736,7 +4114,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "8c671b71e230fe53839982d6eb64ea3bb3e1642ace3da6a0d203c0fbcf8c8a09",
+      "route_sha256": "00bda0a8b72b1739fa296cb02192a26d7dc83ba3413c272aab95cd850be15362",
       "session_values": [
         null,
         null
@@ -3813,7 +4191,16 @@
           null
         ]
       },
-      "v018_hold_basis": "unmeasured"
+      "v018_hold_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "8c671b71e230fe53839982d6eb64ea3bb3e1642ace3da6a0d203c0fbcf8c8a09",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -3824,7 +4211,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "1ba1e6422f86b4376fb6d3a7d1d703dbf6affa81e7bd8f26a8b54ff65ab04f95",
+      "route_sha256": "18cbf8a368485a1b75e9a4d107828c24ae368383bf77497377f43e4cd951358d",
       "session_values": [
         null,
         null
@@ -3892,7 +4279,16 @@
           null
         ]
       },
-      "v018_mixed_basis": "unmeasured"
+      "v018_mixed_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "1ba1e6422f86b4376fb6d3a7d1d703dbf6affa81e7bd8f26a8b54ff65ab04f95",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -3903,7 +4299,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "8fd053093272e9d6296ea68f98d08b170abdf7a0449aa88ea4ca6edc8f9240c1",
+      "route_sha256": "d8b785f4b695c85707846412d2270a71ec842bc2326a7b6f92ca260ca653caf5",
       "session_values": [
         null,
         null
@@ -3971,7 +4367,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "8fd053093272e9d6296ea68f98d08b170abdf7a0449aa88ea4ca6edc8f9240c1",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -3982,7 +4387,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "26de99ce0d4f2a5b4e3a6b219bc56307b1fc9d45fccf8e73575e7d9d73519eb6",
+      "route_sha256": "302c2a27d744b097935de9342217adab4fe985e70df45bf4709ca1d985a97c55",
       "session_values": [
         null,
         null
@@ -4059,7 +4464,16 @@
           null
         ]
       },
-      "v017_lead_basis": "unmeasured"
+      "v017_lead_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "26de99ce0d4f2a5b4e3a6b219bc56307b1fc9d45fccf8e73575e7d9d73519eb6",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -4070,7 +4484,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "6774311998cc9c7948c61b4f506843e4b8bc34e818d73899901ab566d8a554cf",
+      "route_sha256": "32e67e39bfc839ad682cda05bbc67235c1c769c8be816f9a1a75931f40fd84c6",
       "session_values": [
         null,
         null
@@ -4156,7 +4570,16 @@
           null
         ]
       },
-      "v018_hold_basis": "unmeasured"
+      "v018_hold_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "6774311998cc9c7948c61b4f506843e4b8bc34e818d73899901ab566d8a554cf",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -4167,7 +4590,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "ca9a1daaa1b6527ea9bf8dc2b8ea5d939aac96e968120a2003d3cc39476d53d0",
+      "route_sha256": "9a5530304e95712bf545983f26a314ff424a0beaa71ad5a1b445c9b832440643",
       "session_values": [
         null,
         null
@@ -4244,7 +4667,16 @@
           null
         ]
       },
-      "v018_mixed_basis": "unmeasured"
+      "v018_mixed_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "ca9a1daaa1b6527ea9bf8dc2b8ea5d939aac96e968120a2003d3cc39476d53d0",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -4435,7 +4867,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "7b4a7df943ef38c7909e7c8821b07261ded199dcaf80d2d3c71068bd8509b1e6",
+      "route_sha256": "36e4658ee98e9dc6ab89f2c8d0b860128eed8d373241d1f6db462f1bf240ea01",
       "session_values": [
         null,
         null
@@ -4494,7 +4926,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "7b4a7df943ef38c7909e7c8821b07261ded199dcaf80d2d3c71068bd8509b1e6",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -4505,7 +4946,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "a024c6e9e4693580dc2a842872711289e14eda3eb74931e4346f5c0e0b5636a2",
+      "route_sha256": "e5a508d6c0f2ab509410ecbb5d5107cb983ee7a85fb73aa36a13fcac2c6c307a",
       "session_values": [
         null,
         null
@@ -4573,7 +5014,16 @@
           null
         ]
       },
-      "v017_lead_basis": "unmeasured"
+      "v017_lead_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "a024c6e9e4693580dc2a842872711289e14eda3eb74931e4346f5c0e0b5636a2",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -4584,7 +5034,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "8d8af8fa4573b671c26745604ab4efe1d29140914e006167f4297d14a069db72",
+      "route_sha256": "35ec9cc033ff3916da54033a6329af7c9da6bc0c07c7df9de1603fd6213bb29c",
       "session_values": [
         null,
         null
@@ -4661,7 +5111,16 @@
           null
         ]
       },
-      "v018_hold_basis": "unmeasured"
+      "v018_hold_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "8d8af8fa4573b671c26745604ab4efe1d29140914e006167f4297d14a069db72",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -4672,7 +5131,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "b71306d932b6d3f6f9babb3bb3368edea50ffd577c7b5e21b9feb79839c14a93",
+      "route_sha256": "d9d78202dbd3c42db4c66ce54ec4cce725e9c8f7ba34c7d6cd6984af35950b7b",
       "session_values": [
         null,
         null
@@ -4740,7 +5199,16 @@
           null
         ]
       },
-      "v018_mixed_basis": "unmeasured"
+      "v018_mixed_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "b71306d932b6d3f6f9babb3bb3368edea50ffd577c7b5e21b9feb79839c14a93",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -4751,7 +5219,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "057871d298527b16ae05bad3a81442b6dd16e57ff083a694989005a9428e9b27",
+      "route_sha256": "d45df3b02a0ebc693676e42996ad24b78de7f9125b8e0601846135006bec7691",
       "session_values": [
         null,
         null
@@ -4801,7 +5269,16 @@
           null
         ]
       },
-      "v018_scales_basis": "scale_bits4_multiple"
+      "v018_scales_basis": "scale_bits4_multiple",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "057871d298527b16ae05bad3a81442b6dd16e57ff083a694989005a9428e9b27",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -4812,7 +5289,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "c5c7c4a86f7bfde0a89024b7bb52aed54cf231db5fa34dc58fc2081dd47b113d",
+      "route_sha256": "982eab1b409ab94effcde09f3587fcd794382e22bef82510ae2c995a5f8fa0ab",
       "session_values": [
         null,
         null
@@ -4871,7 +5348,16 @@
           null
         ]
       },
-      "v018_scales_basis": "unmeasured"
+      "v018_scales_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "c5c7c4a86f7bfde0a89024b7bb52aed54cf231db5fa34dc58fc2081dd47b113d",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -4882,7 +5368,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "a590c07a3b4fddaa56d98a2acdee027f322ed8f7442e722b9bd1b1d35b92e8a4",
+      "route_sha256": "76f9cafa55df5dd0b6834b5878ab1f843bfaafa5f0685b06f49106412f1dc142",
       "session_values": [
         null,
         null
@@ -4950,7 +5436,16 @@
           null
         ]
       },
-      "v018_hold_basis": "unmeasured"
+      "v018_hold_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "a590c07a3b4fddaa56d98a2acdee027f322ed8f7442e722b9bd1b1d35b92e8a4",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -4961,7 +5456,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "97e4878f5b1fdeb74dd62a29458fa80058557ef6c495f90852a20bffd381b0a1",
+      "route_sha256": "fa93e84676a6bc9308c11a9febc18a3498799e2bce833de2a8afad58d405b264",
       "session_values": [
         null,
         null
@@ -5020,7 +5515,16 @@
           null
         ]
       },
-      "v018_mixed_basis": "unmeasured"
+      "v018_mixed_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "97e4878f5b1fdeb74dd62a29458fa80058557ef6c495f90852a20bffd381b0a1",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -5031,7 +5535,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "24e8d7f2c9ed823947a18021154e9394a82e809af8a7a726384dc5efe8d67d66",
+      "route_sha256": "051568216a2f9f87bd40806a599b71b8790b9ceb2ffad0c4de8f7863dde80caf",
       "session_values": [
         null,
         null
@@ -5090,7 +5594,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "reuse_any_r5"
+      "v016_reuse_basis": "reuse_any_r5",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "24e8d7f2c9ed823947a18021154e9394a82e809af8a7a726384dc5efe8d67d66",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "lane5_r5"
     },
     {
       "split": "pp5",
@@ -5101,7 +5614,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "6e09fcf5e1190b6b2d2a6d66feb184d82248a6033d1363e6d58d314e265eab9d",
+      "route_sha256": "0315cb1e7d5887bf536d430e497f66ae29504f24babf09a19a391e012a15cb65",
       "session_values": [
         null,
         null
@@ -5169,7 +5682,16 @@
           null
         ]
       },
-      "v017_lead_basis": "lead_chunks3_r5"
+      "v017_lead_basis": "lead_chunks3_r5",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "6e09fcf5e1190b6b2d2a6d66feb184d82248a6033d1363e6d58d314e265eab9d",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -5180,7 +5702,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "c9b53fd2e34a5bea5b7be027a1b797a9378fbefff4a54fd2bbc00692a151427c",
+      "route_sha256": "5e29f123ab2c552ee991b88166b44f8e0ac0e6ee033dc0908e3b501dbb923c5b",
       "session_values": [
         null,
         null
@@ -5257,7 +5779,16 @@
           null
         ]
       },
-      "v018_hold_basis": "unmeasured"
+      "v018_hold_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "c9b53fd2e34a5bea5b7be027a1b797a9378fbefff4a54fd2bbc00692a151427c",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -5268,7 +5799,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "6a76a52930ee0acffbff8917701e3d6650a2e2dee0b796c011786f42562d9fc4",
+      "route_sha256": "8908ccf851cfa6c57cb48eeb1e59d3cf568c3ac86a94626881b3ba9d1648220c",
       "session_values": [
         null,
         null
@@ -5336,7 +5867,16 @@
           null
         ]
       },
-      "v018_mixed_basis": "unmeasured"
+      "v018_mixed_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "6a76a52930ee0acffbff8917701e3d6650a2e2dee0b796c011786f42562d9fc4",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -5347,7 +5887,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "fcc98d224197adc95f7f6a97bea9ab348417a8ca97254ccff10ecc2e33bbf52f",
+      "route_sha256": "c15f291bd83c9b69e25f1be2d61e9384c3a71ef1d0469944707b69e2fcd7bc68",
       "session_values": [
         null,
         null
@@ -5415,7 +5955,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "fcc98d224197adc95f7f6a97bea9ab348417a8ca97254ccff10ecc2e33bbf52f",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -5426,7 +5975,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "813843dd511a4236557afa9875e53df62b9669048dccc17c1ab786861df94221",
+      "route_sha256": "97b81b17248afafe254e0300df0bfa491883f601cfd95b796b72e3d9067c106b",
       "session_values": [
         null,
         null
@@ -5503,7 +6052,16 @@
           null
         ]
       },
-      "v017_lead_basis": "unmeasured"
+      "v017_lead_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "813843dd511a4236557afa9875e53df62b9669048dccc17c1ab786861df94221",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -5514,7 +6072,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "9557f3c78a9e43d317387e73453aeec50fd94fd2fe6e3a9de4801d032bffcd4d",
+      "route_sha256": "3636f7aa4202e8c0ec1b8166ca2e181be7f881d253f202e949f8a32e4fba62c7",
       "session_values": [
         null,
         null
@@ -5600,7 +6158,16 @@
           null
         ]
       },
-      "v018_hold_basis": "unmeasured"
+      "v018_hold_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "9557f3c78a9e43d317387e73453aeec50fd94fd2fe6e3a9de4801d032bffcd4d",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -5611,7 +6178,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "feab13fcb92669c1a1969f7fb50eda3b1b29f414ef814bc3ae54547de67d8435",
+      "route_sha256": "8eaadb90cfef21f0ddbcfd77c3952f59c5d0c2b4b9a6078464269adcaf4a06b5",
       "session_values": [
         null,
         null
@@ -5688,7 +6255,16 @@
           null
         ]
       },
-      "v018_mixed_basis": "unmeasured"
+      "v018_mixed_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "feab13fcb92669c1a1969f7fb50eda3b1b29f414ef814bc3ae54547de67d8435",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -5699,7 +6275,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "502f0ceb7c99a00e9bd1d8025794c9fd46ebb7c99baceb584c10b4adf547f54b",
+      "route_sha256": "2ce5b8d3714f94427b0efb30ff97f6d8b353ce41cca907ec69a53cdd8cb9aead",
       "session_values": [
         null,
         null
@@ -5758,7 +6334,16 @@
           null
         ]
       },
-      "v018_scales_basis": "unmeasured"
+      "v018_scales_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "502f0ceb7c99a00e9bd1d8025794c9fd46ebb7c99baceb584c10b4adf547f54b",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -5769,7 +6354,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "cf4917de4557880ace491a44947ff6d2b9bdca9a1187776d8055f78a9c4e8d1e",
+      "route_sha256": "77ebea7f45db16a9918c6d93f89c662296f616b68381e36c2fc4a01c24398743",
       "session_values": [
         null,
         null
@@ -5837,7 +6422,16 @@
           null
         ]
       },
-      "v018_scales_basis": "unmeasured"
+      "v018_scales_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "cf4917de4557880ace491a44947ff6d2b9bdca9a1187776d8055f78a9c4e8d1e",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -5848,7 +6442,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "8c671b71e230fe53839982d6eb64ea3bb3e1642ace3da6a0d203c0fbcf8c8a09",
+      "route_sha256": "00bda0a8b72b1739fa296cb02192a26d7dc83ba3413c272aab95cd850be15362",
       "session_values": [
         null,
         null
@@ -5925,7 +6519,16 @@
           null
         ]
       },
-      "v018_hold_basis": "unmeasured"
+      "v018_hold_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "8c671b71e230fe53839982d6eb64ea3bb3e1642ace3da6a0d203c0fbcf8c8a09",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -5936,7 +6539,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "1ba1e6422f86b4376fb6d3a7d1d703dbf6affa81e7bd8f26a8b54ff65ab04f95",
+      "route_sha256": "18cbf8a368485a1b75e9a4d107828c24ae368383bf77497377f43e4cd951358d",
       "session_values": [
         null,
         null
@@ -6004,7 +6607,16 @@
           null
         ]
       },
-      "v018_mixed_basis": "unmeasured"
+      "v018_mixed_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "1ba1e6422f86b4376fb6d3a7d1d703dbf6affa81e7bd8f26a8b54ff65ab04f95",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -6015,7 +6627,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "8fd053093272e9d6296ea68f98d08b170abdf7a0449aa88ea4ca6edc8f9240c1",
+      "route_sha256": "d8b785f4b695c85707846412d2270a71ec842bc2326a7b6f92ca260ca653caf5",
       "session_values": [
         null,
         null
@@ -6083,7 +6695,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "8fd053093272e9d6296ea68f98d08b170abdf7a0449aa88ea4ca6edc8f9240c1",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -6094,7 +6715,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "26de99ce0d4f2a5b4e3a6b219bc56307b1fc9d45fccf8e73575e7d9d73519eb6",
+      "route_sha256": "302c2a27d744b097935de9342217adab4fe985e70df45bf4709ca1d985a97c55",
       "session_values": [
         null,
         null
@@ -6171,7 +6792,16 @@
           null
         ]
       },
-      "v017_lead_basis": "unmeasured"
+      "v017_lead_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "26de99ce0d4f2a5b4e3a6b219bc56307b1fc9d45fccf8e73575e7d9d73519eb6",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -6182,7 +6812,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "6774311998cc9c7948c61b4f506843e4b8bc34e818d73899901ab566d8a554cf",
+      "route_sha256": "32e67e39bfc839ad682cda05bbc67235c1c769c8be816f9a1a75931f40fd84c6",
       "session_values": [
         null,
         null
@@ -6268,7 +6898,16 @@
           null
         ]
       },
-      "v018_hold_basis": "unmeasured"
+      "v018_hold_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "6774311998cc9c7948c61b4f506843e4b8bc34e818d73899901ab566d8a554cf",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -6279,7 +6918,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "ca9a1daaa1b6527ea9bf8dc2b8ea5d939aac96e968120a2003d3cc39476d53d0",
+      "route_sha256": "9a5530304e95712bf545983f26a314ff424a0beaa71ad5a1b445c9b832440643",
       "session_values": [
         null,
         null
@@ -6356,7 +6995,16 @@
           null
         ]
       },
-      "v018_mixed_basis": "unmeasured"
+      "v018_mixed_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "ca9a1daaa1b6527ea9bf8dc2b8ea5d939aac96e968120a2003d3cc39476d53d0",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -7087,7 +7735,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "7b4a7df943ef38c7909e7c8821b07261ded199dcaf80d2d3c71068bd8509b1e6",
+      "route_sha256": "36e4658ee98e9dc6ab89f2c8d0b860128eed8d373241d1f6db462f1bf240ea01",
       "session_values": [
         null,
         null
@@ -7146,7 +7794,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "7b4a7df943ef38c7909e7c8821b07261ded199dcaf80d2d3c71068bd8509b1e6",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -7157,7 +7814,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "a024c6e9e4693580dc2a842872711289e14eda3eb74931e4346f5c0e0b5636a2",
+      "route_sha256": "e5a508d6c0f2ab509410ecbb5d5107cb983ee7a85fb73aa36a13fcac2c6c307a",
       "session_values": [
         null,
         null
@@ -7225,7 +7882,16 @@
           null
         ]
       },
-      "v017_lead_basis": "unmeasured"
+      "v017_lead_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "a024c6e9e4693580dc2a842872711289e14eda3eb74931e4346f5c0e0b5636a2",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -7236,7 +7902,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "8d8af8fa4573b671c26745604ab4efe1d29140914e006167f4297d14a069db72",
+      "route_sha256": "35ec9cc033ff3916da54033a6329af7c9da6bc0c07c7df9de1603fd6213bb29c",
       "session_values": [
         null,
         null
@@ -7313,7 +7979,16 @@
           null
         ]
       },
-      "v018_hold_basis": "unmeasured"
+      "v018_hold_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "8d8af8fa4573b671c26745604ab4efe1d29140914e006167f4297d14a069db72",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -7324,7 +7999,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "b71306d932b6d3f6f9babb3bb3368edea50ffd577c7b5e21b9feb79839c14a93",
+      "route_sha256": "d9d78202dbd3c42db4c66ce54ec4cce725e9c8f7ba34c7d6cd6984af35950b7b",
       "session_values": [
         null,
         null
@@ -7392,7 +8067,16 @@
           null
         ]
       },
-      "v018_mixed_basis": "unmeasured"
+      "v018_mixed_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "b71306d932b6d3f6f9babb3bb3368edea50ffd577c7b5e21b9feb79839c14a93",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -7403,7 +8087,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "057871d298527b16ae05bad3a81442b6dd16e57ff083a694989005a9428e9b27",
+      "route_sha256": "d45df3b02a0ebc693676e42996ad24b78de7f9125b8e0601846135006bec7691",
       "session_values": [
         null,
         null
@@ -7453,7 +8137,16 @@
           null
         ]
       },
-      "v018_scales_basis": "scale_bits4_multiple"
+      "v018_scales_basis": "scale_bits4_multiple",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "057871d298527b16ae05bad3a81442b6dd16e57ff083a694989005a9428e9b27",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -7464,7 +8157,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "c5c7c4a86f7bfde0a89024b7bb52aed54cf231db5fa34dc58fc2081dd47b113d",
+      "route_sha256": "982eab1b409ab94effcde09f3587fcd794382e22bef82510ae2c995a5f8fa0ab",
       "session_values": [
         null,
         null
@@ -7523,7 +8216,16 @@
           null
         ]
       },
-      "v018_scales_basis": "unmeasured"
+      "v018_scales_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "c5c7c4a86f7bfde0a89024b7bb52aed54cf231db5fa34dc58fc2081dd47b113d",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -7534,7 +8236,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "a590c07a3b4fddaa56d98a2acdee027f322ed8f7442e722b9bd1b1d35b92e8a4",
+      "route_sha256": "76f9cafa55df5dd0b6834b5878ab1f843bfaafa5f0685b06f49106412f1dc142",
       "session_values": [
         null,
         null
@@ -7602,7 +8304,16 @@
           null
         ]
       },
-      "v018_hold_basis": "unmeasured"
+      "v018_hold_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "a590c07a3b4fddaa56d98a2acdee027f322ed8f7442e722b9bd1b1d35b92e8a4",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -7613,7 +8324,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "97e4878f5b1fdeb74dd62a29458fa80058557ef6c495f90852a20bffd381b0a1",
+      "route_sha256": "fa93e84676a6bc9308c11a9febc18a3498799e2bce833de2a8afad58d405b264",
       "session_values": [
         null,
         null
@@ -7672,7 +8383,16 @@
           null
         ]
       },
-      "v018_mixed_basis": "unmeasured"
+      "v018_mixed_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "97e4878f5b1fdeb74dd62a29458fa80058557ef6c495f90852a20bffd381b0a1",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -7683,7 +8403,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "24e8d7f2c9ed823947a18021154e9394a82e809af8a7a726384dc5efe8d67d66",
+      "route_sha256": "051568216a2f9f87bd40806a599b71b8790b9ceb2ffad0c4de8f7863dde80caf",
       "session_values": [
         null,
         null
@@ -7742,7 +8462,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "reuse_any_r5"
+      "v016_reuse_basis": "reuse_any_r5",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "24e8d7f2c9ed823947a18021154e9394a82e809af8a7a726384dc5efe8d67d66",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "lane5_r5"
     },
     {
       "split": "pp5",
@@ -7753,7 +8482,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "6e09fcf5e1190b6b2d2a6d66feb184d82248a6033d1363e6d58d314e265eab9d",
+      "route_sha256": "0315cb1e7d5887bf536d430e497f66ae29504f24babf09a19a391e012a15cb65",
       "session_values": [
         null,
         null
@@ -7821,7 +8550,16 @@
           null
         ]
       },
-      "v017_lead_basis": "lead_chunks3_r5"
+      "v017_lead_basis": "lead_chunks3_r5",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "6e09fcf5e1190b6b2d2a6d66feb184d82248a6033d1363e6d58d314e265eab9d",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -7832,7 +8570,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "c9b53fd2e34a5bea5b7be027a1b797a9378fbefff4a54fd2bbc00692a151427c",
+      "route_sha256": "5e29f123ab2c552ee991b88166b44f8e0ac0e6ee033dc0908e3b501dbb923c5b",
       "session_values": [
         null,
         null
@@ -7909,7 +8647,16 @@
           null
         ]
       },
-      "v018_hold_basis": "unmeasured"
+      "v018_hold_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "c9b53fd2e34a5bea5b7be027a1b797a9378fbefff4a54fd2bbc00692a151427c",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -7920,7 +8667,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "6a76a52930ee0acffbff8917701e3d6650a2e2dee0b796c011786f42562d9fc4",
+      "route_sha256": "8908ccf851cfa6c57cb48eeb1e59d3cf568c3ac86a94626881b3ba9d1648220c",
       "session_values": [
         null,
         null
@@ -7988,7 +8735,16 @@
           null
         ]
       },
-      "v018_mixed_basis": "unmeasured"
+      "v018_mixed_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "6a76a52930ee0acffbff8917701e3d6650a2e2dee0b796c011786f42562d9fc4",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -7999,7 +8755,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "fcc98d224197adc95f7f6a97bea9ab348417a8ca97254ccff10ecc2e33bbf52f",
+      "route_sha256": "c15f291bd83c9b69e25f1be2d61e9384c3a71ef1d0469944707b69e2fcd7bc68",
       "session_values": [
         null,
         null
@@ -8067,7 +8823,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "fcc98d224197adc95f7f6a97bea9ab348417a8ca97254ccff10ecc2e33bbf52f",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -8078,7 +8843,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "813843dd511a4236557afa9875e53df62b9669048dccc17c1ab786861df94221",
+      "route_sha256": "97b81b17248afafe254e0300df0bfa491883f601cfd95b796b72e3d9067c106b",
       "session_values": [
         null,
         null
@@ -8155,7 +8920,16 @@
           null
         ]
       },
-      "v017_lead_basis": "unmeasured"
+      "v017_lead_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "813843dd511a4236557afa9875e53df62b9669048dccc17c1ab786861df94221",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -8166,7 +8940,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "9557f3c78a9e43d317387e73453aeec50fd94fd2fe6e3a9de4801d032bffcd4d",
+      "route_sha256": "3636f7aa4202e8c0ec1b8166ca2e181be7f881d253f202e949f8a32e4fba62c7",
       "session_values": [
         null,
         null
@@ -8252,7 +9026,16 @@
           null
         ]
       },
-      "v018_hold_basis": "unmeasured"
+      "v018_hold_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "9557f3c78a9e43d317387e73453aeec50fd94fd2fe6e3a9de4801d032bffcd4d",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -8263,7 +9046,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "feab13fcb92669c1a1969f7fb50eda3b1b29f414ef814bc3ae54547de67d8435",
+      "route_sha256": "8eaadb90cfef21f0ddbcfd77c3952f59c5d0c2b4b9a6078464269adcaf4a06b5",
       "session_values": [
         null,
         null
@@ -8340,7 +9123,16 @@
           null
         ]
       },
-      "v018_mixed_basis": "unmeasured"
+      "v018_mixed_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "feab13fcb92669c1a1969f7fb50eda3b1b29f414ef814bc3ae54547de67d8435",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -8351,7 +9143,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "502f0ceb7c99a00e9bd1d8025794c9fd46ebb7c99baceb584c10b4adf547f54b",
+      "route_sha256": "2ce5b8d3714f94427b0efb30ff97f6d8b353ce41cca907ec69a53cdd8cb9aead",
       "session_values": [
         null,
         null
@@ -8410,7 +9202,16 @@
           null
         ]
       },
-      "v018_scales_basis": "unmeasured"
+      "v018_scales_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "502f0ceb7c99a00e9bd1d8025794c9fd46ebb7c99baceb584c10b4adf547f54b",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -8421,7 +9222,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "cf4917de4557880ace491a44947ff6d2b9bdca9a1187776d8055f78a9c4e8d1e",
+      "route_sha256": "77ebea7f45db16a9918c6d93f89c662296f616b68381e36c2fc4a01c24398743",
       "session_values": [
         null,
         null
@@ -8489,7 +9290,16 @@
           null
         ]
       },
-      "v018_scales_basis": "unmeasured"
+      "v018_scales_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "cf4917de4557880ace491a44947ff6d2b9bdca9a1187776d8055f78a9c4e8d1e",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -8500,7 +9310,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "8c671b71e230fe53839982d6eb64ea3bb3e1642ace3da6a0d203c0fbcf8c8a09",
+      "route_sha256": "00bda0a8b72b1739fa296cb02192a26d7dc83ba3413c272aab95cd850be15362",
       "session_values": [
         null,
         null
@@ -8577,7 +9387,16 @@
           null
         ]
       },
-      "v018_hold_basis": "unmeasured"
+      "v018_hold_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "8c671b71e230fe53839982d6eb64ea3bb3e1642ace3da6a0d203c0fbcf8c8a09",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -8588,7 +9407,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "1ba1e6422f86b4376fb6d3a7d1d703dbf6affa81e7bd8f26a8b54ff65ab04f95",
+      "route_sha256": "18cbf8a368485a1b75e9a4d107828c24ae368383bf77497377f43e4cd951358d",
       "session_values": [
         null,
         null
@@ -8656,7 +9475,16 @@
           null
         ]
       },
-      "v018_mixed_basis": "unmeasured"
+      "v018_mixed_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "1ba1e6422f86b4376fb6d3a7d1d703dbf6affa81e7bd8f26a8b54ff65ab04f95",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -8667,7 +9495,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "8fd053093272e9d6296ea68f98d08b170abdf7a0449aa88ea4ca6edc8f9240c1",
+      "route_sha256": "d8b785f4b695c85707846412d2270a71ec842bc2326a7b6f92ca260ca653caf5",
       "session_values": [
         null,
         null
@@ -8735,7 +9563,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "8fd053093272e9d6296ea68f98d08b170abdf7a0449aa88ea4ca6edc8f9240c1",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -8746,7 +9583,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "26de99ce0d4f2a5b4e3a6b219bc56307b1fc9d45fccf8e73575e7d9d73519eb6",
+      "route_sha256": "302c2a27d744b097935de9342217adab4fe985e70df45bf4709ca1d985a97c55",
       "session_values": [
         null,
         null
@@ -8823,7 +9660,16 @@
           null
         ]
       },
-      "v017_lead_basis": "unmeasured"
+      "v017_lead_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "26de99ce0d4f2a5b4e3a6b219bc56307b1fc9d45fccf8e73575e7d9d73519eb6",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "pp5",
@@ -8834,7 +9680,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "6774311998cc9c7948c61b4f506843e4b8bc34e818d73899901ab566d8a554cf",
+      "route_sha256": "32e67e39bfc839ad682cda05bbc67235c1c769c8be816f9a1a75931f40fd84c6",
       "session_values": [
         null,
         null
@@ -8920,7 +9766,16 @@
           null
         ]
       },
-      "v018_hold_basis": "unmeasured"
+      "v018_hold_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "6774311998cc9c7948c61b4f506843e4b8bc34e818d73899901ab566d8a554cf",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -8931,7 +9786,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "ca9a1daaa1b6527ea9bf8dc2b8ea5d939aac96e968120a2003d3cc39476d53d0",
+      "route_sha256": "9a5530304e95712bf545983f26a314ff424a0beaa71ad5a1b445c9b832440643",
       "session_values": [
         null,
         null
@@ -9008,7 +9863,16 @@
           null
         ]
       },
-      "v018_mixed_basis": "unmeasured"
+      "v018_mixed_basis": "unmeasured",
+      "v023_lane_previous": {
+        "held": false,
+        "route_sha256": "ca9a1daaa1b6527ea9bf8dc2b8ea5d939aac96e968120a2003d3cc39476d53d0",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v023_lane_basis": "same_parsed_configuration"
     },
     {
       "split": "tp4_pro",
@@ -27577,6 +28441,20 @@
       "outputs_identical": true,
       "knobs": [
         "--prefill_mixed_chunks=1"
+      ]
+    },
+    "lane5_r5": {
+      "id": "PP5's base serves with five steps of the decode lane in flight while a prompt is read (--decode_lane=5, v0.0.23, 29 Dec 2026); focus=ttft and focus=prefill keep 2",
+      "phase": "v0.0.23: one executable, --decode_lane 2 / 5, lease seats23",
+      "route": "GPU split PP5, the base's row (R5), 6 sessions of 1M, checkpoint 1214",
+      "scope": "T=0, one start an arm, 2 -> 5, users who write stories. Beside a cold prompt of 60,000 tokens three users 124.2 -> 164.0 tok/s together, the slowest 36.3 -> 46.8, the prompt's first token 14.06 -> 15.86 s; five users, twice, means 128.0 -> 222.1, the slowest 21.2 -> 36.8, the first token 14.66 -> 20.39 s, the longest gap 115 -> 74 ms. Four users without a prompt 377.2 -> 379.2. Every text equal.",
+      "evidence_sha256": "501c01dab420aaf2cc8d3ebdc670b97eb682401bd987baf00bf5fbfa4c021254",
+      "control_binary_sha256": "0b0a0ad54a7c18ac8d44225a6606b0543e4cb64a1f7b1fa4023b6a126c771ffb",
+      "candidate_binary_sha256": "0b0a0ad54a7c18ac8d44225a6606b0543e4cb64a1f7b1fa4023b6a126c771ffb",
+      "source_commit": "6623a3f6182294cc868d31f277bd83ec0662f198",
+      "outputs_identical": true,
+      "knobs": [
+        "--decode_lane=5"
       ]
     }
   },

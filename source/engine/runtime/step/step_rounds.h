@@ -43,9 +43,9 @@ struct step_round_description {
 
 struct step_round_table {
 	struct step_round rounds[STEP_BATCH_MOST_SLOTS];
-	uint32_t valid_mask; /* indexed by session slot */
+	uint32_t valid_mask; /* BATCH by session slot, shared thin by drafting turn */
 };
-#define STEP_ROUND_MASK_BITS 32u /* valid_mask's bits, one a session slot */
+#define STEP_ROUND_MASK_BITS 32u /* valid_mask's bits, one a table entry */
 _Static_assert(STEP_BATCH_MOST_SLOTS <= STEP_ROUND_MASK_BITS,
 	       "a BATCH round mask (uint32_t) holds every BATCH session slot");
 
@@ -66,6 +66,10 @@ MUST_CHECK result_status step_batch_result_take(
 	struct step_driver *driver, const unsigned char *result_bytes,
 	uint64_t sequence, const struct step_row_record *rows,
 	uint32_t row_count, struct step_row_result *results_out);
+
+/* Index of a published round, or STEP_BATCH_MOST_SLOTS if absent. */
+uint32_t step_round_index(const struct step_round_table *table,
+			  uint32_t session_slot);
 
 bool step_rounds_is_batch(const struct step_driver *driver);
 #endif

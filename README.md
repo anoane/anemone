@@ -1,10 +1,10 @@
-# Anemone v0.0.22-beta
+# Anemone v0.0.23-beta
 
 SPDX-License-Identifier: AGPL-3.0-or-later
 
 Anemone is a native C11/CUDA inference engine for DeepSeek-V4.1-Flash: checkpoint 1214 (since v0.0.14-beta, on PP5 and
-TP4_FITQ; since v0.0.21-beta also with a FITQ 2.0 folder, on PP5_FITQ2 and TP4_FITQ2) and checkpoint 1017. The
-measurements on this page are checkpoint 1017's unless they name 1214: 1214's [quality](#quality-on-checkpoint-1214) and
+TP4_FITQ; since v0.0.21-beta also with a FITQ 2.0 folder, on PP5_FITQ2 and TP4_FITQ2, and since v0.0.23-beta on
+PP4_FITQ2) and checkpoint 1017. The measurements on this page are checkpoint 1017's unless they name 1214: 1214's [quality](#quality-on-checkpoint-1214) and
 [speeds](#checkpoint-1214-on-the-reference-machine) are below. TP4_PRO, TP4_EXL3, TP4_A4NX and
 PP5_A4NX are unqualified on 1214: TP4_PRO would load the 1214 pack (PP5's two files) but has no 1214 gate or
 measurement, no A4NX map of 1214 exists, and TP4_EXL3 runs a public EXL3 map of 1214 with `--exl3_unrated_map=1` ([MODEL_DATA.md](docs/models/deepseek_v41_flash/MODEL_DATA.md)).
@@ -63,15 +63,17 @@ recipe is text-only. See the [user manual](docs/USAGE.md) for input and profile 
   forward (0.033447 against 0.044179), and the higher KL on the engine's dev set (0.05750 against 0.05579); its decode
   kernels against TensorFold are in
   [FITQ_STATUS.md](docs/models/deepseek_v41_flash/results/FITQ_STATUS.md).
-- **FITQ 2.0 folders, as they are downloaded.** GPU splits PP5_FITQ2 (`--placement=pp5_fitq2`: PP5's pipeline over the
-  four CMP 170HX and the PRO) and TP4_FITQ2 (`--placement=tp4_fitq2`: the four CMPs alone), both R&D, opt-in and lossy,
-  read the routed experts from a FITQ 2.0 folder and everything else from the original weights; no map or pack is made.
-  All sixteen codes of the format have kernels, `fq0p5` to `fq6` and `plain8`, in any mix. Two folders of checkpoint
-  1214 are served: [Morrowmake's of 2.60 bpw](https://huggingface.co/Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw), 18
-  sessions of 1M on PP5_FITQ2 and 4 on TP4_FITQ2, and
-  [AdrienBrault's of 3.25 bpw](https://huggingface.co/AdrienBrault/DeepSeek-V4.1-Flash-1214-FITQ2-3.25bpw), closer to the
-  original weights, 16 on PP5_FITQ2. On PP5_FITQ2 several users share a step, with a prompt beside them or without
-  ([speeds](#pp5-and-the-map-splits-on-checkpoint-1214-v0022-beta), [USAGE.md](docs/USAGE.md)).
+- **FITQ 2.0 folders, as they are downloaded.** Three GPU splits, all R&D, opt-in and lossy, read the routed experts
+  from a FITQ 2.0 folder and everything else from the original weights; no map or pack is made of the folder. PP5_FITQ2
+  (`--placement=pp5_fitq2`) is PP5's pipeline over the four CMP 170HX and the PRO, PP4_FITQ2 (`--placement=pp4_fitq2`,
+  new in v0.0.23-beta) the same pipeline over the four CMPs alone, and TP4_FITQ2 (`--placement=tp4_fitq2`) has the four
+  CMPs work on every layer together. All sixteen codes of the format have kernels, `fq0p5` to `fq6` and `plain8`, in any
+  mix. Two folders of checkpoint 1214 are served. [Morrowmake's of 2.60
+  bpw](https://huggingface.co/Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw) leaves room for 18 sessions of 1M on
+  PP5_FITQ2, 10 on PP4_FITQ2 and 4 on TP4_FITQ2. [AdrienBrault's of 3.25
+  bpw](https://huggingface.co/AdrienBrault/DeepSeek-V4.1-Flash-1214-FITQ2-3.25bpw) is closer to the original weights
+  and leaves room for 16, 2 and 1. The start lines and the speeds are
+  [below](#pp5-and-the-map-splits-on-checkpoint-1214-v0023-beta).
 - **Images from real clients.** The image forms of Chat Completions, Responses and Anthropic Messages are all
   accepted, `cache_control` anywhere and chunked request bodies included; images are decoded by content, HTTP(S) image
   URLs are downloaded by the server (new; `--image_download=0` refuses them), up to 256 images a request at no extra
@@ -115,7 +117,7 @@ recipe is text-only. See the [user manual](docs/USAGE.md) for input and profile 
   - object or dry-run identity outside its intended changes.
   GPU output identity is checked at each release check: v0.0.13-beta's [release check](RELEASE_NOTES.md#release-check)
   on PP5, TP4_PRO, TP4_EXL3, TP4_A4NX, PP5_A4NX and TP4_FITQ (checkpoint 1017); v0.0.14-beta's to
-  v0.0.22-beta's on checkpoint 1214 ([VALIDATION.md](docs/VALIDATION.md)).
+  v0.0.23-beta's on checkpoint 1214 ([VALIDATION.md](docs/VALIDATION.md)).
 - **Small and self-contained.** C11 host code and CUDA kernels, linking only libc, libm and the CUDA driver. Formats,
   hashing, asynchronous I/O and the HTTP server are all implemented in the tree.
 
@@ -138,6 +140,8 @@ fits, the start is refused.
 | FITQ, `--placement=tp4_fitq`, the published 1214 maps, hybrid and K3 (R&D, opt-in, lossy) | 2 (1,024-row prompt chunks); 1 with `--concurrency=single` (2,048-row chunks) |
 | FITQ 2.0, `--placement=pp5_fitq2`, the 2.60 bpw folder of 1214 (R&D, opt-in, lossy) | 18 (22 with `--fitq2_original_from=40`) |
 | FITQ 2.0, `--placement=pp5_fitq2`, the 3.25 bpw folder of 1214 (R&D, opt-in, lossy) | 16 |
+| FITQ 2.0, `--placement=pp4_fitq2` (four CMP cards, no PRO), the 2.60 bpw folder of 1214 (R&D, opt-in, lossy) | 10 |
+| FITQ 2.0, `--placement=pp4_fitq2`, the 3.25 bpw folder of 1214 (R&D, opt-in, lossy) | 2 |
 | FITQ 2.0, `--placement=tp4_fitq2`, the 2.60 bpw folder of 1214 (R&D, opt-in, lossy) | 4 (on BATCH, chosen at startup) |
 | FITQ 2.0, `--placement=tp4_fitq2`, the 3.25 bpw folder of 1214 (R&D, opt-in, lossy) | 1: for several users take PP5_FITQ2 |
 | FITQ, `--placement=tp4_fitq`, the published 1017 model or the v3 map (R&D, opt-in, lossy) | 1 (v0.0.13-beta, at the fit ladder's `--wide_rows=512`) |
@@ -153,7 +157,7 @@ PP5_A4NX (the 2.2 bpw checkpoint's maps, [USAGE.md](docs/USAGE.md)); TP4_FITQ on
 14 Dec 2026 (v0.0.13-beta): at 1M the default 2,048 wide rows leave ranks 1 and 3 short by 2,178 MiB (their expert
 blocks are the intermediate split's larger shares), so the fit ladder ran the serve again at `--wide_rows=512` and
 printed the rung (v0.0.12-beta refused the start, naming the context it does not shrink). The FITQ 2.0 rows are
-v0.0.22-beta's fit of 28 Dec 2026. Since v0.0.15-beta the ladder
+v0.0.23-beta's fit of 29 Dec 2026. Since v0.0.15-beta the ladder
 first levels the cards (`--exl3_expert_rotation=3`), which holds 2,048 rows on both 1214 maps (20 Dec 2026); the 1017 maps
 were not started again. Since v0.0.17-beta a map's layer scales are held once a layer, and the plain default start on
 both 1214 maps holds 2 sessions of 1M at 1,024 rows (22 Dec 2026). TP4_PRO's memory holds 2
@@ -223,7 +227,7 @@ Run this once per machine, and again after adding or replacing a drive.
 
 | Weight format | Target GPU configuration |
 | --- | --- |
-| EXL3, A4NX (TP4_A4NX), FITQ (TP4_FITQ) and FITQ 2.0 (TP4_FITQ2) | **4 × NVIDIA CMP 170HX** |
+| EXL3, A4NX (TP4_A4NX), FITQ (TP4_FITQ) and FITQ 2.0 (TP4_FITQ2 and PP4_FITQ2) | **4 × NVIDIA CMP 170HX** |
 | Original FP8/FP4 weights, alone or under an A4NX map (PP5_A4NX) or a FITQ 2.0 folder (PP5_FITQ2) | **4 × NVIDIA CMP 170HX + 1 × NVIDIA RTX PRO 6000 Blackwell** |
 
 The reference build targets Linux x86-64 and an AMD Zen 4 CPU. Every weight
@@ -263,8 +267,8 @@ The current recipes use these model sources:
 | Checkpoint 1214's PP5 pack, ready to serve (PP5; Anemone's own, each file's SHA-256 in its `SHA256SUMS`) | [anoane/DeepSeek-V4.1-Flash-1214-anemone-pp5](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-anemone-pp5) | [main](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-anemone-pp5/tree/main) |
 | FITQ routed experts of checkpoint 1214, 3.0 bpw hybrid (TP4_FITQ, R&D, opt-in, lossy; Anemone's own) | [anoane/DeepSeek-V4.1-Flash-1214-fitq-hybrid-3.0bpw](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq-hybrid-3.0bpw) | [main](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq-hybrid-3.0bpw/tree/main) |
 | FITQ routed experts of checkpoint 1214, 3.0 bpw, all 40 MoE layers (TP4_FITQ, R&D; Anemone's own) | [anoane/DeepSeek-V4.1-Flash-1214-fitq-k3-3.0bpw](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq-k3-3.0bpw) | [main](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq-k3-3.0bpw/tree/main) |
-| FITQ 2.0 folder of checkpoint 1214, 2.60 bpw (PP5_FITQ2 and TP4_FITQ2, R&D, opt-in, lossy) | [Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw](https://huggingface.co/Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw) | [7909f6e2e8](https://huggingface.co/Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw/tree/7909f6e2e8aa5b920d9f03551bc8bcfdba15b4d1) |
-| FITQ 2.0 folder of checkpoint 1214, 3.25 bpw (PP5_FITQ2 and TP4_FITQ2, R&D, opt-in, lossy) | [AdrienBrault/DeepSeek-V4.1-Flash-1214-FITQ2-3.25bpw](https://huggingface.co/AdrienBrault/DeepSeek-V4.1-Flash-1214-FITQ2-3.25bpw) | [41d8f8f3b3](https://huggingface.co/AdrienBrault/DeepSeek-V4.1-Flash-1214-FITQ2-3.25bpw/tree/41d8f8f3b323a9cb1ddfce66d60d060d0ed57ff9) |
+| FITQ 2.0 folder of checkpoint 1214, 2.60 bpw (PP5_FITQ2, PP4_FITQ2 and TP4_FITQ2, R&D, opt-in, lossy) | [Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw](https://huggingface.co/Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw) | [7909f6e2e8](https://huggingface.co/Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw/tree/7909f6e2e8aa5b920d9f03551bc8bcfdba15b4d1) |
+| FITQ 2.0 folder of checkpoint 1214, 3.25 bpw (PP5_FITQ2, PP4_FITQ2 and TP4_FITQ2, R&D, opt-in, lossy) | [AdrienBrault/DeepSeek-V4.1-Flash-1214-FITQ2-3.25bpw](https://huggingface.co/AdrienBrault/DeepSeek-V4.1-Flash-1214-FITQ2-3.25bpw) | [41d8f8f3b3](https://huggingface.co/AdrienBrault/DeepSeek-V4.1-Flash-1214-FITQ2-3.25bpw/tree/41d8f8f3b323a9cb1ddfce66d60d060d0ed57ff9) |
 | Original weights and shared tensors | [deepseek-ai/DeepSeek-V4.1-Flash-1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017) | [1bae0e1088](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017/tree/1bae0e1088993b9b82de08f59de5be5a34e42170) |
 
 EXL3, A4NX, FITQ and FITQ 2.0 still require the original pack for shared tensors, vision, DSpark and Engram (the EXL3,
@@ -284,7 +288,7 @@ Choose a complete launch command from [SERVER_PROFILES.md](docs/models/deepseek_
 | TP4_A4NX balanced | Four-CMP TP4 over the 2.2 bpw A4NX map, opt-in and lossy (93.89 % top-1 agreement on the golden corpus); 5 sessions of 1M on BATCH. |
 | Original balanced | Original weights over PP5 with native PRO arithmetic. |
 | Original exact | Bounded original PP THIN serial M1: one session, 512 total tokens. |
-| FITQ 2.0, PP5_FITQ2 and TP4_FITQ2 | Checkpoint 1214's original weights with the routed experts of a FITQ 2.0 folder, opt-in and lossy; 18 and 4 sessions of 1M with the 2.60 bpw folder, 16 and 1 with the 3.25 bpw one. |
+| FITQ 2.0, PP5_FITQ2, PP4_FITQ2 and TP4_FITQ2 | Checkpoint 1214's original weights with the routed experts of a FITQ 2.0 folder, opt-in and lossy; 18, 10 and 4 sessions of 1M with the 2.60 bpw folder, 16, 2 and 1 with the 3.25 bpw one. |
 | 1214 balanced, PP5 and TP4_FITQ | Checkpoint 1214 (since v0.0.14-beta) from its own data folder (`--model_dir`) on each split's all-balanced row; the 1214 quality and both splits' speeds [below](#quality-on-checkpoint-1214). |
 
 The profile guide explains the 169 serve option spellings of the 6 November parser
@@ -321,7 +325,7 @@ Hardware: the PP5 row ran on 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edit
 ### Checkpoint 1214 on the reference machine
 
 Every setup ran on the reference machine: PP5 on 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB at 400 W + 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W; TP4_FITQ and the vLLM sm80 fork on 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W
-(the RTX PRO 6000 not used). **The tables here are v0.0.18-beta's; v0.0.22-beta's own, PP5, the two FITQ 2.0 splits and TP4_EXL3, are [below](#pp5-and-the-map-splits-on-checkpoint-1214-v0022-beta).**
+(the RTX PRO 6000 not used). **The tables here are v0.0.18-beta's; v0.0.23-beta's own, PP5, the three FITQ 2.0 splits and TP4_EXL3, are [below](#pp5-and-the-map-splits-on-checkpoint-1214-v0023-beta).**
 v0.0.19-beta and v0.0.20-beta were not benchmarked (single comparisons: [RELEASE_NOTES.md](RELEASE_NOTES.md#changed-defaults)). Anemone v0.0.18-beta's release executable
 served the three 1214 recipes ([DeepSeek-V4.1-Flash-1214-anemone-pp5](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-anemone-pp5), [DeepSeek-V4.1-Flash-1214-fitq-hybrid-3.0bpw](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq-hybrid-3.0bpw), [DeepSeek-V4.1-Flash-1214-fitq-k3-3.0bpw](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq-k3-3.0bpw)). [domrockt/dsv41-sm80-hostkv](https://github.com/domrockt/dsv41-sm80-hostkv) `81c22b9`, a vLLM sm80 fork serving the original 1214 weights, was
 built from source and run with its defaults except: the four CMP cards only, `PRIVILEGED=0`, `--max-logprobs=128` for
@@ -422,60 +426,102 @@ Settings notes:
 7. Anemone v0.0.18-beta release executable (SHA-256 `bcece987...`), CUDA_DEVICE_ORDER=PCI_BUS_ID, `anemone serve --placement=tp4_fitq --context_tokens=65536 --generated_tokens=65536 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=1 --top_p=1 FRONT_END MAP`; `FRONT_END` = Anemone's front-end tables file (`front_end.tables`, 2,979,103 bytes); `MAP` = the `fitq.exl3map` of [anoane/DeepSeek-V4.1-Flash-1214-fitq-hybrid-3.0bpw](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq-hybrid-3.0bpw). Axes `gpu_split=tp4_fitq tuple=balanced/balanced/multiple/balanced` (tuple = category / exactness / concurrency / focus); knobs set by the axes: `--numerics=relaxed`, `--cmp_order=reference`, `--tp_wire_bf16=1`, `--rows=8`, `--wide_rows=2048`, `--full_steps=1`, `--prefill_cone=1`, `--chunks_in_flight=1`, `--pipeline_steps=1`, `--step_graphs=1`, `--exl3_tc_moe=1`, `--tp_head_mma=1`, `--tp_trunk_mma=1`, `--tp_ordered_wide=1`, `--tp_head_shards=1`, `--tp_head_stream=1`, `--tp_draft_shards=1`, `--exl3_expert_rotation=3`, `--speculative=2`, `--draft_block=5`, `--draft_positions=5`, `--draft_learned_acceptance=1`, `--draft_base_us=13000`, `--draft_tail_us=0`, `--draft_row_us=1200`, `--tp_split_least_rows=512`, `--card_memory_kept_free_mib=0`, `--batch_rows=8,8,12,12,16,24,32,48`, `--batch_verifiers=1,2,2,4,4,4,8,8`, `--batch_wide_head=1`, `--batch_draft_rows=1`, `--draft_session_acceptance=0`, `--batch_plan_ties=0`, `--exl3_tc_product_blocks=0`, `--tp_decode_round_once=0`, `--official_hc_rows=0`, `--tp_draft_layers=1`, `--tp_parallel_launch=2`, `--prefill_first=1`, `--prefill_decode_rows=1024`, `--prefill_decode_rounds=1`, `--prefill_decode_waiters=0`, `--prefill_order=3`. Startup: "concurrency=balanced: 7 session(s) fit with thin steps, which serve them one at a time; BATCH (concurrency=multiple's set, at --wide_rows=2048) steps them together: the command runs again with it, to serve as many as BATCH fits (at least 7; its fit oracle: 8, 8 at --wide_rows=2048; with its fallback knobs 8, 8 at --wide_rows=2048)". Startup: "concurrency=balanced: BATCH serves 8 sessions (its floor 7: the first run's sessions, at least 2)". Fit at startup: 8 session(s) of 65,536 tokens; served 8.
 8. Anemone v0.0.18-beta release executable (SHA-256 `bcece987...`), CUDA_DEVICE_ORDER=PCI_BUS_ID, `anemone serve --placement=tp4_fitq --context_tokens=65536 --generated_tokens=65536 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=1 --top_p=1 FRONT_END MAP`; `FRONT_END` = Anemone's front-end tables file (`front_end.tables`, 2,979,103 bytes); `MAP` = the `fitq.exl3map` of [anoane/DeepSeek-V4.1-Flash-1214-fitq-k3-3.0bpw](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq-k3-3.0bpw). Axes `gpu_split=tp4_fitq tuple=balanced/balanced/multiple/balanced` (tuple = category / exactness / concurrency / focus); knobs set by the axes: `--numerics=relaxed`, `--cmp_order=reference`, `--tp_wire_bf16=1`, `--rows=8`, `--wide_rows=2048`, `--full_steps=1`, `--prefill_cone=1`, `--chunks_in_flight=1`, `--pipeline_steps=1`, `--step_graphs=1`, `--exl3_tc_moe=1`, `--tp_head_mma=1`, `--tp_trunk_mma=1`, `--tp_ordered_wide=1`, `--tp_head_shards=1`, `--tp_head_stream=1`, `--tp_draft_shards=1`, `--exl3_expert_rotation=3`, `--speculative=2`, `--draft_block=5`, `--draft_positions=5`, `--draft_learned_acceptance=1`, `--draft_base_us=13000`, `--draft_tail_us=0`, `--draft_row_us=1200`, `--tp_split_least_rows=512`, `--card_memory_kept_free_mib=0`, `--batch_rows=8,8,12,12,16,24,32,48`, `--batch_verifiers=1,2,2,4,4,4,8,8`, `--batch_wide_head=1`, `--batch_draft_rows=1`, `--draft_session_acceptance=0`, `--batch_plan_ties=0`, `--exl3_tc_product_blocks=0`, `--tp_decode_round_once=0`, `--official_hc_rows=0`, `--tp_draft_layers=1`, `--tp_parallel_launch=2`, `--prefill_first=1`, `--prefill_decode_rows=1024`, `--prefill_decode_rounds=1`, `--prefill_decode_waiters=0`, `--prefill_order=3`. Startup: "concurrency=balanced: 8 session(s) fit with thin steps, which serve them one at a time; BATCH (concurrency=multiple's set, at --wide_rows=2048) steps them together: the command runs again with it, to serve as many as BATCH fits (at least 8; its fit oracle: 8, 8 at --wide_rows=2048; with its fallback knobs 8, 8 at --wide_rows=2048)". Startup: "concurrency=balanced: BATCH serves 8 sessions (its floor 8: the first run's sessions, at least 2)". Fit at startup: 8 session(s) of 65,536 tokens; served 8.
 
-### PP5 and the map splits on checkpoint 1214 (v0.0.22-beta)
+### PP5 and the map splits on checkpoint 1214 (v0.0.23-beta)
 
-Measured on the reference machine on 28 December 2026 on the release executable (73517714), v0.0.21-beta's (6f8ff656)
-in brackets: two starts of each a column, three with TP4_FITQ2 and the 2.60 map, in turns. Nothing else ran on the
-cards; other work on the machine used 4 of its 192 CPU threads on average and 25 at most. Every start is the plain
-default of its split at 1M of context with as many sessions as fit; the servers were asked at temperature 0. A figure
-is the mean of the starts, which lie at most 9.8 % apart. Where both releases serve a row, they wrote the same texts,
-but for PP5_FITQ2 with the 3.25 map (below the table).
+**Several users gain most** (tok/s of all together, v0.0.22-beta in brackets). A story each on PP5_FITQ2 with the 2.60
+map: 4, 8, 16 and 18 users get 351.6 (289.9), 502.1 (393.3), 673.5 (521.7) and 686.5 (530.4), and 16 users all
+writing 734.8 (516.1). With the 3.25 map 4, 8 and 16 users get 345.7 (281.1), 460.2 (396.8) and 601.7 (520.7).
+Three users beside a cold prompt of 60K tokens write 158.2 (117.9) on plain PP5 and 88.6 (64.5) on TP4_FITQ2
+with the 2.60 map; that prompt's first token comes later there, after 16.75 s (14.82) and 16.92 s (15.94).
 
-PP5_FITQ2 runs layers 0 to 31 and TP4_FITQ2 all 40 from [Morrowmake's 2.60 bpw
-folder](https://huggingface.co/Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw), both all 40 from [AdrienBrault's 3.25
-bpw folder](https://huggingface.co/AdrienBrault/DeepSeek-V4.1-Flash-1214-FITQ2-3.25bpw); TP4_EXL3 runs [LibertAIDAI's 2.9
-bpw map](https://huggingface.co/LibertAIDAI/DeepSeek-V4.1-Flash-1214-EXL3-2.9bpw). All of these are lossy; the quality of
-the FITQ 2.0 splits is in the release notes ([2.60](RELEASE_NOTES.md#new-in-v0021-beta),
+Measured on the reference machine on 29 December 2026 on the release executable (caaf1004), v0.0.22-beta's (73517714),
+asked again in turns with it, in brackets: two starts of each a column, three with TP4_FITQ2 and the 2.60 map. PP4_FITQ2
+is new and has no brackets. Nothing else ran on the machine. The servers were asked at temperature 0. A figure is the
+mean of the starts, which lie at most 6.2 % apart. Both releases wrote the same texts in every start.
+
+Every start is the plain default of its split at 1M of context with as many sessions as fit. `FOLDER` is the downloaded
+FITQ 2.0 folder; the last two arguments are the tokenizer's tables and the pack of checkpoint 1214.
+
+```sh
+export CUDA_DEVICE_ORDER=PCI_BUS_ID
+# PP5_FITQ2: four CMP 170HX and the RTX PRO 6000, for one user or many
+./build/release/anemone serve --placement=pp5_fitq2 --fitq2_dir=FOLDER tokenizer.bin original.anemone
+# PP4_FITQ2: the four CMP 170HX alone, for many users with the 2.60 map
+./build/release/anemone serve --placement=pp4_fitq2 --fitq2_dir=FOLDER tokenizer.bin original.anemone
+# PP4_FITQ2 with the 3.25 map, two sessions: the form of the table
+./build/release/anemone serve --placement=pp4_fitq2 --concurrency=single --wide_rows=2048 --fitq2_dir=FOLDER tokenizer.bin original.anemone
+# TP4_FITQ2: the four CMP 170HX alone, the fastest answer for one user there
+./build/release/anemone serve --placement=tp4_fitq2 --fitq2_dir=FOLDER tokenizer.bin original.anemone
+```
+
+PP5_FITQ2 takes the routed experts of layers 0 to 31 from [Morrowmake's 2.60 bpw
+folder](https://huggingface.co/Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw) and of all 40 layers from
+[AdrienBrault's 3.25 bpw folder](https://huggingface.co/AdrienBrault/DeepSeek-V4.1-Flash-1214-FITQ2-3.25bpw); PP4_FITQ2
+and TP4_FITQ2 take all 40 from either. TP4_EXL3 runs [LibertAIDAI's 2.9 bpw
+map](https://huggingface.co/LibertAIDAI/DeepSeek-V4.1-Flash-1214-EXL3-2.9bpw). All of these are lossy; the quality of
+the FITQ 2.0 folders is in the release notes ([2.60](RELEASE_NOTES.md#new-in-v0021-beta),
 [3.25](RELEASE_NOTES.md#new-in-v0022-beta)).
 
 The prompts are pieces of C source that no server had read before. A prompt's tok/s is its tokens over the time to its
 first token. Decode counts behind the first token: a story of 256 tokens with thinking on, a C program of 256 and an
-explanation of 400 with it off. Users together are counted from the first token of any to the last of all. The draft
-helps least in stories, so compare a row with the same text only. "Not served" means that no session is left for them.
+explanation of 400 with it off. The draft helps least in stories, so compare a row with the same text only.
 
-Hardware: PP5 and PP5_FITQ2 on 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB at 400 W + 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W; TP4_FITQ2 and TP4_EXL3 on the 4 × CMP 170HX alone.
+Several users are counted in two ways. **The whole answers:** 256 tokens each, from the first token of any user to the
+last of all, so it holds the start and the end, where some wait or have finished. This is the count of v0.0.21-beta's
+and v0.0.22-beta's tables. **All writing:** five seconds in the middle of longer stories, while every user writes: what
+a busy server gives. The two are not comparable with each other. "Not served" means that no session is left for them.
 
-| 1,048,576 tokens of context | PP5, original weights | PP5_FITQ2, 2.60 map | PP5_FITQ2, 3.25 map | TP4_FITQ2, 2.60 map | TP4_FITQ2, 3.25 map | TP4_EXL3, 2.9 bpw map |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Sessions; rows a prompt chunk, alone / beside users | 6; 1,024 | 18; 1,024 | 16; 1,024 (10; 1,024) | 4; 2,048 / 1,024 | 1; 2,048 | 2; 1,024 |
-| Cold prompt of 8K tokens, alone: prompt tok/s | 4,055 (4,040) | 4,490 (4,368) | 4,464 (4,293) | 3,744 (3,732) | 2,980 (2,953) | 2,538 (2,539) |
-| Cold prompt of 60K tokens, alone: prompt tok/s | 5,794 (5,789) | 5,875 (5,737) | 5,886 (5,622) | 5,153 (5,152) | 4,407 (4,402) | 3,692 (3,693) |
-| One user, a story: tok/s | 116.8 (116.8) | 102.9 (97.4) | 102.4 (97.9) | 148.9 (136.0) | 103.6 (103.3) | 115.6 (116.2) |
-| One user, a C program | 253.9 (253.6) | 251.0 (227.2) | 256.0 (211.4) | 366.1 (329.3) | 321.9 (320.8) | 285.2 (286.8) |
-| One user, an explanation in prose | 145.5 (145.2) | 157.0 (144.4) | 153.5 (125.8) | 223.7 (202.8) | 161.2 (160.7) | 163.4 (164.2) |
-| 2 users, a story each: tok/s together | 202.4 (201.5) | 168.5 (158.7) | 181.6 (167.4) | 228.2 (205.5) | not served | 173.5 (173.3) |
-| 3 users, a story each: tok/s together | 258.2 (258.4) | 235.4 (222.2) | 263.6 (243.5) | 300.8 (229.0) | not served | not served |
-| 4 users, a story each: tok/s together | 314.6 (314.9) | 294.6 (273.7) | 290.9 (274.9) | 347.3 (281.7) | not served | not served |
-| 5 users, a story each: tok/s together | 341.2 (341.6) | 337.7 (316.7) | 320.6 (315.9) | not served | not served | not served |
-| 8 users, a story each: tok/s together | not served | 394.2 (332.1) | 396.2 (318.0) | not served | not served | not served |
-| 12 users, a story each: tok/s together | not served | 473.4 (346.0) | 472.8 (not served) | not served | not served | not served |
-| 16 users, a story each: tok/s together | not served | 517.0 (352.0) | 524.6 (not served) | not served | not served | not served |
-| 18 users, a story each: tok/s together | not served | 522.6 (354.4) | not served | not served | not served | not served |
-| 2 users, a program each: tok/s together | not measured | 387.7 (353.2) | 397.6 (327.8) | not measured | not served | not measured |
-| 4 users, a program each | not measured | 683.5 (611.6) | 702.4 (561.7) | 549.0 (482.0) | not served | not served |
-| Three users, a story each, beside a cold prompt of 60K tokens: tok/s together | 118.4 (118.4) | 174.6 (62.0) | 184.7 (64.4) | 64.6 (46.9) | not served | one user: 22.0 (22.1) |
-| That prompt's first token, s | 14.86 (14.88) | 18.17 (13.32) | 17.53 (13.75) | 15.99 (15.97) | not served | one user: 20.66 (20.66) |
+Hardware: PP5 and PP5_FITQ2 on 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB at 400 W + 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W; PP4_FITQ2, TP4_FITQ2 and TP4_EXL3 on the 4 × CMP 170HX alone.
 
-On PP5_FITQ2 the prompt's later first token beside users is the price of what they gain: up to five of their steps are
-in flight beside a prompt, in v0.0.21-beta one. A start with `anemone serve --placement=pp5_fitq2 --fitq2_dir=FOLDER
---decode_lane=1 --lane_pair_users_from=0 tokenizer.bin original.anemone` has v0.0.21-beta's form.
+| 1,048,576 tokens of context | PP5, original weights | PP5_FITQ2, 2.60 map | PP5_FITQ2, 3.25 map | PP4_FITQ2, 2.60 map | PP4_FITQ2, 3.25 map | TP4_FITQ2, 2.60 map | TP4_FITQ2, 3.25 map | TP4_EXL3, 2.9 bpw map |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Sessions; rows a prompt chunk, alone / beside users | 6; 1,024 | 18; 1,024 | 16; 1,024 | 10; 1,024 | 2; 2,048 | 4; 2,048 / 1,024 | 1; 1,024 | 2; 1,024 |
+| Cold prompt of 2K tokens, alone: prompt tok/s | 2,781 (2,783) | 3,110 (3,109) | 3,092 (3,078) | 2,500 | 2,510 | 2,430 (2,422) | 1,952 (1,922) | 1,383 (1,383) |
+| Cold prompt of 8K tokens, alone | 4,026 (4,024) | 4,459 (4,472) | 4,467 (4,442) | 3,698 | 3,808 | 3,780 (3,728) | 3,068 (2,995) | 2,532 (2,531) |
+| Cold prompt of 60K tokens, alone | 5,777 (5,756) | 5,902 (5,896) | 5,932 (5,902) | 4,443 | 5,181 | 5,306 (5,156) | 4,595 (4,414) | 3,713 (3,710) |
+| One user, a story: tok/s | 117.0 (116.6) | 106.8 (102.8) | 104.9 (102.3) | 94.1 | 98.4 | 149.1 (148.8) | 103.8 (103.8) | 115.6 (115.7) |
+| One user, a C program | 257.7 (253.5) | 255.9 (250.6) | 260.4 (255.7) | 234.9 | 236.8 | 366.5 (366.1) | 322.6 (322.3) | 285.8 (285.7) |
+| One user, an explanation in prose | 146.9 (145.4) | 160.5 (156.8) | 156.7 (153.4) | 135.0 | 142.8 | 223.1 (223.1) | 161.4 (161.4) | 163.5 (163.5) |
+| 2 users, a story each: tok/s together, the whole answers | 206.0 (202.1) | 198.4 (168.4) | 200.6 (181.6) | 169.5 | 160.4 | 227.1 (227.1) | not served | 173.6 (172.6) |
+| 3 users, a story each: tok/s together, the whole answers | 263.4 (258.2) | 280.3 (235.3) | 288.9 (263.7) | not measured | not served | 302.5 (301.5) | not served | not served |
+| 4 users, a story each: tok/s together, the whole answers | 321.7 (315.6) | 351.6 (289.9) | 345.7 (281.1) | 205.1 | not served | 347.5 (347.5) | not served | not served |
+| 5 users, a story each: tok/s together, the whole answers | 342.1 (339.8) | 386.4 (334.6) | 355.2 (320.2) | not measured | not served | not served | not served | not served |
+| 8 users, a story each: tok/s together, the whole answers | not served | 502.1 (393.3) | 460.2 (396.8) | 252.6 | not served | not served | not served | not served |
+| 10 users, a story each: tok/s together, the whole answers | not served | not measured | not measured | 267.1 | not served | not served | not served | not served |
+| 12 users, a story each: tok/s together, the whole answers | not served | 607.4 (477.8) | 549.9 (465.8) | not served | not served | not served | not served | not served |
+| 16 users, a story each: tok/s together, the whole answers | not served | 673.5 (521.7) | 601.7 (520.7) | not served | not served | not served | not served | not served |
+| 18 users, a story each: tok/s together, the whole answers | not served | 686.5 (530.4) | not served | not served | not served | not served | not served | not served |
+| 4 users, a story each, **all writing**: tok/s together | 344.9 (338.3) | 398.4 (356.7) | 379.1 (377.3) | 213.1 | not served | 357.1 (355.6) | not served | not served |
+| 8 users, a story each, **all writing**: tok/s together | not served | 544.1 (425.6) | 491.0 (460.0) | 253.2 | not served | not served | not served | not served |
+| 12 users, a story each, **all writing**: tok/s together | not served | 671.3 (489.7) | 588.7 (523.9) | not served | not served | not served | not served | not served |
+| 16 users, a story each, **all writing**: tok/s together | not served | 734.8 (516.1) | 640.6 (495.6) | not served | not served | not served | not served | not served |
+| 2 users, a program each: tok/s together, the whole answers | not measured | 396.3 (387.0) | 403.6 (393.9) | not measured | not measured | not measured | not served | not measured |
+| 4 users, a program each | not measured | 707.9 (683.7) | 718.8 (714.3) | not measured | not served | 552.6 (549.5) | not served | not served |
+| Three users, a story each, beside a cold prompt of 60K tokens: tok/s together | 158.2 (117.9) | 184.3 (175.5) | 192.2 (185.7) | 153.3 | one user: 59.1 | 88.6 (64.5) | not served | one user: 22.0 (22.0) |
+| That prompt's first token, s | 16.75 (14.82) | 18.14 (18.02) | 17.37 (17.48) | 25.07 | one user: 15.21 | 16.92 (15.94) | not served | one user: 20.63 (20.63) |
 
-TP4_EXL3 serves four sessions at 524,288 tokens of context, half of the table's. There 2, 3 and 4 users with a story
-each write 174.6, 196.1 and 243.6 tok/s together (174.5, 195.3 and 242.6). Three beside a cold prompt of 60K tokens
-write 40.4 (40.5), and that prompt's first token comes after 20.69 s (20.68).
+v0.0.22-beta's figures for several users on PP5_FITQ2 hang on whether one of them had stopped drafting, which their
+first rounds decided. With `--draft_probe_rounds=3` a weak draft costs a user two rounds without one in place of seven;
+8 gives v0.0.22-beta's rounds.
 
-With the 3.25 map v0.0.21-beta took layers 0 to 31 from the folder, v0.0.22-beta takes all 40. The two releases
-therefore write different answers on that map, and its figures for one user or several compare different texts.
+On plain PP5 and on TP4_FITQ2 the users beside a prompt write faster than in v0.0.22-beta, and the prompt's first token
+comes later for it. `--decode_lane=2` on PP5 and `--prefill_decode_share=22` on TP4_FITQ2 give v0.0.22-beta's shares;
+`--focus=prefill` and `--focus=ttft` set them too. On PP4_FITQ2 with the 2.60 map one of the three writers had ended
+their story before that first token, in every turn, and went on with a next one.
+
+The longest wait between two tokens of a user on PP5_FITQ2 with the 3.25 map is 95 ms with 12 users and 143 ms with 16
+(86 and 130).
+
+TP4_EXL3 serves four sessions at 524,288 tokens of context, half of the table's. There 4 users with a story each get
+240.4 tok/s (240.5), one with a program 285.5 (285.1), and a cold prompt of 60K tokens is read at 3,719 tok/s (3,718).
+
+**A correction of v0.0.22-beta's table:** it said that TP4_FITQ2 with the 3.25 map read prompts in chunks of 2,048
+rows. It ran 1,024: the start takes the narrower chunk because the wider one leaves no room for a session of 1M. The
+speeds in that column were right.
+
+With cards of more than 64 GB more sessions fit; the [recipe page of the 3.25 bpw
+folder](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq2-3.25bpw-anemone-recipe) gives numbers for cards of
+80 GB, which are calculated and not tested.
 
 ### PP5 on checkpoint 1214 (v0.0.18-beta)
 

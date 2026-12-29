@@ -41,9 +41,10 @@
 		 slot holds one */
 /* v0.0.5-alpha's 74760, its records' prompt formats and schemas and the elastic pool's counters, its growing reserve's
  * five with them, the constrained answers' three, the shared beginnings' two, the lost prefixes' two, the failed saves'
- * one, the request preparations' two, each card's two of the pool, the BATCH menu's ninth and tenth form, and the
- * steps of two to four sessions and their omitted proposals: each snapshot is copied whole */
-#define SNAPSHOT_MOST_BYTES 75488u
+ * one, the request preparations' two, each card's two of the pool, the BATCH menu's ninth and tenth form, the steps of
+ * two to four sessions, those of two slabs and their omitted proposals, and the rounds in several steps and their void
+ * steps: each snapshot is copied whole */
+#define SNAPSHOT_MOST_BYTES 75512u
 
 _Static_assert(sizeof(struct live_request_record) <=
 			       REQUEST_RECORD_MOST_BYTES &&
@@ -1050,7 +1051,13 @@ result_status live_stats_json_entry(const struct live_snapshot *snapshot,
 	     users <= SHARED_STEP_MOST_USERS; users++)
 		integer(&global, shared_steps[users],
 			engine->drafting_steps[users]);
+	if (engine->report_slabs)
+		integer(&global, "steps_of_two_slabs", engine->slab_steps);
 	integer(&global, "proposals_left_out", engine->pair_left_out);
+	if (engine->report_lone_rounds) {
+		integer(&global, "rounds_in_several_steps", engine->cut_rounds);
+		integer(&global, "void_steps", engine->void_steps);
+	}
 	batch_programs(&global, engine);
 	integer(&global, "prompt_checkpoints_saved", engine->checkpoints_saved);
 	integer(&global, "prompt_checkpoints_restored",

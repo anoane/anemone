@@ -3804,7 +3804,8 @@ static void test_round_steps(void)
 	static struct generation_event reference[SESSIONS][MOST_EVENTS],
 		events[SESSIONS][MOST_EVENTS];
 	uint32_t reference_counts[SESSIONS], counts[SESSIONS];
-	uint64_t full[SESSIONS];
+	uint64_t full[SESSIONS], void_steps[DRAFT_ROUND_STEPS] = { 0 };
+	static struct test_stats_tables tables;
 	struct draft_policy_record rate;
 	draft_policy_default(&rate);
 	rate.depth_policy = DRAFT_DEPTH_RATE;
@@ -3860,6 +3861,16 @@ static void test_round_steps(void)
 			expect((test_serving_device_rounds() >
 				statistics.drawing_rounds) == (steps != 1u),
 			       "more steps than rounds only where asked");
+			struct engine_stats live = { TEST_STATS_TABLES(
+				tables) };
+			expect(engine_stats_counters(engine, &live) ==
+					       STATUS_OK &&
+				       (live.cut_rounds != 0) ==
+					       (steps != 1u) &&
+				       live.cut_rounds <=
+					       statistics.drawing_rounds,
+			       "the rounds in several steps are counted");
+			void_steps[steps - 1u] += live.void_steps;
 			expect(engine_submit(engine, &command) == STATUS_OK,
 			       "submitted again");
 			struct generation_event event = { 0 };
@@ -3882,6 +3893,9 @@ static void test_round_steps(void)
 			test_serving_close();
 		}
 	}
+	for (uint32_t steps = 1; steps <= DRAFT_ROUND_STEPS; steps++)
+		expect((void_steps[steps - 1u] != 0) == (steps != 1u),
+		       "a wrong draft leaves the steps behind it void");
 	const struct generation_command_record commands[TWO] = {
 		function_command(0, 0, SPECULATIVE_PROMPT, COPY_LIMIT),
 		function_command(1, 0, SPECULATIVE_PROMPT, SESSION_LIMIT)
@@ -3897,6 +3911,100 @@ static void test_round_steps(void)
 		expect(events_match(events[slot], counts[slot], reference[slot],
 				    reference_counts[slot]),
 		       "a second session changes no event either");
+	test_serving_set_round_steps(0);
+	test_serving_set_draft_policy(NULL, 0);
+	test_serving_set_device_draft(false, TEST_MODEL_DRAFT_BLOCK);
+}
+
+/* --draft_round_steps under the cost objective, whose prices let it draft nothing but its probes, with a table that
+ * trusts every draft: a lone session's rounds are cut by the rate objective, so with 2 steps it drafts the whole block,
+ * with 1 never. Of two sessions the shorter, never alone, does not either way; the longer one does once the other has
+ * ended, and before the other comes. */
+#define LONE_EVENTS \
+	24u /* the longer session's before the shorter one's command */
+static void joined_run(const struct generation_command_record *commands,
+		       struct generation_event (*events)[MOST_EVENTS],
+		       uint32_t *counts)
+{
+	struct inference_engine *const engine =
+		drafting_engine(SPECULATIVE_CONTEXT, NULL);
+	uint32_t finals = 0, final_slot = SESSIONS;
+	bool is_joined = false;
+	memset(counts, 0, SESSIONS * sizeof(*counts));
+	if (engine != NULL)
+		expect(engine_submit(engine, &commands[1]) == STATUS_OK,
+		       "submitted");
+	while (engine != NULL && finals < TWO &&
+	       event_filed(engine, events, counts, &final_slot)) {
+		finals += final_slot < SESSIONS ? 1u : 0u;
+		if (is_joined || counts[1] < LONE_EVENTS)
+			continue;
+		is_joined = true;
+		expect(finals == 0 &&
+			       engine_submit(engine, &commands[0]) == STATUS_OK,
+		       "a second session comes in the middle of an answer");
+	}
+	test_serving_close();
+}
+
+static void test_lone_rounds(bool enabled)
+{
+	static struct generation_event reference[SESSIONS][MOST_EVENTS],
+		events[SESSIONS][MOST_EVENTS];
+	uint32_t reference_counts[SESSIONS], counts[SESSIONS];
+	uint64_t full[SESSIONS];
+	struct draft_policy_record cost;
+	draft_policy_default(&cost);
+	cost.tail_us = DRAFT_MOST_COST_US;
+	for (uint32_t mode = 0; mode < DRAFT_SAMPLING_MODES; mode++)
+		for (uint32_t position = 0;
+		     position < DRAFT_CALIBRATION_POSITIONS; position++)
+			for (uint32_t bin = 0; bin < DRAFT_CONFIDENCE_BINS;
+			     bin++)
+				cost.acceptance[mode][position][bin] =
+					DRAFT_PROBABILITY_SCALE;
+	const struct generation_command_record commands[TWO] = {
+		function_command(0, 0, SPECULATIVE_PROMPT, COPY_LIMIT),
+		function_command(1, 0, SPECULATIVE_PROMPT, SESSION_LIMIT)
+	};
+	context_text = "draft_round_steps: the cost objective's lone session";
+	test_serving_set_lone_rounds(enabled);
+	test_serving_set_function_model(true, COPY_PERIOD);
+	test_serving_set_draft_policy(&cost, 0);
+	for (uint32_t sessions = 1; sessions <= TWO; sessions++) {
+		test_serving_set_device_draft(false, TEST_MODEL_DRAFT_BLOCK);
+		test_serving_set_engine(sessions, 1, SPECULATIVE_ROWS, 0);
+		lone_run(sessions, commands, reference, reference_counts, full);
+		test_serving_set_engine(sessions, PIPELINE_DEPTH,
+					SPECULATIVE_ROWS,
+					TEST_MODEL_DRAFT_BLOCK);
+		/* every draft right, then the block's second one wrong */
+		for (uint32_t run = 0; run < TWO * TWO; run++) {
+			const bool is_right = run < TWO,
+				   is_cut = run % TWO != 0;
+			test_serving_set_device_draft(
+				true, is_right ? TEST_MODEL_DRAFT_BLOCK : 1u);
+			test_serving_set_round_steps(is_cut ? TWO : 1u);
+			lone_run(sessions, commands, events, counts, full);
+			for (uint32_t slot = 0; slot < sessions; slot++)
+				expect(events_match(events[slot], counts[slot],
+						    reference[slot],
+						    reference_counts[slot]),
+				       "a lone session's rounds change no event");
+			expect((full[sessions - 1u] != 0) ==
+					       (is_cut && enabled) &&
+				       (sessions == 1 || full[0] == 0),
+			       "whole blocks only while one session is live and only where cut");
+			if (sessions == 1)
+				continue;
+			joined_run(commands, events, counts);
+			for (uint32_t slot = 0; slot < sessions; slot++)
+				expect(events_match(events[slot], counts[slot],
+						    reference[slot],
+						    reference_counts[slot]),
+				       "a session that comes and goes changes no event");
+		}
+	}
 	test_serving_set_round_steps(0);
 	test_serving_set_draft_policy(NULL, 0);
 	test_serving_set_device_draft(false, TEST_MODEL_DRAFT_BLOCK);
@@ -4547,6 +4655,8 @@ static void run_engine_cases(bool metrics_enabled)
     test_start_economic();
     test_lone_fixed();
     test_round_steps();
+	test_lone_rounds(true);
+	test_lone_rounds(false);
     test_sampled_block();
     test_burst_rounds();
     test_device_draft_probe_intervals();

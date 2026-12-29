@@ -89,11 +89,12 @@ enum model_state_dump {
 
 /* From how many sessions that write answers on a step takes two of them (0: never): a pipeline's, and the decode
  * lane's beside a prompt, with that many of the lane's steps in flight at most meanwhile (0: as many as with fewer
- * sessions) */
+ * sessions), and one more of them from lane_more_from sessions on (0: never) */
 struct pair_step_choice {
-	uint32_t users_from, lane_users_from, lane_steps;
+	uint32_t users_from, lane_users_from, lane_steps, lane_more_from;
 	uint32_t sessions; /* given: how many the program drafts for (0: two) */
 	uint32_t max_users; /* the most that may share a step: a program for each number from two on */
+	uint32_t target_rows; /* the most rows of such a step: above the usual one's, programs in two slabs too */
 	struct shared_step_prices prices;
 };
 

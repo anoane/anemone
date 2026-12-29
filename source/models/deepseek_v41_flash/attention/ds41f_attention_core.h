@@ -59,10 +59,13 @@ struct ds41f_attention_core_kernels {
 	uint32_t attention_core_row_scores; /* the row form's, then the next: class 80 alone */
 	uint32_t attention_core_row_values;
 	uint32_t attention_core_row_joined_values; /* in place of the row form's softmax and values: class 80 alone */
+	uint32_t attention_core_span_scores; /* the row form's scores by two blocks a row: class 80 alone */
+	uint32_t attention_core_rank_scores; /* the row form of a tensor split's rank, then the next: class 80 alone */
+	uint32_t attention_core_rank_values;
 };
 
 /* First user: the model's load, once for each open card that runs an attention core. It prepares the first three, on
- * class 80 the last five as well, and leaves attention_core_block and the records' BACKEND_NO_KERNEL (a card without
+ * class 80 the last eight as well, and leaves attention_core_block and the records' BACKEND_NO_KERNEL (a card without
  * the draft keeps its handles: ds41f_dspark.h; a plan without the pool's FP4 records needs no records' kernels). */
 MUST_CHECK result_status ds41f_attention_core_kernels_prepare(
 	const struct backend_operations *backend, struct device_card *card,
@@ -123,7 +126,9 @@ struct ds41f_attention_core_description {
 	uint32_t row_blocks; /* 0, or 1 (--core_row_blocks): with softmax_once where that applies and all 64 heads: the
 				scores and the values of a row by one block each, the same bits; elsewhere the launches
 				without it. DS41F_ATTENTION_CORE_ROWS_JOINED: the softmax by the values' block too, two
-				launches, and the scores stay */
+				launches, and the scores stay. DS41F_ATTENTION_CORE_ROWS_SPAN: so too, the scores by
+				two blocks a row. DS41F_ATTENTION_CORE_ROWS_RANK: so too for a launch of a rank's
+				DS41F_STEP_CORE_HEADS heads */
 };
 /* The core of a step of up to eight rows, whose scores array nothing else holds behind its layer's scan. A tensor-
  * parallel rank's 16 heads with a pool, in the fixed order on class 80, take two launches by way of the scores

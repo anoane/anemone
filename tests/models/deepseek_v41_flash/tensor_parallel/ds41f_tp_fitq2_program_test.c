@@ -20,6 +20,11 @@
  * step of more than 8 rows at most 256 segments. As many as such a step has are counted.
  * --tp_ring_live_rows=1 gives the sums over all the rows of a BATCH step of one user the step's block and changes
  * nothing else of the program; a THIN program and a step of several users it leaves alone.
+ * --tp_chunk_kernels: with and without slices, toggle the rank bit on a wide chunk of two halves. The pooled layers'
+ * cores of a half of 512 rows or 1,024 are two launches, the row form of a rank, in place of three over the same
+ * record; every other launch is the same, the window's cores and a full chunk's or a shorter one's too, and so are the
+ * cards' bytes. In the same programs, with --tp_router_gather_rows=512, the launches of wq_a with wkv
+ * (DS41F_KERNEL_ORDERED_PAIR) and of the router's own form (DS41F_KERNEL_DENSE_ROUTER) are counted.
  */
 #include <inttypes.h>
 #include <stdbool.h>
@@ -32,6 +37,7 @@
 #include "engine/library/fitq2/fitq2_moe_records.h"
 #include "engine/library/fitq2/fitq2_step_records.h"
 #include "engine/library/rings/exact_ring_records.h"
+#include "engine/library/moe/moe_dispatch_records.h"
 #include "engine/library/bf16_linear/trunk_mma_records.h"
 #include "models/deepseek_v41_flash/attention/ds41f_attention_core_records.h"
 #include "models/deepseek_v41_flash/indexer/ds41f_index_scan_records.h"
@@ -42,6 +48,7 @@
 #include "models/deepseek_v41_flash/support/ds41f_program_fit.h"
 #include "models/deepseek_v41_flash/support/ds41f_test_pack.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_model.h"
+#include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_stage.h"
 
 #define CARDS DS41F_TP4_RANKS
 #define SESSIONS 4u
@@ -49,6 +56,14 @@
 #define CARD_BYTES 4096u
 #define WAIT_NS 1000000000ull
 #define WIDE_ROWS 1024u
+#define CHUNK_MOST_ROWS 2048u
+#define SHORT_CHUNK_ROWS 512u
+#define TAIL_ROWS 448u /* a wide chunk below the row form of a rank */
+#define RATIO_TWO_LAYERS 18u /* the layers whose core reads a pool of ratio 2 */
+#define HALVES_CORES (RATIO_TWO_LAYERS + RATIO_TWO_LAYERS)
+#define WIDE_LAYERS \
+	20u /* the layers a wide chunk runs whole, ahead of layer 20's front in pieces of 1,024 rows */
+#define WIDE_HALVES (WIDE_LAYERS + WIDE_LAYERS)
 #define STEP_FLOOR 0x1p-7f
 #define SIX_ROWS 6u
 #define SUMS_PER_LAYER 2u
@@ -801,6 +816,254 @@ static void check_live_rows(void)
 	pack_close(pack);
 }
 
+/* The programs of a chunk and their cores in the row form of a rank: one a half and pooled layer, or one a layer where
+ * the chunk runs whole; the launches of wq_a with wkv, layer 20's front among them; and those of the router's own
+ * form, a rank's share of a half: a chunk that runs whole gathers no scores */
+static const struct core_chunk {
+	const char *title;
+	enum program_kind kind;
+	uint32_t rows, cores, pairs, routers;
+} core_chunks[] = {
+	{ "a wide chunk of 2,048 rows", PROGRAM_WIDE, CHUNK_MOST_ROWS,
+	  HALVES_CORES, WIDE_HALVES + CHUNK_MOST_ROWS / WIDE_ROWS,
+	  WIDE_HALVES },
+	{ "a wide chunk of 1,024 rows", PROGRAM_WIDE, WIDE_ROWS, HALVES_CORES,
+	  WIDE_HALVES + 1u, WIDE_HALVES },
+	{ "a wide chunk of 512 rows", PROGRAM_WIDE, SHORT_CHUNK_ROWS,
+	  RATIO_TWO_LAYERS, WIDE_LAYERS + 1u, 0u },
+	{ "a wide chunk of 448 rows", PROGRAM_WIDE, TAIL_ROWS, 0u, 0u, 0u },
+	{ "a full chunk of 2,048 rows", PROGRAM_FULL, CHUNK_MOST_ROWS, 0u,
+	  DS41F_LAYERS + DS41F_LAYERS, DS41F_LAYERS + DS41F_LAYERS }
+};
+#define CORE_CHUNKS (sizeof(core_chunks) / sizeof(core_chunks[0]))
+
+/* The first byte in which two launches differ, their size where none does */
+static size_t first_other_byte(const struct kernel_launch *one,
+			       const struct kernel_launch *other)
+{
+	const unsigned char *const left = (const unsigned char *)one,
+				   *const right = (const unsigned char *)other;
+	size_t at = 0;
+	while (at < sizeof(*one) && left[at] == right[at])
+		at++;
+	return at;
+}
+
+/* The cores of a card's program that are the row form of a rank where the program without it has the three launches of
+ * a pooled layer over the same record; ALL_OTHERS, and a line that names the launch, if anything else differs or a
+ * pooled layer's core of the rows is not one */
+static uint32_t rank_cores(uint32_t card, bool is_joined,
+			   const struct program_card_record *general,
+			   const struct program_card_record *ranked)
+{
+	uint32_t cores = 0, at = 0, from = 0;
+	while (at < ranked->launch_count && from < general->launch_count) {
+		const struct kernel_launch *const one = &general->launches[from],
+						  *const own =
+							  &ranked->launches[at];
+		struct ds41f_attention_core_arguments_record record;
+		memcpy(&record, one->argument, sizeof(record));
+		if (is_joined &&
+		    is_named(card, one, DS41F_KERNEL_ATTENTION_CORE_SCORES) &&
+		    record.pool_ratio == DS41F_POOLED_RATIO) {
+			struct kernel_launch scores = *one, values;
+			if (from + DS41F_ATTENTION_CORE_MOST_LAUNCHES >
+				    general->launch_count ||
+			    at + DS41F_ATTENTION_CORE_REFERENCE_LAUNCHES >
+				    ranked->launch_count)
+				break;
+			values = one[DS41F_ATTENTION_CORE_SOFTMAX_LAUNCHES];
+			scores.kernel = own[0].kernel;
+			scores.grid[LAUNCH_DIMENSIONS - 1] =
+				DS41F_ATTENTION_CORE_SPAN_SCORE_BLOCKS;
+			scores.dynamic_shared_byte_count =
+				DS41F_ATTENTION_CORE_RANK_SCORES_SHARED_BYTES;
+			values.kernel = own[1].kernel;
+			values.grid[LAUNCH_DIMENSIONS - 1] = 1u;
+			values.block[0] =
+				DS41F_ATTENTION_CORE_ROW_VALUE_THREADS;
+			values.dynamic_shared_byte_count =
+				DS41F_ATTENTION_CORE_RANK_VALUES_SHARED_BYTES;
+			if (!is_named(card, &one[1],
+				      DS41F_KERNEL_ATTENTION_CORE_SOFTMAX) ||
+			    !is_named(
+				    card,
+				    &one[DS41F_ATTENTION_CORE_SOFTMAX_LAUNCHES],
+				    DS41F_KERNEL_ATTENTION_CORE_WEIGHTED_VALUES) ||
+			    !is_named(card, &own[0],
+				      DS41F_KERNEL_ATTENTION_CORE_RANK_SCORES) ||
+			    !is_named(card, &own[1],
+				      DS41F_KERNEL_ATTENTION_CORE_RANK_VALUES) ||
+			    memcmp(&scores, &own[0], sizeof(scores)) != 0 ||
+			    memcmp(&values, &own[1], sizeof(values)) != 0)
+				break;
+			from += DS41F_ATTENTION_CORE_MOST_LAUNCHES;
+			at += DS41F_ATTENTION_CORE_REFERENCE_LAUNCHES;
+			cores++;
+		} else {
+			if (first_other_byte(one, own) != sizeof(*one))
+				break;
+			from++;
+			at++;
+		}
+	}
+	if (at == ranked->launch_count && from == general->launch_count)
+		return cores;
+	(void)printf("card %" PRIu32 ", launch %" PRIu32 " of %" PRIu32
+		     " is another than the general program's %" PRIu32
+		     " of %" PRIu32 "\n",
+		     card, at, ranked->launch_count, from,
+		     general->launch_count);
+	if (at < ranked->launch_count && from < general->launch_count) {
+		struct test_host_memory_backend_kernel own, one;
+		if (test_host_memory_backend_kernel_of(
+			    card, ranked->launches[at].kernel, &own) &&
+		    test_host_memory_backend_kernel_of(
+			    card, general->launches[from].kernel, &one))
+			(void)printf("  %s and %s, other from byte %zu on\n",
+				     own.function_name, one.function_name,
+				     first_other_byte(&general->launches[from],
+						      &ranked->launches[at]));
+	}
+	return ALL_OTHERS;
+}
+
+/* The launches of a card's program that run one kernel */
+static uint32_t named_count(uint32_t card,
+			    const struct program_card_record *launches,
+			    const char *name)
+{
+	uint32_t count = 0;
+	for (uint32_t at = 0; at < launches->launch_count; at++)
+		count += is_named(card, &launches->launches[at], name) ? 1u :
+									 0u;
+	return count;
+}
+
+/* The programs of a chunk with and without the row form of a rank */
+static void check_rank_cores(uint32_t flags)
+{
+	static const char title[] = "--tp_chunk_kernels";
+	const struct ds41f_test_model_v41_change change = {
+		.kind = DS41F_TEST_MODEL_V41_CHANGE_FITQ2
+	};
+	struct ds41f_tp2_model_description description =
+		description_of(DS41F_CONTEXT_WITHOUT_CANDIDATES, true, false);
+	const uint32_t before = ds41f_tp_chunk_kernels;
+	struct ds41f_tp2_model *models[] = { NULL, NULL };
+	struct pack_record *pack = NULL;
+	bool made = ds41f_test_model_v41_draft_pack_open(change, &pack) ==
+		    STATUS_OK;
+	description.limits.row_capacity = CHUNK_MOST_ROWS;
+	description.split_overlap = DS41F_SPLIT_PIPELINE;
+	description.split_least_rows = WIDE_ROWS;
+	description.router_gather_rows = SHORT_CHUNK_ROWS;
+	description.dense_staged = DENSE_STAGED_MOST_OUTPUTS;
+	for (uint32_t with = 0; made && with <= 1u; with++) {
+		ds41f_tp_chunk_kernels = flags |
+					 (with != 0 ? DS41F_TP_CHUNK_RANK : 0u);
+		made = ds41f_tp2_model_create(pack, &description,
+					      &models[with]) == STATUS_OK;
+		if (made)
+			floors_set(models[with]);
+	}
+	ds41f_tp_chunk_kernels = before;
+	expect(made, title, "the models are made");
+	for (uint32_t card = 0; made && card < CARDS; card++)
+		expect(models[0]->stages[card]
+				       ->model->cards[card]
+				       .arena_byte_count ==
+			       models[1]
+				       ->stages[card]
+				       ->model->cards[card]
+				       .arena_byte_count,
+		       title, "a card's bytes are the same");
+	for (size_t at = 0; made && at < CORE_CHUNKS; at++) {
+		const struct core_chunk *const chunk = &core_chunks[at];
+		struct execution_program *const general =
+			step_program(models[0], chunk->kind, chunk->rows, 0);
+		struct execution_program *const ranked =
+			step_program(models[1], chunk->kind, chunk->rows, 0);
+		expect(ranked == NULL || ds41f_test_program_fits(title, ranked),
+		       title, "every launch fits its card and covers its work");
+		for (uint32_t card = 0;
+		     general != NULL && ranked != NULL && card < CARDS;
+		     card++) {
+			/* This map uses the fq2_fq3 pair. Only 512-row portions take these slice kernels. */
+			const struct program_card_record *const own =
+				&ranked->cards[card];
+			const bool slices = (flags & DS41F_TP_CHUNK_SLICES) !=
+					    0;
+			const uint32_t due = !slices ? 0u :
+					     chunk->rows == WIDE_ROWS ?
+						       WIDE_HALVES :
+					     chunk->rows == SHORT_CHUNK_ROWS ?
+						       WIDE_LAYERS :
+						       0u;
+			expect(named_count(card, own,
+					   "fitq2_slice_gate_up_fq2_fq3") ==
+					       due &&
+				       named_count(card, own,
+						   "fitq2_slice_down_fq2_fq3") ==
+					       due,
+			       chunk->title,
+			       "only bit 2 selects the slice products");
+			const bool products =
+				(flags & DS41F_TP_CHUNK_PRODUCTS) != 0;
+			const uint32_t packed =
+				named_count(card, own, DS41F_KERNEL_PACKED) +
+				named_count(card, own,
+					    DS41F_KERNEL_PACKED_WORDS);
+			expect((packed != 0) == products &&
+				       (named_count(card, own,
+						    KERNEL_ROUTER_WIDE_COUNT
+						    "_atomic") != 0) ==
+					       products &&
+				       (named_count(card, own,
+						    KERNEL_ROUTER_WIDE_PLACE
+						    "_atomic") != 0) ==
+					       products,
+			       chunk->title,
+			       "only bit 4 selects packed conversions and atomic masks");
+			const uint32_t cores = rank_cores(card,
+							  chunk->cores != 0,
+							  &general->cards[card],
+							  &ranked->cards[card]);
+			const uint32_t pairs =
+				named_count(card, &ranked->cards[card],
+					    DS41F_KERNEL_ORDERED_PAIR);
+			const uint32_t routers =
+				named_count(card, &ranked->cards[card],
+					    DS41F_KERNEL_DENSE_ROUTER);
+			(void)printf("%s: card %" PRIu32 ", %" PRIu32
+				     " cores of two launches, %" PRIu32
+				     " of wq_a with wkv, %" PRIu32
+				     " of the router's own form\n",
+				     chunk->title, card, cores, pairs, routers);
+			expect(pairs == (products ? chunk->pairs : 0u),
+			       chunk->title,
+			       "a half's wq_a and wkv are one launch");
+			expect(routers == (products ? chunk->routers : 0u),
+			       chunk->title,
+			       "a rank's share of a half's router is its own form");
+			expect(cores == chunk->cores, chunk->title,
+			       "the pooled layers' cores of 512 rows and more in a wide chunk alone are others");
+			expect(chunk->cores == 0 ||
+				       rank_cores(card, false,
+						  &general->cards[card],
+						  &ranked->cards[card]) ==
+					       ALL_OTHERS,
+			       chunk->title,
+			       "PLANTED: a core of two launches where three are due");
+		}
+		free(ranked);
+		free(general);
+	}
+	for (uint32_t with = 0; with <= 1u; with++)
+		ds41f_tp2_model_destroy(models[with]);
+	pack_close(pack);
+}
+
 int main(void)
 {
 	(void)setvbuf(stdout, NULL, _IOLBF,
@@ -829,6 +1092,11 @@ int main(void)
 	if (is_open) {
 		check_shells();
 		check_live_rows();
+		check_rank_cores(0);
+		check_rank_cores(DS41F_TP_CHUNK_SLICES);
+		check_rank_cores(DS41F_TP_CHUNK_PRODUCTS);
+		check_rank_cores(DS41F_TP_CHUNK_SLICES |
+				 DS41F_TP_CHUNK_PRODUCTS);
 	}
 	for (uint32_t card = 0; card < CARDS; card++)
 		if (cards[card] != NULL)

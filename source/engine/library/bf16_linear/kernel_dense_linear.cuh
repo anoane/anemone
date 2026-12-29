@@ -264,12 +264,26 @@ __device__ __forceinline__ void dense_fold(float *chains, uint32_t lane)
 		dense_fold<(n >> 1u)>(chains, lane);
 }
 
+/* A chunk of a group's rows into shared memory past the L1: there once the thread's copies are waited for. */
+__device__ static __forceinline__ void dense_copy_chunk(uint4 *staged,
+							const uint4 *chunk)
+{
+	static_assert(sizeof(uint4) == DENSE_STAGED_ALIGNMENT,
+		      "the copy's bytes");
+	asm volatile("cp.async.cg.shared.global [%0], [%1], 16;" ::"r"(
+			     (uint32_t)__cvta_generic_to_shared(staged)),
+		     "l"(chunk)
+		     : "memory");
+}
+
 /* --dense_staged (dense_linear_records.h): S outputs of a group's 8 rows, staged once in shared memory. A set of 8
  * warps takes 4 outputs at once, 32 chains a thread, its next step's weights asked for before a step's products; the
  * chains (chunks t, t + 256, ... from +0, inputs in order, fmaf(weight, value)), the exchanges at distance 16 down to 1
  * and the warps' sums from +0 in warp order are those of the wide instance. A set's warps change slices by half a turn
- * from group to group, so that the slices that hold a chunk more go round. */
-template <uint32_t block_outputs>
+ * from group to group, so that the slices that hold a chunk more go round. full_inputs, full_outputs: the form of one
+ * matrix, float32 sums and whole groups of 8 rows alone, its strides fixed and its rows staged past the L1. */
+template <uint32_t block_outputs, uint32_t full_inputs = 0,
+	  uint32_t full_outputs = 0>
 __device__ __forceinline__ void
 dense_linear_staged(struct dense_linear_arguments arguments,
 		    unsigned char *arena)
@@ -293,21 +307,42 @@ dense_linear_staged(struct dense_linear_arguments arguments,
 				     LINEAR_MAXIMUM_ROWS);
 	if (!dense_group_is_read(&arguments, arena, first_row))
 		return;
-	const uint32_t row_count =
-		min(arguments.row_count - first_row, LINEAR_MAXIMUM_ROWS);
-	const uint32_t chunk_count = arguments.input_size / DENSE_CHUNK_INPUTS;
+	constexpr bool full = full_inputs != 0;
+	LINEAR_DEVICE_CHECK(!full ||
+			    (arguments.input_size == full_inputs &&
+			     arguments.output_size == full_outputs &&
+			     arguments.row_count % LINEAR_MAXIMUM_ROWS == 0 &&
+			     arguments.output_type == DENSE_FLOAT32));
+	const uint32_t row_count = full ? LINEAR_MAXIMUM_ROWS :
+					  min(arguments.row_count - first_row,
+					      LINEAR_MAXIMUM_ROWS);
+	const uint32_t chunk_count =
+		(full ? full_inputs : arguments.input_size) /
+		DENSE_CHUNK_INPUTS;
 	const uint4 *const rows =
 		(const uint4 *)(arena + arguments.rows_offset) +
 		(size_t)first_row * chunk_count;
-	for (uint32_t piece = threadIdx.x;
-	     piece < LINEAR_MAXIMUM_ROWS * chunk_count;
-	     piece += DENSE_STAGED_THREADS_VALUE) {
-		/* a column from row_count on reads the group's row 0, as the instance */
-		const uint32_t row = piece / chunk_count,
-			       chunk = piece - row * chunk_count;
-		dense_staged_rows[piece] =
-			rows[(size_t)(row < row_count ? row : 0) * chunk_count +
-			     chunk];
+	if constexpr (full) {
+#pragma unroll
+		for (uint32_t piece = threadIdx.x;
+		     piece < LINEAR_MAXIMUM_ROWS * chunk_count;
+		     piece += DENSE_STAGED_THREADS_VALUE) {
+			dense_copy_chunk(dense_staged_rows + piece,
+					 rows + piece);
+		}
+		asm volatile("cp.async.wait_all;" ::: "memory");
+	} else {
+		for (uint32_t piece = threadIdx.x;
+		     piece < LINEAR_MAXIMUM_ROWS * chunk_count;
+		     piece += DENSE_STAGED_THREADS_VALUE) {
+			/* a column from row_count on reads the group's row 0, as the instance */
+			const uint32_t row = piece / chunk_count,
+				       chunk = piece - row * chunk_count;
+			dense_staged_rows[piece] =
+				rows[(size_t)(row < row_count ? row : 0) *
+					     chunk_count +
+				     chunk];
+		}
 	}
 	__syncthreads();
 	const uint32_t lane = threadIdx.x % THREADS_PER_WARP,
@@ -413,9 +448,10 @@ dense_linear_staged(struct dense_linear_arguments arguments,
 			sum = sum + warp_sums[place / THREADS_PER_WARP][slice]
 					     [place % THREADS_PER_WARP];
 		const size_t index =
-			(size_t)(first_row + row) * arguments.output_size +
+			(size_t)(first_row + row) *
+				(full ? full_outputs : arguments.output_size) +
 			(size_t)blockIdx.x * block_outputs + output;
-		if (arguments.output_type == DENSE_BFLOAT16)
+		if (!full && arguments.output_type == DENSE_BFLOAT16)
 			((uint16_t *)(arena + arguments.output_offset))[index] =
 				(uint16_t)linear_bfloat16_bits(
 					linear_bfloat16_value(

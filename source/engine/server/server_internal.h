@@ -206,12 +206,12 @@ struct http_server {
 	 * User ordinals come from lifetime statistics, so removing/reordering keys cannot rebind queued identities. */
 	uint32_t waiting[SERVER_MOST_WAITING], waiting_count, last_waiting_user;
 	uint32_t queue_depth, user_queue_depth, connection_limit;
+	uint32_t queue_pass_loads;
 	uint32_t queue_overtakes;
 	struct active_command *active;
 	uint32_t next_tag;
-	bool is_stopping;
+	bool is_stopping, engine_failed;
 	int64_t started_seconds; /* of the server, for the answers' identifiers */
-	bool engine_failed;
 	struct connection
 		*connections; /* connection_limit of them (server_tables) */
 	struct pollfd *
@@ -346,7 +346,7 @@ bool server_commands_are_active(const struct http_server *server);
  * have QUEUE_OVERTAKE_TIMES its tokens to read or more (beyond the longest beginning a slot of the namespace holds),
  * each of which that many requests may pass, and none once its snapshot moves. */
 void server_waiting_joined(struct http_server *server, uint32_t index);
-/* The next per-user FIFO head in round-robin order; pending snapshot heads block their user alone.
+/* The next FIFO head in round-robin order. With queue_pass_loads other named sessions may pass a load.
  * A completed successful snapshot prerequisite resumes its already-started turn before ordinary heads.
  * Poll-thread records must have valid bounds and bound identities. Returns waiting_count if none is eligible,
  * leaving user_out untouched; NULL arguments return MOST_WAITING. passed_index: the request that this round passes

@@ -1402,6 +1402,13 @@ result_status ds41f_tp2_stage_plan_create(
 		model->pool_records = ds41f_attention_pool_fp4 != 0 ? 1u : 0u;
 		model->key_records = ds41f_index_keys_fp4 != 0 ? 1u : 0u;
 		model->core_softmax_once = ds41f_core_softmax_once != 0;
+		model->chunk_products =
+			(ds41f_tp_chunk_kernels & DS41F_TP_CHUNK_PRODUCTS) != 0;
+		model->slice_kernels =
+			(ds41f_tp_chunk_kernels & DS41F_TP_CHUNK_SLICES) != 0;
+		model->core_rank_joined =
+			(ds41f_tp_chunk_kernels & DS41F_TP_CHUNK_RANK) != 0 &&
+			ds41f_core_row_blocks != 0 && model->core_softmax_once;
 		/* the conditions of tp2_stage_exl3_tc_workspace and of the builder's tensor-core calls: a thin step
 		 * takes the first workspace, every wider one the second */
 		model->exl3_tc_only = description->exl3_tc_moe &&

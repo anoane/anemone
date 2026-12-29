@@ -24,9 +24,12 @@
 	320u /* --prefill_tail_rows=320: a full program of five tail chunks beside the 128-row one */
 #define DS41F_TAIL_WIDEST_ROWS \
 	448u /* --prefill_tail_rows=448: and one of seven beside the 320-row one */
-/* --prefill_decode_share on TP4_FITQ2's BATCH: the least share of 20, 22, 23 and 26 at which three users beside a 60K
- * prompt have the 45.7 tok/s together that --exl3_expert_rotation=3 with its settings gave them (27 Dec 2026) */
-#define DS41F_FITQ2_DECODE_SHARE 22u
+/* --prefill_decode_share on TP4_FITQ2's BATCH: the least share of 22, 30, 40 and 60 that lets three users beside a cold
+ * 60K prompt write 85 tok/s together, the prompt's first token within 22 s: 65 | 91 | 123 | 189 tok/s, after 15.7 |
+ * 17.5 | 20.5 | 30.9 s (2.60 bpw map, 29 Dec 2026). 22 with --focus=prefill and ttft (tp4_fitq2_batch_words) */
+#define DS41F_FITQ2_DECODE_SHARE 30u
+#define DS41F_FITQ2_FOCUS_SHARE \
+	40u /* the same with --prefill_focus_share=1 where no focus names its own */
 #define DS41F_LADDER_1536_ROWS \
 	1536u /* --prefill_ladder_1536: six whole granules of the exact plan (scheduler.c) */
 #define DS41F_LADDER_FINE_COUNT \
@@ -43,7 +46,7 @@
 /* and its serve's --decode_lane (the axis rows it shares with PP5_A4NX give none), with --lane_pair_users_from and
  * --lane_pair_steps where so many sessions fit, and its --pair_max_users: beside a cold 60K 3 | 5 | 8 | 12 | 15 users
  * run at 179 | 258 | 356 | 387 | 394 tok/s together, the prompt's first token after 16.9 | 18.1 | 19.7 | 19.4 | 18.6 s;
- * with PP5's two steps in flight, one user each, at 129 | 133 | 138 | 131 | 132, after 14.4 | 14.9 | 15.9 | 15.2 |
+ * with two steps in flight, one user each, at 129 | 133 | 138 | 131 | 132, after 14.4 | 14.9 | 15.9 | 15.2 |
  * 15.2 s (3.25 bpw map, 28 Dec 2026) */
 #define DS41F_PP5_FITQ2_DECODE_LANE 5u
 #define DS41F_PP5_FITQ2_LANE_USERS 5u

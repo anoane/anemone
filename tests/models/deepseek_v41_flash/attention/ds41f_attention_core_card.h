@@ -75,10 +75,11 @@ struct ds41f_test_attention_plan {
     uint32_t source_rows[LINEAR_MAXIMUM_ROWS];
     uint32_t program_rows;
     uint32_t step_rows;
-    uint32_t step_row_first;                    /* the step's rows ahead of the launch's: the last one's record */
+    uint32_t step_row_first; /* the step's rows ahead of the launch's: the last one's record */
     uint32_t first_head;
     uint32_t head_count;
-    uint32_t row_blocks; /* with softmax_once, the description's: a row's scores and its values by one block each */
+    uint32_t row_blocks; /* with softmax_once, the description's: a row's scores and its values by
+			      * one block each, 3: the scores by two, 4: a rank's heads */
     bool far_selections_behind;
     bool window_one_later;
     bool largest_word;
@@ -86,6 +87,7 @@ struct ds41f_test_attention_plan {
     bool softmax_once; /* the reference order's softmax once a row: three launches on class 80 */
     bool scores_held; /* the values by the kernel that holds the scores (ds41f_attention_core_scores_hold) */
     bool is_step; /* a tensor-parallel rank's step: compact output rows of head_count heads, prepared as a step's */
+    bool is_compact; /* a rank's chunk: compact output rows of head_count heads */
 };
 
 bool ds41f_test_attention_case_hold(struct ds41f_test_attention_case *data);

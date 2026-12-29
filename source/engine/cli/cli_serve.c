@@ -240,10 +240,11 @@ MUST_CHECK bool requests_failed(const struct text_tokenizer *tokenizer)
 /* Literals of their own keep the complete scheduling examples below C11's 4,095-byte translation limit. */
 void scheduling_usage(FILE *output)
 {
-	(void)fputs(
+	(void)fprintf(
+		output,
 		"Scheduling: anemone serve --help-scheduling\n"
 		"A ready decoder runs its ordinary decode program between exact whole-granule prompt chunks.\n"
-		"--prefill_decode_rows=0|256..2048 caps chunks only while another stream decodes; 0 keeps old"
+		"--prefill_decode_rows=0|%u..%u caps chunks only while another stream decodes; 0 keeps old"
 		" behavior.\n"
 		"--prefill_decode_rounds=1..64 sets ordinary decode rounds at each interval (old value 1).\n"
 		"--prefill_decode_share=0..100 adds rounds until decoding takes this percent of the time beside a\n"
@@ -251,28 +252,32 @@ void scheduling_usage(FILE *output)
 		"--prefill_decode_waiters=1 uses original chunks and one round while multiple prompts wait;\n"
 		"  the configured cap and burst apply to the final pending prompt. 0 keeps a fixed policy.\n"
 		"--prefill_decode_every=0 uses one chunk per interval with the cap; N>0 permits N chunks.\n"
-		"--prefill_chunk_rows=0|256..2048 caps chunks even without a decoder (default 0).\n"
-		"Caps are multiples of 256, require --chunks_in_flight=1 and the exact prefill plan, and retain\n"
-		"the original final tail. --prefill_order=0 uses turns; 1 oldest; 2 shortest with bounded oldest"
+		"--prefill_chunk_rows=0|%u..%u caps chunks even without a decoder (default 0).\n"
+		"Use whole %u-row granules up to --wide_rows, --chunks_in_flight=1 and the exact plan.\n"
+		"The original final tail stays. --prefill_order=0 uses turns; 1 oldest; 2 shortest with bounded oldest"
 		" wait.\n"
-		"Order 3 shares short tails in the measured row-independent EXL3 BATCH recipe only.\n"
-		"--prefill_prompt_chunks=1 keeps runnable prompt chunks out of other sessions' decode steps;\n"
-		"  0 restores mixing. Default: 1 on a TP split's THIN serve (a mixed chunk parts from its\n"
-		"  solo text there; one session too, so one slot and several keep one session folder) and\n"
-		"  from PP5's axis base (every PP5 row but the exact reference), else 0; the measured BATCH\n"
-		"  code C8 cost is 1.12% stream / 3.00% aggregate.\n"
-		"BATCH default: 1024 rows / 1 round / share20 (22 on tp4_fitq2) / waiters0 / order2 (order3 from\n"
-		"the axis rows, which every start without --axes=off takes) with --prefill_first=1,\n"
-		"wide_rows=1024, BF16 column-owner sums, thin decode bits and the exact chunk plan.\n"
-		"A THIN serve of several sessions on a TP4 split of a map: whole chunks, 1 round, share20;\n"
-		"others keep 0.\n"
-		"Explicit options override defaults; --prefill_decode_rows=0 also keeps\n"
-		"rounds1/share0/waiters0/order0.\n",
-		output);
+		"Orders 3 and 4 share short tails on the qualified BATCH serve recipe for TP4 maps.\n"
+		"--prefill_prompt_chunks=1 keeps prompt chunks out of other sessions' decode steps.\n"
+		"  Default 1 on TP THIN, also in the PP5, PP5_A4NX and PP5_FITQ2 serve bases except exact.\n"
+		"  Else 0. TP THIN mixing can change answers. One slot keeps the same folder as several.\n"
+		"  On BATCH the measured cost of keeping prompts separate on code C8 was 1.12%% per stream,\n"
+		"  3.00%% in all.\n"
+		"BATCH with 1024 or 2048 wide rows, full steps, exact one-flight plan, --prefill_first=1,\n"
+		"TC MoE, trunk MMA, BF16 column-owner sums and thin bits takes a 1024-row decode cap,\n"
+		"1 round, waiters 0 and share 20 (30 on tp4_fitq2, 22 there with --focus=prefill or ttft).\n"
+		"The BATCH serve axes select order 3.\n"
+		"Without an order word the same cap, rounds and waiters give order 2, otherwise 0.\n"
+		"TP4 map THIN with several sessions, full steps and exact one-flight plan takes --wide_rows\n"
+		"and share 20 with whole granules and no stable prefix, exact reuse or fork.\n"
+		"Explicit options win. With --prefill_decode_rows=0 the raw share and order are 0,\n"
+		"but an order supplied by an axis or the command still applies.\n",
+		STEP_FULL_GRANULE_ROWS, STEP_WIDE_MOST_ROWS,
+		STEP_FULL_GRANULE_ROWS, STEP_WIDE_MOST_ROWS,
+		STEP_FULL_GRANULE_ROWS);
 	(void)fputs(
 		"Examples: $BATCH stands for your normal BATCH recipe options; TABLES and MAP are model paths.\n"
 		"Place these scheduling options before the model paths; do not repeat options already in $BATCH.\n"
-		"  anemone serve $BATCH TABLES MAP                         # default: 1024/1, waiters0, order2\n"
+		"  anemone serve $BATCH TABLES MAP                         # serve axes 1024/1, waiters0, order3\n"
 		"  anemone serve $BATCH --prefill_decode_rows=1024 --prefill_decode_rounds=1"
 		" --prefill_decode_waiters=0 --prefill_order=2 TABLES MAP    # full chunks, "
 		"one decode round (see table)\n"

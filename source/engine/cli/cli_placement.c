@@ -102,7 +102,8 @@ bool image_prefix_is_off(void)
 
 bool shared_chunks_are_possible(void)
 {
-	return model_options()->splits[execution_placement].shares_chunks &&
+	return model_options()->splits[execution_placement]
+			       .mixed_chunks_default != 0 &&
 	       cmp_order == CMP_ORDER_REFERENCE && wide_rows != 0 &&
 	       full_steps != 0 && batch_rows[0] == 0 &&
 	       chunks_in_flight == 1u && prefill_fast_plan == 0 &&
@@ -119,16 +120,15 @@ uint32_t prefill_shared_chunks_applied(void)
 							    0u;
 }
 
-/* --prefill_mixed_chunks where it is not given and chunks are shared; PREFILL_MIXED_TURNS reads short prompts behind
- * a long one sooner and costs the users beside them 1 to 1.6 % (KNOBS.md) */
-#define PREFILL_MIXED_CHUNKS_DEFAULT 1u
 uint32_t prefill_mixed_chunks_applied(void)
 {
 	if (prefill_mixed_chunks != PREFILL_MIXED_CHUNKS_AUTO) {
 		return prefill_mixed_chunks;
 	}
 	return prefill_shared_chunks_applied() != 0 ?
-		       PREFILL_MIXED_CHUNKS_DEFAULT :
+		       model_options()
+			       ->splits[execution_placement]
+			       .mixed_chunks_default :
 		       0u;
 }
 

@@ -52,11 +52,12 @@ void wrong_usage(void)
 		" [--numerics=exact|relaxed|fast (default exact, tp4_a4nx, tp4_fitq and tp4_fitq2 relaxed;"
 		" relaxed/fast enable fixed alternate CMP sums)]"
 		" [--placement=pp5|tp4_pro|tp4_exl3|tp4_a4nx|tp4_fitq|pp5_a4nx|tp4_fitq2|pp5_fitq2|"
-		"tp2_pp2_pro|tp2_single_single_pro"
+		"pp4_fitq2|tp2_pp2_pro|tp2_single_single_pro"
 		" (default pp5; TP experimental; tp4_a4nx: tp4_exl3's engine on an A4NX map, fast and lossy:"
 		" golden 435 at R=6 top-1 93.89 %, PPL 1.0996x of exact; tp4_fitq: the same engine on a FITQ map,"
 		" R&D; pp5_a4nx: PP5 over a hybrid map, the CMPs' layers A4NX, the PRO's original; tp4_fitq2 and"
-		" pp5_fitq2: tp4_exl3's engine and PP5 over a FITQ 2.0 folder, --fitq2_dir; anemone help axes)]"
+		" pp5_fitq2: tp4_exl3's engine and PP5 over a FITQ 2.0 folder, --fitq2_dir; pp4_fitq2: pp5_fitq2 and"
+		" its defaults over the four CMP cards alone, no PRO; anemone help axes)]"
 		" [--fitq2_dir=FOLDER[,FOLDER..] (default --model_dir's fitq2; the routed experts from a FITQ 2.0"
 		" folder, everything else from the original pack; a further folder holds copies of some shards)]",
 		stderr);
@@ -194,8 +195,9 @@ void wrong_usage(void)
 		" relaxed changes CMP trunk/expert sums and state bits)]"
 		" --step_graphs=0|1|2 (default 0/eager; 2: also the prompt chunks' second form beside decoders)"
 		" --pipeline_steps=1..%u"
-		" (default 5 for PP5 multi-session device THIN serving, 2 in the TP4 splits' axis base without BATCH,"
-		" 1 elsewhere)"
+		" (multi-session THIN serve with device or hybrid draft: 5 on PP5, PP5_A4NX and PP5_FITQ2, 2 on TP,"
+		" else 1 before axes; TP4 THIN base 2 even with one slot; with --concurrency=multiple on serve,"
+		" 8 on PP5 and PP5_A4NX, 5 on PP5_FITQ2)"
 		" [--pipeline_arrival=queued|front|returns|all (default queued; front in the axis base of pp5, pp5_a4nx"
 		" and pp5_fitq2, all with their --focus=prefill)]"
 		" [--tp_pipeline_overlap=0|1 (default 0; 1: original TP4_PRO prefix and native tail on"
@@ -209,27 +211,36 @@ void wrong_usage(void)
 		" again)] [--prefill_fast_plan=0|1 (default 0; 1 with --chunks_in_flight=1: the largest"
 		" chunk that fits, the reference tail's rows in larger chunks too: other bits)]",
 		STEP_PIPELINE_MOST, STEP_WIDE_MOST_ROWS);
-	/* the prompts' order and the drafts: a literal of their own (each at most 4095 bytes, ISO C99) */
-	(void)fprintf(
-		stderr,
-		" [--prefill_order=0|1|2|3|4 (bounded BATCH default 2, else 0; 3: shortest with"
+	/* Separate literals for prompt order and drafts, each at most 4095 bytes (ISO C99). */
+	(void)fputs(
+		" [--prefill_order=0|1|2|3|4 (mapped TP4 BATCH serve axes 3, raw qualified tuple 2, else 0;"
+		" 3: shortest with"
 		" concurrent short tails;"
 		" 2: the prompt with the fewest rows left first, prompts with about as many left sharing chunks"
 		" round-robin; 4: 3 with equal prompts one after another; 1: in their commands' order, each"
 		" first token behind its own prompt; 0: the turns, a chunk each; the same chunks)]"
+		" [--prefill_prompt_chunks=0|1 (serve: 1 on TP THIN and in the PP5, PP5_A4NX and PP5_FITQ2"
+		" bases except exact, else 0; 1 keeps prompt chunks out of other sessions' decode steps)]"
 		" [--prefill_order_wait=0..1024"
 		" (default 16; with 2: after N"
 		" steps of shorter prompts in a row, a step of the oldest; 0: none)]"
+		" [--prefill_chat_turns=0|1 (default 0; 1, with --prefill_ladder_halves=1: of several chats that go"
+		" on by up to 2,048 new tokens each the one with the fewest left first; the same bits)]"
 		" [--prefill_lead_chunks=1..4 (default 1: every prompt a chunk a turn; n: of two or more"
 		" prompts with chunks the one with the fewest rows left n chunks a turn, every other one, so"
 		" its last steps run beside the others' chunks; the same bits)]"
-		" [--prefill_shared_chunks=0|1 (default 1 for pp5's and pp5_fitq2's serve, else 0; 1: a chunk"
+		" [--prefill_shared_chunks=0|1 (default 1 on eligible pp5 and pp5_fitq2 serves in reference order,"
+		" else 0; 1: a chunk"
 		" holds the next rows of as many prompts as fill it; same bits)]"
 		" [--prefill_ladder_halves=0|1 (default 0; 1, with shared chunks: chunks of 512 and 128 rows"
 		" too, so that a prompt's end takes fewer of them; same bits)]"
-		" [--prefill_mixed_chunks=0|1|2 (default 1 with shared chunks, else 0; 1: a short prompt's chunk"
+		" [--prefill_mixed_chunks=0|1|2 (with shared chunks default 1 on PP5, 2 on PP5_FITQ2, else 0;"
+		" PP5 takes 0 with prefill focus; 1: a short prompt's chunk"
 		" beside a long one takes the long one's next rows too; 2: and a prompt of three chunks or more"
-		" takes up to eight a turn beside one with over four times its rows left; same bits)]"
+		" takes up to eight a turn beside one with over four times its rows left; same bits)]",
+		stderr);
+	(void)fprintf(
+		stderr,
 		" [--prefill_cone_skip=0..3 (default 1: a full step's rows past the cone skip the decoder"
 		" layers' attention cores, the wide trunks of CMP cards and the routed experts (not"
 		" tp4_pro's and tp2's), the same bits; a later prompt keeping"
@@ -237,14 +248,16 @@ void wrong_usage(void)
 		" 3: 1 with every trunk; 0: none skip)]"
 		" --chunks_in_flight=1..%u (default 1, the exact plan; 2 the reference plan)"
 		" [--prefill_first=0|1] [--draft_learned_acceptance=0|1 (default 1 for tp4_exl3, 0 elsewhere)]"
-		" [--draft_session_acceptance=0..11 (default 0; 6 on pp5_a4nx and pp5_fitq2 but with"
-		" --concurrency=multiple, and on pp5_fitq2 with single)]"
+		" [--draft_session_acceptance=0..11 (pp5_a4nx and pp5_fitq2 default 6, or 0 with"
+		" --concurrency=multiple unless --focus=decode; pp5_fitq2 serve with single 0;"
+		" tp4_pro with --focus=decode 6; elsewhere 0)]"
 		" [--draft_start_economic=0|1 (default 1; 1: a"
 		" command's first device-draft round at the policy's depth, not a probe of one draft)]"
 		" [--draft_lone_fixed=0|1 (default 1; 1: while one session is live, the rate objective several"
 		" sessions chose drafts at the fixed depth, as one session does)]"
+		" [--draft_lone_rounds=0|1 (default 0, 1 also cuts lone rounds with --draft_policy=1 on pipelines)]"
 		" [--draft_round_steps=1..4 (default 1; 2 in PP5's axis base and on a pp5_fitq2 serve with"
-		" --concurrency=single; with --draft_policy=2 and"
+		" --concurrency=single; with --draft_policy=2 or policy 1 plus --draft_lone_rounds=1 and"
 		" --pipeline_steps=2 or more: while one session is live, its round in up to so many steps that follow"
 		" each other down the pipeline)]"
 		" --speculative=0|1|2|3 (default 0; with --rows=2 or more) --draft=lookup|dspark|hybrid"
@@ -256,13 +269,14 @@ void wrong_usage(void)
 		" --speculative_depth=N (alias; device draft at most --draft_block;"
 		" multi-session needs pipeline)"
 		" --draft_policy=0..3 (fixed|cost|rate|adaptive; the TP4 splits of a map: default 0 single-slot THIN"
-		" and with --category=code, else 2; PP5 and pp5_fitq2 with --concurrency=single 2; tp4_pro, and"
+		" and with --category=code, else 2; PP5 2, pp5_fitq2 serve with --concurrency=single 2; tp4_pro, and"
 		" pp5_a4nx and pp5_fitq2 with multiple, 0, or 1 with --focus=decode; elsewhere 1)"
 		" --draft_threshold=0..1000 (default 100)"
 		" --draft_base_us=1..1000000000 (without an axis row: tp4_exl3 default 14300, elsewhere 12700)"
 		" --draft_tail_us=0..1000000000 (tp4_exl3 default 0, elsewhere 2200)"
 		" --draft_row_us=1..1000000000 (tp4_exl3 default 690, elsewhere 2700)"
-		" --draft_probe_rounds=1..1048576 (default 8)"
+		" --draft_probe_rounds=1..1048576 (default 8; 3 on a serve of pp5_fitq2 and pp4_fitq2 but with"
+		" --concurrency=single)"
 		" --hybrid_lookup_prior=0..1000 (default 500, weight two reached outcomes)"
 		" --draft_calibration=FILE (112 probabilities per thousand: mode/position/bin)"
 		" --hybrid_lookup_min=1..16 (default 3; suffix match, at most --lookup_ngram_max)"
@@ -278,6 +292,7 @@ void wrong_usage(void)
 		" --queue_depth=1..%u (default %u)"
 		" --user_queue_depth=1..queue_depth (default half queue_depth, at least 1;"
 		" without --key_file all of it)"
+		" --queue_pass_loads=0|1 (default 0, allow another named session past a load)"
 		" --queue_overtakes=0..%u (default 0: a user's requests start in their order)"
 		" --draft_usage=none|compact|full (default compact)"
 		" --dsml_parsing=tolerant|reference (default tolerant)"
@@ -347,25 +362,28 @@ void wrong_usage(void)
 		" steps of the head prompt in a row, a step of the decoding sessions first; 0: the turns"
 		" alone)]\n",
 		stderr);
-	(void)fputs(
+	(void)fprintf(
+		stderr,
 		"       TP n-gram gathers: [--engram_shared=0|1 (default 0;"
 		" identical table masks share host rows)]"
 		" [serve, --pipeline_steps=1: --engram_ahead=0|1 (default 1:"
 		" the next chunk's rows gathered while a chunk runs)]\n"
-		"       exact prefill plan: [--prefill_chunk_rows=0|256..2048 (whole 256-row granules;"
-		" default 0; cap chunks before the original tail)] [serve: --prefill_decode_rows=0|256..2048"
-		" (BATCH recipe default 1024, the wide rows for several sessions' thin steps on a TP4 split of a map,"
+		"       exact prefill plan: [--prefill_chunk_rows=0|%u..%u (whole granules up to --wide_rows;"
+		" default 0; cap chunks before the original tail)] [serve: --prefill_decode_rows=0|%u..%u"
+		" (qualified BATCH default 1024, the wide rows for eligible multi-session TP4 map THIN,"
 		" other recipes 0; cap while a decoder is ready;"
 		" --prefill_decode_every=N overrides the interval)]"
 		" [--prefill_decode_rounds=1..64 (ordinary decode rounds per interval;"
 		" see --help-scheduling for defaults)]"
-		" [--prefill_decode_share=0..100 (default 20 for a serve on a TP4 split of a map of several"
-		" sessions, 22 on tp4_fitq2's BATCH, else 0; more"
+		" [--prefill_focus_share=0|1 (default 0, tp4_fitq2 only, 1 uses the shares by focus)]"
+		" [--prefill_decode_share=0..100 (with a nonzero cap, qualified BATCH or multi-session TP4 map THIN 20,"
+		" 30 on tp4_fitq2 BATCH, 22 there with focus=prefill or ttft, else 0; more"
 		" rounds, up to so many percent of the time beside a prompt; 0: --prefill_decode_rounds alone)]"
 		" [--prefill_decode_waiters=0|1 (BATCH default 0, others 0; 1: original chunks and one decode"
 		" round while"
 		" multiple prompts remain)]\n",
-		stderr);
+		STEP_FULL_GRANULE_ROWS, STEP_WIDE_MOST_ROWS,
+		STEP_FULL_GRANULE_ROWS, STEP_WIDE_MOST_ROWS);
 	(void)fputs(
 		"       scheduling examples and measured tradeoffs: anemone serve --help-scheduling\n",
 		stderr);

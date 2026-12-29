@@ -13,12 +13,17 @@
  *   - A multiply is m16n8k32 u8 x s8: outputs `at` of tiles g, at + 1 of tiles g (its rows), 8 operand rows (its
  *     columns), 32 inputs; four of them a block of 128 inputs, whose sum fits in 32 bits. That times twice the block's
  *     quantum adds up in 32 bits or in 64, as fitq2_math.h says of the code.
+ *   - A narrow code's tile of at most half a tall run's rows, or a slice's of half a run's, leaves the second half of
+ *     the warps none: on class 80 they take up's product beside gate's, and half of down's cells.
  *   - The operand rows' codes come by cp.async, a block ahead, the words by plain loads, a block ahead too.
  *   - fitq2_chunk_operands, grid row_count blocks: the rows' operands, and every route of theirs as none.
  *     fitq2_chunk_gate_up_<set>_<rows of a run>, grid [slice / 128][tile_count]: both products and the activation, and
  *     the routes of the tile's pairs. fitq2_chunk_down_<set>, grid [hidden / 128][tile_count], and for narrow slices
  *     fitq2_chunk_down_held_<set>, for few rows fitq2_chunk_down_few_<set>, grid [hidden / 1,024][tile_count], whose
  *     block keeps its rows' codes for all of its rows of cells.
+ *     The slices of a tensor split's half of 512 rows have both products of their own, fitq2_slice_gate_up_<set> and
+ *     fitq2_slice_down_<set> (class 80), on the same grids; those of 1,024 rows fitq2_slice_down_tall_<set>, of narrow
+ *     codes.
  *     fitq2_chunk_combine: 128 outputs of a row a warp. No table of places is written.
  */
 #ifndef KERNEL_FITQ2_CHUNK_CUH
@@ -44,6 +49,14 @@
 #define FITQ2_TALL_RESIDENT 2 /* blocks a multiprocessor */
 #define FITQ2_NIBBLE_WEIGHT 15u /* 16 high + low - 15 high = high + low */
 #define FITQ2_HOLD(word) asm volatile("" ::"r"(word))
+
+/* The module is the PRO's: its kernels set the quanta of rows that a run does not have in its last group to zero and
+ * leave out groups without rows. Class 80's multiply what lies there in shared memory, for sums nobody stores */
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == FITQ2_PRO_ARCHITECTURE
+static constexpr bool fitq2_is_pro_chunk = true;
+#else
+static constexpr bool fitq2_is_pro_chunk = false;
+#endif
 
 /* ---- a segment's words ---- */
 
@@ -459,10 +472,25 @@ fitq2_chunk_quanta(const struct fitq2_chunk_call &call, uint32_t first,
 	const uint32_t lane = threadIdx.x % FITQ2_WARP;
 	const float *const steps = is_gate_up ? w.row_steps : w.place_steps;
 	const int32_t *const code_sums = is_gate_up ? w.row_sums : w.place_sums;
+	constexpr uint32_t warps = paired ?
+					   FITQ2_PRO_GATE_THREADS / FITQ2_WARP :
+					   FITQ2_CHUNK_WARPS;
+	const uint32_t rows =
+		fitq2_is_pro_chunk ? fitq2_chunk_quantum_rows(count) : count;
 #pragma unroll 1
-	for (uint32_t row = threadIdx.x / FITQ2_WARP; row < count;
-	     row += paired ? FITQ2_PRO_GATE_THREADS / FITQ2_WARP :
-			     FITQ2_CHUNK_WARPS) {
+	for (uint32_t row = threadIdx.x / FITQ2_WARP; row < rows;
+	     row += warps) {
+		/* The padding warp writes only its factors. No operand, centre sum or unit belongs to it. */
+		if (fitq2_is_pro_chunk && row >= count) {
+#pragma unroll
+			for (uint32_t turn = 0; turn < turns; turn++) {
+				const uint32_t block = turn * FITQ2_WARP + lane;
+				if (block < call.blocks)
+					call.quanta[fitq2_chunk_quantum_index(
+						row, block, call.blocks)] = 0;
+			}
+			continue;
+		}
 		const uint64_t begin =
 			(uint64_t)fitq2_chunk_operand<is_gate_up>(w, first,
 								  count, row) *
@@ -491,10 +519,8 @@ fitq2_chunk_quanta(const struct fitq2_chunk_call &call, uint32_t first,
 				continue;
 			const int32_t quantum =
 				fitq2_quantum(own_steps[turn], unit);
-			call.quanta[(row / FITQ2_GROUP_ROWS * call.blocks +
-				     block) *
-					    FITQ2_GROUP_ROWS +
-				    row % FITQ2_GROUP_ROWS] =
+			call.quanta[fitq2_chunk_quantum_index(row, block,
+							      call.blocks)] =
 				FITQ2_TWICE * quantum;
 			total += quantum * code_sums[begin + block];
 		}
@@ -519,6 +545,8 @@ fitq2_chunk_rows_of(struct fitq2_chunk_rows<groups> &rows,
 		const uint32_t at = copy * FITQ2_CHUNK_THREADS + threadIdx.x,
 			       row = at / of::tiles;
 		rows.is_copied[copy] =
+			(!paired || of::copies == 1u ||
+			 threadIdx.x < FITQ2_CHUNK_THREADS) &&
 			(of::is_shared_out || at < of::block_values) &&
 			row / FITQ2_GROUP_ROWS * FITQ2_GROUP_ROWS < count;
 		rows.from[copy] = (is_gate_up ? w.row_codes : w.place_codes) +
@@ -606,12 +634,12 @@ __device__ __forceinline__ void fitq2_chunk_outputs(
 }
 
 /* One matrix over a run of `count` rows from pair `first` on: gate's or up's outputs to `values`, down's to their
- * pairs' */
+ * pairs'. beside: the calling warps' side has all of the rows */
 template <uint32_t code, uint32_t groups, bool is_gate_up, bool paired>
 __device__ __forceinline__ void
 fitq2_chunk_product(const struct fitq2_chunk_call &call,
 		    const struct fitq2_chunk_rows<groups> &rows, uint64_t entry,
-		    uint32_t first, uint32_t count, float4 *values)
+		    uint32_t first, uint32_t count, float4 *values, bool beside)
 {
 	using of = fitq2_chunk_code<code>;
 	constexpr bool is_wide = fitq2_chunk_sum_is_wide<code, is_gate_up>;
@@ -624,7 +652,8 @@ fitq2_chunk_product(const struct fitq2_chunk_call &call,
 		       tile = lane / FITQ2_LANE_TILES,
 		       column = lane % FITQ2_LANE_TILES * FITQ2_COLUMNS,
 		       segment = warp % of::segments,
-		       first_group = warp / of::segments * own_groups;
+		       first_group = beside ? 0u :
+					      warp / of::segments * own_groups;
 	const uint32_t inputs = call.blocks * FITQ2_BLOCK,
 		       outputs = is_gate_up ? call.record.intermediate :
 					      FITQ2_MOE_HIDDEN;
@@ -774,7 +803,7 @@ fitq2_chunk_product(const struct fitq2_chunk_call &call,
 
 /* A run of `count` rows from pair `first` on through down's rows of cells first_cells to end_cells. The rows' codes
  * come once and stay for all of them; a row's first cell is asked for in the last pass of the one before it */
-template <uint32_t code, uint32_t groups>
+template <uint32_t code, uint32_t groups, bool is_slice>
 __device__ __forceinline__ void
 fitq2_chunk_held(const struct fitq2_chunk_call &call,
 		 const struct fitq2_chunk_rows<groups> &rows, uint32_t first,
@@ -792,7 +821,24 @@ fitq2_chunk_held(const struct fitq2_chunk_call &call,
 		       tile = lane / FITQ2_LANE_TILES,
 		       column = lane % FITQ2_LANE_TILES * FITQ2_COLUMNS,
 		       segment = warp % of::segments,
-		       first_group = warp / of::segments * own_groups;
+		       side = warp / of::segments;
+	/* A short run of a narrow code leaves one side without rows: there both of class 80's sides take all the rows,
+	 * each through half of the cells: only for a tensor split's slices in the chunks measured */
+	const bool is_halved = !fitq2_is_pro_chunk && of::sides == FITQ2_PAIR &&
+			       is_slice &&
+			       count <= own_groups * FITQ2_GROUP_ROWS;
+	static_assert(FITQ2_CHUNK_HELD_CELLS % FITQ2_PAIR == 0 &&
+			      FITQ2_MOE_HIDDEN / FITQ2_BLOCK %
+					      FITQ2_CHUNK_HELD_CELLS ==
+				      0,
+		      "every block has two halves of its cells");
+	if (is_halved) {
+		constexpr uint32_t half_cells =
+			FITQ2_CHUNK_HELD_CELLS / FITQ2_PAIR;
+		first_cells += side * half_cells;
+		end_cells = first_cells + half_cells;
+	}
+	const uint32_t first_group = is_halved ? 0u : side * own_groups;
 	const uint32_t *const matrix =
 		(const uint32_t *)(call.arena + EXPERT_SCALE_MATRIX_OFFSET(
 							call.tile.down_offset));
@@ -844,6 +890,11 @@ fitq2_chunk_held(const struct fitq2_chunk_call &call,
 #pragma unroll
 				for (uint32_t own = 0; own < own_groups;
 				     own++) {
+					if (fitq2_is_pro_chunk &&
+					    (first_group + own) *
+							    FITQ2_GROUP_ROWS >=
+						    count)
+						break;
 					const uint2 codes =
 						fed[(own * FITQ2_TILES_A_LANE +
 						     which) *
@@ -868,6 +919,10 @@ fitq2_chunk_held(const struct fitq2_chunk_call &call,
 			quarter(second_of{}, second_of{});
 #pragma unroll
 			for (uint32_t own = 0; own < own_groups; own++) {
+				if (fitq2_is_pro_chunk &&
+				    (first_group + own) * FITQ2_GROUP_ROWS >=
+					    count)
+					break;
 				const int2 twice = *(
 					const int2 *)(call.quanta +
 						      ((first_group + own) *
@@ -906,7 +961,7 @@ fitq2_chunk_held(const struct fitq2_chunk_call &call,
 }
 
 /* A tile's pairs through its down matrix, the rows' codes held */
-template <uint32_t code, uint32_t groups>
+template <uint32_t code, uint32_t groups, bool is_slice>
 __device__ __forceinline__ void
 fitq2_chunk_held_tile(const struct fitq2_chunk_call &call)
 {
@@ -927,15 +982,16 @@ fitq2_chunk_held_tile(const struct fitq2_chunk_call &call)
 		struct fitq2_chunk_rows<groups> rows;
 		fitq2_chunk_rows_of<groups, false, false>(rows, call, first,
 							  count);
-		fitq2_chunk_held<code, groups>(call, rows, first, count,
-					       first_cells, end_cells);
+		fitq2_chunk_held<code, groups, is_slice>(
+			call, rows, first, count, first_cells, end_cells);
 		if constexpr (is_one_run)
 			break;
 	}
 }
 
 /* A tile's pairs through its matrices: gate and up to the places' operands, or down to the pairs' outputs */
-template <uint32_t code, uint32_t groups, bool is_gate_up, bool paired>
+template <uint32_t code, uint32_t groups, bool is_gate_up, bool paired,
+	  bool is_slice>
 __device__ __forceinline__ void
 fitq2_chunk_tile(const struct fitq2_chunk_call &call)
 {
@@ -961,13 +1017,25 @@ fitq2_chunk_tile(const struct fitq2_chunk_call &call)
 		struct fitq2_chunk_rows<groups> rows;
 		fitq2_chunk_rows_of<groups, is_gate_up, paired>(rows, call,
 								first, count);
-		/* The two halves of a paired block read the same staged codes. One warp group takes each matrix. */
+		/* The two halves of a paired block read the same staged codes, a warp group a matrix. So do class 80's
+		 * two sides of a narrow code's tall run, or of a slice's, where the first has all of its rows: the
+		 * second takes up. The barrier before a product's outputs keeps up's from the codes' place until both
+		 * have used them. */
+		constexpr uint32_t sides = fitq2_chunk_code<code>::sides;
+		const bool beside = !fitq2_is_pro_chunk && is_gate_up &&
+				    !paired && is_slice &&
+				    sides == FITQ2_PAIR &&
+				    count <= rows_a_run / sides;
 		const uint32_t own =
-			paired ? threadIdx.x / FITQ2_CHUNK_THREADS : 0u;
+			beside ? threadIdx.x /
+					 (FITQ2_CHUNK_THREADS / FITQ2_PAIR) :
+			paired ? threadIdx.x / FITQ2_CHUNK_THREADS :
+				 0u;
 #pragma unroll 1
 		for (uint32_t projection = own;
 		     projection < (is_gate_up ? FITQ2_MOE_PROJECTIONS : 1u);
-		     projection += paired ? FITQ2_MOE_PROJECTIONS : 1u)
+		     projection += (paired || beside) ? FITQ2_MOE_PROJECTIONS :
+							1u)
 			fitq2_chunk_product<code, groups, is_gate_up, paired>(
 				call, rows,
 				!is_gate_up	? tile.down_offset :
@@ -975,7 +1043,8 @@ fitq2_chunk_tile(const struct fitq2_chunk_call &call)
 						  tile.up_offset,
 				first, count,
 				projection == 0 ? call.values[0] :
-						  call.values[1]);
+						  call.values[1],
+				beside);
 		if constexpr (is_gate_up) {
 			const uint32_t lane = threadIdx.x % FITQ2_WARP;
 #pragma unroll 1
@@ -1023,7 +1092,9 @@ fitq2_chunk_routes(const struct fitq2_moe_record &record,
 				      pair.route_weight, place };
 }
 
-template <uint32_t set, uint32_t groups, enum fitq2_chunk_form form>
+/* is_slice: a tensor split's slice in a chunk's half (FITQ2_SLICE_SETS) */
+template <uint32_t set, uint32_t groups, enum fitq2_chunk_form form,
+	  bool is_slice = false>
 __device__ __forceinline__ void
 fitq2_chunk_block(const struct fitq2_moe_record &record, unsigned char *arena,
 		  char *shared)
@@ -1068,14 +1139,39 @@ fitq2_chunk_block(const struct fitq2_moe_record &record, unsigned char *arena,
 		fitq2_chunk_routes(record, w, tile);
 	const auto run = [&](auto of_code) {
 		constexpr uint32_t which = decltype(of_code)::value;
-		if constexpr ((set >> which & 1u) == 0)
-			return;
-		else if constexpr (form == FITQ2_CHUNK_DOWN_HELD)
-			fitq2_chunk_held_tile<which, groups>(call);
-		else
-			fitq2_chunk_tile<which, groups, is_gate_up,
-					 form == FITQ2_CHUNK_GATE_BESIDE_UP>(
-				call);
+		if constexpr ((set >> which & 1u) != 0) {
+			const auto in_runs_of = [&](auto of_groups) {
+				constexpr uint32_t own =
+					decltype(of_groups)::value;
+				if constexpr (form == FITQ2_CHUNK_DOWN_HELD)
+					fitq2_chunk_held_tile<which, own,
+							      is_slice>(call);
+				else
+					fitq2_chunk_tile<
+						which, own, is_gate_up,
+						form == FITQ2_CHUNK_GATE_BESIDE_UP,
+						is_slice>(call);
+			};
+			/* a slice's tile that one group holds, or two of down's, takes no others through the matrix */
+			if constexpr (is_slice &&
+				      groups == FITQ2_CHUNK_GROUPS &&
+				      which >= FITQ2_FQ2 &&
+				      which <= FITQ2_FQ4) {
+				using one =
+					std::integral_constant<uint32_t,
+							       FITQ2_SHORT_RUN>;
+				using two = std::integral_constant<
+					uint32_t, FITQ2_SHORT_RUN_OF_PAIRS>;
+				if (tile.pair_count <=
+				    one::value * FITQ2_GROUP_ROWS)
+					return in_runs_of(one{});
+				if constexpr (!is_gate_up)
+					if (tile.pair_count <=
+					    two::value * FITQ2_GROUP_ROWS)
+						return in_runs_of(two{});
+			}
+			in_runs_of(std::integral_constant<uint32_t, groups>{});
+		}
 	};
 #define FITQ2_CHUNK_CASE(which)                                 \
 	case which:                                             \
@@ -1106,13 +1202,14 @@ fitq2_chunk_block(const struct fitq2_moe_record &record, unsigned char *arena,
 		fitq2_chunk_routes(record, w, tile);
 }
 
-#define FITQ2_CHUNK_KERNEL(name, set, groups, resident, form)                  \
+#define FITQ2_CHUNK_KERNEL(name, set, groups, resident, ...)                   \
 	extern "C" __global__ void __launch_bounds__(FITQ2_CHUNK_THREADS,      \
 						     resident)                 \
 		name(struct fitq2_moe_record record, unsigned char *arena)     \
 	{                                                                      \
 		extern __shared__ __align__(FITQ2_VALUES_BYTES) char shared[]; \
-		fitq2_chunk_block<set, groups, form>(record, arena, shared);   \
+		fitq2_chunk_block<set, groups, __VA_ARGS__>(record, arena,     \
+							    shared);           \
 	}
 
 /* The PRO streams down one row of cells at a time. Eight groups leave room for three stages. */
@@ -1125,11 +1222,15 @@ fitq2_chunk_block(const struct fitq2_moe_record &record, unsigned char *arena,
 		fitq2_chunk_block<set, groups, form>(record, arena, shared);   \
 	}
 #define FITQ2_LONG_KERNEL(name, set, form)
+#define FITQ2_SLICE_KERNEL(name, set, groups, resident, form)
 #else
 #define FITQ2_PRO_CHUNK(name, set, form, threads, groups)
 /* Class 80's: a run holds all of a tile's rows, and they share one decode */
 #define FITQ2_LONG_KERNEL(name, set, form) \
 	FITQ2_CHUNK_KERNEL(name, set, FITQ2_TALL_RUN, FITQ2_TALL_RESIDENT, form)
+/* and a tensor split's slices in a chunk's half have kernels of their own */
+#define FITQ2_SLICE_KERNEL(name, set, groups, resident, form) \
+	FITQ2_CHUNK_KERNEL(name, set, groups, resident, form, true)
 #endif
 
 #ifdef FITQ2_CHUNK_GATE_UP_KERNELS
@@ -1155,6 +1256,10 @@ FITQ2_CHUNK_SHORT_GATE_SETS(FITQ2_SHORT_GATE_KERNEL)
 	FITQ2_LONG_KERNEL(fitq2_chunk_gate_up_once_##name, 1u << (code), \
 			  FITQ2_CHUNK_GATE_UP)
 FITQ2_ONCE_CODES(FITQ2_ONCE_GATE_UP)
+#define FITQ2_SLICE_GATE_UP(name, set, gate_groups, down_groups, resident) \
+	FITQ2_SLICE_KERNEL(fitq2_slice_gate_up_##name, set, gate_groups,   \
+			   resident, FITQ2_CHUNK_GATE_UP)
+FITQ2_SLICE_SETS(FITQ2_SLICE_GATE_UP)
 #endif
 
 #ifdef FITQ2_CHUNK_DOWN_KERNELS
@@ -1182,6 +1287,15 @@ FITQ2_CHUNK_SETS(FITQ2_DOWN_KERNELS)
 			  FITQ2_CHUNK_DOWN)
 FITQ2_LONG_SETS(FITQ2_LONG_DOWNS)
 FITQ2_ONCE_CODES(FITQ2_ONCE_DOWN)
+#define FITQ2_SLICE_DOWN(name, set, gate_groups, down_groups, resident) \
+	FITQ2_SLICE_KERNEL(fitq2_slice_down_##name, set, down_groups,   \
+			   resident, FITQ2_CHUNK_DOWN_HELD)
+FITQ2_SLICE_SETS(FITQ2_SLICE_DOWN)
+#define FITQ2_TALL_SLICE_DOWN(name, set, resident)            \
+	FITQ2_SLICE_KERNEL(fitq2_slice_down_tall_##name, set, \
+			   FITQ2_CHUNK_GROUPS, resident,      \
+			   FITQ2_CHUNK_DOWN_HELD)
+FITQ2_TALL_SLICE_SETS(FITQ2_TALL_SLICE_DOWN)
 
 /* ---- the rows' operands and their sums ---- */
 

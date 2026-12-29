@@ -356,15 +356,23 @@ struct execution_program {
 /* The sessions that draw in one step of a pipeline which several share (draft_sessions of a thin program) */
 #define SHARED_STEP_LEAST_USERS 2u
 #define SHARED_STEP_MOST_USERS 4u
+/* Such a step in two slabs, for three users or more: a thin program of so many rows, whose results lie as a BATCH
+ * step's, an area a slab */
+#define SHARED_SLABS_ROWS 16u
+#define SHARED_SLABS_LEAST_USERS 3u
 
 /* What a step that several users share costs, so that one more joins only where the step then brings more tokens a
  * second. All zero: every step costs the same. */
 struct shared_step_prices {
 	double visit_us[SHARED_STEP_MOST_USERS +
 			1u]; /* the drafting card's time with full rows, by users */
+	double slabs_us
+		[SHARED_STEP_MOST_USERS +
+		 1u]; /* the same in two slabs, however many of their rows are taken; 0: never */
 	double row_us; /* less for each row below the step's most */
 	double wait_us,
-		lane_wait_us; /* the rest of the time between two steps, without a prompt and on the lane beside one */
+		lane_wait_us, /* the rest of the time between two steps, without a prompt and on the lane beside one */
+		slabs_lane_wait_us; /* the lane's behind a step in two slabs */
 };
 
 _Static_assert(sizeof(struct hand_off_record) == HAND_OFF_BYTES,

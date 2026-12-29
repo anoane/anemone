@@ -29,12 +29,17 @@
  *   - SOFTMAX ONCE: the reference order with its softmax once a row (softmax_once: three launches on class 80): in
  *     every case, and in corners in the step of 3 rows, over heads 24 .. 39 and a row alone, the bits of its two
  *     launches.
- *   - ROW FORM: the same with a row's scores and values by one block each (row_blocks): the same bits.
+ *   - ROW FORM: the same with a row's scores and values by one block each (row_blocks), and with
+ *     the scores by two: the same bits.
+ *   - RANK FORM (class 80, the reference order): each rank's 16 heads of a tensor split by the row form of a rank
+ *     (DS41F_ATTENTION_CORE_ROWS_RANK), into full rows and into compact ones, in every launch that ROW FORM has of
+ *     every head: the bits of those heads, no value of another written.
  *   - SCORES HELD (class 80, launches of 4 rows and more over a pool): the values by the kernel that holds the scores
  *     (ds41f_attention_core_scores_hold): the same bits; one word changed in the ring shows.
- *   - SUMS: SOFTMAX ONCE and ROW FORM over the rows of corners, consecutive and window, DRAWS times with queries drawn
- *     anew. A sum of p in another order moves the denominator by a last bit of float32, which one bfloat16 output of
- *     tens of thousands shows: one launch a case passed with the order of four sums changed, these do not.
+ *   - SUMS: SOFTMAX ONCE, ROW FORM and RANK FORM over the rows of corners, consecutive and window, DRAWS times
+ *     with queries drawn anew. A sum of p in another order moves the denominator by a last bit of float32, which
+ *     one bfloat16 output of tens of thousands shows: one launch a case passed with the order of four sums
+ *     changed, these do not.
  *   - STEP FORM (class 80, fixed order, the cases with a pool): each rank's 16 heads of a tensor-parallel step by its
  *     two launches (ds41f_attention_core_step_prepare), 1 to 8 rows, and 3 of 8: the bits of the one launch of every
  *     head, no value beyond them written; one word changed in the ring shows.
@@ -130,10 +135,11 @@
 #define STREAM_DRAWS 0x20000u /* and a draw's number: its queries */
 #define DRAWS 32u
 #define PARTIAL_ROWS 3u
-#define ROWS_AHEAD 11u                          /* the step's rows ahead of a span's */
+#define ROWS_AHEAD 11u /* the step's rows ahead of a span's */
 #define SOME_FIRST_HEAD 24u
 #define SOME_HEAD_COUNT 16u
-#define STAND_IN_FACTOR 2.0                     /* plan 3.2: twice the stand-in's distance */
+#define RANK_OUTPUTS 2u /* full rows, compact ones */
+#define STAND_IN_FACTOR 2.0 /* plan 3.2: twice the stand-in's distance */
 /* The reference order bit-close to the stand-in: of the stand-in's rms, and the share of its bits. Batch
  * core_reference (2026-10-18, 42 points on each of four cards): the reference order 9e-6 to 2.4e-4 and 99.63 to
  * 99.99% (its scores, sums and exponentials are float32 in another order than the stand-in's, which moves a p across a
@@ -501,14 +507,76 @@ static void expect_scores_held(struct test_card *card,
 			"SCORES HELD: a word changed in the ring shows");
 }
 
-/* SOFTMAX ONCE: the plan with its softmax once a row, the bits of its two launches; ROW FORM: with a block a row, and
- * with the softmax in the values' block. */
+/* RANK FORM: the 16 heads of each rank of a plan of every head by the row form of a rank, into full output rows and
+ * compact ones: the bits of `expected`, the launch of every head, and nothing of another head's. */
+static void expect_ranks(struct test_card *card,
+			 const struct ds41f_test_attention_case *data,
+			 const struct ds41f_test_attention_plan *plan,
+			 const uint16_t *expected, uint16_t *of_rank)
+{
+	const uint64_t rank_values = (uint64_t)DS41F_STEP_CORE_HEADS * DIMS;
+	struct ds41f_test_attention_plan again = *plan;
+	if (card->card.arithmetic_class != ARITHMETIC_CLASS_SM_80 ||
+	    plan->head_count != HEADS)
+		return;
+	again.softmax_once = true;
+	again.row_blocks = DS41F_ATTENTION_CORE_ROWS_RANK;
+	again.head_count = DS41F_STEP_CORE_HEADS;
+	for (uint32_t at = 0; at < RANK_OUTPUTS * HEADS / DS41F_STEP_CORE_HEADS;
+	     at++) {
+		uint64_t differing = 0, written = 0;
+		again.is_compact = at % RANK_OUTPUTS != 0;
+		again.first_head = at / RANK_OUTPUTS * DS41F_STEP_CORE_HEADS;
+		if (!ds41f_test_attention_plan_run(
+			    &card->card, &card->kernels, data, &again,
+			    LINEAR_ORDER_REFERENCE, of_rank))
+			return;
+		const uint64_t stride = again.is_compact ? rank_values :
+							   ROW_VALUES,
+			       into = again.is_compact ?
+					      0u :
+					      (uint64_t)again.first_head * DIMS;
+		for (uint32_t row = 0; row < plan->program_rows; row++) {
+			const uint16_t *const values = of_rank + row * stride;
+			differing +=
+				memcmp(values + into,
+				       expected + (size_t)row * ROW_VALUES +
+					       (size_t)again.first_head * DIMS,
+				       rank_values * sizeof(uint16_t)) != 0 ?
+					1u :
+					0u;
+			written +=
+				ds41f_test_attention_is_untouched(values,
+								  into) &&
+						ds41f_test_attention_is_untouched(
+							values + into +
+								rank_values,
+							stride - into -
+								rank_values) ?
+					0u :
+					1u;
+		}
+		(void)test_linear_expect(
+			differing == 0,
+			"RANK FORM: the bits of the launch of every head");
+		(void)test_linear_expect(written == 0,
+					 "RANK FORM: no other head's values");
+	}
+}
+
+/* SOFTMAX ONCE: the plan with its softmax once a row, the bits of its two launches; ROW FORM: with a block a row,
+ * with the softmax in the values' block, and so with two blocks a row for the scores. */
 static void expect_softmax_once(struct test_card *card,
 				const struct ds41f_test_attention_case *data,
 				const struct ds41f_test_attention_plan *plan,
 				uint32_t order, const uint16_t *expected,
 				uint16_t *once)
 {
+	static const char *const what[] = {
+		"", "ROW FORM: the bits of a tile a block",
+		"ROW FORM JOINED: the bits of a tile a block",
+		"ROW FORM OF A SPAN: the bits of a tile a block"
+	};
 	struct ds41f_test_attention_plan again = *plan;
 	expect_scores_held(card, data, plan, order, expected, once);
 	again.softmax_once = true;
@@ -521,22 +589,20 @@ static void expect_softmax_once(struct test_card *card,
 			(uint64_t)plan->program_rows * ROW_VALUES,
 			"SOFTMAX ONCE: the bits of the softmax in every tile's block");
 	}
-	for (again.row_blocks = 1u;
-	     again.row_blocks <= DS41F_ATTENTION_CORE_ROWS_JOINED;
+	for (again.row_blocks = 1u; again.row_blocks < COUNT_OF(what);
 	     again.row_blocks++) {
 		if (prepared_order(order) == LINEAR_ORDER_REFERENCE &&
 		    ds41f_test_attention_plan_run(
 			    &card->card, &card->kernels, data, &again,
 			    LINEAR_ORDER_REFERENCE, once)) {
-			expect_same_bits(
-				once, expected,
-				(uint64_t)plan->program_rows * ROW_VALUES,
-				again.row_blocks ==
-						DS41F_ATTENTION_CORE_ROWS_JOINED ?
-					"ROW FORM JOINED: the bits of a tile a block" :
-					"ROW FORM: the bits of a tile a block");
+			expect_same_bits(once, expected,
+					 (uint64_t)plan->program_rows *
+						 ROW_VALUES,
+					 what[again.row_blocks]);
 		}
 	}
+	if (prepared_order(order) == LINEAR_ORDER_REFERENCE)
+		expect_ranks(card, data, plan, expected, once);
 }
 
 /* SUMS: every row again with queries of other draws, which the case keeps: the softmax once a row and the row forms

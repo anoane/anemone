@@ -18,6 +18,7 @@
 #include "ds41f_profiles.h"
 #include "ds41f_splits.h"
 #include "engine/topology/gpu_splits.h"
+#include "engine/topology/machine_topology.h"
 #include "models/deepseek_v41_flash/draft/ds41f_draft_head.h"
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
 #include "models/deepseek_v41_flash/official/ds41f_official_reference.h"
@@ -49,14 +50,14 @@ uint32_t ds41f_exl3_expert_rotation; /* with exl3_tc_moe: chunk rotation per exp
 /* on a split of a FITQ 2.0 folder: the first of the layers whose routed experts keep the original weights; PP5_FITQ2's
  * default follows the folder's bits a weight (fitq2_original_from) */
 uint32_t ds41f_fitq2_original_from = DS41F_LAYERS;
-static bool fitq2_original_from_follows;
+static bool fitq2_original_from_follows, fitq2_original_from_given;
 /* there too: the matrices beside the routed experts from the folder (enum fitq2_dense_source) */
 uint32_t ds41f_fitq2_dense;
 /* there too: the n-gram tables from the folder, their rows in its code */
 uint32_t ds41f_fitq2_tables;
 /* there too: the programs whose experts run their fast launches (ds41f_fitq2_fast.h) */
 uint32_t ds41f_fitq2_fast = DS41F_FITQ2_FAST_DEFAULT;
-/* a TP BATCH step's launches outside the routed experts by fixed shapes (enum ds41f_step_shell_parts; same bits) */
+/* The fixed shapes of a TP BATCH or pipeline step. Keep pipeline bit 32 opt-in. */
 uint32_t ds41f_step_shell_kernels;
 uint32_t ds41f_routed_first; /* where the shared expert runs beside the routed ones, these begin first (same bits) */
 /* PP5_FITQ2: the cuts that give each card a share of the layers a prompt's chunks run (map_tail_layouts) */
@@ -191,6 +192,7 @@ uint32_t ds41f_tp_split_least_rows; /* split_overlap: chunks of fewer rows run w
 uint32_t ds41f_tp_launch_trims =
 	1; /* 0: the launches as before 3 Nov (ring input copies, wo_b's quantization) */
 uint32_t ds41f_tp_full_split_overlap; /* the full programs' split_overlap mode (0: --tp_split_overlap's) */
+uint32_t ds41f_tp_chunk_kernels;
 uint32_t ds41f_tp_chunk_core =
 	1; /* chunked steps' attention core over the chunk (same bits; pf16: 18.93 -> 17.80 s) */
 uint32_t ds41f_original_chunk_core; /* default 0: exact original attention retains its eight-row cores */
@@ -273,12 +275,21 @@ uint32_t ds41f_decode_lane_hold;
  * fly (scheduler_flights.c): the card with the head drafts for both behind one step's rows. The same bits a row. 0:
  * every step has one drafting user */
 uint32_t ds41f_pair_max_users = DS41F_DRAFT_PAIR;
+static bool lane_more_steps_from_given;
+static bool pair_target_rows_given;
+static bool tp_chunk_kernels_given;
+static bool pair_max_users_given;
+/* SHARED_SLABS_ROWS: a step of three users or more may have two slabs of rows, where so many of their proposals are
+ * likely to stand. The same bits a row */
+uint32_t ds41f_pair_target_rows = LINEAR_MAXIMUM_ROWS;
 uint32_t ds41f_pair_users_from;
 uint32_t ds41f_pair_draft_top1;
 /* the same for the decode lane's steps while a prompt is read, and how many of them fly at most while they take two:
  * fewer leave the prompt more of the cards (0: --decode_lane's). The same bits a row */
 uint32_t ds41f_lane_pair_users_from;
 uint32_t ds41f_lane_pair_steps;
+/* from so many of those users on, one step of the lane more in flight: they gain more by it than the prompt loses */
+uint32_t ds41f_lane_more_steps_from;
 /* PP5: the draft's own head and Markov head in 4 bits beside the target's bfloat16 ones (340 MB on the PRO, packed at
  * load), each draft position one launch (ds41f_draft_head_records.h): other proposals now and then, the same tokens.
  * 1 on PP5's and PP5_FITQ2's serve and generate unless given (knob_defaults); capture, which reads whole logits,
@@ -315,7 +326,10 @@ uint32_t ds41f_core_softmax_once = 1;
  * than read a prompt, or none decodes; the others, at a tie too, in the ten and four blocks over spans of 64 rows,
  * which slow a decoder less (default). DS41F_CORE_ROW_BLOCKS_JOINED (PP5_FITQ2's default): as that, the row form's
  * softmax in its values' block, and in every such chunk the dense products' inputs packed and their results
- * written in whole words */
+ * written in whole words. DS41F_CORE_ROW_BLOCKS_BESIDE: as that, and the others' spans of 64 rows of a pooled layer in
+ * two launches, the scores by two blocks a row and the joined values, in place of three.
+ * On TP4_FITQ2 with bit 1 of --tp_chunk_kernels and values 1 to 3, a wide chunk or half from 512 rows takes
+ * two launches per pooled layer for the heads of a rank. */
 uint32_t ds41f_core_row_blocks = DS41F_CORE_ROW_BLOCKS_BY_LOAD;
 /* the rows from which a prompt chunk's routed experts of the original format, on a CMP card in the reference order,
  * take the tiles of up to 64 rows an expert, not 8 rows at a time; the same bits (512 up to v0.0.17, and on a TP split
@@ -328,7 +342,8 @@ uint32_t ds41f_expert_tile_rows = EXPERT_ORDERED_MINIMUM_ROWS;
 uint32_t ds41f_index_scan_segments = DS41F_INDEX_SCAN_SEGMENTS_CHUNK;
 /* the scans and selections of a prompt chunk's spans, 32 to 64 rows, on the pooled layers (2, 8, 14) of a CMP card by
  * the kernels made for them (ds41f_index_scan_records.h, the span forms): the same bits, sooner the more tokens a
- * session holds (1 on PP5_FITQ2, where whole prompts are measured); 0: by the kernels of every other scan */
+ * session holds (1 on PP5 and the splits of a FITQ 2.0 folder: whole prompts are measured on them, but for PP4_FITQ2,
+ * PP5_FITQ2's pipeline); 0: by the kernels of every other scan */
 uint32_t ds41f_index_span_kernels;
 /* the samplers' top_k bound, the k-th largest key, in one pass (sampler_records.h top_k_single): the keys at or above
  * the k-th largest of the threads' own largest keys, sorted, the four shards' lists once exchanged; the same key, so
@@ -456,6 +471,8 @@ const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS] = {
 	{ "--tp_launch_trims=", &ds41f_tp_launch_trims, 0, 1, 1, TAKEN_BY_ALL },
 	{ "--tp_full_split_overlap=", &ds41f_tp_full_split_overlap, 0,
 	  DS41F_SPLIT_JOINT_DOWN, 1, TAKEN_BY_ALL | CHANGES_BITS },
+	{ "--tp_chunk_kernels=", &ds41f_tp_chunk_kernels, 0, DS41F_TP_CHUNK_ALL,
+	  1, TAKEN_BY_ALL },
 	{ "--tp_chunk_core=", &ds41f_tp_chunk_core, 0, 1, 1, TAKEN_BY_ALL },
 	{ "--original_chunk_core=", &ds41f_original_chunk_core, 0, 1, 1,
 	  TAKEN_BY_ALL | CHANGES_BITS },
@@ -533,6 +550,8 @@ const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS] = {
 	  DECODE_LANE_HOLD_MOST, 1, TAKEN_BY_SERVE },
 	{ "--pair_max_users=", &ds41f_pair_max_users, DS41F_DRAFT_PAIR,
 	  DS41F_DRAFT_GROUP, 1, TAKEN_BY_SERVE },
+	{ "--pair_target_rows=", &ds41f_pair_target_rows, LINEAR_MAXIMUM_ROWS,
+	  SHARED_SLABS_ROWS, 1, TAKEN_BY_SERVE },
 	{ "--pair_draft_top1=", &ds41f_pair_draft_top1, 0, 1, 1,
 	  TAKEN_BY_SERVE },
 	{ "--pair_users_from=", &ds41f_pair_users_from, 0,
@@ -541,6 +560,8 @@ const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS] = {
 	  STEP_BATCH_MOST_SLOTS, 1, TAKEN_BY_SERVE },
 	{ "--lane_pair_steps=", &ds41f_lane_pair_steps, 0, DECODE_LANE_MOST, 1,
 	  TAKEN_BY_SERVE },
+	{ "--lane_more_steps_from=", &ds41f_lane_more_steps_from, 0,
+	  STEP_BATCH_MOST_SLOTS, 1, TAKEN_BY_SERVE },
 	{ "--draft_quantized_head=", &ds41f_draft_quantized_head, 0, 1, 1,
 	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 	{ "--draft_race_percent=", &ds41f_draft_race_percent,
@@ -557,7 +578,7 @@ const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS] = {
 	{ "--core_softmax_once=", &ds41f_core_softmax_once, 0, 1, 1,
 	  TAKEN_BY_ALL },
 	{ "--core_row_blocks=", &ds41f_core_row_blocks, 0,
-	  DS41F_CORE_ROW_BLOCKS_JOINED, 1, TAKEN_BY_ALL },
+	  DS41F_CORE_ROW_BLOCKS_BESIDE, 1, TAKEN_BY_ALL },
 	{ "--expert_tile_rows=", &ds41f_expert_tile_rows,
 	  EXPERT_ORDERED_LEAST_ROWS, EXPERT_ORDERED_MOST_ROWS, 1,
 	  TAKEN_BY_ALL },
@@ -617,13 +638,17 @@ static bool is_pipeline_of_map(const struct engine_option_values *values)
 {
 	return is_pipeline(values) && !serves_map(values, WEIGHT_FORMAT_NONE);
 }
+/* PP5_FITQ2 and PP4_FITQ2 */
+static bool is_pipeline_of_fitq2(const struct engine_option_values *values)
+{
+	return is_pipeline(values) && serves_map(values, WEIGHT_FORMAT_FITQ2);
+}
 
 /* The pipelines whose last card draws a step's tokens and its drafts from copies by codes of the heads and the
  * embedding: the original weights' and a FITQ 2.0 map's */
 static bool draws_by_codes(const struct engine_option_values *values)
 {
-	return values->split == GPU_SPLIT_PP5 ||
-	       values->split == GPU_SPLIT_PP5_FITQ2;
+	return values->split == GPU_SPLIT_PP5 || is_pipeline_of_fitq2(values);
 }
 
 /* The rows of a group written out: its count, or MODEL_GROUP_NO_ROOM when refusals_out has no room for them */
@@ -865,10 +890,10 @@ uint32_t ds41f_staging_refusals(const struct engine_option_values *values,
 		  "the staged outputs' count, on TP4_PRO alone" },
 		{ ds41f_draft_quantized_head != 0 && !draws_by_codes(values),
 		  "--draft_quantized_head",
-		  "PP5's and PP5_FITQ2's: the TP splits cut the draft's head over their cards" },
+		  "PP5's, PP5_FITQ2's and PP4_FITQ2's: the TP splits cut the draft's head over their cards" },
 		{ ds41f_head_screen != 0 && !draws_by_codes(values),
 		  "--head_screen",
-		  "PP5's and PP5_FITQ2's: the TP splits cut the target's head over their cards" },
+		  "PP5's, PP5_FITQ2's and PP4_FITQ2's: the TP splits cut the target's head over their cards" },
 		{ values->draft_sampled_block != 0 && !is_pipeline(values),
 		  "--draft_sampled_block",
 		  "the pipelines': the TP splits cut the draft's rows over their cards" },
@@ -876,10 +901,14 @@ uint32_t ds41f_staging_refusals(const struct engine_option_values *values,
 		  "--decode_lane",
 		  "not with --batch_rows, whose steps take a prompt's rows beside the decoders'" },
 		/* other weights than those the start would serve: never without a word */
+		{ fitq2_original_from_given &&
+			  !serves_map(values, WEIGHT_FORMAT_FITQ2),
+		  "--fitq2_original_from",
+		  "PP5_FITQ2's, PP4_FITQ2's and TP4_FITQ2's: no other split reads a FITQ 2.0 folder" },
 		{ (ds41f_fitq2_dense != 0 || ds41f_fitq2_tables != 0) &&
 			  !serves_map(values, WEIGHT_FORMAT_FITQ2),
 		  ds41f_fitq2_dense != 0 ? "--fitq2_dense" : "--fitq2_tables",
-		  "PP5_FITQ2's and TP4_FITQ2's: no other split reads a FITQ 2.0 folder" },
+		  "PP5_FITQ2's, PP4_FITQ2's and TP4_FITQ2's: no other split reads a FITQ 2.0 folder" },
 		{ ds41f_tp_ring_live_rows != 0 && is_pipeline(values),
 		  "--tp_ring_live_rows",
 		  "the TP splits': a pipeline has no sums over its cards" },
@@ -900,10 +929,12 @@ uint32_t ds41f_staging_refusals(const struct engine_option_values *values,
 		{ ds41f_pair_users_from != 0 && !is_pipeline(values),
 		  "--pair_users_from",
 		  "the pipelines': a TP split's steps take several users already (--batch_rows)" },
-		{ (ds41f_lane_pair_users_from | ds41f_lane_pair_steps) != 0 &&
+		{ (ds41f_lane_pair_users_from != 0 ||
+		   ds41f_lane_pair_steps != 0 || lane_more_steps_from_given) &&
 			  !is_pipeline(values),
 		  ds41f_lane_pair_users_from != 0 ? "--lane_pair_users_from" :
-						    "--lane_pair_steps",
+		  ds41f_lane_pair_steps != 0	  ? "--lane_pair_steps" :
+						    "--lane_more_steps_from",
 		  "the pipelines': a TP split's lane takes one user a step" },
 		/* a TP split's lane zeroes the pool's new granules on its own queue, which the card's waits for,
 		 * loads modules of its own (the FITQ operands' barrier, the glue's tickets) and shares one channel a
@@ -1083,6 +1114,27 @@ uint32_t ds41f_tile_refusals(const struct engine_option_values *values,
 	if (values == NULL)
 		return 0;
 	const struct parse_refusal refusals[] = {
+		{ tp_chunk_kernels_given &&
+			  values->split != GPU_SPLIT_TP4_FITQ2,
+		  "--tp_chunk_kernels", "only on TP4_FITQ2" },
+		{ ds41f_core_row_blocks == DS41F_CORE_ROW_BLOCKS_BESIDE &&
+			  !is_pipeline(values),
+		  "--core_row_blocks", "4 requires a pipeline" },
+		{ pair_target_rows_given &&
+			  (!is_pipeline_of_fitq2(values) ||
+			   (ds41f_pair_target_rows != LINEAR_MAXIMUM_ROWS &&
+			    (ds41f_pair_target_rows != SHARED_SLABS_ROWS ||
+			     values->cmp_order != CMP_ORDER_REFERENCE ||
+			     values->step_rows != LINEAR_MAXIMUM_ROWS ||
+			     values->row_capacity < SHARED_SLABS_ROWS ||
+			     ds41f_original_head_offload != 0 ||
+			     ds41f_pair_max_users < SHARED_SLABS_LEAST_USERS ||
+			     (ds41f_pair_users_from |
+			      ds41f_lane_pair_users_from) == 0))),
+		  "--pair_target_rows",
+		  "PP5_FITQ2 and PP4_FITQ2 only: 8, or 16 with --cmp_order=reference, --rows=8, "
+		  "--pair_max_users of 3 or 4 and --pair_users_from or --lane_pair_users_from, without "
+		  "--original_head_offload" },
 		{ values->batch_rows[0] != 0 &&
 			  ((!ds41f_original_batch &&
 			    !gpu_split_tp4_exl3_engine(values->split)) ||
@@ -1229,7 +1281,7 @@ uint32_t ds41f_tensor_refusals(const struct engine_option_values *values,
 			   !gpu_split_tp4_exl3_engine(values->split)),
 		  "--tp_index_key_shares",
 		  "=1 needs a TP4 split of a map (tp4_exl3, tp4_a4nx, tp4_fitq, tp4_fitq2) with the BF16 wire "
-		  "(--tp_wire_bf16=1), --rows=8 or prompt chunks (--wide_rows), no decode lane and "
+		  "(--tp_wire_bf16=1), capacity for at least 8 rows, no decode lane and "
 		  "--official_reference=0" },
 		/* the draft's layers on every card embed the draft's rows there (ds41f_tp_model.c) */
 		{ ds41f_tp_draft_layers != 0 &&
@@ -1366,11 +1418,50 @@ static void lane_idle(FILE *out)
 			ds41f_lane_pair_users_from);
 }
 
+/* The engine calls this after fitting when neither queue can actually share a step. */
+static void pair_idle(FILE *out)
+{
+	const char *const reason = "neither queue shares steps";
+	if (pair_max_users_given)
+		(void)fprintf(out,
+			      "--pair_max_users=%" PRIu32
+			      " without effect: %s\n",
+			      ds41f_pair_max_users, reason);
+	if (ds41f_pair_draft_top1 != 0)
+		(void)fprintf(out,
+			      "--pair_draft_top1=%" PRIu32
+			      " without effect: %s\n",
+			      ds41f_pair_draft_top1, reason);
+}
+
+/* The bits of --step_shell_kernels that find no step on this split */
+static void idle_step_options(const struct engine_option_values *values,
+			      FILE *out)
+{
+	const uint32_t shell = ds41f_step_shell_kernels;
+	const bool has_batch = values->batch_rows[0] != 0;
+	const uint32_t idle =
+		is_pipeline(values) ?
+			shell & ~(uint32_t)DS41F_STEP_SHELL_PIPELINE :
+		has_batch ? shell & DS41F_STEP_SHELL_PIPELINE :
+			    shell;
+	if (idle != 0)
+		(void)fprintf(out,
+			      "--step_shell_kernels=%" PRIu32
+			      " without effect%s: %s\n",
+			      shell, idle == shell ? "" : " in part",
+			      is_pipeline(values) ?
+				      "a pipeline uses only bit 32" :
+			      has_batch ? "bit 32 needs a pipeline" :
+					  "a tensor split needs BATCH");
+}
+
 /* startup_placement_status's lines past the split's admission: its TP4_EXL3 line, its numerics lines to out, and
  * its attention-owner, BF16-wire and TP requirements to errors; false when one of them refuses */
 static bool startup_status(const struct engine_option_values *values, FILE *out,
 			   FILE *errors)
 {
+	idle_step_options(values, out);
 	const struct gpu_split *const split = &gpu_splits[values->split];
 	const bool is_tensor = split->shape == GPU_SPLIT_TENSOR &&
 			       split->group_ranks != 0;
@@ -1666,11 +1757,12 @@ static void map_format_default_set(uint32_t *number,
 			*number = map_format_defaults[row].value;
 }
 
-/* a serve of PP5_FITQ2 that can hold the users from whom its steps take several, with the draft on the cards */
+/* a serve of PP5_FITQ2 or PP4_FITQ2 that can hold the users from whom its steps take several, with the draft on the
+ * cards */
 static bool shares_steps(const struct engine_option_values *values,
 			 uint32_t users)
 {
-	return values->is_serving && values->split == GPU_SPLIT_PP5_FITQ2 &&
+	return values->is_serving && is_pipeline_of_fitq2(values) &&
 	       values->batch_rows[0] == 0 && values->pipeline_steps > 1u &&
 	       values->speculative >= SPECULATIVE_DEVICE &&
 	       (values->session_slots_max || values->session_slots >= users);
@@ -1723,11 +1815,13 @@ static void knob_defaults(const struct engine_option_values *values,
 			    &ds41f_draft_quantized_head &&
 		    given_counts[row] == 0 && is_drawing_by_codes)
 			ds41f_draft_quantized_head = 1;
-		/* PP5_FITQ2's PRO runs the original weights: its layers' */
+		/* PP5_FITQ2 follows the folder, starting with the cut for the 2.60 map until the folder opens;
+		 * PP4_FITQ2 has no PRO to keep original layers on: none, whatever the folder's width */
 		if (ds41f_number_options[row].numbers ==
 		    &ds41f_fitq2_original_from) {
+			fitq2_original_from_given = given_counts[row] != 0;
 			fitq2_original_from_follows =
-				given_counts[row] == 0 &&
+				!fitq2_original_from_given &&
 				values->split == GPU_SPLIT_PP5_FITQ2;
 			if (fitq2_original_from_follows)
 				ds41f_fitq2_original_from =
@@ -1736,9 +1830,22 @@ static void knob_defaults(const struct engine_option_values *values,
 		/* its decoders pass a prompt's chunks by a lane; none beside --batch_rows, which refuses it */
 		if (ds41f_number_options[row].numbers == &ds41f_decode_lane &&
 		    given_counts[row] == 0 && values->is_serving &&
-		    values->batch_rows[0] == 0 &&
-		    values->split == GPU_SPLIT_PP5_FITQ2)
+		    values->batch_rows[0] == 0 && is_pipeline_of_fitq2(values))
 			ds41f_decode_lane = DS41F_PP5_FITQ2_DECODE_LANE;
+		if (ds41f_number_options[row].numbers ==
+		    &ds41f_lane_more_steps_from)
+			lane_more_steps_from_given = given_counts[row] != 0;
+		if (ds41f_number_options[row].numbers ==
+		    &ds41f_pair_target_rows)
+			pair_target_rows_given = given_counts[row] != 0;
+		if (ds41f_number_options[row].numbers ==
+		    &ds41f_tp_chunk_kernels) {
+			tp_chunk_kernels_given = given_counts[row] != 0;
+			/* a cold 60K alone 5,149 -> 5,274 tok/s, beside three users 3,844 -> 4,024, the users as fast
+			 * (2.60 bpw map, 28 Dec 2026) */
+			if (!tp_chunk_kernels_given && serves_tp_fitq2(values))
+				ds41f_tp_chunk_kernels = DS41F_TP_CHUNK_ALL;
+		}
 		/* behind --decode_lane's row */
 		if (ds41f_number_options[row].numbers ==
 			    &ds41f_lane_pair_users_from &&
@@ -1754,27 +1861,31 @@ static void knob_defaults(const struct engine_option_values *values,
 		    shares_steps(values, DS41F_PP5_FITQ2_PAIR_USERS))
 			ds41f_pair_users_from = DS41F_PP5_FITQ2_PAIR_USERS;
 		if (ds41f_number_options[row].numbers ==
-			    &ds41f_pair_max_users &&
-		    given_counts[row] == 0 && values->is_serving &&
-		    values->split == GPU_SPLIT_PP5_FITQ2)
-			ds41f_pair_max_users = DS41F_PP5_FITQ2_STEP_USERS;
-		/* measured there: 500K tokens from empty 5,225 -> 5,395 tok/s (28 Dec 2026) */
+		    &ds41f_pair_max_users) {
+			pair_max_users_given = given_counts[row] != 0;
+			if (!pair_max_users_given && values->is_serving &&
+			    is_pipeline_of_fitq2(values))
+				ds41f_pair_max_users =
+					DS41F_PP5_FITQ2_STEP_USERS;
+		}
+		/* 500K tokens from empty: PP5_FITQ2 5,225 -> 5,395 tok/s (28 Dec 2026), PP5 5,732 -> 5,820 and
+		 * TP4_FITQ2 5,125 -> 5,189 (29 Dec) */
 		if (ds41f_number_options[row].numbers ==
 			    &ds41f_index_span_kernels &&
 		    given_counts[row] == 0 &&
-		    values->split == GPU_SPLIT_PP5_FITQ2)
+		    (values->split == GPU_SPLIT_PP5 ||
+		     serves_map(values, WEIGHT_FORMAT_FITQ2)))
 			ds41f_index_span_kernels = 1;
 		/* measured there: a cold 60K sooner, its users as fast (28 Dec 2026) */
 		if (ds41f_number_options[row].numbers ==
 			    &ds41f_core_row_blocks &&
-		    given_counts[row] == 0 &&
-		    values->split == GPU_SPLIT_PP5_FITQ2)
+		    given_counts[row] == 0 && is_pipeline_of_fitq2(values))
 			ds41f_core_row_blocks = DS41F_CORE_ROW_BLOCKS_JOINED;
 		/* TP4_FITQ2's BATCH: a shorter step for one user, four users' as long (27 Dec 2026); PP5_FITQ2: a
 		 * shorter one for one user and for four (28 Dec 2026) */
 		if (ds41f_number_options[row].numbers == &ds41f_routed_first &&
 		    given_counts[row] == 0 &&
-		    (values->split == GPU_SPLIT_PP5_FITQ2 ||
+		    (is_pipeline_of_fitq2(values) ||
 		     (serves_tp_fitq2(values) && values->batch_rows[0] != 0)))
 			ds41f_routed_first = 1;
 		if (ds41f_number_options[row].numbers ==
@@ -1782,6 +1893,14 @@ static void knob_defaults(const struct engine_option_values *values,
 		    given_counts[row] == 0 && serves_tp_fitq2(values) &&
 		    values->batch_rows[0] != 0)
 			ds41f_step_shell_kernels = DS41F_STEP_SHELL_EIGHT;
+		/* one user's stories on PP5_FITQ2 106.3 -> 108.3 tok/s, 4 to 16 users level (3.25 bpw map, 29 Dec
+		 * 2026) */
+		if (ds41f_number_options[row].numbers ==
+			    &ds41f_step_shell_kernels &&
+		    given_counts[row] == 0 &&
+		    (values->split == GPU_SPLIT_PP5 ||
+		     is_pipeline_of_fitq2(values)))
+			ds41f_step_shell_kernels = DS41F_STEP_SHELL_PIPELINE;
 		if (ds41f_number_options[row].numbers ==
 			    &ds41f_tp_ring_live_rows &&
 		    given_counts[row] == 0 && serves_tp_fitq2(values) &&
@@ -1905,14 +2024,22 @@ static const char *layout_needed(const char **knob_out)
  * none, of a map below DS41F_FITQ2_WIDE_MILLIBITS; W40, 16 with none of one of 3.25 bits a weight. A prompt's chunks
  * run layers 0 to 19 until its end, 16 to 18 of them on cards 0 and 1 of these cuts and none on card 3. The S rows
  * (--spread_prompt_layers) spread them over cards 0, 1 and 2 and give card 0 the last layers before the PRO's too, so
- * a step visits it twice: 18, 23 and 16 sessions. */
+ * a step visits it twice: 18, 23 and 16 sessions. PP4_FITQ2's C rows are the same search over four cards of 64 GB with
+ * no layer original (28 Dec 2026): C40, 10 sessions of a map below DS41F_FITQ2_WIDE_MILLIBITS (its encoder on card 2,
+ * where the room is), CW40, 2 of one of 3.25 bits a weight. */
 #define PP5_A4NX_AXIS_TAIL 29u
 #define MAP_LAYOUT(layers)                           \
 	"vision: card 0; embedding: card 0; " layers \
 	": card 4; head: card 4; draft head: card 4"
 enum map_width { MAP_WIDTH_ANY, MAP_WIDTH_NARROW, MAP_WIDTH_WIDE };
-/* what a tail's cuts are for: its base's come first; --focus=prefill's, --spread_prompt_layers' in their place */
-enum map_use { MAP_USE_BASE, MAP_USE_PREFILL, MAP_USE_SPREAD };
+/* what a tail's cuts are for: its base's come first; --focus=prefill's, --spread_prompt_layers' in their place;
+ * PP4_FITQ2's, which no other cuts replace */
+enum map_use {
+	MAP_USE_BASE,
+	MAP_USE_PREFILL,
+	MAP_USE_SPREAD,
+	MAP_USE_FOUR_CARDS
+};
 struct map_tail_layout {
 	enum exl3_codebook codebook;
 	uint32_t tail;
@@ -1968,8 +2095,19 @@ static const struct map_tail_layout map_tail_layouts[] = {
 	  "vision: card 2; embedding: card 0; "
 	  "layers 0..4: card 0; layers 5..12: card 1; layers 13..19: card 2; layers 20..26: card 3; "
 	  "layers 27..28: card 0; layers 29..39: card 4; head: card 4; draft head: card 4" },
+	{ EXL3_CODEBOOK_FITQ2, DS41F_LAYERS, MAP_WIDTH_NARROW,
+	  MAP_USE_FOUR_CARDS, "C40",
+	  "vision: card 2; embedding: card 0; "
+	  "layers 0..12: card 0; layers 13..20: card 1; layers 21..30: card 2; layers 31..39: card 3; "
+	  "head: card 3; draft head: card 3" },
+	{ EXL3_CODEBOOK_FITQ2, DS41F_LAYERS, MAP_WIDTH_WIDE, MAP_USE_FOUR_CARDS,
+	  "CW40",
+	  "vision: card 0; embedding: card 0; "
+	  "layers 0..11: card 0; layers 12..21: card 1; layers 22..31: card 2; layers 32..39: card 3; "
+	  "head: card 3; draft head: card 3" },
 };
-static bool map_layout(const struct pack_record *pack, bool focus_prefill,
+static bool map_layout(const struct pack_record *pack,
+		       const struct gpu_split *split, bool focus_prefill,
 		       uint32_t *tail_out, const char **layout_out,
 		       const char **name_out)
 {
@@ -1978,10 +2116,11 @@ static bool map_layout(const struct pack_record *pack, bool focus_prefill,
 		ds41f_map_expert_millibits(pack) >= DS41F_FITQ2_WIDE_MILLIBITS ?
 			MAP_WIDTH_WIDE :
 			MAP_WIDTH_NARROW;
-	const enum map_use use = ds41f_spread_prompt_layers != 0 ?
-					 MAP_USE_SPREAD :
-				 focus_prefill ? MAP_USE_PREFILL :
-						 MAP_USE_BASE;
+	const enum map_use use =
+		split->card_count == MACHINE_CMP_CARDS ? MAP_USE_FOUR_CARDS :
+		ds41f_spread_prompt_layers != 0	       ? MAP_USE_SPREAD :
+		focus_prefill			       ? MAP_USE_PREFILL :
+							 MAP_USE_BASE;
 	*tail_out = ds41f_original_tail(pack);
 	*layout_out = *name_out = NULL;
 	for (size_t index = 0;
@@ -1991,7 +2130,8 @@ static bool map_layout(const struct pack_record *pack, bool focus_prefill,
 			&map_tail_layouts[index];
 		if (entry->codebook == codebook && entry->tail == *tail_out &&
 		    (entry->width == MAP_WIDTH_ANY || entry->width == width) &&
-		    (*layout_out == NULL || entry->use == use)) {
+		    (entry->use == use ||
+		     (*layout_out == NULL && use != MAP_USE_FOUR_CARDS))) {
 			*layout_out = entry->text;
 			*name_out = entry->name;
 		}
@@ -2057,6 +2197,7 @@ const struct model_options_operations ds41f_options_operations = {
 	.one_session_knob = one_session_knob,
 	.startup_status = startup_status,
 	.lane_idle = lane_idle,
+	.pair_idle = pair_idle,
 	.tail_program_applies = tail_program_applies,
 	.bounded_batch_recipe = bounded_batch_recipe,
 	.wide_experts_recipe = wide_experts_recipe,

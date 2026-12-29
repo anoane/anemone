@@ -1053,6 +1053,7 @@ fitq2_routed_launches(struct ds41f_builder *b, uint32_t layer,
 		.shared = is_shared ? DS41F_ARRAY(SHARED_OUTPUT) :
 				      ds41f_no_range,
 		.row_count = b->rows,
+		.slice_kernels = b->plan->slice_kernels,
 		.intermediate = inner,
 		.arithmetic_class = b->arithmetic_class,
 		.gate_up_codes =
@@ -2405,12 +2406,15 @@ MUST_CHECK result_status ds41f_wide_ffn_launches(struct ds41f_builder *b,
 			 DS41F_THEN(router_wide_prepare(&select, b->arena,
 							&b->router.dispatch,
 							tables));
-	/* (a FITQ 2.0 chunk reads the tiles: it has no job table) */
-	status = DS41F_THEN(
-		wide_router_put(b, layer, tables, ROUTER_WIDE_SELECT_LAUNCH,
-				ds41f_fitq2_layer(b->plan, layer) ?
-					(uint32_t)ROUTER_WIDE_JOBS_LAUNCH :
-					(uint32_t)ROUTER_WIDE_LAUNCH_COUNT));
+	/* a FITQ 2.0 chunk reads the tiles: it has no job table; a shared step's two slabs take their jobs in one
+	 * call */
+	const bool shared_jobs = b->made->program.kind == PROGRAM_THIN &&
+				 ds41f_fitq2_layer(b->plan, layer);
+	status = DS41F_THEN(wide_router_put(
+		b, layer, tables, ROUTER_WIDE_SELECT_LAUNCH,
+		ds41f_fitq2_layer(b->plan, layer) && !shared_jobs ?
+			(uint32_t)ROUTER_WIDE_JOBS_LAUNCH :
+			(uint32_t)ROUTER_WIDE_LAUNCH_COUNT));
 	/* a FITQ 2.0 folder's experts, routed and shared, read BF16 rows */
 	status =
 		ds41f_fitq2_layer(b->plan, layer) &&
@@ -2422,7 +2426,8 @@ MUST_CHECK result_status ds41f_wide_ffn_launches(struct ds41f_builder *b,
 	experts.cone = experts_cone_of(b, layer, &cone) ? &cone : NULL;
 	status = original_wide ?
 			 DS41F_THEN(exact_routed_launches(b, &experts)) :
-			 DS41F_THEN(routed_launches(b, layer, &experts, true));
+			 DS41F_THEN(routed_launches(b, layer, &experts,
+						    !shared_jobs));
 	for (uint32_t piece = 0; piece < pieces && status == DS41F_OK;
 	     piece++) {
 		if (original_wide) {

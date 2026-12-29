@@ -194,10 +194,13 @@ MUST_CHECK static result_status table_beside_program_prepare(
 }
 
 /* PP5_FITQ2's 3.25-bit map with its layers cut 9/16/22/29, 28 Dec 2026: the result card's visit in a step of eight rows
- * for two users as the server has it, for three and four by the same card's bench of them; beside a prompt a step of
- * the lane comes round every 40 ms, whatever the users in it */
+ * for two users as the server has it, for three and four by the same card's bench of them, in two slabs too; beside a
+ * prompt a step of the lane comes round every 40 ms, whatever the users in it, one of two slabs by reckoning 11 ms
+ * later */
 static const struct shared_step_prices pair_prices = {
 	.visit_us = { [DS41F_DRAFT_PAIR] = 8100.0, 9125.0, 9946.0 },
+	.slabs_us = { [SHARED_SLABS_LEAST_USERS] = 14605.0, 15190.0 },
+	.slabs_lane_wait_us = 37900.0,
 	.row_us = 361.0,
 	.wait_us = 190.0,
 	.lane_wait_us = 31900.0
@@ -221,9 +224,11 @@ MUST_CHECK static result_status table_pair_program_prepare(
 		.prices = pair_prices,
 		.sessions = sessions,
 		.max_users = ds41f_pair_max_users,
+		.target_rows = ds41f_pair_target_rows,
 		.users_from = ds41f_pair_users_from,
 		.lane_users_from = ds41f_lane_pair_users_from,
-		.lane_steps = ds41f_lane_pair_steps
+		.lane_steps = ds41f_lane_pair_steps,
+		.lane_more_from = ds41f_lane_more_steps_from
 	};
 	return ds41f_pair_program_prepare((const void *)plan, backend, cards,
 					  descriptions, row_count, sessions,

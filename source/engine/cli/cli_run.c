@@ -221,10 +221,71 @@ card_stack_released(const struct backend_operations *backend, uint32_t card)
 	return status;
 }
 
+/* A five-card pipeline's cards by class, in place of the axis rows' order or, where no row holds (load, --axes=off),
+ * of the backend's: the four class-80 cards as the backend numbers them, then the class-120 card. Five cards that are
+ * not four and one keep the order. */
+MUST_CHECK static result_status
+pipeline_cards_by_class(const struct backend_operations *backend)
+{
+	uint32_t order[MACHINE_MOST_CARDS] = { 0 }, class_80 = 0;
+	bool pro_found = false;
+	for (uint32_t card = 0; card < MACHINE_MOST_CARDS; card++) {
+		struct card_description_record found = { 0 };
+		const result_status status =
+			backend->card_describe(card, &found);
+		if (status != STATUS_OK)
+			return status;
+		if (found.arithmetic_class == ARITHMETIC_CLASS_SM_80)
+			order[class_80++] = card;
+		else if (found.arithmetic_class == ARITHMETIC_CLASS_SM_120) {
+			order[MACHINE_CMP_CARDS] = card;
+			pro_found = true;
+		}
+	}
+	if (class_80 == MACHINE_CMP_CARDS && pro_found &&
+	    memcmp(card_order, order, sizeof(order)) != 0) {
+		(void)memcpy(card_order, order, sizeof(order));
+		(void)printf("cards: the class-120 card, %" PRIu32
+			     ", last (no --card_order was given)\n",
+			     card_order[MACHINE_CMP_CARDS]);
+	}
+	return STATUS_OK;
+}
+
+/* The described cards of a split of four class-80 cards (gpu_splits.h) are such cards: a --card_order that names
+ * another is refused with those that fit. */
+MUST_CHECK static bool
+four_cards_admitted(const struct backend_operations *backend,
+		    uint32_t cards_found)
+{
+	const struct gpu_split *const split = &gpu_splits[execution_placement];
+	uint32_t fitting[BACKEND_MAXIMUM_CARDS] = { 0 }, count = 0, card = 0;
+	while (card < card_count &&
+	       descriptions[card].arithmetic_class == ARITHMETIC_CLASS_SM_80)
+		card++;
+	if (split->card_count != MACHINE_CMP_CARDS || card == card_count)
+		return true;
+	(void)fprintf(
+		stderr,
+		"refused: --card_order: %s runs on class-80 cards alone, and card %" PRIu32
+		" is none;",
+		split->name, card_order[card]);
+	if (gpu_split_cards_select(split, backend, cards_found, fitting,
+				   &count) != STATUS_OK)
+		(void)fprintf(stderr, " fewer than four are here");
+	for (uint32_t index = 0; index < count; index++)
+		(void)fprintf(stderr, "%s%" PRIu32,
+			      index == 0 ? " these fit: " : ",",
+			      fitting[index]);
+	(void)fputc('\n', stderr);
+	return false;
+}
+
 /* The cards a serve takes, as backend numbers and describes them (run_program's backend_cuda_value; a test's
  * stand-in of the workstation): with no --card_order the split's cards (gpu_split_cards_select: every card in the
- * backend's order, the TP4 map splits four class-80 ones), each described into descriptions; refused for no card,
- * more than BACKEND_MAXIMUM_CARDS or a --card_order card the backend does not have. */
+ * backend's order, the TP4 map splits and PP4_FITQ2 four class-80 ones; pipeline_cards_by_class), each described into
+ * descriptions; refused for no card, more than BACKEND_MAXIMUM_CARDS, a --card_order card the backend does not have or
+ * one of another class than the split's (four_cards_admitted). */
 MUST_CHECK result_status
 serve_cards_describe(const struct backend_operations *backend)
 {
@@ -240,6 +301,10 @@ serve_cards_describe(const struct backend_operations *backend)
 		status = gpu_split_cards_select(
 			&gpu_splits[execution_placement], backend, cards_found,
 			card_order, &card_count);
+	if (status == STATUS_OK && card_count == MACHINE_MOST_CARDS &&
+	    cards_found == MACHINE_MOST_CARDS && !word_given("--card_order=") &&
+	    gpu_splits[execution_placement].shape == GPU_SPLIT_PIPELINE)
+		status = pipeline_cards_by_class(backend);
 	for (uint32_t card = 0; card < card_count && status == STATUS_OK;
 	     card++) {
 		status = card_order[card] >= cards_found ?
@@ -250,6 +315,8 @@ serve_cards_describe(const struct backend_operations *backend)
 			status = backend->card_describe(card_order[card],
 							&descriptions[card]);
 	}
+	if (status == STATUS_OK && !four_cards_admitted(backend, cards_found))
+		status = STATUS_UNSUPPORTED;
 	return status;
 }
 
@@ -1339,6 +1406,7 @@ int run_program(int argument_count, char **arguments,
 			.port = port,
 			.queue_depth = queue_depth,
 			.user_queue_depth = user_queue_depth,
+			.queue_pass_loads = queue_pass_loads,
 			.queue_overtakes = queue_overtakes,
 			.defaults = { .seed = seed,
 				      .max_tokens = generated_token_limit,
@@ -1455,7 +1523,8 @@ int run_program(int argument_count, char **arguments,
 		step_failed("prepare the pack's digests",
 			    snapshot_source_learn(storage_operations, reader,
 						  pack));
-	if (!failed && model_pack != NULL)
+	/* beside a FITQ 2.0 folder: checked where it was read */
+	if (!failed && model_pack != NULL && !fitq2_source_is_open())
 		failed = step_failed("check the folder's pack",
 				     model_pack_opened(storage_operations,
 						       reader,
@@ -2083,6 +2152,7 @@ int run_program(int argument_count, char **arguments,
 				prefill_order >= PREFILL_ORDER_SHORTEST ?
 					prefill_order_wait :
 					0,
+			.prefill_chat_turns = prefill_chat_turns,
 			.prefill_lead_chunks = prefill_lead_chunks,
 			.prefill_shared_chunks =
 				prefill_shared_chunks_applied(),
@@ -2134,6 +2204,7 @@ int run_program(int argument_count, char **arguments,
 		engine_description.draft_start_economic = draft_start_economic;
 		engine_description.draft_lone_fixed =
 			draft_lone_fixed_applied();
+		engine_description.draft_lone_rounds = draft_lone_rounds;
 		engine_description.draft_round_steps = draft_round_steps;
 		engine_description.draft_sampled_block = draft_sampled_block;
 		engine_description.batch_plan_ties = batch_plan_ties;

@@ -4,6 +4,7 @@
  */
 #include "serving_fixture.h"
 
+#include <limits.h>
 #include <math.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -30,7 +31,14 @@
 #define METRICS_PUBLICATION_TRIES 100u
 #define METRICS_PUBLICATION_PAUSE_NS 1000000L
 #define PROGRAMS 2u
-#define MOST_PROGRAMS (PROGRAMS + 3u) /* and the one of two drafting sessions */
+#define SLABS 2u /* of a wide shared step */
+#define SLAB_PROGRAMS                                        \
+	(SHARED_STEP_MOST_USERS - SHARED_SLABS_LEAST_USERS + \
+	 1u) /* a shared step's of two slabs, for three and four sessions */
+#define SURE_LOGIT 10.0f /* of a draft that is all but certain */
+#define MOST_PROGRAMS                             \
+	(PROGRAMS + SHARED_STEP_MOST_USERS - 1u + \
+	 SLAB_PROGRAMS) /* and those of several drafting sessions */
 #define CARDS 2u /* in the interleaved programs: card 0 visited twice */
 #define TARGET_SEGMENTS 3u /* of the interleaved programs */
 #define QUEUES 2u /* a card's steps, and a decode lane's */
@@ -66,7 +74,7 @@
 	256u /* target result's reserved block before the round */
 #define ROUND_OFFSET (RESULT_OFFSET + ROUND_GAP_BYTES)
 #define ECHO_OFFSET \
-	4096u /* per row: its token plus its position, card 0's then card 1's */
+	6656u /* past forty rounds, per row: its token plus its position, card 0's then card 1's */
 #define BACK_OFFSET 8192u /* card 0's: what card 1 handed back */
 #define STATE_OFFSET \
 	32768u /* a byte a position: the token the model read there */
@@ -235,11 +243,32 @@ static uint32_t configured_learned_acceptance;
 static uint32_t configured_session_acceptance;
 static uint32_t configured_start_economic;
 static uint32_t configured_lone_fixed;
+static uint32_t configured_lone_rounds;
 static uint32_t configured_round_steps, configured_sampled_block;
 static uint32_t configured_ignore_eos;
+#define TARGET_ROWS (SLABS * TEST_SERVING_MOST_ROWS)
+#define TARGET_VIEW_BYTES \
+	(STEP_BLOCK_BYTES_VALUE + TEST_SERVING_MOST_ROWS * STEP_ROW_BYTES_VALUE)
+#define TARGET_VIEW_OFFSET 512u
+static const struct step_view target_views[] = {
+	{ TARGET_VIEW_OFFSET, 0, TEST_SERVING_MOST_ROWS },
+	{ TARGET_VIEW_OFFSET + TARGET_VIEW_BYTES, TEST_SERVING_MOST_ROWS,
+	  TEST_SERVING_MOST_ROWS }
+};
+static const struct step_view lane_views[] = {
+	{ LANE_AREAS + TARGET_VIEW_OFFSET, 0, TEST_SERVING_MOST_ROWS },
+	{ LANE_AREAS + TARGET_VIEW_OFFSET + TARGET_VIEW_BYTES,
+	  TEST_SERVING_MOST_ROWS, TEST_SERVING_MOST_ROWS }
+};
+static bool two_slabs, bad_slab;
+void test_serving_set_two_slabs(bool enabled, bool bad_header)
+{
+	two_slabs = enabled;
+	bad_slab = bad_header;
+}
 static uint32_t pair_width = PAIR_ROUNDS;
 static uint32_t configured_pair_users, configured_lane_pair_users,
-	configured_lane_pair_steps;
+	configured_lane_pair_steps, configured_lane_more_steps_from;
 static enum test_serving_pairs configured_pairs;
 static uint64_t configured_weights = TEST_SERVING_WEIGHTS;
 static uint64_t configured_arithmetic;
@@ -319,13 +348,19 @@ static bool device_rounds_written(const struct step_block *block,
 				  bool is_pair)
 {
 	uint32_t written = 0, before = 0; /* the first round's place */
-	struct step_row_record rows[TEST_SERVING_MOST_ROWS];
-	struct step_row_result results[TEST_SERVING_MOST_ROWS];
+	struct step_row_record rows[TARGET_ROWS];
+	struct step_row_result results[TARGET_ROWS];
 	unsigned char state[TEST_SERVING_STATE_POSITIONS];
 	memcpy(rows, arena + STEP_OFFSET + STEP_BLOCK_BYTES_VALUE,
 	       block->row_count * sizeof(*rows));
-	memcpy(results, arena + RESULT_OFFSET + STEP_RESULT_BYTES,
-	       block->row_count * sizeof(*results));
+	for (uint32_t r = 0; r < block->row_count; r++)
+		memcpy(results + r,
+		       arena + RESULT_OFFSET + STEP_RESULT_BYTES +
+			       (size_t)r * STEP_ROW_RESULT_BYTES +
+			       (r >= TEST_SERVING_MOST_ROWS ?
+					STEP_RESULT_BYTES :
+					0u),
+		       sizeof(*results));
 	for (uint32_t anchor = 0; anchor < block->row_count; anchor++) {
 		if ((rows[anchor].flags & STEP_ROW_DRAFTS) == 0) {
 			continue;
@@ -337,8 +372,11 @@ static bool device_rounds_written(const struct step_block *block,
 							      device_block;
 		if (asked != 0)
 			atomic_fetch_add(&device_short_rounds, 1u);
-		atomic_fetch_or(asked != 0 ? &asking_slots : &whole_slots,
-				1u << slot);
+		/* The diagnostic masks report only the first word of slots. */
+		if (slot < sizeof(uint32_t) * CHAR_BIT)
+			atomic_fetch_or(asked != 0 ? &asking_slots :
+						     &whole_slots,
+					1u << slot);
 		uint32_t emitted = 1, proposed = 0;
 		while (anchor + proposed + 1u < block->row_count &&
 		       rows[anchor + proposed + 1u].session_slot == slot &&
@@ -396,6 +434,7 @@ static bool device_rounds_written(const struct step_block *block,
 					token;
 			round.proposals[position] = (int32_t)token;
 			round.confidence_logits[position] =
+				two_slabs			  ? SURE_LOGIT :
 				position == device_low_confidence ? -1.0f :
 								    1.0f;
 		}
@@ -543,7 +582,8 @@ static bool model_stand_in(const struct kernel_launch *launch,
 	memcpy(&first, arena + STEP_OFFSET + STEP_BLOCK_BYTES_VALUE,
 	       sizeof(first));
 	if (arena_byte_count != arena_bytes || block.row_count == 0 ||
-	    block.row_count > engine_rows || model_script_count == 0) {
+	    block.row_count > (two_slabs ? TARGET_ROWS : engine_rows) ||
+	    model_script_count == 0) {
 		return false;
 	}
 	if (record.value == DRAFT_VALUE || record.value == DRAFT_PAIR_VALUE) {
@@ -620,7 +660,37 @@ static bool model_stand_in(const struct kernel_launch *launch,
 			atomic_store(&trace_count, place + 1u);
 		}
 	}
-	memcpy(arena + RESULT_OFFSET, &answer, sizeof(answer));
+	if (block.row_count > TEST_SERVING_MOST_ROWS) {
+		for (uint32_t i = 0; i < SLABS; i++) {
+			struct step_result part = answer;
+			part.row_count = i == 0 ?
+						 TEST_SERVING_MOST_ROWS :
+						 block.row_count -
+							 TEST_SERVING_MOST_ROWS;
+			const unsigned char *view =
+				arena + TARGET_VIEW_OFFSET +
+				(size_t)i * TARGET_VIEW_BYTES;
+			struct step_block header;
+			memcpy(&header, view, sizeof(header));
+			if (header.sequence != part.sequence ||
+			    header.row_count != part.row_count ||
+			    memcmp(view + sizeof(header),
+				   arena + STEP_OFFSET +
+					   STEP_BLOCK_BYTES_VALUE +
+					   (size_t)i * TEST_SERVING_MOST_ROWS *
+						   STEP_ROW_BYTES_VALUE,
+				   (size_t)part.row_count *
+					   STEP_ROW_BYTES_VALUE) != 0)
+				return false;
+			if (i != 0 && bad_slab)
+				part.sequence++;
+			memcpy(arena + RESULT_OFFSET +
+				       (size_t)i *
+					       PROGRAM_BATCH_SLAB_RESULT_BYTES,
+			       &part, sizeof(part));
+		}
+	} else
+		memcpy(arena + RESULT_OFFSET, &answer, sizeof(answer));
 	bool keeps_logits = !row_logits_on_flag;
 	for (uint32_t row = 0; row < block.row_count; row++) {
 		struct step_row_record step_row;
@@ -727,13 +797,17 @@ static bool model_stand_in(const struct kernel_launch *launch,
 					       (float)column -
 						       TEST_SERVING_VOCABULARY;
 			memcpy(arena + LOGITS_OFFSET +
-				       ((size_t)row * TEST_SERVING_VOCABULARY +
+				       ((size_t)(row % TEST_SERVING_MOST_ROWS) *
+						TEST_SERVING_VOCABULARY +
 					column) *
 					       sizeof(logit),
 			       &logit, sizeof(logit));
 		}
 		script_cursor += draws && is_scripted ? 1u : 0u;
 		memcpy(arena + RESULT_OFFSET + STEP_RESULT_BYTES +
+			       (row >= TEST_SERVING_MOST_ROWS ?
+					STEP_RESULT_BYTES :
+					0u) +
 			       (size_t)row * STEP_ROW_RESULT_BYTES,
 		       &result, sizeof(result));
 	}
@@ -953,6 +1027,8 @@ MUST_CHECK static result_status lane_opened(uint32_t card_count,
 			struct program_card_record *const record =
 				&lane_program_cards[program][card];
 			*record = program_cards[program][card];
+			if (record->view_count != 0)
+				record->views = lane_views;
 			uint64_t *const areas[] = { &record->step_offset,
 						    &record->session_offset,
 						    &record->result_offset,
@@ -1119,7 +1195,7 @@ result_status test_serving_open(uint32_t context_tokens,
 {
 	const struct program_limits limits = {
 		.context_token_limit = context_tokens,
-		.row_capacity = engine_rows,
+		.row_capacity = two_slabs ? TARGET_ROWS : engine_rows,
 		.session_capacity = slot_count,
 		.state_width = STATE_WIDTH_16,
 		.draft_positions = device_draft ? device_block : 0
@@ -1145,12 +1221,17 @@ result_status test_serving_open(uint32_t context_tokens,
 		.draft_session_acceptance = configured_session_acceptance,
 		.draft_start_economic = configured_start_economic,
 		.draft_lone_fixed = configured_lone_fixed,
+		.draft_lone_rounds = configured_lone_rounds,
 		.draft_round_steps = configured_round_steps,
 		.draft_sampled_block = configured_sampled_block,
 		.ignore_eos = configured_ignore_eos,
+		.pair_prices = { .slabs_us = { [SHARED_SLABS_LEAST_USERS] =
+						       two_slabs ? 1.0 : 0.0,
+					       two_slabs ? 1.0 : 0.0 } },
 		.pair_users_from = configured_pair_users,
 		.lane_pair_users_from = configured_lane_pair_users,
 		.lane_pair_steps = configured_lane_pair_steps,
+		.lane_more_steps_from = configured_lane_more_steps_from,
 		.weights_digest = configured_weights,
 		.snapshot_identity = configured_arithmetic,
 		.image_math_identity = configured_encoder,
@@ -1168,7 +1249,8 @@ result_status test_serving_open(uint32_t context_tokens,
 		engine_rows == 1 ? 1u :
 		(configured_pair_users | configured_lane_pair_users) != 0 &&
 				configured_pairs != TEST_SERVING_PAIRS_MISSING ?
-				   PROGRAMS + pair_width - 1u :
+				   PROGRAMS + pair_width - 1u +
+					   (two_slabs ? SLAB_PROGRAMS : 0u) :
 				   PROGRAMS;
 	const struct fill_record echo_records[CARDS][LAUNCHES] = {
 		{ { .value = ECHO_VALUE }, { 0 } }, { { .value = PASS_VALUE } }
@@ -1307,7 +1389,11 @@ result_status test_serving_open(uint32_t context_tokens,
 				 KERNEL_FILE_FILL, KERNEL_FILL_WORDS,
 				 model_stand_in, NULL);
 	for (uint32_t program = 0; program < MOST_PROGRAMS; program++) {
-		const uint32_t row_count = program == 0 ? 1u : engine_rows;
+		const bool larger = two_slabs &&
+				    program >= MOST_PROGRAMS - SLAB_PROGRAMS;
+		const uint32_t row_count = larger	? TARGET_ROWS :
+					   program == 0 ? 1u :
+							  engine_rows;
 		const bool is_pair = program >= PROGRAMS;
 		for (uint32_t card = 0; card < card_count; card++) {
 			const uint32_t target_launches =
@@ -1352,6 +1438,8 @@ result_status test_serving_open(uint32_t context_tokens,
 					.streams_offset = PROGRAM_NOWHERE,
 					.carried_pre_offset = PROGRAM_NOWHERE,
 					.engram_rows_offset = PROGRAM_NOWHERE,
+					.views = larger ? target_views : NULL,
+					.view_count = larger ? SLABS : 0u,
 					.launch_count = card_launches
 				};
 		}
@@ -1392,7 +1480,10 @@ result_status test_serving_open(uint32_t context_tokens,
 			.cone_rows = cone_rows,
 			.draft_segment_first = target_segments,
 			.draft_sessions =
-				is_pair ? PAIR_ROUNDS + program - PROGRAMS : 0u,
+				is_pair ?
+					PAIR_ROUNDS + program - PROGRAMS -
+						(larger ? SLAB_PROGRAMS : 0u) :
+					0u,
 			.checkpoints = &checkpoint_range,
 			.checkpoint_count =
 				ring_positions == TEST_MODEL_RING_SLOTS &&
@@ -1664,10 +1755,12 @@ void test_serving_set_pairs(uint32_t users_from, enum test_serving_pairs kind)
 	configured_pairs = kind;
 }
 
-void test_serving_set_lane_pairs(uint32_t users_from, uint32_t most_steps)
+void test_serving_set_lane_pairs(uint32_t users_from, uint32_t most_steps,
+				 uint32_t more_from)
 {
 	configured_lane_pair_users = users_from;
 	configured_lane_pair_steps = most_steps;
+	configured_lane_more_steps_from = more_from;
 }
 
 void test_serving_set_prefill(uint32_t prefill_first, uint32_t prefill_order,
@@ -1723,6 +1816,11 @@ void test_serving_set_start_economic(bool economic)
 void test_serving_set_lone_fixed(bool lone_fixed)
 {
 	configured_lone_fixed = lone_fixed ? 1u : 0u;
+}
+
+void test_serving_set_lone_rounds(bool enabled)
+{
+	configured_lone_rounds = enabled ? DRAFT_LONE_ROUNDS : 0;
 }
 
 void test_serving_set_round_steps(uint32_t most)

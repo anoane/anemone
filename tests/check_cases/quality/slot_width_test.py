@@ -80,6 +80,9 @@ KINDS = {
 # The image decoders' field widths and table indices and the experts' packed scale codes have local meanings. Keep generic
 # names such as width, type and form scoped to their files. The lexical matcher includes the closing ] of the cache array.
 FILE_SHIFTS = {
+    # A pipeline's downloaded round table uses the drafting turn, below SHARED_STEP_MOST_USERS (4),
+    # even when the row belongs to a session above slot 31.
+    'source/engine/runtime/step/step.c': {'turn'},
     'source/engine/input/image/image_bitmap.c': {'GIF_MAX_BITS', 'width', 'frame->initial_bits'},
     # Huffman code lengths, magnitude categories, end-of-band runs, successive-approximation bits, table bits
     'source/engine/input/image/image_jpeg.c': {'JPEG_FAST_BITS', 'size', 'run', 'shift', 'decoder->successive_low'},
@@ -116,14 +119,8 @@ FILE_SHIFTS = {
     'source/models/deepseek_v41_flash/plan/ds41f_packing.c': {'DS41F_EXPERT_MATRICES', 'place', 'EXPERT_SCALE_CODE_BITS'},
 }
 SESSION_SLOT = ('slot', 'session_slot', 'row->session_slot', 'owner')
-# The session-slot shifts allowed, by file: the round tables of a BATCH step and of a pipeline's step in which several
-# sessions draft. Both take STEP_BATCH_MOST_SLOTS (32) session slots at most: step_program_problem refuses such a
-# program with more, and an engine asked for either is not made with more (scheduler_flights.c).
-BATCH_SITES = Counter({('source/engine/runtime/scheduler/scheduler_flights.c', 'slot'): 2,
-                       ('source/engine/runtime/step/step.c', 'session_slot'): 1,
-                       ('source/engine/runtime/step/step.c', 'slot'): 1,
-                       ('source/engine/runtime/step/step_rounds.c', 'slot'): 1,
-                       ('source/engine/runtime/step/step_sessions.c', 'session_slot'): 1})
+# Only BATCH indexes the mask by session slot. Its session_capacity is bounded by STEP_BATCH_MOST_SLOTS.
+BATCH_SITES = Counter({('source/engine/runtime/step/step_rounds.c', 'slot'): 1})
 classified = {amount: kind for kind, amounts in KINDS.items() for amount in amounts}
 problems, sites, session_sites = [], 0, Counter()
 for directory in ('source', ):

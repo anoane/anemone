@@ -98,6 +98,15 @@ int main(void)
 		       memcmp(order, workstation_cmps,
 			      sizeof(workstation_cmps)) == 0,
 	       "TP4_A4NX takes the workstation's four CMPs as TP4_EXL3 does");
+	/* the pipeline without the PRO too */
+	count = UNTOUCHED;
+	expect(gpu_split_cards_select(&gpu_splits[GPU_SPLIT_PP4_FITQ2],
+				      &backend, MACHINE_SLOTS, order,
+				      &count) == STATUS_OK &&
+		       count == MACHINE_CMP_CARDS &&
+		       memcmp(order, workstation_cmps,
+			      sizeof(workstation_cmps)) == 0,
+	       "PP4_FITQ2 takes the workstation's four CMPs, not its PRO");
 	for (uint32_t split = 0; split < GPU_SPLITS; split++) {
 		if (gpu_splits[split].card_count == MACHINE_CMP_CARDS)
 			continue;

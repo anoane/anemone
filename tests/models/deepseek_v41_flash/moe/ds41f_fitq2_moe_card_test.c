@@ -31,7 +31,10 @@
  *   - Behind the tables (case_at): every code alone in steps of one to eight rows over a whole slice, and every set of
  *     codes a chunk has kernels for in one chunk of the first kind and in eight of the second.
  *   - Last, eight-row steps where two rows of a job share a read (own_step_shapes): layers of one code from fq3p5 on,
- *     then of the sets of three neighbours that no case above has (own_step_sets).
+ *     then of the sets of three neighbours that no case above has (own_step_sets). Behind them chunks of every code
+ *     below fq2 whose experts have 1 to 64 rows (run_rows), and those of the whole matrices as the live rows of a
+ *     chunk of 1,024. Behind them the slices' chunks of 512 rows, and of narrow codes' of 1,024, by the kernels
+ *     of their own (half_run_rows).
  *   - Sums as large as they come (aligned_shapes), every code in steps and chunks: a row whose every code is 127 or
  *     -127, gates, ups and downs with outputs that follow the codes and outputs against them. A down's sums reach the
  *     format's bound, so one that is held in 64 bits passes 32 wherever the slice's inputs allow it. A gate's or an
@@ -302,10 +305,12 @@ static const struct moe_case cases[] = {
 	  3 },
 	{ 8, 3, DS41F_FITQ2_FULL_SLICE, 0, 12, false, false, false, FITQ2_FQ3,
 	  3 },
-	/* a matrix read once for a job's rows on the PRO: one live row, two over shared ones, 48 jobs (job_pairs_of) */
+	/* a matrix read once for a job's rows on the PRO: one live row, two and seven over shared ones, 48 jobs */
 	{ 8, 1, DS41F_FITQ2_FULL_SLICE, 0, 9, false, false, true, FITQ2_FQ3,
 	  3 },
 	{ 8, 2, DS41F_FITQ2_FULL_SLICE, 0, 9, false, true, true, FITQ2_FQ3, 3 },
+	{ 8, 7, DS41F_FITQ2_FULL_SLICE, 0, ROUTES, false, true, true, FITQ2_FQ3,
+	  STEP_CODES },
 	{ 8, 8, DS41F_FITQ2_FULL_SLICE, 0, EXPERTS, false, true, false,
 	  FITQ2_FQ3, 3 },
 };
@@ -453,10 +458,69 @@ static const uint32_t own_step_sets[] = { FITQ2_FQ0P75, FITQ2_FQ1,
 #define OWN_STEP_SETS \
 	((uint32_t)(sizeof(own_step_sets) / sizeof(own_step_sets[0])))
 #define OWN_SET_FIRST (ONE_CODE_FIRST + OWN_STEP_SHAPES * ONE_CODES)
-#define ALL_CASES (OWN_SET_FIRST + OWN_STEP_SHAPES * OWN_STEP_SETS)
+/* Behind them chunks of 64 rows in every slice, a layer of one code below fq2, whose experts have run_rows' rows: a
+ * CMP's long run gives half of its warps up's product beside gate's up to 32 of them, and rows of their own above
+ * (kernel_fitq2_chunk.cuh). Down holds 16 rows a run in such a chunk, 32 in one of more than 512 rows: up to half of
+ * them its warps halve the cells of a whole matrix, and above it the rows. Behind them are those chunks, 64 of their
+ * rows live. The rows go round the experts, so each row has six.
+ * The last cases are a tensor split's slices in chunks of 512 rows, 64 of them live, of every code up to fq4, whose
+ * experts have half_run_rows' rows: the slices' own kernels take a tile of up to 8 rows by one group, and down's of up
+ * to 16 by two; of codes below fq2 one of up to 16, or 8, by both halves of the warps. Then those of 1,024 rows, of
+ * codes below fq2, whose downs have such kernels too. */
+#define RUNS_LAYER (UINT32_MAX - 1u) /* in place of a first expert */
+#define RUNS_CHUNK_ROWS 64u
+#define RUNS_LONG_ROWS (2u * FITQ2_CHUNK_NARROW_FEW_ROWS)
+static const uint32_t run_rows[] = { 64, 33, 32, 1, 64, 31, 8, 9, 64, 64, 14 };
+static const uint32_t half_run_rows[] = { 64, 16, 17, 8,  9, 1,
+					  64, 64, 64, 64, 13 };
+static const uint32_t run_slices[] = { DS41F_FITQ2_NARROW_SLICE,
+				       DS41F_FITQ2_WIDE_SLICE,
+				       DS41F_FITQ2_FULL_SLICE };
+#define RUN_EXPERTS ((uint32_t)(sizeof(run_rows) / sizeof(run_rows[0])))
+#define RUN_SLICES ((uint32_t)(sizeof(run_slices) / sizeof(run_slices[0])))
+#define RUNS_FIRST (OWN_SET_FIRST + OWN_STEP_SHAPES * OWN_STEP_SETS)
+#define LONG_RUNS_FIRST (RUNS_FIRST + RUN_SLICES * FITQ2_FQ2)
+#define HALF_RUNS_FIRST (LONG_RUNS_FIRST + FITQ2_FQ2)
+#define HALF_SLICES (RUN_SLICES - 1u) /* run_slices' first */
+#define HALF_CODES (FITQ2_FQ4 + 1u)
+#define TALL_HALF_RUNS_FIRST (HALF_RUNS_FIRST + HALF_SLICES * HALF_CODES)
+#define ALL_CASES (TALL_HALF_RUNS_FIRST + HALF_SLICES * FITQ2_FQ2)
+_Static_assert(sizeof(half_run_rows) == sizeof(run_rows),
+	       "the same experts in every chunk of runs");
 
 static struct moe_case case_at(uint32_t index)
 {
+	if (index >= HALF_RUNS_FIRST) {
+		const bool is_tall = index >= TALL_HALF_RUNS_FIRST;
+		index -= is_tall ? TALL_HALF_RUNS_FIRST : HALF_RUNS_FIRST;
+		return (struct moe_case){
+			.rows = is_tall ? FITQ2_TALL_SLICE_ROWS :
+					  FITQ2_SLICE_ROWS,
+			.live = RUNS_CHUNK_ROWS,
+			.inner = run_slices[index % HALF_SLICES],
+			.first_expert = RUNS_LAYER,
+			.experts = RUN_EXPERTS,
+			.is_chunk = true,
+			.first_code = index / HALF_SLICES,
+			.codes = 1u
+		};
+	}
+	if (index >= RUNS_FIRST) {
+		const bool is_long = index >= LONG_RUNS_FIRST;
+		index = is_long ? (index - LONG_RUNS_FIRST) * RUN_SLICES :
+				  index - RUNS_FIRST;
+		return (struct moe_case){
+			.rows = is_long ? RUNS_LONG_ROWS : RUNS_CHUNK_ROWS,
+			.live = RUNS_CHUNK_ROWS,
+			.inner = is_long ? DS41F_FITQ2_FULL_SLICE :
+					   run_slices[index % RUN_SLICES],
+			.first_expert = RUNS_LAYER,
+			.experts = RUN_EXPERTS,
+			.is_chunk = true,
+			.first_code = index / RUN_SLICES,
+			.codes = 1u
+		};
+	}
 	if (index >= ONE_CODE_FIRST) {
 		const bool is_set = index >= OWN_SET_FIRST;
 		index -= is_set ? OWN_SET_FIRST : ONE_CODE_FIRST;
@@ -543,6 +607,10 @@ static bool has_scratch(const struct moe_case *test)
 static bool is_aligned(const struct moe_case *test)
 {
 	return test->first_expert == ALIGNED_LAYER;
+}
+static bool has_runs(const struct moe_case *test)
+{
+	return test->first_expert == RUNS_LAYER;
 }
 /* An aligned layer's expert whose gate and up are plain8's, all outputs along the row, for the sake of its down */
 static bool is_level(const struct moe_case *test, uint32_t expert)
@@ -727,12 +795,32 @@ static void aligned_row_fill(uint16_t *values)
 				   BFLOAT16_SHIFT);
 }
 
+/* The experts of a RUNS_LAYER's rows */
+static void run_picks_fill(const struct moe_case *test,
+			   uint32_t picks[][ROUTES])
+{
+	const uint32_t *const rows =
+		test->rows >= FITQ2_SLICE_ROWS &&
+				test->inner != DS41F_FITQ2_FULL_SLICE ?
+			half_run_rows :
+			run_rows;
+	uint32_t place = 0;
+	for (uint32_t expert = 0; expert < RUN_EXPERTS; expert++)
+		for (uint32_t at = 0; at < rows[expert]; at++, place++) {
+			const uint32_t row = place % RUNS_CHUNK_ROWS;
+			picks[row][(place / RUNS_CHUNK_ROWS + row) % ROUTES] =
+				expert;
+		}
+}
+
 /* The pairs of the live rows by expert, then row: six distinct experts a row, in no order of its slots */
 static uint32_t pairs_fill(struct test_fitq2_pair *pairs,
 			   const struct moe_case *test, uint64_t stream)
 {
 	static uint32_t picks[MOST_ROWS][ROUTES];
-	for (uint32_t row = 0; row < test->live; row++) {
+	if (has_runs(test))
+		run_picks_fill(test, picks);
+	for (uint32_t row = 0; row < test->live && !has_runs(test); row++) {
 		uint32_t count = 0;
 		for (uint64_t draw = 0; count < ROUTES; draw++) {
 			const uint32_t expert =
@@ -1199,6 +1287,7 @@ description_of(const struct test_linear_card *card, const struct moe_case *test,
 		.scratch = ranges->scratch,
 		.has_wide_step = test->is_chunk && has_scratch(test),
 		.has_own_steps = !test->is_chunk,
+		.slice_kernels = true,
 		.has_job_tiles = !test->is_chunk,
 		.arithmetic_class = card->arithmetic_class,
 		.gate_up_codes = codes_of(test, false),
@@ -1708,7 +1797,9 @@ static void cases_list(void)
 			test.inner, has_scratch(&test) ? test.codes : CODES,
 			is_plain8 ? "plain8" :
 				    fitq2_code_shape(test.first_code)->name,
-			is_aligned(&test) ? ", aligned" : "",
+			is_aligned(&test) ? ", aligned" :
+			has_runs(&test)	  ? ", runs of 1 to 64 rows" :
+					    "",
 			!is_aligned(&test) ? "" :
 			FITQ2_ROW_SUM_MOST(centre_x2, test.inner) > INT32_MAX ?
 					     ", down past 2^31" :

@@ -62,6 +62,7 @@ struct fitq2_moe_description {
 	uint32_t gate_up_codes, down_codes;
 	float activation_limit;
 	float step_floor; /* fitq2_moe_step_floor of the layer's norm */
+	bool slice_kernels; /* dedicated kernels of a tensor split */
 	bool is_plain; /* the plain launches alone, the reference of the fast ones */
 	bool has_wide_step; /* a chunk's fast launches with a wide step's products where it takes the call
 				  (fitq2_chunk_records.h) */

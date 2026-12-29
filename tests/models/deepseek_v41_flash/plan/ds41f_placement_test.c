@@ -1318,12 +1318,12 @@ static void test_session_fit_map_tails(void)
 		const char *layout = NULL, *name = NULL, *prefill_layout = NULL,
 			   *prefill_name = NULL;
 		const bool is_taken = ds41f_options_operations.map_layout(
-			pack, false, &tail, &layout, &name);
+			pack, &gpu_splits[GPU_SPLIT_PP5_A4NX], false, &tail,
+			&layout, &name);
 		const bool is_prefill_taken =
-			ds41f_options_operations.map_layout(pack, true,
-							    &prefill_tail,
-							    &prefill_layout,
-							    &prefill_name);
+			ds41f_options_operations.map_layout(
+				pack, &gpu_splits[GPU_SPLIT_PP5_A4NX], true,
+				&prefill_tail, &prefill_layout, &prefill_name);
 		const bool names_match =
 			(name == NULL ?
 				 cases[index].base == NULL :
@@ -1391,26 +1391,29 @@ static void test_session_fit_map_tails(void)
 
 /* PP5_FITQ2's layout by its folder's original tail and, where it has none, by its bits a weight (the test map's 2.67,
  * or 3.67 with gate and up in fq4); then with --spread_prompt_layers=1, which leaves a folder without such cuts its
- * base's. */
+ * base's. PP4_FITQ2's by the same bits, and none for a folder with an original tail. */
 static void test_fitq2_map_layouts(void)
 {
 	enum { LAYOUT_USES = 2 };
 	static const struct {
 		uint32_t value, tail;
 		const char *names[LAYOUT_USES]; /* the base's, the spread */
+		const char *four_cards; /* PP4_FITQ2's, or NULL */
 		bool is_wide;
 	} cases[] = {
 		{ DS41F_TEST_FITQ2_ORIGINAL_FROM(DS41F_PP5_FITQ2_ORIGINAL_FROM),
 		  DS41F_PP5_FITQ2_ORIGINAL_FROM,
 		  { "F32", "S32" },
+		  NULL,
 		  false },
 		{ DS41F_TEST_FITQ2_ORIGINAL_FROM(DS41F_PP5_FITQ2_ORIGINAL_FROM) |
 			  EXL3_FITQ2_FQ4,
 		  DS41F_PP5_FITQ2_ORIGINAL_FROM,
 		  { "F32", "F32" },
+		  NULL,
 		  true },
-		{ 0, DS41F_LAYERS, { "F40", "S40" }, false },
-		{ EXL3_FITQ2_FQ4, DS41F_LAYERS, { "W40", "SW40" }, true }
+		{ 0, DS41F_LAYERS, { "F40", "S40" }, "C40", false },
+		{ EXL3_FITQ2_FQ4, DS41F_LAYERS, { "W40", "SW40" }, "CW40", true }
 	};
 	context_text = "PP5_FITQ2's layout by its folder";
 	for (uint32_t index = 0; index < COUNT_OF(cases); index++) {
@@ -1428,7 +1431,8 @@ static void test_fitq2_map_layouts(void)
 			const char *layout = NULL, *name = NULL;
 			ds41f_spread_prompt_layers = use;
 			expect(ds41f_options_operations.map_layout(
-				       pack, false, &tail, &layout, &name) &&
+				       pack, &gpu_splits[GPU_SPLIT_PP5_FITQ2],
+				       false, &tail, &layout, &name) &&
 				       tail == cases[index].tail &&
 				       name != NULL &&
 				       strcmp(name, cases[index].names[use]) ==
@@ -1437,6 +1441,24 @@ static void test_fitq2_map_layouts(void)
 			       "a layout by the tail, the bits and the knob");
 		}
 		ds41f_spread_prompt_layers = 0;
+		for (uint32_t prefill = 0; prefill < LAYOUT_USES; prefill++) {
+			const char *const wanted = cases[index].four_cards;
+			uint32_t tail = 0;
+			const char *layout = NULL, *name = NULL;
+			const bool is_taken =
+				ds41f_options_operations.map_layout(
+					pack, &gpu_splits[GPU_SPLIT_PP4_FITQ2],
+					prefill != 0, &tail, &layout, &name);
+			expect(tail == cases[index].tail &&
+				       is_taken == (wanted != NULL) &&
+				       (name == NULL) == (wanted == NULL) &&
+				       (layout == NULL) == (wanted == NULL) &&
+				       (wanted == NULL ||
+					(strcmp(name, wanted) == 0 &&
+					 strstr(layout, "card 3") != NULL &&
+					 strstr(layout, "card 4") == NULL)),
+			       "PP4_FITQ2's layout, of four cards");
+		}
 		expect((ds41f_map_expert_millibits(pack) >=
 			DS41F_FITQ2_WIDE_MILLIBITS) == cases[index].is_wide,
 		       "the experts' bits a weight");

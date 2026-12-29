@@ -8,6 +8,7 @@
 #include "cli_row_logits.h"
 #include "common/hooks.h"
 #include "engine/library/sampling/sampler.h"
+#include "engine/program/step_records.h"
 
 static bool parts_are_same(const struct row_logits_parts *one,
 			   const struct row_logits_parts *other)
@@ -28,7 +29,8 @@ row_logits_parts_choose(const struct execution_program *const *steps,
 			uint32_t step_count, uint32_t vocabulary_size,
 			struct row_logits_parts *parts_out)
 {
-	/* a driver of BATCH programs draws in no other */
+	/* a driver of BATCH programs draws in no other; a thin one of two slabs is passed over: its second slab's
+	 * logits take the first's place, and the engine runs a row of it again before it reads one */
 	enum program_kind kind = PROGRAM_THIN;
 	for (uint32_t index = 0; steps != NULL && index < step_count; index++)
 		kind = steps[index]->kind == PROGRAM_BATCH ? PROGRAM_BATCH :
@@ -41,7 +43,8 @@ row_logits_parts_choose(const struct execution_program *const *steps,
 		const struct execution_program *const program = steps[index];
 		if (program->kind != kind ||
 		    (kind == PROGRAM_THIN &&
-		     program->row_count <= chosen.row_count))
+		     (program->row_count <= chosen.row_count ||
+		      program->row_count > LINEAR_MAXIMUM_ROWS)))
 			continue;
 		if (program->cards[program->result_card].logits_offset ==
 		    PROGRAM_NOWHERE)

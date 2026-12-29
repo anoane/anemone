@@ -10,7 +10,7 @@
  *   - A shard with another digest is STATUS_CORRUPT_PACK, one that cannot be read STATUS_INPUT_OUTPUT_ERROR, each named
  *     in problem; the shards found right before keep their lines.
  *   - A receipts file that cannot be read or written is no error (receipts_kept is false): the next start checks again.
- *     receipts_path NULL: none is kept. Its folder is made where its parent exists.
+ *     receipts_path NULL: none is kept. Its folder is made, with every parent it lacks.
  */
 #ifndef FITQ2_CHECK_H
 #define FITQ2_CHECK_H

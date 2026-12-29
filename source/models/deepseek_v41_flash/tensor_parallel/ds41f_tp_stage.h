@@ -91,8 +91,10 @@
 #define DS41F_GATHER_WIDE_SIXTEENTHS \
 	3u /* GATHER_BALANCE_WEIGHTED: a wider rank's part (a quarter: 4) */
 #define DS41F_GATHER_SIXTEENTHS 16u
-/* router_gather_rows' default: halves of 1,024 rows or more gather their router (pf29 on TP4_EXL3: 512-row halves
- * +0.9 %, its sync ahead of the experts costing more than a quarter's product saves; 1,024-row halves -1.1 %) */
+/* router_gather_rows' default, compared with a half's rows: from 1,024 on a rank scores a quarter of them and gathers
+ * the others' scores, below it scores them all. By measurement, not by oversight: on TP4_EXL3 (pf29) the gather made
+ * the prompt 1.1 % faster at halves of 1,024 rows and 0.9 % slower at 512, where its sync ahead of the experts costs
+ * more than three quarters of the product save. A split that gains by 512 says so in its own words (ds41f_splits.c). */
 #define DS41F_ROUTER_GATHER_ROWS_DEFAULT 1024u
 #define DS41F_TP_EXCHANGE_OWNER_SUMS \
 	2u /* wide_exchange: its owner sums (half the bytes, the same bits) */
