@@ -112,8 +112,8 @@ Measured later on 30 December 2026 with the same executable, after the release; 
   scores of the four cards alone, and on PP4_FITQ2 the long-prompt layout those of the fast setting.
 - **The commands** the servers of all these runs ran with, as the runs wrote them down:
   [BENCHMARK_COMMANDS.md](BENCHMARK_COMMANDS.md).
-- **TensorFold on the same four cards** at 150 W with the same 2.60 bpw map: first tokens, writing, MIA and Fraser are complete, two of the
-  three quality sets too; the third is in progress. [ENGINES.md](ENGINES.md) has the tables, the commands and the environment.
+- **TensorFold on the same four cards** at 150 W with the same 2.60 bpw map: first tokens, writing, MIA, Fraser and the
+  three quality sets, 18,406 positions. [ENGINES.md](ENGINES.md) has the tables, the commands and the environment.
 
 ## v0.0.23-beta
 

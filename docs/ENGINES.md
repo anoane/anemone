@@ -14,7 +14,8 @@ with an RTX PRO 6000 limited to 400 W, are [further down](#five-cards-with-the-r
   will be added here.
 - \* The same four-card tests with 250 W a card are in progress.
 - \* The stories: Anemone's figures are with thinking on, TensorFold's with thinking off. Anemone's will be repeated with thinking off.
-- \* The last quality set of TensorFold is in progress.
+
+On this page:
 
 - [In short](#in-short)
 - [What differs between the two](#what-differs-between-the-two)
@@ -41,7 +42,8 @@ they wait until the prompt is read, up to 5,784 ms, and the prompt is ready much
 5.74 s against 25.02 and 16.51.
 
 **Quality is close**, because both read the same map: a loss of 0.1030 and 0.1029 on the short prompts,
-0.3619 and 0.3603 on the 28 long ones.
+0.3619 and 0.3603 on the 28 long ones, 0.3904 and 0.3892 on the 54 others. Anemone makes the
+original's first choice a little more often.
 
 ## What differs between the two
 
@@ -560,8 +562,8 @@ The loss (NLL) is measured on the original weights' own answers and texts, lower
 | 54 short prompts: same first choice as the original, % | 97.39 | **97.40** | 97.35 | 97.35 | 97.35 | 96.90 |
 | 28 long prompts: loss (original 0.2969) | 0.3603 | **0.3589** | 0.3592 | 0.3604 | 0.3604 | 0.3619 |
 | 28 long prompts: same first choice as the original, % | 92.44 | **92.86** | 92.75 | 92.69 | 92.69 | 91.29 |
-| 54 other long prompts: loss (original 0.3255) | 0.3892 | 0.3880 | **0.3876** | 0.3892 | 0.3892 | in progress* |
-| 54 other long prompts: same first choice as the original, % | 92.11 | 92.28 | **92.53** | 92.19 | 92.19 | in progress* |
+| 54 other long prompts: loss (original 0.3255) | 0.3892 | 0.3880 | **0.3876** | 0.3892 | 0.3892 | 0.3904 |
+| 54 other long prompts: same first choice as the original, % | 92.11 | 92.28 | **92.53** | 92.19 | 92.19 | 90.79 |
 
 <details>
 <summary>Setup: 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W. Full commands, profiles, environment</summary>
@@ -905,7 +907,8 @@ What each profile sets. A word of the command wins over its profile:
   `TF_DSV41_SESSIONS=0`). A figure is the mean of the two starts' medians.
 - Writing: two starts or more; one for "long prompts". Stories and programs have 256 tokens, explanations 400.
 - Quality: Anemone's own capture; for TensorFold one pass over each text through its API, which gives the chance of each reference token but not
-  the full distribution. So there is no KL for it. [PRESETS.md](PRESETS.md#quality-against-the-original-weights) has Anemone's.
+  the full distribution. So there is no KL for it. At 80 of the 1,190 positions where its first choice differs, a separate greedy request at the same
+  place did give the original's token. [PRESETS.md](PRESETS.md#quality-against-the-original-weights) has Anemone's.
 - [BENCHMARK_COMMANDS.md](BENCHMARK_COMMANDS.md) has every Anemone command by date.
 
 ## Credits
