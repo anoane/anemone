@@ -7,13 +7,14 @@ smokes below, which retain their original option counts and qualification scope.
 The `6ecf1bb` parser contains them, but its pass over the four arrays neither
 enables nor exercises them.
 
-Use this page for the four release launch recipes: original exact, original
-balanced, EXL3 balanced and TP4_A4NX balanced (new in v0.0.10-beta). Each complete command below is checked with the
-real axis resolver and argument parser at source `fe8e9206f5d3b58bda692c53bb77fd1d52c7cb9c` (v0.0.24-beta):
-9 of 9 passed (the seven arrays that name their data files with these missing, and `original_1214` and `fitq_1214` with
-the folder missing;
-the runs over prepared 1017 maps are not repeated); at source `519227b876b268abc206d9ac9838c420af19131d` (v0.0.13-beta)
-8 of 8 passed; at source `8b4d8a74aff8d86ab59c7e03980b33a5f31f5a52` (v0.0.12-beta) 8 of 8 passed; at source `8c2ea295124957f6f73c74ac45b0e001a61a1a95` (v0.0.11-beta) 8 of 8 passed; at source `f4d79d13d47e49d1c5f685193c662a03a7f47648` (v0.0.10-beta) each passed. Four separate functional
+For checkpoint 1214 see [original PP5](#checkpoint-1214-on-pp5) and
+[the FITQ 2.0 starts](#checkpoint-1214-with-a-fitq-20-folder-pp5_fitq2-pp4_fitq2-and-tp4_fitq2).
+The original exact, original balanced and EXL3 balanced examples below use checkpoint 1017.
+`TP4_A4NX`, `PP5_A4NX` and `TP4_FITQ` still exist in this release and will be removed. See [HISTORY.md](../../HISTORY.md).
+
+The v0.0.24-beta parser check at source `fe8e9206f5d3b58bda692c53bb77fd1d52c7cb9c` passed all nine
+recorded argument arrays with the data paths missing. See [the scope of this check](#evidence-and-limits-of-this-setup-check).
+Four separate functional
 smokes, at source `6b9e276fe4da6750be46c874e5fb5c0ee2a46871` and with that source's
 arrays, started these three servers plus the optional guard: all 12 health, model-listing
 and tiny T0 Chat requests returned HTTP 200. Every Chat request completed eight
@@ -26,7 +27,7 @@ The [comparison matrix](results/COMPARISON_MATRIX.md)
 records GPU execution, identity, quality, timing and capacity separately, with
 their actual source/binary epochs. A parser pass alone establishes none of those.
 
-The commands are also available as exact argument arrays in
+The recorded parser checks are also available as exact argument arrays in
 [SERVER_PROFILE_COMMANDS.json](SERVER_PROFILE_COMMANDS.json), with environment,
 source pin and small HTTP smoke requests. The functional-smoke binary at source
 `6b9e276`, installed as `spdx_02`, has SHA256
@@ -64,7 +65,7 @@ numerical controls when comparing a measurement.
    regenerate it after moving those files. Its suffix must be `.exl3map`.
    Raw upstream `tokenizer.json` is not the converted runtime tokenizer.
 5. Use the actual backend card order on the target machine. The recorded machine
-   has four CMP 170HX cards at backend ordinals `0,1,3,4`, and the RTX PRO 6000
+   has four CMP 170HX 64 GB cards (74 SM cores each, 150 W) at backend ordinals `0,1,3,4`, and the RTX PRO 6000 (96 GB, 188 SM cores, 400 W)
    at `2`. With `CUDA_DEVICE_ORDER=PCI_BUS_ID`, verify the reported ordinals;
    another machine or visibility list can differ. Runtime Engram alone needs
    about 188.8 GiB host RAM, before other serving allocations. Startup must admit
@@ -87,10 +88,11 @@ service installation or privileged `/opt` copy is required by this example.
 | Original exact | Original PP THIN serial M1; `--exactness=exact` inserts the bounded reference controls. | One session, 512 total prompt-plus-completion tokens, text only. Official F32 logit and T0 fixture scopes are recorded; stochastic source RNG identity is unqualified. |
 | Original balanced | Original PP5, native PRO, THIN rows 8, DSpark and wide prefill. | Uses `--numerics=exact` but does **not** select strict `--exactness=exact`. Native PRO output depends on its assigned layers. Eight allocated slots and 65,536-token contexts do not establish every workload at those capacities. |
 | EXL3 balanced | Four-CMP TP4, BF16 wire, TC-MoE/head/trunk, DSpark and BATCH menu. | A separate weight family. Its shipped-default concurrent mixed identity gate failed; mixed rates are withheld. The separate guard below has narrower positive evidence. |
-| TP4_A4NX balanced | GPU split TP4_A4NX's own defaults: TP4_EXL3's engine on an A4NX map, I8X2 decode operands, relaxed numerics; at 8 sessions it reruns once to BATCH. | Opt-in and lossy against the 2.9 bpw map (golden 435 with FP16 operands: top-1 93.89 %, PPL 1.0996x of exact); no exact recipe. Eight allocated slots and 65,536-token contexts do not establish every workload at those capacities. |
-| 1214 balanced (PP5, TP4_FITQ) | Checkpoint 1214 on each split's all-balanced row from `--model_dir` (new in v0.0.14-beta). | PP5: 6 sessions of 1M, its speeds in the README; TP4_FITQ: 2 sessions of 1M by default on both maps since v0.0.17-beta (prompts in chunks of 1,024 rows), 1 with `--session_slots=1` or `--concurrency=single` (2,048 rows), its speeds and both splits' quality in the README; TP4_PRO, TP4_EXL3, TP4_A4NX and PP5_A4NX are unqualified on 1214. |
+| Original PP5, 1214 | The balanced row from `--model_dir` | Pipeline on the four CMP cards and the PRO. |
+| TP4_FITQ2, 1214 | Four tensor-parallel CMP cards | Optional PRO for sums while reading prompts. |
+| PP4_FITQ2 and PP5_FITQ2, 1214 | Whole layers on each card | PP4 uses four CMP cards. PP5 also puts layers on the PRO. |
 
-These names describe the recorded explicit launch recipes. The two balanced
+The first three names describe the recorded explicit launch recipes. The two balanced
 commands do not select a four-axis tuple. There is no `--profile=NAME` switch; an
 unset axis takes its balanced value. A command without axis flags takes every knob it does not give from its
 split's all-balanced row (the base, plus 1M context and `--session_slots=max` on serve). Both balanced commands give
@@ -155,7 +157,9 @@ with block capacity and maximum proposals both 7, the rate policy
 draft since v0.0.15, with checkpoint 1214's acceptance at every position
 (one stream 155.8 -> 164.3 tok/s at T=0, 137.9 -> 139.1 at T=1, every text
 identical). The former draft stays an explicit option: `--draft_block=5
---draft_positions=5 --draft_policy=1 --draft_session_acceptance=6`.
+--draft_positions=5 --draft_policy=1 --draft_session_acceptance=6`.\*
+
+\* outdated: measured with Anemone v0.0.15-beta on 20 December 2026 (checkpoint 1214).
 `pipeline_order=diagonal` and `pipeline_arrival=front` are the pipeline's
 v0.0.9-beta schedule (a card queues the ready visit of the least diagonal, and a
 front step's hand-off counts as sent once its copies arrived); side copies and
@@ -170,7 +174,7 @@ the cards' one queue).
 `prefix_reuse_tokens=0` reuses any prefix a slot kept, as v0.0.15 did: a repeated
 short prompt goes on from its kept tokens, and its T=0 text keeps its bits (the
 raw default 64, the TP splits', reads a kept prefix under 64 tokens again,
-except on TP4_FITQ and TP4_EXL3 where a short prompt's holds its cold read's
+except on TP4_EXL3 where a short prompt's holds its cold read's
 bits).
 `card_memory_kept_free_mib=0` adds no placement reserve;
 the full memory plan must still fit. The remaining capacity, endpoint and
@@ -298,55 +302,19 @@ Each profile can name the model folder instead of the last two arguments: `--mod
 (USAGE section 3.4). A linked pack is followed to its real path, and startup reports it; the model identity and the
 argv the profile pins are otherwise the same.
 
-### TP4_A4NX balanced
+<a id="tp4_a4nx-balanced"></a>
+<a id="checkpoint-1214-pp5-and-tp4_fitq-new-in-v0014-beta"></a>
 
-`placement=tp4_a4nx` takes the four CMPs and an A4NX map
-(codebrandes/DeepSeek-V4.1-Flash-1017-A4NX-2.2bpw, [MODEL_DATA.md](MODEL_DATA.md)); the split is the map's opt-in,
-so no `--exl3_unrated_map`. The command gives no recipe knob: `--concurrency=balanced` names the split's all-balanced
-row, whose axis tables give TP4_EXL3's measured THIN recipe on the A4NX map with I8X2 decode operands
-(`--exl3_tc_form=1`) and relaxed numerics; without the flag the row is the same. At startup the thin fit
-holds the 8 sessions asked for, the BATCH fit is asked before any weight loads, and the command runs again once with
-TP4_A4NX's concurrency=multiple set (batch_adaptive on the A4NX map, prompt order 3) when BATCH holds them, as it does
-here. Drop `--context_tokens`, `--generated_tokens` and `--session_slots` to serve 1M sessions: 5 fit, on BATCH at
-1,024 wide rows. Its outputs are not TP4_EXL3's (another map), and it is never another split's default.
+### Checkpoint 1214 on PP5
 
-```sh
-CUDA_DEVICE_ORDER=PCI_BUS_ID ./build/release/anemone serve \
-  --placement=tp4_a4nx \
-  --concurrency=balanced \
-  --reasoning_effort=0 \
-  --context_tokens=65536 \
-  --generated_tokens=65536 \
-  --session_slots=8 \
-  --model_alias=anemone \
-  --bind_address=127.0.0.1 \
-  --port=8321 \
-  --temperature=1 \
-  --top_p=1 \
-  /opt/anemone/data/tokenizer.bin /opt/anemone/data/a4nx.exl3map
-```
+DeepSeek-V4.1-Flash-1214 (revision `8108c1f4`, [MODEL_DATA.md](MODEL_DATA.md)) is served from its own data folder.
+`--model_dir` names the folder with `tokenizer.bin` and `original.anemone`. The optional `original_1214` array
+in [SERVER_PROFILE_COMMANDS.json](SERVER_PROFILE_COMMANDS.json) selects the balanced row with the default
+1,048,576-token context and as many sessions as fit. The v0.0.14-beta check of that array served all 12 smoke
+requests, including images, with the page cache warm. It was ready in 53.4 s.\*
 
-### Checkpoint 1214: PP5 and TP4_FITQ (new in v0.0.14-beta)
+\* outdated: measured with executable `ec753bc6` of v0.0.14-beta on 14 December 2026 (checkpoint 1214).
 
-DeepSeek-V4.1-Flash-1214 (revision `8108c1f4`, [MODEL_DATA.md](MODEL_DATA.md)) is served from its own data folder:
-`--model_dir` names it (`tokenizer.bin` and `original.anemone`; TP4_FITQ's map `fitq.exl3map`, the 1214 FITQ map, beside
-them). Both commands give no recipe knob: `--concurrency=balanced` names the split's all-balanced row (without the flag
-the row is the same), with the default 1,048,576-token context and as many sessions as fit. The arrays are
-`original_1214` and `fitq_1214` (optional) in [SERVER_PROFILE_COMMANDS.json](SERVER_PROFILE_COMMANDS.json). The recipes
-above, their evidence and every measurement on this page are checkpoint 1017's. On 1214, TP4_PRO, TP4_EXL3, TP4_A4NX and
-PP5_A4NX are unqualified: TP4_PRO would load the 1214 pack (the same two files as PP5) but has no 1214 gate or
-measurement, no A4NX map of 1214 exists, and TP4_EXL3 runs a public EXL3 map of 1214 with `--exl3_unrated_map=1`
-([MODEL_DATA.md](MODEL_DATA.md)). The two arrays passed the parser of the v0.0.13-beta release
-executable (SHA-256 `54a8abaf…`) and of the v0.0.14-beta release executable (SHA-256 `764ccbe3…`) with the folder
-missing: each resolved its split's all-balanced row and stopped at the folder's resolution, before any file, card or
-socket. `original_1214` served the 12 smoke requests (text, Engram, thinking, tool calls, an image, drafted prose, code
-and JSON) on 14 December 2026 on the executable `ec753bc6`, whose code is v0.0.14-beta's (it differs from v0.0.14-beta's
-release executable `764ccbe3` only in its GNU build ID and the two version digits, 22 bytes): 12 of 12 passed, 6
-sessions of 1M, ready in 53.4 s with the page cache warm, every answer the v0.0.13-beta executable's (the tool-call IDs
-aside, which carry the server's start time). TP4_FITQ on the published 1214 hybrid map answered the 11 text requests of
-the same set on both executables (15 December 2026); an image request is refused there, as on every TP split without
-`--tp_images=1`: with 400 `images_not_supported` since v0.0.15-beta, with HTTP 500 before. Speeds and quality:
-README.md.
 
 ```sh
 CUDA_DEVICE_ORDER=PCI_BUS_ID ./build/release/anemone serve \
@@ -361,31 +329,17 @@ CUDA_DEVICE_ORDER=PCI_BUS_ID ./build/release/anemone serve \
   --model_dir=/opt/anemone/data_1214
 ```
 
-```sh
-CUDA_DEVICE_ORDER=PCI_BUS_ID ./build/release/anemone serve \
-  --placement=tp4_fitq \
-  --concurrency=balanced \
-  --reasoning_effort=0 \
-  --model_alias=DeepSeek-V4.1-Flash-1214 \
-  --bind_address=127.0.0.1 \
-  --port=8321 \
-  --temperature=1 \
-  --top_p=1 \
-  --model_dir=/opt/anemone/data_1214
-```
 
 ### Checkpoint 1214 with a FITQ 2.0 folder: PP5_FITQ2, PP4_FITQ2 and TP4_FITQ2
 
 All take the routed experts from a FITQ 2.0 folder and everything else from checkpoint 1214's `original.anemone`: R&D,
 opt-in and lossy. `--fitq2_dir` names the FITQ 2.0 folder ([MODEL_DATA.md](MODEL_DATA.md#a-fitq-20-folder)), the last
 two arguments the tokenizer's tables and the pack. Where the folder lies as `fitq2/` beside the pack,
-`--model_dir=/opt/anemone/data_1214` in place of all three gives the same start (since v0.0.23-beta). PP5_FITQ2 needs the four CMP cards and the
-PRO, PP4_FITQ2 and TP4_FITQ2 the four CMP cards alone. The commands give no recipe knob: 1,048,576 tokens of context
-and as many sessions as fit: with the 2.60 bpw folder of revision `7909f6e2` 18 on PP5_FITQ2, 10 on PP4_FITQ2 and 4 on
-TP4_FITQ2, with the 3.25 bpw folder of revision `41d8f8f3` 16, 2 and 1. For several users of the 3.25 bpw folder take
-PP5_FITQ2.
-PP4_FITQ2 (`--placement=pp4_fitq2`, the rest of the command as below) is PP5_FITQ2's pipeline without the PRO: all 40
-layers from the folder, PP5_FITQ2's defaults, and the four cards found without `--card_order`. The arrays are
+`--model_dir=/opt/anemone/data_1214` in place of all three gives the same start (since v0.0.23-beta).
+The two explicit examples below use the 2.60 map. See the table for each 3.25 preset.
+For several users of the 3.25 bpw folder take PP5_FITQ2.
+PP4_FITQ2 is PP5_FITQ2's pipeline without the PRO. It takes all 40 layers' routed
+experts from the folder, uses PP5_FITQ2's defaults and finds the four cards without `--card_order`. The arrays are
 `fitq2_1214_pp5` and `fitq2_1214_tp4` (optional) in [SERVER_PROFILE_COMMANDS.json](SERVER_PROFILE_COMMANDS.json).
 
 ```sh
@@ -415,6 +369,102 @@ CUDA_DEVICE_ORDER=PCI_BUS_ID ./build/release/anemone serve \
   --fitq2_dir=/opt/anemone/data_1214/fitq2 \
   /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone
 ```
+
+`$DATA` holds `tokenizer.bin` and `original.anemone` for checkpoint 1214.
+`$MAP_260` and `$MAP_325` name [Morrowmake's 2.60 bpw](https://huggingface.co/Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw)
+and [AdrienBrault's 3.25 bpw](https://huggingface.co/AdrienBrault/DeepSeek-V4.1-Flash-1214-FITQ2-3.25bpw) folders.
+The RTX PRO 6000 is visible as card 2 in these commands. Check your card numbers before starting.
+
+On PP4_FITQ2 and PP5_FITQ2 the fast preset gives `--wide_rows=2048 --prefill_fast_math=1`.
+On TP4_FITQ2 it gives `--exactness=fast`. With the 3.25 map on four cards it also gives
+`--concurrency=multiple --wide_rows=2048 --prefill_join_tail=0 --prefill_fast_math=17`.
+With that map and the PRO, `--wide_rows=2048 --tp_sum_card=2` selects multiple by default.
+Add `--exactness=fast` for fast. Fast can change answers.
+
+The table gives the actual starts of 30 December 2026 on v0.0.24-beta, including the `_long` layouts.
+These are the writing tests at temperature 0. For the boot scripts and a service with a key file see
+[PRESETS.md](../../PRESETS.md). The [usage guide](../../USAGE.md#four-cmp-170hx-and-an-rtx-pro-6000-the-fastest-start)
+describes the fast prompt settings from [Zack (@ZackO2o)](https://github.com/ZackO2o)'s
+[MoNaiZi-170HX](https://github.com/ZackO2o/MoNaiZi-170HX).
+
+| Preset | Sessions of 1,048,576 tokens | Rows per prompt chunk |
+| --- | --- | --- |
+| Original PP5 | 6 | 1,024 |
+| `tp4_fitq2`, 2.60 map | 4 | 2,048 |
+| `tp4_fitq2_fast`, 2.60 map | 4 | 4,096 |
+| `tp4_fitq2_pro`, 2.60 map | 4 | 4,096 |
+| `tp4_fitq2_pro_fast`, 2.60 map | 4 | 4,096 |
+| `pp4_fitq2`, 2.60 map | 10 | 1,024 |
+| `pp4_fitq2_fast`, 2.60 map | 9 | 2,048 |
+| `pp4_fitq2_long`, 2.60 map | 6 | 2,048 |
+| `pp5_fitq2`, 2.60 map | 18 | 1,024 |
+| `pp5_fitq2_fast`, 2.60 map | 18 | 2,048 |
+| `pp5_fitq2_long`, 2.60 map | 11 | 2,048 |
+| `tp4_fitq2`, 3.25 map | 1 | 2,048 |
+| `tp4_fitq2_fast`, 3.25 map | 1 | 2,048 |
+| `tp4_fitq2_pro`, 3.25 map | 1 | 2,048 |
+| `tp4_fitq2_pro_fast`, 3.25 map | 1 | 2,048 |
+| `pp4_fitq2`, 3.25 map | 2 | 2,048 |
+| `pp4_fitq2_fast`, 3.25 map | 2 | 2,048 |
+| `pp4_fitq2_long`, 3.25 map | 2 | 2,048 |
+| `pp5_fitq2`, 3.25 map | 16 | 1,024 |
+| `pp5_fitq2_fast`, 3.25 map | 15 | 2,048 |
+| `pp5_fitq2_long`, 3.25 map | 8 | 2,048 |
+
+<details>
+<summary>Setup: 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W; with the PRO and on PP5 also 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, PCIe Gen5 x16), limited to 400 W. Full commands, profiles, environment</summary>
+
+- **Cards:** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W; with the PRO and on PP5 also 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, PCIe Gen5 x16), limited to 400 W
+- **Host:** AMD EPYC 9J14 (96 cores), 503 GiB RAM, driver 615.71.09, CUDA 13.5.37
+- **Anemone:** v0.0.24-beta, SHA-256 `be38aacd…`, 1,048,576 tokens a session. Environment: `CUDA_DEVICE_ORDER=PCI_BUS_ID`. The engine reads no environment variable for its settings
+
+| Preset | Full server command | Profile |
+| --- | --- | --- |
+| PP5, original weights | `anemone serve --placement=pp5 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 $DATA/tokenizer.bin $DATA/original.anemone` | 1 |
+| `tp4_fitq2`, 2.60 map | `anemone serve --placement=tp4_fitq2 --fitq2_dir=$MAP_260 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 $DATA/tokenizer.bin $DATA/original.anemone` | 2 |
+| `tp4_fitq2_fast`, 2.60 map | `anemone serve --placement=tp4_fitq2 --fitq2_dir=$MAP_260 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --exactness=fast $DATA/tokenizer.bin $DATA/original.anemone` | 3 |
+| `tp4_fitq2_pro`, 2.60 map | `anemone serve --placement=tp4_fitq2 --fitq2_dir=$MAP_260 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --tp_sum_card=2 $DATA/tokenizer.bin $DATA/original.anemone` | 4 |
+| `tp4_fitq2_pro_fast`, 2.60 map | `anemone serve --placement=tp4_fitq2 --fitq2_dir=$MAP_260 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --tp_sum_card=2 --exactness=fast $DATA/tokenizer.bin $DATA/original.anemone` | 5 |
+| `pp4_fitq2`, 2.60 map | `anemone serve --placement=pp4_fitq2 --fitq2_dir=$MAP_260 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 $DATA/tokenizer.bin $DATA/original.anemone` | 6 |
+| `pp4_fitq2_fast`, 2.60 map | `anemone serve --placement=pp4_fitq2 --fitq2_dir=$MAP_260 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --wide_rows=2048 --prefill_fast_math=1 $DATA/tokenizer.bin $DATA/original.anemone` | 7 |
+| `pp4_fitq2_long`, 2.60 map | `anemone serve --placement=pp4_fitq2 --fitq2_dir=$MAP_260 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --wide_rows=2048 --prefill_fast_math=1 "--layout=vision: card 2; embedding: card 0; layers 0..4: card 0; layers 5..9: card 1; layers 10..14: card 2; layers 15..19: card 3; layers 20..25: card 0; layers 26..30: card 1; layers 31..35: card 2; layers 36..39: card 3; head: card 3; draft head: card 3" $DATA/tokenizer.bin $DATA/original.anemone` | 7 |
+| `pp5_fitq2`, 2.60 map | `anemone serve --placement=pp5_fitq2 --fitq2_dir=$MAP_260 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 $DATA/tokenizer.bin $DATA/original.anemone` | 8 |
+| `pp5_fitq2_fast`, 2.60 map | `anemone serve --placement=pp5_fitq2 --fitq2_dir=$MAP_260 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --wide_rows=2048 --prefill_fast_math=1 $DATA/tokenizer.bin $DATA/original.anemone` | 9 |
+| `pp5_fitq2_long`, 2.60 map | `anemone serve --placement=pp5_fitq2 --fitq2_dir=$MAP_260 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --wide_rows=2048 --prefill_fast_math=1 "--layout=vision: card 2; embedding: card 0; layers 0..4: card 0; layers 5..9: card 1; layers 10..14: card 2; layers 15..19: card 3; layers 20..21: card 0; layers 22..23: card 1; layers 24..25: card 2; layers 26..27: card 3; layers 28..39: card 4; head: card 4; draft head: card 4" --fitq2_original_from=40 $DATA/tokenizer.bin $DATA/original.anemone` | 10 |
+| `tp4_fitq2`, 3.25 map | `anemone serve --placement=tp4_fitq2 --concurrency=multiple --wide_rows=2048 --fitq2_dir=$MAP_325 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 $DATA/tokenizer.bin $DATA/original.anemone` | 11 |
+| `tp4_fitq2_fast`, 3.25 map | `anemone serve --placement=tp4_fitq2 --concurrency=multiple --exactness=fast --wide_rows=2048 --prefill_join_tail=0 --prefill_fast_math=17 --fitq2_dir=$MAP_325 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 $DATA/tokenizer.bin $DATA/original.anemone` | 12 |
+| `tp4_fitq2_pro`, 3.25 map | `anemone serve --placement=tp4_fitq2 --tp_sum_card=2 --wide_rows=2048 --fitq2_dir=$MAP_325 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 $DATA/tokenizer.bin $DATA/original.anemone` | 11 |
+| `tp4_fitq2_pro_fast`, 3.25 map | `anemone serve --placement=tp4_fitq2 --tp_sum_card=2 --exactness=fast --wide_rows=2048 --fitq2_dir=$MAP_325 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 $DATA/tokenizer.bin $DATA/original.anemone` | 13 |
+| `pp4_fitq2`, 3.25 map | `anemone serve --placement=pp4_fitq2 --fitq2_dir=$MAP_325 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --concurrency=single --wide_rows=2048 $DATA/tokenizer.bin $DATA/original.anemone` | 14 |
+| `pp4_fitq2_fast`, 3.25 map | `anemone serve --placement=pp4_fitq2 --fitq2_dir=$MAP_325 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --concurrency=single --wide_rows=2048 --prefill_fast_math=1 $DATA/tokenizer.bin $DATA/original.anemone` | 14 |
+| `pp4_fitq2_long`, 3.25 map | `anemone serve --placement=pp4_fitq2 --fitq2_dir=$MAP_325 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --concurrency=single --wide_rows=2048 --prefill_fast_math=1 "--layout=vision: card 2; embedding: card 0; layers 0..6: card 0; layers 7..13: card 1; layers 14..23: card 2; layers 24..28: card 0; layers 29..31: card 1; layers 32..39: card 3; head: card 3; draft head: card 3" $DATA/tokenizer.bin $DATA/original.anemone` | 14 |
+| `pp5_fitq2`, 3.25 map | `anemone serve --placement=pp5_fitq2 --fitq2_dir=$MAP_325 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --concurrency=balanced $DATA/tokenizer.bin $DATA/original.anemone` | 8 |
+| `pp5_fitq2_fast`, 3.25 map | `anemone serve --placement=pp5_fitq2 --fitq2_dir=$MAP_325 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --concurrency=balanced --wide_rows=2048 --prefill_fast_math=1 $DATA/tokenizer.bin $DATA/original.anemone` | 9 |
+| `pp5_fitq2_long`, 3.25 map | `anemone serve --placement=pp5_fitq2 --fitq2_dir=$MAP_325 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --concurrency=balanced --wide_rows=2048 --prefill_fast_math=1 "--layout=vision: card 2; embedding: card 0; layers 0..4: card 0; layers 5..9: card 1; layers 10..14: card 2; layers 15..19: card 3; layers 20..21: card 0; layers 22..23: card 1; layers 24..25: card 2; layers 26..27: card 3; layers 28..39: card 4; head: card 4; draft head: card 4" $DATA/tokenizer.bin $DATA/original.anemone` | 10 |
+
+What each profile sets. A word of the command wins over its profile:
+
+1. `pp5`, category/exactness/concurrency/focus = balanced/balanced/balanced/balanced; it sets `--card_order=0,1,3,4,2`, `--rows=8`, `--wide_rows=1024`, `--prefill_cone=1`, `--step_graphs=1`, `--speculative=2`, `--draft_positions=7`, `"--layout=vision: card 0; embedding: card 0; layers 0..7: card 0; layers 8..13, 21: card 1; layers 14..20: card 2; layers 22..28: card 3; layers 29..39: card 4; head: card 4; draft head: card 4"`, `--draft_block=7`, `--draft_sampled_block=5`, `--draft_policy=2`, `--draft_base_us=14430`, `--draft_tail_us=1600`, `--draft_row_us=1450`, `--draft_round_steps=2`, `--pipeline_order=diagonal`, `--pipeline_arrival=front`, `--prefill_prompt_chunks=1`, `--decode_lane=5`, `--prefix_reuse_tokens=0`
+2. `tp4_fitq2`, category/exactness/concurrency/focus = balanced/balanced/balanced/balanced; it sets `--numerics=relaxed`, `--cmp_order=reference`, `--tp_wire_bf16=1`, `--rows=8`, `--wide_rows=2048`, `--full_steps=1`, `--prefill_cone=1`, `--chunks_in_flight=1`, `--pipeline_steps=1`, `--step_graphs=1`, `--exl3_tc_moe=1`, `--tp_head_mma=1`, `--tp_trunk_mma=1`, `--tp_ordered_wide=1`, `--tp_head_shards=1`, `--tp_head_stream=1`, `--tp_draft_shards=1`, `--exl3_expert_rotation=4`, `--speculative=2`, `--draft_block=5`, `--draft_positions=5`, `--draft_learned_acceptance=1`, `--draft_base_us=13000`, `--draft_tail_us=0`, `--draft_row_us=1200`, `--tp_split_least_rows=512`, `--card_memory_kept_free_mib=0`, `--batch_rows=8,8,8,12,16,24,32,48`, `--batch_verifiers=1,2,4,4,4,4,8,8`, `--batch_wide_head=1`, `--batch_draft_rows=1`, `--draft_session_acceptance=0`, `--batch_plan_ties=0`, `--exl3_tc_product_blocks=0`, `--tp_decode_round_once=0`, `--official_hc_rows=0`, `--tp_draft_layers=1`, `--tp_parallel_launch=2`, `--prefill_first=1`, `--prefill_decode_rows=1024`, `--prefill_decode_rounds=1`, `--prefill_decode_waiters=0`, `--prefill_order=3`
+3. `tp4_fitq2`, category/exactness/concurrency/focus = balanced/fast/balanced/balanced; it sets `--wide_rows=4096`, `--prefill_fast_math=49`, `--prefill_join_tail=3`, `--numerics=relaxed`, `--cmp_order=reference`, `--tp_wire_bf16=1`, `--rows=8`, `--full_steps=1`, `--prefill_cone=1`, `--chunks_in_flight=1`, `--pipeline_steps=1`, `--step_graphs=1`, `--exl3_tc_moe=1`, `--tp_head_mma=1`, `--tp_trunk_mma=1`, `--tp_ordered_wide=1`, `--tp_head_shards=1`, `--tp_head_stream=1`, `--tp_draft_shards=1`, `--exl3_expert_rotation=4`, `--speculative=2`, `--draft_block=5`, `--draft_positions=5`, `--draft_learned_acceptance=1`, `--draft_base_us=13000`, `--draft_tail_us=0`, `--draft_row_us=1200`, `--tp_split_least_rows=512`, `--card_memory_kept_free_mib=0`, `--batch_rows=8,8,8,12,16,24,32,48`, `--batch_verifiers=1,2,4,4,4,4,8,8`, `--batch_wide_head=1`, `--batch_draft_rows=1`, `--draft_session_acceptance=0`, `--batch_plan_ties=0`, `--exl3_tc_product_blocks=0`, `--tp_decode_round_once=0`, `--official_hc_rows=0`, `--tp_draft_layers=1`, `--tp_parallel_launch=2`, `--prefill_first=1`, `--prefill_decode_rows=1024`, `--prefill_decode_rounds=1`, `--prefill_decode_waiters=0`, `--prefill_order=3`
+4. `tp4_fitq2`, category/exactness/concurrency/focus = balanced/balanced/multiple/balanced; it sets `--wide_rows=4096`, `--numerics=relaxed`, `--cmp_order=reference`, `--tp_wire_bf16=1`, `--rows=8`, `--full_steps=1`, `--prefill_cone=1`, `--chunks_in_flight=1`, `--pipeline_steps=1`, `--step_graphs=1`, `--exl3_tc_moe=1`, `--tp_head_mma=1`, `--tp_trunk_mma=1`, `--tp_ordered_wide=1`, `--tp_head_shards=1`, `--tp_head_stream=1`, `--tp_draft_shards=1`, `--exl3_expert_rotation=4`, `--speculative=2`, `--draft_block=5`, `--draft_positions=5`, `--draft_learned_acceptance=1`, `--draft_base_us=13000`, `--draft_tail_us=0`, `--draft_row_us=1200`, `--tp_split_least_rows=512`, `--card_memory_kept_free_mib=0`, `--batch_rows=8,8,8,12,16,24,32,48`, `--batch_verifiers=1,2,4,4,4,4,8,8`, `--batch_wide_head=1`, `--batch_draft_rows=1`, `--draft_session_acceptance=0`, `--batch_plan_ties=0`, `--exl3_tc_product_blocks=0`, `--tp_decode_round_once=0`, `--official_hc_rows=0`, `--tp_draft_layers=1`, `--tp_parallel_launch=2`, `--prefill_first=1`, `--prefill_decode_rows=1024`, `--prefill_decode_rounds=1`, `--prefill_decode_waiters=0`, `--prefill_order=3`
+5. `tp4_fitq2`, category/exactness/concurrency/focus = balanced/fast/multiple/balanced; it sets `--wide_rows=4096`, `--prefill_fast_math=61`, `--prefill_join_tail=3`, `--numerics=relaxed`, `--cmp_order=reference`, `--tp_wire_bf16=1`, `--rows=8`, `--full_steps=1`, `--prefill_cone=1`, `--chunks_in_flight=1`, `--pipeline_steps=1`, `--step_graphs=1`, `--exl3_tc_moe=1`, `--tp_head_mma=1`, `--tp_trunk_mma=1`, `--tp_ordered_wide=1`, `--tp_head_shards=1`, `--tp_head_stream=1`, `--tp_draft_shards=1`, `--exl3_expert_rotation=4`, `--speculative=2`, `--draft_block=5`, `--draft_positions=5`, `--draft_learned_acceptance=1`, `--draft_base_us=13000`, `--draft_tail_us=0`, `--draft_row_us=1200`, `--tp_split_least_rows=512`, `--card_memory_kept_free_mib=0`, `--batch_rows=8,8,8,12,16,24,32,48`, `--batch_verifiers=1,2,4,4,4,4,8,8`, `--batch_wide_head=1`, `--batch_draft_rows=1`, `--draft_session_acceptance=0`, `--batch_plan_ties=0`, `--exl3_tc_product_blocks=0`, `--tp_decode_round_once=0`, `--official_hc_rows=0`, `--tp_draft_layers=1`, `--tp_parallel_launch=2`, `--prefill_first=1`, `--prefill_decode_rows=1024`, `--prefill_decode_rounds=1`, `--prefill_decode_waiters=0`, `--prefill_order=3`
+6. `pp4_fitq2`, category/exactness/concurrency/focus = balanced/balanced/balanced/balanced; it sets `--rows=8`, `--wide_rows=1024`, `--prefill_cone=1`, `--step_graphs=1`, `--speculative=2`, `--draft_positions=5`, `--draft_session_acceptance=6`, `--pipeline_order=diagonal`, `--pipeline_arrival=front`, `--prefill_prompt_chunks=1`, `--prefix_reuse_tokens=0`, `--draft_probe_rounds=3`
+7. `pp4_fitq2`, category/exactness/concurrency/focus = balanced/balanced/balanced/balanced; it sets `--rows=8`, `--prefill_cone=1`, `--step_graphs=1`, `--speculative=2`, `--draft_positions=5`, `--draft_session_acceptance=6`, `--pipeline_order=diagonal`, `--pipeline_arrival=front`, `--prefill_prompt_chunks=1`, `--prefix_reuse_tokens=0`, `--draft_probe_rounds=3`
+8. `pp5_fitq2`, category/exactness/concurrency/focus = balanced/balanced/balanced/balanced; it sets `--card_order=0,1,3,4,2`, `--rows=8`, `--wide_rows=1024`, `--prefill_cone=1`, `--step_graphs=1`, `--speculative=2`, `--draft_positions=5`, `"--layout=vision: card 0; embedding: card 0; layers 0..7: card 0; layers 8..13, 21: card 1; layers 14..20: card 2; layers 22..28: card 3; layers 29..39: card 4; head: card 4; draft head: card 4"`, `--draft_session_acceptance=6`, `--pipeline_order=diagonal`, `--pipeline_arrival=front`, `--prefill_prompt_chunks=1`, `--prefix_reuse_tokens=0`, `--draft_probe_rounds=3`
+9. `pp5_fitq2`, category/exactness/concurrency/focus = balanced/balanced/balanced/balanced; it sets `--card_order=0,1,3,4,2`, `--rows=8`, `--prefill_cone=1`, `--step_graphs=1`, `--speculative=2`, `--draft_positions=5`, `"--layout=vision: card 0; embedding: card 0; layers 0..7: card 0; layers 8..13, 21: card 1; layers 14..20: card 2; layers 22..28: card 3; layers 29..39: card 4; head: card 4; draft head: card 4"`, `--draft_session_acceptance=6`, `--pipeline_order=diagonal`, `--pipeline_arrival=front`, `--prefill_prompt_chunks=1`, `--prefix_reuse_tokens=0`, `--draft_probe_rounds=3`
+10. `pp5_fitq2`, category/exactness/concurrency/focus = balanced/balanced/balanced/balanced; it sets `--card_order=0,1,3,4,2`, `--rows=8`, `--prefill_cone=1`, `--step_graphs=1`, `--speculative=2`, `--draft_positions=5`, `--draft_session_acceptance=6`, `--pipeline_order=diagonal`, `--pipeline_arrival=front`, `--prefill_prompt_chunks=1`, `--prefix_reuse_tokens=0`, `--draft_probe_rounds=3`
+11. `tp4_fitq2`, category/exactness/concurrency/focus = balanced/balanced/multiple/balanced; it sets `--numerics=relaxed`, `--cmp_order=reference`, `--tp_wire_bf16=1`, `--rows=8`, `--full_steps=1`, `--prefill_cone=1`, `--chunks_in_flight=1`, `--pipeline_steps=1`, `--step_graphs=1`, `--exl3_tc_moe=1`, `--tp_head_mma=1`, `--tp_trunk_mma=1`, `--tp_ordered_wide=1`, `--tp_head_shards=1`, `--tp_head_stream=1`, `--tp_draft_shards=1`, `--exl3_expert_rotation=4`, `--speculative=2`, `--draft_block=5`, `--draft_positions=5`, `--draft_learned_acceptance=1`, `--draft_base_us=13000`, `--draft_tail_us=0`, `--draft_row_us=1200`, `--tp_split_least_rows=512`, `--card_memory_kept_free_mib=0`, `--batch_rows=8,8,8,12,16,24,32,48`, `--batch_verifiers=1,2,4,4,4,4,8,8`, `--batch_wide_head=1`, `--batch_draft_rows=1`, `--draft_session_acceptance=0`, `--batch_plan_ties=0`, `--exl3_tc_product_blocks=0`, `--tp_decode_round_once=0`, `--official_hc_rows=0`, `--tp_draft_layers=1`, `--tp_parallel_launch=2`, `--prefill_first=1`, `--prefill_decode_rows=1024`, `--prefill_decode_rounds=1`, `--prefill_decode_waiters=0`, `--prefill_order=3`
+12. `tp4_fitq2`, category/exactness/concurrency/focus = balanced/fast/multiple/balanced; it sets `--numerics=relaxed`, `--cmp_order=reference`, `--tp_wire_bf16=1`, `--rows=8`, `--full_steps=1`, `--prefill_cone=1`, `--chunks_in_flight=1`, `--pipeline_steps=1`, `--step_graphs=1`, `--exl3_tc_moe=1`, `--tp_head_mma=1`, `--tp_trunk_mma=1`, `--tp_ordered_wide=1`, `--tp_head_shards=1`, `--tp_head_stream=1`, `--tp_draft_shards=1`, `--exl3_expert_rotation=4`, `--speculative=2`, `--draft_block=5`, `--draft_positions=5`, `--draft_learned_acceptance=1`, `--draft_base_us=13000`, `--draft_tail_us=0`, `--draft_row_us=1200`, `--tp_split_least_rows=512`, `--card_memory_kept_free_mib=0`, `--batch_rows=8,8,8,12,16,24,32,48`, `--batch_verifiers=1,2,4,4,4,4,8,8`, `--batch_wide_head=1`, `--batch_draft_rows=1`, `--draft_session_acceptance=0`, `--batch_plan_ties=0`, `--exl3_tc_product_blocks=0`, `--tp_decode_round_once=0`, `--official_hc_rows=0`, `--tp_draft_layers=1`, `--tp_parallel_launch=2`, `--prefill_first=1`, `--prefill_decode_rows=1024`, `--prefill_decode_rounds=1`, `--prefill_decode_waiters=0`, `--prefill_order=3`
+13. `tp4_fitq2`, category/exactness/concurrency/focus = balanced/fast/multiple/balanced; it sets `--prefill_fast_math=29`, `--numerics=relaxed`, `--cmp_order=reference`, `--tp_wire_bf16=1`, `--rows=8`, `--full_steps=1`, `--prefill_cone=1`, `--chunks_in_flight=1`, `--pipeline_steps=1`, `--step_graphs=1`, `--exl3_tc_moe=1`, `--tp_head_mma=1`, `--tp_trunk_mma=1`, `--tp_ordered_wide=1`, `--tp_head_shards=1`, `--tp_head_stream=1`, `--tp_draft_shards=1`, `--exl3_expert_rotation=4`, `--speculative=2`, `--draft_block=5`, `--draft_positions=5`, `--draft_learned_acceptance=1`, `--draft_base_us=13000`, `--draft_tail_us=0`, `--draft_row_us=1200`, `--tp_split_least_rows=512`, `--card_memory_kept_free_mib=0`, `--batch_rows=8,8,8,12,16,24,32,48`, `--batch_verifiers=1,2,4,4,4,4,8,8`, `--batch_wide_head=1`, `--batch_draft_rows=1`, `--draft_session_acceptance=0`, `--batch_plan_ties=0`, `--exl3_tc_product_blocks=0`, `--tp_decode_round_once=0`, `--official_hc_rows=0`, `--tp_draft_layers=1`, `--tp_parallel_launch=2`, `--prefill_first=1`, `--prefill_decode_rows=1024`, `--prefill_decode_rounds=1`, `--prefill_decode_waiters=0`, `--prefill_order=3`
+14. `pp4_fitq2`, category/exactness/concurrency/focus = balanced/balanced/single/balanced; it sets `--prefill_cone=1`, `--step_graphs=1`, `--speculative=2`, `--pipeline_order=diagonal`, `--pipeline_arrival=front`, `--prefill_prompt_chunks=1`, `--prefix_reuse_tokens=0`, `--rows=8`, `--draft_block=7`, `--draft_positions=7`, `--draft_sampled_block=5`, `--draft_policy=2`, `--draft_base_us=14430`, `--draft_tail_us=1600`, `--draft_row_us=1450`, `--draft_round_steps=2`, `--draft_session_acceptance=0`
+
+</details>
+
+\* outdated or in progress on 30 December 2026. New runs cover original PP5 at the ten prompt
+lengths and in quality, both usual and fast, and four CMP cards at 250 W. The current TP4_EXL3 map is
+LibertAIDAI's 2.9 bpw map. Another public map is being chosen.
+Use `--exl3_unrated_map=1` for that 1214 EXL3 map. The EXL3 commands above and the guard below use 1017.
 
 ### Separate EXL3 prompt-chunk guard
 
@@ -455,8 +505,7 @@ shrunk. No axis set pins the context or the slots, so concurrency=balanced adds 
 prints `N session(s) fit at C tokens of context on this split; a shorter --context_tokens gives more` (where
 TP4_PRO's served bound holds the count, it ends `this GPU split serves at most N at this context (its served bound)`
 instead). Since 13 Dec 2026 the line ends with `; card free MiB at the fit 0: F ...`, each card's free memory as the
-fit read it: the fit counts every process's memory, so another process's memory at that moment (another process's
-900 MiB on a CMP took 2 sessions at 128K on TP4_FITQ) shows there. Before the arenas open each card is read again, and a
+fit read it: the fit counts every process's memory, so another process's memory at that moment shows there. Before the arenas open each card is read again, and a
 card that lost more than the fit's slack plus 64 MiB since the fit refuses the start with a line naming the card and
 the shortfall. TP4_EXL3
 concurrency=multiple runs BATCH on serve up to `--session_slots=32`, 8 sessions a step and more of them in turns (max:
@@ -480,13 +529,10 @@ boundaries; this adds no arithmetic change, accuracy claim or empirical error
 tolerance. On PP5, `--exactness=fast` adds the split's fast set: the pool's FP4
 records (`--attention_pool_fp4=1`: each pool entry as the reference's 288-byte
 record, lossy with its measured loss) and, under focus=prefill, the PR layout
-that spends the memory they free (SERVING.md's tuple map). On TP4_FITQ,
-`--exactness=fast` with `--category=code` adds `--fitq_decode_integer_sums=5`:
-the FITQ decode MoE's gate/up sums as exact integers and the down's sums rounded
-once to FP32 at every row (lossy against the balanced tuple's sums:
-heldout_dev_v1's KL and top-1 at noise, NLL lower; code +2.4 to +4.8 % end to
-end, while prose lost 7 to 11 % through draft acceptance, so its other
-categories' fast tuples equal their balanced tuples; the knob catalog's row).
+that spends the memory they free (SERVING.md's tuple map).
+The [FITQ 2.0 presets](../../PRESETS.md#what-fast-switches) use the fast axis on TP4_FITQ2 and explicit
+prompt options on the pipelines. On TP4_FITQ2 adding `--category=code` to the fast axis also inserts
+`--fitq_decode_integer_sums=5`. The presets leave the category at balanced.
 Held balanced tuples
 remain held at fast; other lossy routes still require their own numerical and
 speed gates. Strict original-reference exactness retains its separate execution
@@ -517,7 +563,9 @@ TP4_PRO at pipeline depth 2 with 1 serving slot (session0) wins structured/code/
 tok/s versus250.51/193.00/131.28 for bankedPP5/session6, with identical outputs.
 GPU split TP4_PRO's concurrency=single set is therefore that recipe, including fast compatibility.
 The banked recipe retains much lower TTFT (about14.5–18ms versus75–103ms), but
-this does not admit a held TTFT or joint tuple.
+this does not admit a held TTFT or joint tuple.\*
+
+\* outdated: measured with the November 2026 development builds (checkpoint 1017, individual run date not recorded).
 
 The generated original_pp_banked_single declaration retains the complete raw
 PP5 recipe: original_head_offload2, draft=dspark, pipeline5,8allocated slots,
@@ -646,7 +694,7 @@ serve takes `--session_slots=max` and 1M context when they are omitted.
 | [--wide_rows](../../USAGE.md#knob-wide_rows): 0..4096. Prepare a wide prefill program of this many rows; zero disables it. | 0 | 0 | 1024 | 1024 |
 | [--rows](../../USAGE.md#knob-rows): 1..8. Set ordinary THIN step row capacity (and proposal capacity minus one). | 1 | 1 | 8 | 8 |
 | [--context_tokens](../../USAGE.md#knob-context_tokens) `C`: 1..1048576, a multiple of 16. Allocate the maximum prompt-plus-generation context per slot. | 1048576 | 512 | 65536 | 65536 |
-| [--layout](../../USAGE.md#knob-layout): &lt;=4096-byte statements joined by semicolon+space: &lt;units&gt;: card &lt;c&gt; or experts kept: &lt;units&gt;: &lt;n&gt;. Override the pipeline splits' (PP5, PP5_A4NX, PP5_FITQ2) unit placement. | unset | PP5 map | PP5 map | unset (I) |
+| [--layout](../../USAGE.md#knob-layout): &lt;=4096-byte statements joined by semicolon+space: &lt;units&gt;: card &lt;c&gt; or experts kept: &lt;units&gt;: &lt;n&gt;. Override the pipeline splits' (PP5, PP4_FITQ2, PP5_FITQ2) unit placement. | unset | PP5 map | PP5 map | unset (I) |
 
 ### Original weights and PRO arithmetic
 
@@ -753,7 +801,7 @@ serve takes `--session_slots=max` and 1M context when they are omitted.
 
 | Option, accepted vocabulary and effect | Raw O / E | Original exact | Original balanced | EXL3 balanced |
 | --- | --- | --- | --- | --- |
-| [--tp_parallel_launch](../../USAGE.md#knob-tp_parallel_launch): 0..2. Launch each TP card's graph groups from a separate host thread (2: front steps only; the default of TP4_FITQ and TP4_EXL3). | O: 0; E: 2 | 0 (I) | 0 (I) | 2 |
+| [--tp_parallel_launch](../../USAGE.md#knob-tp_parallel_launch): 0..2. Launch each TP card's graph groups from a separate host thread (2: front steps only; the default of TP4_FITQ2 and TP4_EXL3). | O: 0; E: 2 | 0 (I) | 0 (I) | 2 |
 | [--tp_graph_parts](SERVING.md#knob-tp_graph_parts): 1..8. Partition each card's graph behind the prefill cone. | 1 | 1 (I) | 1 (I) | 1 |
 | [--tp_ordered_wide](SERVING.md#knob-tp_ordered_wide): 0..1. Use ordered-wide attention trunk products for EXL3 prefill. | 0 | 0 (I) | 0 (I) | 1 |
 | [--tp_graph_branches](SERVING.md#knob-tp_graph_branches): 0..2. Branch shared-expert work beside routed experts; mode two includes BATCH. | 1 | 1 (I) | 1 (I) | 1 |
@@ -766,8 +814,8 @@ serve takes `--session_slots=max` and 1M context when they are omitted.
 | [--tp_launch_trims](SERVING.md#knob-tp_launch_trims): 0..1. Remove redundant ring-input copies and wo_b quantization launches. | 1 | 1 (I) | 1 (I) | 1 |
 | [--tp_full_split_overlap](SERVING.md#knob-tp_full_split_overlap): 0 inherit;1..7 as tp_split_overlap. Override full-program split overlap; zero inherits tp_split_overlap. | 0 | 0 (I) | 0 (I) | 0 |
 | [--tp_replicated_embedding](SERVING.md#knob-tp_replicated_embedding): 0..1. Embed input rows on every rank instead of handing off rank zero. | 1 | 1 (I) | 1 (I) | 1 |
-| [--tp_compact_scratch](SERVING.md#knob-tp_compact_scratch): 0..1. Share a TP card's chunk scratch between launches that never need it at once: the prefill and tail expert workspaces over the attention core's arrays, the chunk's exchange regions one slot of BF16 inboxes. TP4_FITQ's default is 1. | 0 | 0 (I) | 0 (I) | 0 |
-| [--tp_index_share](SERVING.md#knob-tp_index_share): 0..4. Share a thin step's full index scans over the four ranks, two rows a rank, and gather the selections; 2 a BATCH step's too; 3 only eight-row programs with at least four verifiers. Mode 4 includes every BATCH width with at least four verifiers. TP4_FITQ's default is 1. | 0 | 0 (I) | 0 (I) | 0 |
+| [--tp_compact_scratch](SERVING.md#knob-tp_compact_scratch): 0..1. Share a TP card's chunk scratch between launches that never need it at once: the prefill and tail expert workspaces over the attention core's arrays, the chunk's exchange regions one slot of BF16 inboxes. TP4_FITQ2's default is 1. | 0 | 0 (I) | 0 (I) | 0 |
+| [--tp_index_share](SERVING.md#knob-tp_index_share): 0..4. Share a thin step's full index scans over the four ranks, two rows a rank, and gather the selections; 2 a BATCH step's too; 3 only eight-row programs with at least four verifiers. Mode 4 includes every BATCH width with at least four verifiers. TP4_FITQ2's default is 1. | 0 | 0 (I) | 0 (I) | 0 |
 | [--tp_ring_column_owners](SERVING.md#knob-tp_ring_column_owners): 0..1. Assign BF16 ring ownership by column quarter for batch-independent addition order. | 1 | 1 (I) | 1 (I) | 1 |
 | [--step_graphs](../../USAGE.md#knob-step_graphs): 0..2. Capture/replay prepared CUDA step graphs instead of eager launches. | 0 | 1 (R) | 1 | 1 |
 | [--pipeline_steps](../../USAGE.md#knob-pipeline_steps): 1..8. Bound ordinary step pipeline depth. | 1 | 1 | 5 | 1 |
@@ -900,17 +948,10 @@ their resolved values. Its snapshot and complete command were checked separately
 ## Evidence and limits of this setup check
 
 At source `fe8e9206f5d3b58bda692c53bb77fd1d52c7cb9c` (v0.0.24-beta), the release executable runs the same
-check over the seven arrays that name their data files, with these missing, and over `original_1214` and `fitq_1214`
-with the folder missing: 9 of 9 passed (the runs over prepared 1017 maps are not repeated). At source `519227b876b268abc206d9ac9838c420af19131d` (v0.0.13-beta),
-the release executable ran it: 8 of 8 passed (the five arrays without data paths, and the EXL3 balanced, TP4_A4NX balanced and EXL3 guard
-arrays with their maps). At source `8b4d8a74aff8d86ab59c7e03980b33a5f31f5a52` (v0.0.12-beta), the release executable ran it
-too: 8 of 8 passed (the five arrays without data paths, and the EXL3 balanced, TP4_A4NX balanced and EXL3 guard
-arrays with their maps). At source `8c2ea295124957f6f73c74ac45b0e001a61a1a95` (v0.0.11-beta), the release executable
-ran it too: 8 of 8 passed (the five arrays without data paths, and the EXL3 balanced, TP4_A4NX balanced and EXL3 guard
-arrays with their maps). At source `f4d79d13d47e49d1c5f685193c662a03a7f47648` (v0.0.10-beta), the release
-executable itself ran the five arrays of [SERVER_PROFILE_COMMANDS.json](SERVER_PROFILE_COMMANDS.json)
-with nonexistent data paths, and the EXL3 and TP4_A4NX arrays again with their prepared
-maps: each parsed and stopped with exit 1 at its first
+check over the seven arrays that name their data files with these missing and over two folder-based starts
+with the folder missing. All nine passed. The runs over prepared 1017 maps were not repeated.
+The earlier release checks are in [the release notes](../../../RELEASE_NOTES.md). Each check stopped
+with exit 1 at its first
 front-end step, `open the tables and the socket`, before any model, socket or GPU
 backend was opened. In the earlier check at source `6b9e276`, all six parser
 snapshots and 201 binary overrides used helper SHA256
@@ -969,7 +1010,9 @@ structured C1 lost0.23% beyond0.007% spread; its measured control is0. Code/pros
 gained decode throughput with6, but proseC4 TTFTp90 off/6/10 was112.5/138.3/112.6ms:
 about26ms of p90 cost for6. Session10 preserves that measured PP5 TTFT tail.
 These component results remain unselected metadata and do not qualify6 on PP5 at pipeline depth 8 with 8 serving slots
-or TP4_PRO, a new joint/TTFT tuple, full context, vision or strict exactness.
+or TP4_PRO, a new joint/TTFT tuple, full context, vision or strict exactness.\*
+
+\* outdated: measured with the November 2026 development builds (checkpoint 1017, individual run date not recorded).
 
 The banked+6 C1 route gained in all three genres; captures78/42/42/42/42 plus144
 shared reuses preserved all outputs. The direct comparison made TP4_PRO at pipeline depth 2 with 1 serving slot the

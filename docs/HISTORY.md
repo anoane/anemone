@@ -712,3 +712,203 @@ pack). The FITQ model's card gives its map commands (`make_hybrid.py`, then `mak
 
 The [server profile guide](models/deepseek_v41_flash/SERVER_PROFILES.md) lists the 169 serve option spellings of
 the 6 November 2026 parser. Later options are in the [user manual](USAGE.md) and [knob catalogue](../tools/cli/KNOBS.md).
+
+## Prompt arithmetic before v0.0.24-beta
+
+### v0.0.24-beta development, December 2026, checkpoint 1214
+
+The 2.60 map on TP4_FITQ2 with a PRO for sums, usual versus fast. These prompts differ from the
+[release quality test](PRESETS.md#quality-against-the-original-weights). The comparison measured KL divergence
+against original weights at 64 positions of each chat prompt and 128 of each other text.
+
+| Prompts | Number | Usual answers | Second command |
+| --- | ---: | ---: | ---: |
+| Chat prompts, 500 to 3,500 tokens | 48\* | 0.00855\* | 0.00837\* |
+| Chat prompts, 9,000 to 31,000 tokens | 48\* | 0.00091\* | 0.00115\* |
+| Prose, code and technical texts, 400 to 3,700 tokens | 36\* | 0.02440\* | 0.02446\* |
+| Prose, code and technical texts, 6,000 to 31,000 tokens | 96\* | 0.01969\* | 0.02004\* |
+
+\* outdated: measured with a pre-release build of v0.0.24-beta (checkpoint 1214, test date not recorded).
+
+<details>
+<summary>Setup of this table</summary>
+
+- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W + 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, PCIe Gen5 x16), limited to 400 W.
+- **Host** AMD EPYC 9J14. **Program** a pre-release build of v0.0.24-beta (checkpoint 1214, test date not recorded).
+- **Environment** not recorded.
+- **Server** command not recorded.
+- **Profile and options** TP4_FITQ2, 2.60 map, 4,096 rows, `--tp_sum_card=2`, usual versus `--exactness=fast`. The 48 long chats used `--prefill_fast_math=29` instead of 61.
+
+</details>
+
+Every row stayed inside the limit set before the test, a rise of about 0.001. Code moves most: 0.00842 to 0.00909 on
+the 32 long code texts. The first choice of word agreed with the original almost as often: 11,916 against 11,933
+of 12,288 positions on the long texts.
+
+`--exactness=fast` also works on four cards, without `--tp_sum_card`. The averages are about the same there
+(0.02004 on the long texts), but the test did not settle that the rise stays under the limit.\*
+
+\* outdated: measured with a pre-release build of v0.0.24-beta (checkpoint 1214, test date not recorded).
+
+## v0.0.11-beta development builds, 5–7 December 2026, checkpoint 1017
+
+On 5 December the 3.0 bpw hybrid A4NX map at six rows with I8X2 operands gave NLL 0.110272
+and mean KL 0.0365 on the 435 golden cases. At 1M with `--wide_rows=1024` the 256K and 1M
+prompt rates were 3,773 and 3,594 tok/s. After the 1M prompt the server wrote 107.5 tok/s.\*
+
+\* outdated: measured with a v0.0.11-beta development build on 5 December 2026 (checkpoint 1017).
+
+Measured on the reference machine (5 Dec 2026, R&D builds `5f18e709`, `5040026c` and `30706a7e`; donor decode C1
+structured/code/prose, C8 aggregate, Fraser C1 median stream and C8 aggregate, tok/s; the previous build's in
+brackets):
+
+| Serve at 65,536 tokens | C1 | C8 aggregate | Fraser C1 / C8 |
+| --- | --- | --- | --- |
+| TP4_FITQ, 8 sessions, BATCH with its fallback knobs (`30706a7e`, the default) | 327.0 / 236.0 / 160.9 (335.4 / 231.8 / 148.8, thin)\* | 848.4 / 546.6 / 426.7 (332.0 / 220.1 / 150.1, thin)\* | 216.9 / 344.0 (213.1 / 183.6)\* |
+| TP4_FITQ, 8 sessions, thin steps (`5040026c`) | 335.4 / 231.8 / 148.8 (333.0 / 227.4 / 146.3)\* | 332.0 / 220.1 / 150.1 (328.8 / 216.4 / 147.7)\* | 213.1 / 183.6 (207.8 / 181.2)\* |
+| TP4_FITQ, 7 sessions, BATCH (8 streams on 7) | 335.9 / 238.9 / 165.6\* | 696.5 / 476.5 / 400.0\* | 233.6 / 320.8\* |
+| TP4_A4NX 2.2 bpw map, 8 sessions, BATCH | 380.3 / 259.9 / 195.8\* | 1,005.8 / 679.4 / 607.5\* | 275.1 / 444.1\* |
+
+\* outdated: measured with development builds `5f18e709`, `5040026c` and `30706a7e` on 5 December 2026 (checkpoint 1017).
+
+<details>
+<summary>Setup of this table</summary>
+
+- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, power limit not recorded).
+- **Host** AMD EPYC 9J14. **Program** development builds `5f18e709`, `5040026c` and `30706a7e` on 5 December 2026 (checkpoint 1017).
+- **Environment** not recorded.
+- **Server** command not recorded.
+- **Profile and options** TP4_FITQ or TP4_A4NX, 65,536 tokens, BATCH or thin as listed. Older result in brackets.
+
+</details>
+
+On 7 December the TP4_FITQ comparison of draft sharding at eight sessions of 65,536 tokens,
+1,024 wide rows, BATCH and no draft layers gave 271.2 versus 259.8 tok/s at Fraser C1 and
+557.1 versus 550.0 in all at C8 (T=0). With the draft sharded, widening draft work from
+1 to 3 gave 462.3 versus 457.2 at C4 and 575.0 versus 557.1 at C8.\*
+
+\* outdated: measured with a v0.0.11-beta development build on 7 December 2026 (checkpoint 1017).
+
+## v0.0.16-beta, 21–22 December 2026, checkpoint 1214
+
+TP4_FITQ with the K3 map. Each row used 48 fixed prompts at T=0. Stream rates are in tok/s.
+The cold prompt had 50,023 tokens. The rates in parentheses are the other streams' during that prompt.
+
+| Serve at 524,288 tokens, `--session_slots=max` | Sessions | Prompt step rows | 1 / 2 / 3 streams | 50K alone | 50K beside 2 streams (theirs) |
+| --- | --- | --- | --- | --- | --- |
+| default (concurrency=balanced): BATCH with `--tp_draft_layers=0` | 3\* | 1,024\* | 184.9 / 225.7 / 250.5\* | 15.3 s\* | 20.0 s (60.6)\* |
+| `--concurrency=single`: thin steps, the rotation rung | 2\* | 2,048\* | 188.5 / 187.3 / 187.8\* | 13.3 s\* | 16.5 s (34.2)\* |
+
+\* outdated: measured with Anemone v0.0.16-beta on 21 December 2026 (checkpoint 1214).
+
+<details>
+<summary>Setup of this table</summary>
+
+- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, 150 W each).
+- **Host** AMD EPYC 9J14. **Program** Anemone v0.0.16-beta on 21 December 2026 (checkpoint 1214).
+- **Environment** not recorded.
+- **Server** command not recorded.
+- **Profile and options** TP4_FITQ, static pool, `--session_slots=max --context_tokens=524288`. BATCH and single settings as listed.
+
+</details>
+
+| Serve at 1,048,576 tokens, `--session_pool=elastic --session_slots=max` | Sessions | Prompt step rows | 1 / 2 / 4 streams | 50K alone | 50K beside 4 streams (theirs) |
+| --- | --- | --- | --- | --- | --- |
+| default (concurrency=balanced): BATCH with `--tp_draft_layers=0` | 8\* | 1,024\* | 184.9 / 225.3 / 268.9\* | 15.5 s\* | 19.9 s (77.3)\* |
+| `--concurrency=single`: thin steps, the rotation rung | 5\* | 2,048\* | 186.8 / 185.7 / 186.4\* | 13.5 s\* | 17.6 s (51.6)\* |
+
+\* outdated: measured with Anemone v0.0.16-beta on 21 December 2026 (checkpoint 1214).
+
+<details>
+<summary>Setup of this table</summary>
+
+- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, 150 W each).
+- **Host** AMD EPYC 9J14. **Program** Anemone v0.0.16-beta on 21 December 2026 (checkpoint 1214).
+- **Environment** not recorded.
+- **Server** command not recorded.
+- **Profile and options** TP4_FITQ, `--session_pool=elastic --session_slots=max --context_tokens=1048576`. BATCH and single settings as listed.
+
+</details>
+
+**Exact details of long prompts, by map** (22 Dec 2026, v0.0.16's code, checkpoint 1214, 1M context, T=0). A prompt is a
+list of notes; each question asks for one of ten words, or for one record's three figures, a record counted only with
+all three right. Every word came back on every split and map. Records right:
+
+| Prompt | Records asked | PP5, original weights | TP4_FITQ, K3 map (36127962) | TP4_FITQ, hybrid map (4697a8de) |
+| --- | --- | --- | --- | --- |
+| 109,351 tokens | 60\* | 27\* | 19\* | 21\* |
+| 439,527 tokens | 60\* | 21\* | 30\* | 19\* |
+| 887,429 tokens | 30\* | 13\* | 4\* | 12\* |
+| 887,447 tokens, other numbers and words | 60\* | 40\* | 50\* | 33\* |
+
+\* outdated: measured with Anemone v0.0.16-beta on 22 December 2026 (checkpoint 1214).
+
+<details>
+<summary>Setup of this table</summary>
+
+- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W + 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, PCIe Gen5 x16), limited to 400 W on PP5 only.
+- **Host** AMD EPYC 9J14. **Program** Anemone v0.0.16-beta on 22 December 2026 (checkpoint 1214).
+- **Environment** not recorded.
+- **Server** command not recorded.
+- **Profile and options** PP5 on the original weights or TP4_FITQ with the two maps listed, 1M context, temperature 0.
+
+</details>
+
+The order changes with the text: the K3 map is last on one prompt of 887K tokens and first on the other. PP5 gave more
+records than the hybrid map on all four, by 1 to 7. A prompt is one text, so these runs name no better map for exact
+details.
+
+A separate prefix test sent 22,191- and 22,192-token prompts together with a shared 21K beginning,
+one identity per session. The table gives seconds to the first token with 4,096 shared prefix tokens,
+and with sharing off in parentheses.
+
+| Split, sessions | 2 | 3 | 4 |
+|---|---|---|---|
+| PP5, 6 slots | 8.915, 10.258 (9.518, 9.574)\* | 9.772, 12.236, 12.281 (13.415..13.544)\* | 10.241, 14.743, 14.803, 14.865 (19.184..19.369)\* |
+| TP4_FITQ K3, 2 slots | 15.735, 15.827 (15.659, 15.732)\* | 10.979, 11.069, 13.361 (15.746, 15.818, 18.119)\* | 10.998, 11.091, 15.006, 15.080 (15.751..19.798)\* |
+
+\* outdated: measured with Anemone v0.0.16-beta on 21 December 2026 (checkpoint 1214).
+
+<details>
+<summary>Setup of this table</summary>
+
+- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W + 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, PCIe Gen5 x16), limited to 400 W on PP5 only.
+- **Host** AMD EPYC 9J14. **Program** Anemone v0.0.16-beta on 21 December 2026 (checkpoint 1214).
+- **Environment** not recorded.
+- **Server** command not recorded.
+- **Profile and options** `--cache_scope=1`. PP5, six slots. TP4_FITQ, two slots, `--wide_rows=512 --exl3_expert_rotation=2`. The third and fourth prompts on that split waited for a slot.
+
+</details>
+
+## v0.0.17-beta, 22 December 2026, checkpoint 1214
+
+TP4_FITQ at 1M, static pool. Decode is per user in tok/s. The FP16 and decode columns are means of two starts.
+INT8 is the median of six prompts in two starts at 1,024 rows and of three to six prompts on an earlier build
+at 2,048 rows. `--fitq_prefill_form=0` selected FP16 and `1` selected INT8.
+
+| Serve at 1,048,576 tokens | Map | Sessions | Prompt step rows | One user: structured / code / prose | Two users, each | Cold 50K prompt, INT8 | FP16 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| default (concurrency=balanced): BATCH with `--tp_draft_layers=0` | K3\* | 2\* | 1,024\* | 405.6 / 351.3 / 210.0\* | 269.4 / 232.8 / 145.0\* | 12.14 s\* | 14.63 s\* |
+| `--session_slots=1`: thin steps, the rotation rung | K3\* | 1\* | 2,048\* | 403.9 / 345.1 / 210.9\* | | 11.00 s\* | 12.83 s\* |
+| `--concurrency=single --session_slots=2`: thin steps | K3\* | 2\* | 1,024\* | 403.4 / 344.9 / 210.5\* | 203.4 / 173.7 / 100.0\* | not measured | 14.01 s\* |
+| default (concurrency=balanced): BATCH with `--tp_draft_layers=0` | hybrid | 2\* | 1,024\* | 389.6 / 336.6 / 196.7\* | 260.2 / 224.6 / 143.1\* | 12.17 s\* | 14.42 s\* |
+| `--session_slots=1`: thin steps, the rotation rung | hybrid | 1\* | 2,048\* | 387.3 / 330.6 / 188.4\* | | 11.05 s\* | 12.75 s\* |
+| `--concurrency=single --session_slots=2`: thin steps | hybrid | 2\* | 1,024\* | 386.9 / 330.8 / 188.2\* | 194.8 / 154.1 / 92.7\* | not measured | 13.87 s\* |
+
+\* outdated: measured with Anemone v0.0.17-beta on 22 December 2026 (checkpoint 1214).
+
+<details>
+<summary>Setup of this table</summary>
+
+- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, 150 W each).
+- **Host** AMD EPYC 9J14. **Program** Anemone v0.0.17-beta on 22 December 2026 (checkpoint 1214).
+- **Environment** not recorded.
+- **Server** command not recorded.
+- **Profile and options** TP4_FITQ, K3 and hybrid maps, static pool, 1,048,576 tokens. Concurrency, session counts, steps, rows and arithmetic as listed.
+
+</details>
+
+The image encoder test with the K3 map and `--image_wide_blocks=1` gave first tokens
+in 0.222, 0.758 and 0.981 s at 546, 1,120 and 1,344 pixels a side.\*
+
+\* outdated: measured with Anemone v0.0.17-beta on 22 December 2026 (checkpoint 1214).
