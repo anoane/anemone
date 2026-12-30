@@ -18,7 +18,7 @@ inside an isolated network namespace; the v0.0.24-beta reference build runs the
 The listed serving recipes were checked through the real axis resolver/parser;
 that check does not start a model, allocate its memory or install a service.
 
-The [final three-profile results](docs/models/deepseek_v41_flash/results/COMPARISON_MATRIX.md) distinguish
+The [benchmark results](docs/models/deepseek_v41_flash/results/COMPARISON_MATRIX.md) distinguish
 balanced launch recipes from original exact. Exact remains one session with
 capacity 512. Original balanced uses native PRO arithmetic, so its outputs
 depend on assigned layers. The serve-only prompt-chunk identity result is
@@ -39,7 +39,7 @@ Python packages, disk budget, conversion commands and verified output hashes.
 The release's converters preserve the original weights and build a read-only
 EXL3 map from the published LibertAI EXL3 checkpoint.
 
-After downloading and checking the two pinned snapshots as documented there:
+For checkpoint 1017, after downloading and checking the two pinned snapshots as documented there:
 
 ```sh
 PYTHON=/path/to/model-data-venv/bin/python JOBS=2 \
@@ -54,11 +54,11 @@ Engram, vision and DSpark. Retain the map's referenced absolute paths, or
 regenerate it after relocation. Use the `.exl3map` suffix: the storage loader
 selects the EXL3 reader by that suffix.
 
-Checkpoint 1214 (since v0.0.14-beta, PP5 and TP4_FITQ) takes its official snapshot alone and writes `tokenizer.bin` and
+Checkpoint 1214 (since v0.0.14-beta) takes its official snapshot alone and writes `tokenizer.bin` and
 `original.anemone` into a new folder, which serve's `--model_dir` names: it stops after the pack's check, with no
 hybrid index and no map (this script builds no EXL3 map of 1214), and needs about 1.03 TB for sources plus outputs. A
-FITQ 2.0 folder of 1214 (PP5_FITQ2 and TP4_FITQ2) is used as downloaded, beside these two files, 181 GB for the 2.60 bpw
-one and 219.2 GB for the 3.25 bpw one ([MODEL_DATA.md](docs/models/deepseek_v41_flash/MODEL_DATA.md#a-fitq-20-folder)):
+FITQ 2.0 folder of 1214 (PP4_FITQ2, PP5_FITQ2 and TP4_FITQ2) is used as downloaded, beside these two files, 181 GB for the 2.60 bpw
+one without draft and n-gram shards and 219.2 GB for shards 4–55 and the manifest of the 3.25 bpw one ([MODEL_DATA.md](docs/models/deepseek_v41_flash/MODEL_DATA.md#a-fitq-20-folder)):
 
 ```sh
 PYTHON=/path/to/model-data-venv/bin/python JOBS=2 \
@@ -102,18 +102,22 @@ setting, or name the cards by UUID.
 Verify the engine's reported backend
 ordinals on the target machine. The measured machine has CMPs at 0,1,3,4 and
 the RTX PRO 6000 at 2. NVML indices or a visibility list need not match backend
-ordering on a different machine.
+ordering on a different machine. The v0.0.24-beta tests use four CMP 170HX 64 GB cards
+(74 SM cores, 150 W each) and, where indicated, one RTX PRO 6000 Blackwell Workstation
+Edition 96 GB (188 SM cores, limited to 400 W).
 
 | Placement | Weight family | Cards / order |
 | --- | --- | --- |
 | TP4_EXL3 | prepared EXL3 K3/K2 (2.9-bpw checkpoint) | four class-80 CMPs, automatically selected when order omitted |
 | TP4_PRO | original FP8/FP4 | CMP TP4 plus native PRO; measured order 0,1,3,4,2 |
 | PP5 | original FP8/FP4 | measured order 0,1,3,4,2; PRO last |
-| PP5_FITQ2 | original FP8/FP4, the CMPs' routed experts from a FITQ 2.0 folder | PP5's order: 0,1,3,4,2; PRO last |
+| PP5_FITQ2 | original FP8/FP4 with routed experts from a FITQ 2.0 folder (32 or 40 layers by default, depending on the map) | PP5's order: 0,1,3,4,2; PRO last |
 | PP4_FITQ2 | original FP8/FP4, the routed experts from a FITQ 2.0 folder | four class-80 CMPs in a pipeline, automatically selected when order omitted |
-| TP4_FITQ2 | original FP8/FP4, the routed experts from a FITQ 2.0 folder | four class-80 CMPs, automatically selected when order omitted |
+| TP4_FITQ2 | original FP8/FP4, the routed experts from a FITQ 2.0 folder | four class-80 CMPs, automatically selected when order omitted. Optional `--tp_sum_card=2` uses the PRO to add up prompt results |
 
-For the explicit PP5 layout below, logical cards 0–4 own layers 0–7, 8–14,
+`TP4_A4NX`, `PP5_A4NX` and `TP4_FITQ` still exist in this release and will be removed. See [HISTORY.md](docs/HISTORY.md).
+
+For the explicit 1017 PP5 layout in the server profile guide, logical cards 0–4 own layers 0–7, 8–14,
 15–21, 22–28, 29–39. The PRO also owns the head and DSpark. Native PRO arithmetic
 depends on layer placement; it is not an official equality guarantee. Emulation
 is an explicit supported-recipe decision with a significant PRO cost, not a
@@ -121,13 +125,31 @@ general drop-in TP flag. TP5 remains refused in this main snapshot.
 
 ## Serving commands
 
-Use the canonical [server profile guide](docs/models/deepseek_v41_flash/SERVER_PROFILES.md) for the complete
-runnable commands and explanations of every serve option. The commands are also
-provided as exact argument arrays in
+For checkpoint 1214, set `$DATA` to the directory containing `tokenizer.bin` and `original.anemone`.
+Set `$MAP_260` to Morrowmake's 2.60 bpw folder or `$MAP_325` to AdrienBrault's 3.25 bpw
+folder. Start one of the following servers, with the card numbers above.
+
+```sh
+CUDA_DEVICE_ORDER=PCI_BUS_ID anemone serve --placement=tp4_fitq2 --fitq2_dir="$MAP_260" --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 "$DATA/tokenizer.bin" "$DATA/original.anemone"
+CUDA_DEVICE_ORDER=PCI_BUS_ID anemone serve --placement=tp4_fitq2 --concurrency=multiple --exactness=fast --wide_rows=2048 --prefill_join_tail=0 --prefill_fast_math=17 --fitq2_dir="$MAP_325" --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 "$DATA/tokenizer.bin" "$DATA/original.anemone"
+CUDA_DEVICE_ORDER=PCI_BUS_ID anemone serve --placement=pp4_fitq2 --fitq2_dir="$MAP_260" --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --wide_rows=2048 --prefill_fast_math=1 "$DATA/tokenizer.bin" "$DATA/original.anemone"
+CUDA_DEVICE_ORDER=PCI_BUS_ID anemone serve --placement=pp5_fitq2 --fitq2_dir="$MAP_325" --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --concurrency=balanced --wide_rows=2048 --prefill_fast_math=1 "$DATA/tokenizer.bin" "$DATA/original.anemone"
+```
+
+On PP4_FITQ2 and PP5_FITQ2 the fast preset gives `--wide_rows=2048 --prefill_fast_math=1`.
+On TP4_FITQ2 it gives `--exactness=fast`. With the 3.25 map on four cards it also gives
+`--concurrency=multiple --wide_rows=2048 --prefill_join_tail=0 --prefill_fast_math=17`.
+With that map and the PRO, use `--concurrency=multiple --wide_rows=2048 --tp_sum_card=2`
+and add `--exactness=fast` for fast. Fast can change answers.
+
+See [PRESETS.md](docs/PRESETS.md) for all ten presets and the
+[server profile guide](docs/models/deepseek_v41_flash/SERVER_PROFILES.md) for their options and commands.
+The four original and EXL3 parser examples for checkpoint 1017 are also provided as exact
+argument arrays in
 [SERVER_PROFILE_COMMANDS.json](docs/models/deepseek_v41_flash/SERVER_PROFILE_COMMANDS.json), with health,
 model-listing and tiny deterministic HTTP smoke requests. The release's CPU dry
 runs, which open no models, GPUs or sockets, run them through the real axis
-resolver/parser. All four arrays pass it and reach the front-end read: the two
+resolver/parser. All four 1017 arrays pass it and reach the front-end read: the two
 original-weight arrays (`original_exact`, `original_balanced`) and, with a
 prepared EXL3 map, the two EXL3 arrays (`exl3_balanced`, `exl3_guard`), which
 give `--pipeline_steps=1` (BATCH requires it) and the other knobs the TP4_EXL3
@@ -138,7 +160,8 @@ GPU execution and qualification retain separate receipts in the matrix.
 | --- | --- |
 | Original exact | [Bounded reference](docs/models/deepseek_v41_flash/SERVER_PROFILES.md#original-exact): original PP THIN serial M1, one session, 512 total tokens. |
 | Original balanced | [Native PRO PP5](docs/models/deepseek_v41_flash/SERVER_PROFILES.md#original-balanced): explicit controls use numerics=exact, distinct from strict exactness=exact. |
-| EXL3 balanced | [Four-CMP TP4 BATCH](docs/models/deepseek_v41_flash/SERVER_PROFILES.md#exl3-balanced): explicit controls, separate quantized weight family; default mixed identity gate failed. |
+| EXL3 balanced | [Four-CMP TP4 BATCH](docs/models/deepseek_v41_flash/SERVER_PROFILES.md#exl3-balanced): explicit controls, separate quantized weight family; the 6 November 2026 default mixed identity gate failed. |
+| FITQ 2.0 | [Checkpoint 1214](docs/models/deepseek_v41_flash/SERVER_PROFILES.md#checkpoint-1214-with-a-fitq-20-folder-pp5_fitq2-pp4_fitq2-and-tp4_fitq2) on TP4_FITQ2, PP4_FITQ2 or PP5_FITQ2. Both maps are lossy. |
 
 The guide explains the separate opt-in EXL3 prompt-chunk guard, capacity versus
 full-context qualification, raw graph default 0 versus recipe graph 1, and T0
@@ -167,7 +190,7 @@ StartLimitBurst=5
 Type=simple
 WorkingDirectory=/opt/anemone/data
 Environment=CUDA_DEVICE_ORDER=PCI_BUS_ID
-ExecStart=/opt/anemone/anemone serve --exactness=exact --temperature=1 --top_p=1 --bind_address=127.0.0.1 --port=8321 --model_alias=anemone tokenizer.bin original.anemone
+ExecStart=/opt/anemone/anemone serve --placement=pp5 --exactness=exact --reasoning_effort=0 --context_tokens=512 --generated_tokens=512 --session_slots=1 --temperature=1 --top_p=1 --bind_address=127.0.0.1 --port=8321 --model_alias=anemone tokenizer.bin original.anemone
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=15min

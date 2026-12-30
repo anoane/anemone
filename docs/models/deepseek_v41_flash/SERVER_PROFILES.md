@@ -175,7 +175,8 @@ the cards' one queue).
 short prompt goes on from its kept tokens, and its T=0 text keeps its bits (the
 raw default 64, the TP splits', reads a kept prefix under 64 tokens again,
 except on TP4_EXL3 where a short prompt's holds its cold read's
-bits).
+bits). The command below spells out `--prefix_reuse_tokens=0`. The recorded JSON array
+leaves that value to the PP5 profile.
 `card_memory_kept_free_mib=0` adds no placement reserve;
 the full memory plan must still fit. The remaining capacity, endpoint and
 sampling flags have the same meanings as above, with eight slots and 65,536
@@ -211,6 +212,7 @@ CUDA_DEVICE_ORDER=PCI_BUS_ID ./build/release/anemone serve \
   --pipeline_arrival=front \
   --prefill_prompt_chunks=1 \
   --decode_lane=5 \
+  --prefix_reuse_tokens=0 \
   --card_memory_kept_free_mib=0 \
   --reasoning_effort=0 \
   --context_tokens=65536 \
@@ -387,6 +389,8 @@ These are the writing tests at temperature 0. For the boot scripts and a service
 describes the fast prompt settings from [Zack (@ZackO2o)](https://github.com/ZackO2o)'s
 [MoNaiZi-170HX](https://github.com/ZackO2o/MoNaiZi-170HX).
 
+`$DATA_EXL3` holds `tokenizer.bin` and `model.exl3map` for checkpoint 1214.
+
 | Preset | Sessions of 1,048,576 tokens | Rows per prompt chunk |
 | --- | --- | --- |
 | Original PP5 | 6 | 1,024 |
@@ -410,6 +414,9 @@ describes the fast prompt settings from [Zack (@ZackO2o)](https://github.com/Zac
 | `pp5_fitq2`, 3.25 map | 16 | 1,024 |
 | `pp5_fitq2_fast`, 3.25 map | 15 | 2,048 |
 | `pp5_fitq2_long`, 3.25 map | 8 | 2,048 |
+| TP4_EXL3, 2.9 bpw | 2\* | 1,024\* |
+
+\* outdated: measured with Anemone v0.0.24-beta on 30 December 2026 (checkpoint 1214) on LibertAIDAI's 2.9 bpw map. Another public map is being chosen.
 
 <details>
 <summary>Setup: 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W; with the PRO and on PP5 also 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, PCIe Gen5 x16), limited to 400 W. Full commands, profiles, environment</summary>
@@ -441,6 +448,7 @@ describes the fast prompt settings from [Zack (@ZackO2o)](https://github.com/Zac
 | `pp5_fitq2`, 3.25 map | `anemone serve --placement=pp5_fitq2 --fitq2_dir=$MAP_325 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --concurrency=balanced $DATA/tokenizer.bin $DATA/original.anemone` | 8 |
 | `pp5_fitq2_fast`, 3.25 map | `anemone serve --placement=pp5_fitq2 --fitq2_dir=$MAP_325 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --concurrency=balanced --wide_rows=2048 --prefill_fast_math=1 $DATA/tokenizer.bin $DATA/original.anemone` | 9 |
 | `pp5_fitq2_long`, 3.25 map | `anemone serve --placement=pp5_fitq2 --fitq2_dir=$MAP_325 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --concurrency=balanced --wide_rows=2048 --prefill_fast_math=1 "--layout=vision: card 2; embedding: card 0; layers 0..4: card 0; layers 5..9: card 1; layers 10..14: card 2; layers 15..19: card 3; layers 20..21: card 0; layers 22..23: card 1; layers 24..25: card 2; layers 26..27: card 3; layers 28..39: card 4; head: card 4; draft head: card 4" $DATA/tokenizer.bin $DATA/original.anemone` | 10 |
+| TP4_EXL3, 2.9 bpw | `anemone serve --placement=tp4_exl3 --exl3_unrated_map=1 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 $DATA_EXL3/tokenizer.bin $DATA_EXL3/model.exl3map` | 15 |
 
 What each profile sets. A word of the command wins over its profile:
 
@@ -458,6 +466,7 @@ What each profile sets. A word of the command wins over its profile:
 12. `tp4_fitq2`, category/exactness/concurrency/focus = balanced/fast/multiple/balanced; it sets `--numerics=relaxed`, `--cmp_order=reference`, `--tp_wire_bf16=1`, `--rows=8`, `--full_steps=1`, `--prefill_cone=1`, `--chunks_in_flight=1`, `--pipeline_steps=1`, `--step_graphs=1`, `--exl3_tc_moe=1`, `--tp_head_mma=1`, `--tp_trunk_mma=1`, `--tp_ordered_wide=1`, `--tp_head_shards=1`, `--tp_head_stream=1`, `--tp_draft_shards=1`, `--exl3_expert_rotation=4`, `--speculative=2`, `--draft_block=5`, `--draft_positions=5`, `--draft_learned_acceptance=1`, `--draft_base_us=13000`, `--draft_tail_us=0`, `--draft_row_us=1200`, `--tp_split_least_rows=512`, `--card_memory_kept_free_mib=0`, `--batch_rows=8,8,8,12,16,24,32,48`, `--batch_verifiers=1,2,4,4,4,4,8,8`, `--batch_wide_head=1`, `--batch_draft_rows=1`, `--draft_session_acceptance=0`, `--batch_plan_ties=0`, `--exl3_tc_product_blocks=0`, `--tp_decode_round_once=0`, `--official_hc_rows=0`, `--tp_draft_layers=1`, `--tp_parallel_launch=2`, `--prefill_first=1`, `--prefill_decode_rows=1024`, `--prefill_decode_rounds=1`, `--prefill_decode_waiters=0`, `--prefill_order=3`
 13. `tp4_fitq2`, category/exactness/concurrency/focus = balanced/fast/multiple/balanced; it sets `--prefill_fast_math=29`, `--numerics=relaxed`, `--cmp_order=reference`, `--tp_wire_bf16=1`, `--rows=8`, `--full_steps=1`, `--prefill_cone=1`, `--chunks_in_flight=1`, `--pipeline_steps=1`, `--step_graphs=1`, `--exl3_tc_moe=1`, `--tp_head_mma=1`, `--tp_trunk_mma=1`, `--tp_ordered_wide=1`, `--tp_head_shards=1`, `--tp_head_stream=1`, `--tp_draft_shards=1`, `--exl3_expert_rotation=4`, `--speculative=2`, `--draft_block=5`, `--draft_positions=5`, `--draft_learned_acceptance=1`, `--draft_base_us=13000`, `--draft_tail_us=0`, `--draft_row_us=1200`, `--tp_split_least_rows=512`, `--card_memory_kept_free_mib=0`, `--batch_rows=8,8,8,12,16,24,32,48`, `--batch_verifiers=1,2,4,4,4,4,8,8`, `--batch_wide_head=1`, `--batch_draft_rows=1`, `--draft_session_acceptance=0`, `--batch_plan_ties=0`, `--exl3_tc_product_blocks=0`, `--tp_decode_round_once=0`, `--official_hc_rows=0`, `--tp_draft_layers=1`, `--tp_parallel_launch=2`, `--prefill_first=1`, `--prefill_decode_rows=1024`, `--prefill_decode_rounds=1`, `--prefill_decode_waiters=0`, `--prefill_order=3`
 14. `pp4_fitq2`, category/exactness/concurrency/focus = balanced/balanced/single/balanced; it sets `--prefill_cone=1`, `--step_graphs=1`, `--speculative=2`, `--pipeline_order=diagonal`, `--pipeline_arrival=front`, `--prefill_prompt_chunks=1`, `--prefix_reuse_tokens=0`, `--rows=8`, `--draft_block=7`, `--draft_positions=7`, `--draft_sampled_block=5`, `--draft_policy=2`, `--draft_base_us=14430`, `--draft_tail_us=1600`, `--draft_row_us=1450`, `--draft_round_steps=2`, `--draft_session_acceptance=0`
+15. `tp4_exl3`, category/exactness/concurrency/focus = balanced/balanced/balanced/balanced; it sets `--numerics=relaxed`, `--cmp_order=reference`, `--tp_wire_bf16=1`, `--rows=8`, `--wide_rows=1024`, `--full_steps=1`, `--prefill_cone=1`, `--chunks_in_flight=1`, `--pipeline_steps=1`, `--step_graphs=1`, `--exl3_tc_moe=1`, `--tp_head_mma=1`, `--tp_trunk_mma=1`, `--tp_ordered_wide=1`, `--tp_head_shards=1`, `--tp_head_stream=1`, `--tp_draft_shards=1`, `--speculative=2`, `--draft_block=5`, `--draft_positions=5`, `--draft_learned_acceptance=1`, `--draft_base_us=13000`, `--draft_tail_us=0`, `--draft_row_us=1200`, `--tp_split_least_rows=512`, `--card_memory_kept_free_mib=0`, `--batch_rows=8,8,12,12,16,24,32,48`, `--batch_verifiers=1,2,2,4,4,4,8,8`, `--batch_wide_head=1`, `--batch_draft_rows=1`, `--draft_session_acceptance=0`, `--batch_plan_ties=0`, `--exl3_tc_product_blocks=0`, `--tp_decode_round_once=0`, `--official_hc_rows=0`, `--tp_draft_layers=1`, `--prefill_first=1`, `--prefill_decode_rows=1024`, `--prefill_decode_rounds=1`, `--prefill_decode_waiters=0`, `--prefill_order=3`
 
 </details>
 

@@ -5,18 +5,49 @@ The full [comparison matrix](COMPARISON_MATRIX.md) retains all dated measurement
 The [machine-readable result summary](RESULTS_6NOV.json) contains curated public data. Raw workstation logs, process identities and duplicate historical documents
 are maintained separately. Original measurements are not relabelled as new tests.
 
+## v0.0.24-beta, 30 December 2026, checkpoint 1214
+
+The [comparison matrix](COMPARISON_MATRIX.md#v0024-beta-30-december-2026-checkpoint-1214)
+gives the commands, profiles and environment for each test. The FITQ 2.0 runs use
+Morrowmake's 2.60 bpw and AdrienBrault's 3.25 bpw folders on TP4_FITQ2, PP4_FITQ2 and
+PP5_FITQ2. The four CMP 170HX 64 GB cards have 74 SM cores each and run at 150 W each.
+PP5 and the TP4 sum-card runs also use an RTX PRO 6000 Blackwell Workstation Edition
+96 GB with 188 SM cores, limited to 400 W.
+
+- **First token.** One cold prompt at a time, kept prefixes off and temperature zero.
+  Each of ten lengths has three requests per start on two starts. The table gives
+  the mean of the two medians in milliseconds.
+- **Writing.** A story and code have 256 tokens each and prose 400. The combined rate
+  counts all answers from the first token of any to the last of all. The 60K prompts
+  in this test differ from the cold prompts above.
+- **MIA and Fraser.** One server start per benchmark. The clients ask for temperature 0.
+  MIA gives per-stream and aggregate rates in
+  [PRESETS.md](../../../PRESETS.md#the-mia-and-fraser-benchmarks). Fraser uses five
+  runs with different first lines and 2,048 output tokens.
+- **Quality.** [Golden metrics](GOLDEN_METRICS.md#checkpoint-1214) uses one session
+  with the preset's rows and arithmetic, drafts off.
+
+\* outdated or in progress on 30 December 2026. New runs cover original PP5 at the ten prompt
+lengths and in quality, both usual and fast, and four CMP cards at 250 W. The current TP4_EXL3 map is
+LibertAIDAI's 2.9 bpw map. Another public map is being chosen.
+
+The November sections below use checkpoint 1017. “Current” there refers to the source
+and executable of that snapshot.
+
 <a id="runtime-1b073-current"></a>
 
 ## Runtime measured on 6 November 2026
 
-The current runtime measurements use engine/help source
+The 6 November runtime measurements use engine/help source
 `1b0731a36b7482477b96d7a28b27c93e4dd49e3f` and release binary SHA-256
 `acdf429da22ae7a39504b897106e8cd56a22c3661bf086f60b5458ba5313f2af`.
 The non-golden catalogue contains 86 jobs: 42 attempted, of which 40 pass,
 one fails TP4 mixed-output identity and one lacks a qualified capacity cleanup.
 The remaining 44 jobs were not attempted. Current golden GPU replay and Pi
 coverage remain unmeasured. The matrix distinguishes these results from older
-measurements, source reviews and proposed capabilities.
+measurements, source reviews and proposed capabilities.\*
+
+\* outdated: Anemone v0.0.2-alpha, 6 November 2026 (checkpoint 1017).
 
 ## Curtis decode and SPARK
 
@@ -37,23 +68,36 @@ at the admitted T=0 widths. These are not original-reference or full-logit score
 
 | Job | Users | Count / code / prose per-user streaming tok/s |
 | --- | --- | --- |
-| 401 | C1 | 343.06 / 298.92 / 173.60 |
-| 401 | C2 | 237.88 / 235.55 / 130.63 |
-| 401 | C3 | 196.19 / 158.99 / 99.52 |
-| 401 | C4 | 180.85 / 179.62 / 97.30 |
-| 401 | C5 | 151.38 / 145.25 / 72.80 |
-| 401 | C6 | 130.58 / 109.00 / 68.82 |
-| 401 | C7 | 118.65 / 119.83 / 64.80 |
-| 401 | C8 | 115.45 / 118.51 / 62.54 |
-| 402 | C1 | 248.76 / 211.75 / 121.72 |
-| 402 | C2 | 245.17 / 208.18 / 120.60 |
-| 402 | C3 | 239.87 / 197.52 / 116.10 |
-| 402 | C4 | 203.37 / 167.17 / 97.68 |
-| 402 | C5 | 162.36 / 133.00 / 78.01 |
-| 402 | C6 | 135.86 / 112.24 / 65.08 |
-| 402 | C7 | 116.45 / 95.96 / 55.78 |
-| 402 | C8 | 102.63 / 84.83 / 49.13 |
-| 403 | C1 | 7.88 / 7.71 / 7.82 |
+| 401 | C1\* | 343.06 / 298.92 / 173.60\* |
+| 401 | C2\* | 237.88 / 235.55 / 130.63\* |
+| 401 | C3\* | 196.19 / 158.99 / 99.52\* |
+| 401 | C4\* | 180.85 / 179.62 / 97.30\* |
+| 401 | C5\* | 151.38 / 145.25 / 72.80\* |
+| 401 | C6\* | 130.58 / 109.00 / 68.82\* |
+| 401 | C7\* | 118.65 / 119.83 / 64.80\* |
+| 401 | C8\* | 115.45 / 118.51 / 62.54\* |
+| 402 | C1\* | 248.76 / 211.75 / 121.72\* |
+| 402 | C2\* | 245.17 / 208.18 / 120.60\* |
+| 402 | C3\* | 239.87 / 197.52 / 116.10\* |
+| 402 | C4\* | 203.37 / 167.17 / 97.68\* |
+| 402 | C5\* | 162.36 / 133.00 / 78.01\* |
+| 402 | C6\* | 135.86 / 112.24 / 65.08\* |
+| 402 | C7\* | 116.45 / 95.96 / 55.78\* |
+| 402 | C8\* | 102.63 / 84.83 / 49.13\* |
+| 403 | C1\* | 7.88 / 7.71 / 7.82\* |
+
+\* outdated: measured with Anemone v0.0.2-alpha source `1b0731a` on 6 November 2026 (checkpoint 1017).
+
+<details>
+<summary>Setup of this table</summary>
+
+- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 180 W, plus 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, PCIe Gen5 x16), limited to 400 W on original PP5 and TP4_PRO.
+- **Host** AMD EPYC 9J14. **Program** Anemone v0.0.2-alpha source `1b0731a` on 6 November 2026 (checkpoint 1017).
+- **Environment** physical card order 0,1,3,4 for TP4_EXL3 and 0,1,3,4,2 for PP5. Remaining settings not recorded.
+- **Server** command not recorded.
+- **Profile and options** TP4_EXL3 and original PP5 balanced, 65,536 tokens × 8 slots. Original exact, PP5 serial M1, one 512-token slot. Curtis decode, T=0, thinking off, 400-token cap, cold salts.
+
+</details>
 
 SPARK runs two reversed passes over eight categories plus a ceiling fixture.
 Its headline is the mean of the two pass means over the eight categories;
@@ -63,13 +107,26 @@ sampled cross-request identity, source-RNG equivalence or model quality.
 
 | Job | Users | Aggregate tok/s | Mean decode tok/s per user | Mean TTFT (s) |
 | --- | --- | --- | --- | --- |
-| 404 | u1 | 165.90 | 192.92 | 0.12 |
-| 404 | u2 | 233.58 | 144.38 | 0.23 |
-| 404 | u8 | 354.74 | 62.27 | 0.80 |
-| 405 | u1 | 122.13 | 133.60 | 0.10 |
-| 405 | u2 | 210.91 | 126.86 | 0.17 |
-| 405 | u8 | 350.23 | 55.20 | 0.47 |
-| 406 | u1 | 5.51 | 8.06 | 10.54 |
+| 404 | u1\* | 165.90\* | 192.92\* | 0.12\* |
+| 404 | u2\* | 233.58\* | 144.38\* | 0.23\* |
+| 404 | u8\* | 354.74\* | 62.27\* | 0.80\* |
+| 405 | u1\* | 122.13\* | 133.60\* | 0.10\* |
+| 405 | u2\* | 210.91\* | 126.86\* | 0.17\* |
+| 405 | u8\* | 350.23\* | 55.20\* | 0.47\* |
+| 406 | u1\* | 5.51\* | 8.06\* | 10.54\* |
+
+\* outdated: measured with Anemone v0.0.2-alpha source `1b0731a` on 6 November 2026 (checkpoint 1017).
+
+<details>
+<summary>Setup of this table</summary>
+
+- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 180 W, plus 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, PCIe Gen5 x16), limited to 400 W on original PP5 and TP4_PRO.
+- **Host** AMD EPYC 9J14. **Program** Anemone v0.0.2-alpha source `1b0731a` on 6 November 2026 (checkpoint 1017).
+- **Environment** physical card order 0,1,3,4 for TP4_EXL3 and 0,1,3,4,2 for PP5. Remaining settings not recorded.
+- **Server** command not recorded.
+- **Profile and options** TP4_EXL3 and original PP5 balanced, 65,536 tokens × 8 slots. Original exact, PP5 serial M1, one 512-token slot. sampled SPARK, two reversed passes, ceiling excluded.
+
+</details>
 
 Raw per-batch values, full-precision headlines, native usage and sample counts
 are retained in each job's `decode-summary.json` or `spark-summary.json`, adapter
@@ -83,7 +140,9 @@ requests use primary / other / primary prompts of 1,048,514 / 7 / 1,048,514
 prompt tokens and one output token. The restored request reports 1,048,512
 cached tokens and the visible one-token response agrees. The recorded synthetic
 snapshot transfer and counters, actual mount metadata, nested model/client waits,
-owned retirement and all-five-card restoration pass their bounded protocol.
+owned retirement and all-five-card restoration pass their bounded protocol.\*
+
+\* outdated: measured with Anemone v0.0.2-alpha source `1b0731a` on 6 November 2026 (checkpoint 1017).
 
 These jobs explicitly allowed CPU overlap. Transfer timing payloads and response
 wall-clock fields are omitted from the public copy; their original raw files
@@ -104,7 +163,9 @@ The corresponding prompt-count / first-token-time medians are 4268.14 and 2172.4
 These are two-run point estimates, including the work before the first output;
 they are not an isolated prefill-kernel timer. Whole-job elapsed times, which also
 include setup and cleanup, are 130.889 s and 199.870 s and are not substituted
-for first-token timing. No 128K measurement is relabelled as 100K.
+for first-token timing. No 128K measurement is relabelled as 100K.\*
+
+\* outdated: measured with Anemone v0.0.2-alpha source `1b0731a` on 6 November 2026 (checkpoint 1017).
 
 ## Fraser reasoning aliases
 
@@ -123,7 +184,9 @@ parent waits return 1. It is **not a qualified capacity pass**; all rates/startu
 timing are withheld. Jobs 58 and 60 did not start. The maintainer subsequently observed
 all captured roles absent and all five standing caps restored/free cards, but
 that cleanup observation does not repair the missing original wait. The raw
-failed completion, native client verdict and retirement error remain separate.
+failed completion, native client verdict and retirement error remain separate.\*
+
+\* outdated: measured with Anemone v0.0.2-alpha source `1b0731a` on 6 November 2026 (checkpoint 1017).
 
 ## Clean candidate build and quality producer
 
@@ -132,7 +195,9 @@ was built inside Linux isolation. All 768 exported files were checked unchanged;
 117 CUDA modules were freshly compiled, with 117 zero-warning reports. All 125
 release host programs and 594 header compilations passed. The resulting binary
 matches the release SHA above. The observed worker time was 381.056 s; this is
-CPU build evidence during the Q functional window, not a performance result.
+CPU build evidence during the Q functional window, not a performance result.\*
+
+\* outdated: measured with Anemone v0.0.2-alpha source `1b0731a` on 6 November 2026 (checkpoint 1017).
 The exact final-tagged archive has its own proof in the distributor's companion
 release manifest; this earlier candidate proof does not substitute for it.
 
@@ -142,7 +207,9 @@ logical positions per balanced format on the GPU**. Current quality metrics are
 unmeasured. The 45-job full campaign (19 EXL3, 26 PP5), needles, seed/repeat/stream
 isolation, soak, remaining instrumentation, individual Pi cells and any other
 unexecuted matrix protocols are deferred by the published snapshot boundary.
-Existing historical scores remain dated; the guard has no independent golden score.
+Existing historical scores remain dated; the guard has no independent golden score.\*
+
+\* outdated: Anemone v0.0.2-alpha, 6 November 2026 (checkpoint 1017).
 
 ## Implementation review notes
 
@@ -1038,7 +1105,9 @@ Implementation: [source/models/deepseek_v41_flash/ds41f_geometry.h](../../../../
 
 **Review disposition:** needs-runtime-test.
 
-Current code fuses selected site fronts and prepares separate wide/BATCH mixes. It does not establish current 2.25ms/3.7ms totals.
+Current code fuses selected site fronts and prepares separate wide/BATCH mixes. It does not establish current 2.25ms/3.7ms totals.\*
+
+\* outdated: measured with an earlier build cited in the 6 November 2026 audit (checkpoint 1017, measurement date not recorded).
 
 Implementation: [source/models/deepseek_v41_flash/hyper_connection/ds41f_site_front.h](../../../../source/models/deepseek_v41_flash/hyper_connection/ds41f_site_front.h), [source/models/deepseek_v41_flash/hyper_connection/ds41f_hyper_connection_records.h](../../../../source/models/deepseek_v41_flash/hyper_connection/ds41f_hyper_connection_records.h), [source/models/model_program.h](../../../../source/models/model_program.h).
 
@@ -1278,7 +1347,9 @@ Implementation: [source/models/model_program.h](../../../../source/models/model_
 
 **Review disposition:** needs-runtime-test.
 
-Prefix reuse and on-disk snapshots are implemented and ordinary serve prefix_reuse defaults 1. Current TP4 warm-cache probe failed identity; do not refresh blanket same-bits or99.1%hit claims.
+Prefix reuse and on-disk snapshots are implemented and ordinary serve prefix_reuse defaults 1. Current TP4 warm-cache probe failed identity; do not refresh blanket same-bits or99.1%hit claims.\*
+
+\* outdated: measured with an earlier build cited in the 6 November 2026 audit (checkpoint 1017, measurement date not recorded).
 
 Implementation: [source/engine/cli/](../../../../source/engine/cli/), [source/engine/runtime/scheduler/scheduler.c](../../../../source/engine/runtime/scheduler/scheduler.c), [source/engine/server/server_sessions.c](../../../../source/engine/server/server_sessions.c).
 
@@ -1808,7 +1879,9 @@ Implementation: [source/engine/runtime/step/step_pipeline.c](../../../../source/
 
 **Review disposition:** needs-runtime-test.
 
-Engram gathers are performed at submit and graph/upload work remains; neither the old 32 ms gap nor 9.5/4/3.6 ms residuals can be refreshed from source.
+Engram gathers are performed at submit and graph/upload work remains; neither the old 32 ms gap nor 9.5/4/3.6 ms residuals can be refreshed from source.\*
+
+\* outdated: measured with an earlier build cited in the 6 November 2026 audit (checkpoint 1017, measurement date not recorded).
 
 Implementation: [source/engine/runtime/step/step_pipeline.c](../../../../source/engine/runtime/step/step_pipeline.c).
 
@@ -2788,7 +2861,9 @@ Implementation: [source/engine/runtime/step/step_pipeline.c](../../../../source/
 
 **Review disposition:** Bounded source finding.
 
-Staging bytes scale as row_count×rows_per_token×264 B per used table/card; published EXL3 wide 1024 differs from historical THIN2048. Gathering at submit removes that gather from the coordinator inter-step path, but old2×13MB/~17 ms timing observations are historical rather than current measured costs.
+Staging bytes scale as row_count×rows_per_token×264 B per used table/card; published EXL3 wide 1024 differs from historical THIN2048. Gathering at submit removes that gather from the coordinator inter-step path, but old2×13MB/~17 ms timing observations are historical rather than current measured costs.\*
+
+\* outdated: measured with an earlier build cited in the 6 November 2026 audit (checkpoint 1017, measurement date not recorded).
 
 Implementation: [source/engine/runtime/step/step.c](../../../../source/engine/runtime/step/step.c), [source/engine/runtime/step/step_pipeline.c](../../../../source/engine/runtime/step/step_pipeline.c), [source/engine/engram/engram.c](../../../../source/engine/engram/engram.c).
 

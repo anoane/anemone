@@ -79,6 +79,7 @@ DeepSeek-V4.1-Flash's placements and its PRO arithmetic policy; the machine is i
 On checkpoint 1017 cold prefill on TP4_PRO ran at about 940 tok/s, about 5× slower than PP5's at 32K tokens (35.1 s against 7.2 s with the tables in RAM), so long prompts favour PP5.\*
 
 \* outdated: measured with an earlier Anemone build (checkpoint 1017, version and date not recorded).
+
 `TP4_A4NX`, `PP5_A4NX` and `TP4_FITQ` still exist in this release and will be removed. See [HISTORY.md](../../HISTORY.md).
 
 For v0.0.24-beta use checkpoint 1214's [model folder](SERVER_PROFILES.md#checkpoint-1214-on-pp5) for PP5
@@ -249,6 +250,8 @@ DeepSeek-V4.1-Flash's per-split values of the four axes, each part under the num
 The v0.0.24-beta writing runs on 30 December 2026 used these starts for checkpoint 1214.
 For each `_long` layout and the options inserted by its profile see [SERVER_PROFILES.md](SERVER_PROFILES.md#choose-a-recipe).
 
+`$DATA_EXL3` holds `tokenizer.bin` and `model.exl3map` for checkpoint 1214.
+
 | Preset | Sessions of 1,048,576 tokens | Rows per prompt chunk |
 | --- | --- | --- |
 | Original PP5 | 6 | 1,024 |
@@ -258,6 +261,9 @@ For each `_long` layout and the options inserted by its profile see [SERVER_PROF
 | `pp4_fitq2`, 3.25 map | 2 | 2,048 |
 | `pp5_fitq2`, 2.60 map | 18 | 1,024 |
 | `pp5_fitq2`, 3.25 map | 16 | 1,024 |
+| TP4_EXL3, 2.9 bpw | 2\* | 1,024\* |
+
+\* outdated: measured with Anemone v0.0.24-beta on 30 December 2026 (checkpoint 1214) on LibertAIDAI's 2.9 bpw map. Another public map is being chosen.
 
 <details>
 <summary>Setup: 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W; with the PRO and on PP5 also 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, PCIe Gen5 x16), limited to 400 W. Full commands, profiles, environment</summary>
@@ -275,6 +281,7 @@ For each `_long` layout and the options inserted by its profile see [SERVER_PROF
 | `pp4_fitq2`, 3.25 map | `anemone serve --placement=pp4_fitq2 --fitq2_dir=$MAP_325 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --concurrency=single --wide_rows=2048 $DATA/tokenizer.bin $DATA/original.anemone` | 5 |
 | `pp5_fitq2`, 2.60 map | `anemone serve --placement=pp5_fitq2 --fitq2_dir=$MAP_260 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 $DATA/tokenizer.bin $DATA/original.anemone` | 6 |
 | `pp5_fitq2`, 3.25 map | `anemone serve --placement=pp5_fitq2 --fitq2_dir=$MAP_325 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --concurrency=balanced $DATA/tokenizer.bin $DATA/original.anemone` | 6 |
+| TP4_EXL3, 2.9 bpw | `anemone serve --placement=tp4_exl3 --exl3_unrated_map=1 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 $DATA_EXL3/tokenizer.bin $DATA_EXL3/model.exl3map` | 7 |
 
 What each profile sets. A word of the command wins over its profile:
 
@@ -284,6 +291,7 @@ What each profile sets. A word of the command wins over its profile:
 4. `pp4_fitq2`, category/exactness/concurrency/focus = balanced/balanced/balanced/balanced; it sets `--rows=8`, `--wide_rows=1024`, `--prefill_cone=1`, `--step_graphs=1`, `--speculative=2`, `--draft_positions=5`, `--draft_session_acceptance=6`, `--pipeline_order=diagonal`, `--pipeline_arrival=front`, `--prefill_prompt_chunks=1`, `--prefix_reuse_tokens=0`, `--draft_probe_rounds=3`
 5. `pp4_fitq2`, category/exactness/concurrency/focus = balanced/balanced/single/balanced; it sets `--prefill_cone=1`, `--step_graphs=1`, `--speculative=2`, `--pipeline_order=diagonal`, `--pipeline_arrival=front`, `--prefill_prompt_chunks=1`, `--prefix_reuse_tokens=0`, `--rows=8`, `--draft_block=7`, `--draft_positions=7`, `--draft_sampled_block=5`, `--draft_policy=2`, `--draft_base_us=14430`, `--draft_tail_us=1600`, `--draft_row_us=1450`, `--draft_round_steps=2`, `--draft_session_acceptance=0`
 6. `pp5_fitq2`, category/exactness/concurrency/focus = balanced/balanced/balanced/balanced; it sets `--card_order=0,1,3,4,2`, `--rows=8`, `--wide_rows=1024`, `--prefill_cone=1`, `--step_graphs=1`, `--speculative=2`, `--draft_positions=5`, `"--layout=vision: card 0; embedding: card 0; layers 0..7: card 0; layers 8..13, 21: card 1; layers 14..20: card 2; layers 22..28: card 3; layers 29..39: card 4; head: card 4; draft head: card 4"`, `--draft_session_acceptance=6`, `--pipeline_order=diagonal`, `--pipeline_arrival=front`, `--prefill_prompt_chunks=1`, `--prefix_reuse_tokens=0`, `--draft_probe_rounds=3`
+7. `tp4_exl3`, category/exactness/concurrency/focus = balanced/balanced/balanced/balanced; it sets `--numerics=relaxed`, `--cmp_order=reference`, `--tp_wire_bf16=1`, `--rows=8`, `--wide_rows=1024`, `--full_steps=1`, `--prefill_cone=1`, `--chunks_in_flight=1`, `--pipeline_steps=1`, `--step_graphs=1`, `--exl3_tc_moe=1`, `--tp_head_mma=1`, `--tp_trunk_mma=1`, `--tp_ordered_wide=1`, `--tp_head_shards=1`, `--tp_head_stream=1`, `--tp_draft_shards=1`, `--speculative=2`, `--draft_block=5`, `--draft_positions=5`, `--draft_learned_acceptance=1`, `--draft_base_us=13000`, `--draft_tail_us=0`, `--draft_row_us=1200`, `--tp_split_least_rows=512`, `--card_memory_kept_free_mib=0`, `--batch_rows=8,8,12,12,16,24,32,48`, `--batch_verifiers=1,2,2,4,4,4,8,8`, `--batch_wide_head=1`, `--batch_draft_rows=1`, `--draft_session_acceptance=0`, `--batch_plan_ties=0`, `--exl3_tc_product_blocks=0`, `--tp_decode_round_once=0`, `--official_hc_rows=0`, `--tp_draft_layers=1`, `--prefill_first=1`, `--prefill_decode_rows=1024`, `--prefill_decode_rounds=1`, `--prefill_decode_waiters=0`, `--prefill_order=3`
 
 </details>
 
@@ -335,7 +343,7 @@ by the host fit (23 Dec 2026), not run on the cards:
 <details>
 <summary>Setup of this table</summary>
 
-- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, power limit not recorded).
+- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, power limit not recorded). The reference limits on 30 December were 150 W per CMP.
 - **Host** AMD EPYC 9J14. **Program** Anemone v0.0.19-beta on 23 December 2026 (checkpoint 1214) compared with v0.0.18-beta.
 - **Environment** not recorded.
 - **Server** command not recorded.
@@ -536,7 +544,9 @@ Use this within the named subsystem and retain a startup/result receipt when cha
 
 **Precision class:** same bits. **Four-axis mapping:** Category: workload mix dependent. Exactness: cold-plan/row-form invariance required for a same-bits claim. Concurrency: single or multiple as admitted. Focus: decode, TTFT and prefill tradeoff. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
 
-**Measured effect.** rj01_card all compared forms identical; paired48 I640 +8.2us/call,I512 +18.4us; all tested sizes slower, kept off (R&D log, 4 Nov 2026). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+**Measured effect.** rj01_card all compared forms identical; paired48 I640 +8.2us/call,I512 +18.4us; all tested sizes slower, kept off (R&D log, 4 Nov 2026).\* Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+\* outdated: measured with a development build on 4 November 2026 (checkpoint 1017).
 
 
 <a id="knob-batch_row_sets"></a>
@@ -553,7 +563,9 @@ Native help describes the selected path as: `--batch_row_sets=0|8|16|24 (default
 
 **Precision class:** same bits. **Four-axis mapping:** Category: workload mix dependent. Exactness: cold-plan/row-form invariance required for a same-bits claim. Concurrency: single or multiple as admitted. Focus: decode, TTFT and prefill tradeoff. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
 
-**Measured effect.** rj02s same bits; six-shape48-row total r16/r24/r8 284.7/298.0/330.8us versus192.5us _64+reduce; all slower, kept off (R&D log, 4 Nov 2026). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+**Measured effect.** rj02s same bits; six-shape48-row total r16/r24/r8 284.7/298.0/330.8us versus192.5us _64+reduce; all slower, kept off (R&D log, 4 Nov 2026).\* Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+\* outdated: measured with a development build on 4 November 2026 (checkpoint 1017).
 
 
 <a id="knob-batch_core_once"></a>
@@ -1208,7 +1220,7 @@ The engine on TP4_EXL3 (2.9 bpw K3 map of the original 1214 weights, `--exl3_exp
 <details>
 <summary>Setup of this table</summary>
 
-- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, power limit not recorded).
+- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, power limit not recorded). The reference limits on 30 December were 150 W per CMP.
 - **Host** AMD EPYC 9J14. **Program** a development build for Anemone v0.0.19-beta on 23 December 2026 (checkpoint 1214).
 - **Environment** not recorded.
 - **Server** command not recorded.
@@ -1234,7 +1246,7 @@ Quality against the official model's logits, 54 texts a set, the difference with
 <details>
 <summary>Setup of this table</summary>
 
-- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, power limit not recorded).
+- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, power limit not recorded). The reference limits on 30 December were 150 W per CMP.
 - **Host** AMD EPYC 9J14. **Program** a development build for Anemone v0.0.19-beta on 23 December 2026 (checkpoint 1214).
 - **Environment** not recorded.
 - **Server** command not recorded.
@@ -1382,7 +1394,9 @@ Use this to isolate the named launch/transport dependency; compare complete targ
 
 **Mechanics.** Choose wide transport: push, slab rings, owner sums or copy-engine rings.
 
-Native help describes the selected path as: `--tp_wide_exchange=0|1|2|3|4|5 (default 5 with --tp_split_overlap=1: pf19 tp4_exl3 30K-token prefill 14.80 s against 19.08, identical there; 4: the owner sums' bytes moved by copy engines; 5: 4 and the FFN's slab rings as copy-engine owner ring sums; both the same bits on tp4_exl3; was 2; tp4_exl3 BF16 recipe: a chunked piece's sums: 2 each rank sums its shard of rows, half the push's bytes (pf07: 30K-token prefill 22.05 -> 18.85 s, the same bits); 1 the ordered push by many CTAs; 3: 2 and the FFN's slab rings as one exchange a piece (the same bits, slower: 23.25 s); 0: one CTA)`. Evaluated defaults/ranges above take precedence where this prose is build-dependent.
+Native help describes the selected path as: `--tp_wide_exchange=0|1|2|3|4|5 (default 5 with --tp_split_overlap=1: pf19 tp4_exl3 30K-token prefill 14.80 s against 19.08, identical there; 4: the owner sums' bytes moved by copy engines; 5: 4 and the FFN's slab rings as copy-engine owner ring sums; both the same bits on tp4_exl3; was 2; tp4_exl3 BF16 recipe: a chunked piece's sums: 2 each rank sums its shard of rows, half the push's bytes (pf07: 30K-token prefill 22.05 -> 18.85 s, the same bits); 1 the ordered push by many CTAs; 3: 2 and the FFN's slab rings as one exchange a piece (the same bits, slower: 23.25 s); 0: one CTA)`.\* Evaluated defaults/ranges above take precedence where this prose is build-dependent.
+
+\* outdated: measured with the November 2026 development builds (checkpoint 1017, individual run date not recorded).
 
 **Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; T.
 
@@ -1403,7 +1417,9 @@ Use this to isolate the named launch/transport dependency; compare complete targ
 
 **Mechanics.** Overlap layer halves and wide exchange with a chosen split schedule.
 
-Native help describes the selected path as: `--tp_split_overlap=0..7 (default 7, 5 on TP4_FITQ2; 7: 6 with that call's gate/up tiles over both halves and its down GEMM and combine a half each, the first half's FFN sums beside the second's down, same bits; 6: 5 with one expert call a chunk, same bits; 5: pf25 14.54 -> 12.92 s, identical; tp4_exl3 BF16 recipe: a chunked step's layer from wo_a on in two halves of its rows, each half's sums as a graph side run beside the other half's work (Morrow's PREFILL_REDUCE_OVERLAP on step graphs), the same bits; 2: the halves one behind the other; 3: only the attention's sums beside work; 4: only the FFN's; 5: 1 with the attention in halves too, each layer's last sums beside the next layer's first half, the same bits; the same bits measured on tp4_exl3)`. Evaluated defaults/ranges above take precedence where this prose is build-dependent.
+Native help describes the selected path as: `--tp_split_overlap=0..7 (default 7, 5 on TP4_FITQ2; 7: 6 with that call's gate/up tiles over both halves and its down GEMM and combine a half each, the first half's FFN sums beside the second's down, same bits; 6: 5 with one expert call a chunk, same bits; 5: pf25 14.54 -> 12.92 s, identical; tp4_exl3 BF16 recipe: a chunked step's layer from wo_a on in two halves of its rows, each half's sums as a graph side run beside the other half's work (Morrow's PREFILL_REDUCE_OVERLAP on step graphs), the same bits; 2: the halves one behind the other; 3: only the attention's sums beside work; 4: only the FFN's; 5: 1 with the attention in halves too, each layer's last sums beside the next layer's first half, the same bits; the same bits measured on tp4_exl3)`.\* Evaluated defaults/ranges above take precedence where this prose is build-dependent.
+
+\* outdated: measured with the November 2026 development builds (checkpoint 1017, individual run date not recorded).
 
 **Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; T.
 
@@ -1531,7 +1547,7 @@ Use this to isolate the named launch/transport dependency; compare complete targ
 <details>
 <summary>Setup of this table</summary>
 
-- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, power limit not recorded) + 1 × RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, power limit not recorded).
+- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, power limit not recorded) + 1 × RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, power limit not recorded). The reference limits on 30 December were 150 W per CMP and 400 W on the PRO.
 - **Host** AMD EPYC 9J14. **Program** Anemone v0.0.17-beta on 22 December 2026 (checkpoint 1214).
 - **Environment** not recorded.
 - **Server** command not recorded.
@@ -1585,7 +1601,7 @@ TP4_EXL3, 2.9 bpw K3 map of the original DeepSeek-V4.1-Flash-1214 weights, BATCH
 <details>
 <summary>Setup of this table</summary>
 
-- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, power limit not recorded).
+- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, power limit not recorded). The reference limits on 30 December were 150 W per CMP.
 - **Host** AMD EPYC 9J14. **Program** a branch build of Anemone v0.0.19-beta on 23 December 2026 (checkpoint 1214).
 - **Environment** not recorded.
 - **Server** command not recorded.
@@ -1796,7 +1812,7 @@ On the default layout R5 (22 December 2026, before `--prefill_mixed_chunks`, two
 <details>
 <summary>Setup of this table</summary>
 
-- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, power limit not recorded) + 1 × RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, power limit not recorded).
+- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, power limit not recorded) + 1 × RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, power limit not recorded). The reference limits on 30 December were 150 W per CMP and 400 W on the PRO.
 - **Host** AMD EPYC 9J14. **Program** Anemone v0.0.17-beta on 22 December 2026 (checkpoint 1214).
 - **Environment** not recorded.
 - **Server** command not recorded.
@@ -1834,7 +1850,7 @@ Six conversations of several turns on R5 with `--prefill_mixed_chunks=1` (23 Dec
 <details>
 <summary>Setup of this table</summary>
 
-- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, power limit not recorded) + 1 × RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, power limit not recorded).
+- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, power limit not recorded) + 1 × RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, power limit not recorded). The reference limits on 30 December were 150 W per CMP and 400 W on the PRO.
 - **Host** AMD EPYC 9J14. **Program** a development build for Anemone v0.0.22-beta on 28 December 2026 (checkpoint 1214).
 - **Environment** not recorded.
 - **Server** command not recorded.
@@ -1979,7 +1995,7 @@ At T=1 16 users 419 -> 699. One, two, four and six users write as fast with both
 <details>
 <summary>Setup of this table</summary>
 
-- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, power limit not recorded) + 1 × RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, power limit not recorded).
+- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, power limit not recorded) + 1 × RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, power limit not recorded). The reference limits on 30 December were 150 W per CMP and 400 W on the PRO.
 - **Host** AMD EPYC 9J14. **Program** Anemone v0.0.18-beta on 23 December 2026 (checkpoint 1214).
 - **Environment** not recorded.
 - **Server** command not recorded.
@@ -2154,7 +2170,7 @@ Sessions of `--concurrency=multiple` with `--session_slots=max` on PP5, 8 -> 4 b
 <details>
 <summary>Setup of this table</summary>
 
-- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, power limit not recorded) + 1 × RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, power limit not recorded).
+- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, power limit not recorded) + 1 × RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, power limit not recorded). The reference limits on 30 December were 150 W per CMP and 400 W on the PRO.
 - **Host** AMD EPYC 9J14. **Program** the v0.0.18-beta development build on 22 December 2026 (checkpoint 1214).
 - **Environment** not recorded.
 - **Server** command not recorded.
@@ -2246,7 +2262,9 @@ Use this to compare a specific numerical form against a pinned control. A matchi
 
 **Precision class:** order-changing. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. Shipped resolver writes: `batch_fixed`: `1` (all/generate); `batch_adaptive`: `1` (all/generate); `batch_session`: `1` (all/generate); `thin_fixed`: `1` (all/generate); `batch_compromise`: `1` (all/generate); `thin_full_layers`: `1` (all/generate).
 
-**Measured effect.** head01/02:48-row443 versus dense_stream4642us, relative difference<=1e-5; split-K head8 284..291us at1/6/8 rows. Changes old target numerics; not a same-bits toggle (GAP_ANALYSIS.md). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+**Measured effect.** head01/02:48-row443 versus dense_stream4642us, relative difference<=1e-5; split-K head8 284..291us at1/6/8 rows. Changes old target numerics; not a same-bits toggle (GAP_ANALYSIS.md).\* Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+\* outdated: measured with the November 2026 development builds (checkpoint 1017, individual run date not recorded).
 
 
 <a id="knob-tp_trunk_mma"></a>
@@ -2263,7 +2281,9 @@ Use this to compare a specific numerical form against a pinned control. A matchi
 
 **Precision class:** order-changing. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. Shipped resolver writes: `batch_fixed`: `1` (all/generate); `batch_adaptive`: `1` (all/generate); `batch_session`: `1` (all/generate); `thin_fixed`: `1` (all/generate); `batch_compromise`: `1` (all/generate); `thin_full_layers`: `1` (all/generate).
 
-**Measured effect.** relbench02 six-row wq_a16.38 versus reference21.50us; BATCH12 wq_a95.2 ->23.6us. Fixed alternate sums; old-target equality not established (GAP_ANALYSIS.md). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+**Measured effect.** relbench02 six-row wq_a16.38 versus reference21.50us; BATCH12 wq_a95.2 ->23.6us. Fixed alternate sums; old-target equality not established (GAP_ANALYSIS.md).\* Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+\* outdated: measured with the November 2026 development builds (checkpoint 1017, individual run date not recorded).
 
 
 <a id="knob-tp_trunk_mma_fused"></a>
@@ -2428,7 +2448,9 @@ Native help describes the selected path as: `--official_hc_rows=0|1|3|4|8 (defau
 
 **Precision class:** order-changing toward pinned-source HC; the standalone component does not establish full-model identity. The composite original reference profile has the bounded section 9.7 proof. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. Shipped resolver writes: `batch_fixed`: `0` (all/generate); `batch_adaptive`: `0` (all/generate); `batch_session`: `0` (all/generate); `thin_fixed`: `0` (all/generate); `batch_compromise`: `0` (all/generate); `original_tp_serial2`: `0` (all/generate); `original_pp_depth8`: `0` (all/generate); `original_pp_depth5`: `0` (all/generate); `thin_full_layers`: `0` (all/generate). The `original_reference_serial_m1` exact strategy additionally inserts `1` for generate and serve, within the one-session capacity-512 profile in section 9.7.
 
-**Measured effect.** Merged default0 through the R HC subset in main75d3d17/S829ac34. Inherited XR04 ordinary preservation343/343 and first-attention HC1/HC8 checks retain their limited runtime scope. XR06 passes64 crossed direct/staged complete HC sites,48 fixed-F HC prefixes and corrected norm/rotation/observer gates. Not complete runtime composition, persisted logical-state, generation or speculation proof. Component CMP R1/F1 projection11.296us versus legacy5.040; stagedR8/F8 22.488us versus direct92.864/legacy12.064. No full S C1/C8 step-cost inference. Those XR06 results were a component dependency; the current original exact profile now selects HC1 under official_reference1, with its bounded composite proof in section 9.7. No nonzero balanced/fast/EXL3 HC axis mapping (R&D log, 5 Nov 2026 02:46; FIXES.md:23-26). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+**Measured effect.** Merged default0 through the R HC subset in main75d3d17/S829ac34. Inherited XR04 ordinary preservation343/343 and first-attention HC1/HC8 checks retain their limited runtime scope. XR06 passes64 crossed direct/staged complete HC sites,48 fixed-F HC prefixes and corrected norm/rotation/observer gates. Not complete runtime composition, persisted logical-state, generation or speculation proof. Component CMP R1/F1 projection11.296us versus legacy5.040; stagedR8/F8 22.488us versus direct92.864/legacy12.064. No full S C1/C8 step-cost inference. Those XR06 results were a component dependency; the current original exact profile now selects HC1 under official_reference1, with its bounded composite proof in section 9.7. No nonzero balanced/fast/EXL3 HC axis mapping (R&D log, 5 Nov 2026 02:46; FIXES.md:23-26).\* Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+\* outdated: measured with a development build on 5 November 2026 (checkpoint 1017).
 
 
 <a id="knob-official_reference"></a>
@@ -2539,7 +2561,7 @@ Native help describes the selected path as: `--original_dense_staged=0|16 (defau
 
 **Mechanics.** Load losslessly encoded full448 target expert scales from an A20 sidecar.
 
-**Use and interactions.** Original standalone CSF branch; latest guarded engine_rnd_o_tp5_join/11777a6 also applies: TP5 original raw448/512 and all native-PRO/one-session/flight/THIN/reference-linear gates. Nonzero iff tp5_expert_sidecar is supplied; absolute path required, target layers must be complete40 (or default0 resolving40). Full coverage, metadata, code/scale/source-pack and bounds identities are checked before loading. No partial sidecar or fallback. Guarded join11777a6 supports the individual paths but refuses CSF+third together before sidecar I/O or stage planning. Source availability/host factories do not qualify device fit. Admission: Not parsed by this S base; requires owning track merge.
+**Use and interactions.** Original standalone CSF branch; latest guarded TP5 build `11777a6` also applies: TP5 original raw448/512 and all native-PRO/one-session/flight/THIN/reference-linear gates. Nonzero iff tp5_expert_sidecar is supplied; absolute path required, target layers must be complete40 (or default0 resolving40). Full coverage, metadata, code/scale/source-pack and bounds identities are checked before loading. No partial sidecar or fallback. Guarded join11777a6 supports the individual paths but refuses CSF+third together before sidecar I/O or stage planning. Source availability/host factories do not qualify device fit. Admission: Not parsed by this S base; requires owning track merge.
 
 **Precision class:** same bits intended for storage-only codec; runtime unqualified. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
 
@@ -2569,7 +2591,7 @@ Native help describes the selected path as: `--original_dense_staged=0|16 (defau
 
 **Mechanics.** Use raw384/768 TP5 geometry with target head and enabled drafts on a CMP.
 
-**Use and interactions.** engine_rnd_o_tp5_third78/f388b980 only; nonzero TP5 and exact physical card order0,1,3,4,2. All TP5 original/raw/native-PRO/reference-linear/one-session/flight/THIN/capacity gates remain. Target head and any enabled drafts move to logicalrank3/physicalGPU4/class80; target PRO remains native. Mutually separate from the CSF448 branch, with no inferred composability. Guarded join11777a6 supports the individual paths but refuses CSF+third together before sidecar I/O or stage planning. Source availability/host factories do not qualify device fit. Admission: Not parsed by this S base; requires owning track merge.
+**Use and interactions.** TP5 build `f388b980` only; nonzero TP5 and exact physical card order0,1,3,4,2. All TP5 original/raw/native-PRO/reference-linear/one-session/flight/THIN/capacity gates remain. Target head and any enabled drafts move to logicalrank3/physicalGPU4/class80; target PRO remains native. Mutually separate from the CSF448 branch, with no inferred composability. Guarded join11777a6 supports the individual paths but refuses CSF+third together before sidecar I/O or stage planning. Source availability/host factories do not qualify device fit. Admission: Not parsed by this S base; requires owning track merge.
 
 **Precision class:** order-changing; new placement arithmetic unqualified. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
 
@@ -2588,7 +2610,7 @@ Native help describes the selected path as: `--original_dense_staged=0|16 (defau
 
 **Precision class:** same bits intended; composed device proof pending. **Four-axis mapping:** Candidate original text/category; exactness=balanced; concurrency=single; focus=decode diagnostic. No active tuple; exact/fast/vision/multiple/TTFT held.
 
-**Measured effect.** Current main78 candidate aab1daf (engine_rnd_o_tp5_main78/source/main.c:906,1413,2946), following 5166a00. Source/CPU-only, no GPU transport identity, physical fit, serving speed or official-exact proof. Candidate original text/balanced/single/decode diagnostic only; no active axis. Direct0 retained. Source21/23 has12 focused checks,54 current-main parser controls and unchanged87 CUDA images (R&D log, 5 Nov 2026 09:34,10:17). Source: `source/engine/cli/` and shipped knob catalog. Later branch details retain their named RND epoch.
+**Measured effect.** Current main78 candidate aab1daf (source/main.c:906,1413,2946), following 5166a00. Source/CPU-only, no GPU transport identity, physical fit, serving speed or official-exact proof. Candidate original text/balanced/single/decode diagnostic only; no active axis. Direct0 retained. Source21/23 has12 focused checks,54 current-main parser controls and unchanged87 CUDA images (R&D log, 5 Nov 2026 09:34,10:17). Source: `source/engine/cli/` and shipped knob catalog. Later branch details retain their named RND epoch.
 
 
 <a id="knob-tp5_original_draft"></a>

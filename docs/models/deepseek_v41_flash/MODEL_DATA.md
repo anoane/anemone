@@ -11,7 +11,7 @@ weights; it does not run a quantizer on the original weights.
 snapshot without converting it (`--safetensors_dir`).
 
 After preparing these files, use [SERVER_PROFILES.md](SERVER_PROFILES.md)
-for the three complete serving commands and all startup/sampling parameters.
+for the complete serving commands and all startup/sampling parameters.
 
 The reference workstation's tokenizer, hybrid index and complete EXL3 map were
 reproduced byte for byte on 6 November. The original pack was checked by a
@@ -24,22 +24,28 @@ computed and matched against the public pinned Hugging Face tree metadata.
 | --- | --- | --- |
 | Official FP8/FP4 weights, BF16 embedding/head, vision, DSpark and Engram | [deepseek-ai/DeepSeek-V4.1-Flash-1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017/tree/1bae0e1088993b9b82de08f59de5be5a34e42170) | `1bae0e1088993b9b82de08f59de5be5a34e42170` |
 | Quantized routed experts | [LibertAIDAI/DeepSeek-V4.1-Flash-1017-EXL3-2.9bpw](https://huggingface.co/LibertAIDAI/DeepSeek-V4.1-Flash-1017-EXL3-2.9bpw/tree/0be63c3337efbb2a0061d5b8bb4006fa186d433f) | `0be63c3337efbb2a0061d5b8bb4006fa186d433f` |
-| Official weights of checkpoint 1214 (PP5 and TP4_FITQ in v0.0.14-beta) | [deepseek-ai/DeepSeek-V4.1-Flash-1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/tree/8108c1f477ea07125394e8be834696f6f9b13cfe) | `8108c1f477ea07125394e8be834696f6f9b13cfe` |
+| Official weights of checkpoint 1214 | [deepseek-ai/DeepSeek-V4.1-Flash-1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/tree/8108c1f477ea07125394e8be834696f6f9b13cfe) | `8108c1f477ea07125394e8be834696f6f9b13cfe` |
 | Quantized routed experts of checkpoint 1214 (layers 18 to 22 at K2, the others at K3) | [LibertAIDAI/DeepSeek-V4.1-Flash-1214-EXL3-2.9bpw](https://huggingface.co/LibertAIDAI/DeepSeek-V4.1-Flash-1214-EXL3-2.9bpw/tree/014871e1a8cb08053af54f803dca48f638f70a8d) | `014871e1a8cb08053af54f803dca48f638f70a8d` |
-| FITQ 2.0 folder of checkpoint 1214, 2.60 bpw (PP5_FITQ2 and TP4_FITQ2) | [Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw](https://huggingface.co/Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw/tree/7909f6e2e8aa5b920d9f03551bc8bcfdba15b4d1) | `7909f6e2e8aa5b920d9f03551bc8bcfdba15b4d1` |
-| FITQ 2.0 folder of checkpoint 1214, 3.25 bpw (PP5_FITQ2 and TP4_FITQ2) | [AdrienBrault/DeepSeek-V4.1-Flash-1214-FITQ2-3.25bpw](https://huggingface.co/AdrienBrault/DeepSeek-V4.1-Flash-1214-FITQ2-3.25bpw/tree/41d8f8f3b323a9cb1ddfce66d60d060d0ed57ff9) | `41d8f8f3b323a9cb1ddfce66d60d060d0ed57ff9` |
+| FITQ 2.0 folder of checkpoint 1214, 2.60 bpw (PP4_FITQ2, PP5_FITQ2 and TP4_FITQ2) | [Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw](https://huggingface.co/Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw/tree/7909f6e2e8aa5b920d9f03551bc8bcfdba15b4d1) | `7909f6e2e8aa5b920d9f03551bc8bcfdba15b4d1` |
+| FITQ 2.0 folder of checkpoint 1214, 3.25 bpw (PP4_FITQ2, PP5_FITQ2 and TP4_FITQ2) | [AdrienBrault/DeepSeek-V4.1-Flash-1214-FITQ2-3.25bpw](https://huggingface.co/AdrienBrault/DeepSeek-V4.1-Flash-1214-FITQ2-3.25bpw/tree/41d8f8f3b323a9cb1ddfce66d60d060d0ed57ff9) | `41d8f8f3b323a9cb1ddfce66d60d060d0ed57ff9` |
 
 Checkpoint 1214 has 1017's architecture, file names and tokenizer tables (`tokenizer.bin` a5ce9880…, the same
 bytes); its weights and `encoding/encoding.py` (git blob 0aad4176: grounding markers in an assistant's text are
 control tokens, which the template follows on both checkpoints) differ. Both revisions ship the encoder's test pairs
 `encoding/tests` (10 files, byte-identical), which neither hash list selects: `make_front_end_golden.py` needs them
-beside `encoding.py`. On 1214 PP5 and TP4_FITQ are qualified; PP5_FITQ2 and TP4_FITQ2 (R&D) run the FITQ 2.0 folders
+beside `encoding.py`. On 1214 PP5 runs the original weights. PP4_FITQ2, PP5_FITQ2 and TP4_FITQ2 run the FITQ 2.0 folders
 named above. TP4_EXL3 runs the EXL3 checkpoint named above (its
 map records no quality, so with `--exl3_unrated_map=1`); TP4_PRO would load the 1214 pack (the same two files as PP5) but
-has no 1214 gate or measurement; no A4NX checkpoint of 1214 exists. Its checks are [official-1214.sha256](model-data/official-1214.sha256)
+has no 1214 gate or measurement. Its checks are [official-1214.sha256](model-data/official-1214.sha256)
 (62 files totaling 510,310,748,806 bytes, checked on the reference workstation's download, 14 Dec 2026) and
 [outputs-1214.sha256](model-data/outputs-1214.sha256) (`tokenizer.bin`, 1017's bytes, and the 1214 pack: 517,258,440,704
 bytes, 1017's count, SHA256 `8271b79e…`; the pack passed `make_pack.py verify`).
+
+`TP4_A4NX`, `PP5_A4NX` and `TP4_FITQ` still exist in this release and will be removed. See [HISTORY.md](../../HISTORY.md).
+
+TP4_EXL3 measurements use LibertAIDAI's 2.9 bpw map.\*
+
+\* outdated: another public map is being chosen.
 
 The appendix lists every selected source filename, exact byte count and SHA256.
 Machine-readable checks are [official.sha256](model-data/official.sha256) and
@@ -92,7 +98,9 @@ pack, and leave room for the Python environment and download temporary files.
 The exact source-plus-output total is about 1.2384 TB (1.1263 TiB).
 The map adds only 9,857,696 bytes; it references weight payloads in place.
 Checkpoint 1214 needs its snapshot and pack alone: 510,310,748,806 + 517,258,440,704 bytes, about 1.0276 TB
-(0.9346 TiB); its pack conversion took 617.7 s on the reference workstation (14 Dec 2026).
+(0.9346 TiB); its pack conversion took 617.7 s on the reference workstation (14 Dec 2026).\*
+
+\* outdated: measured with the 1214 pack converter on 14 December 2026 (version not recorded).
 
 Use `JOBS=2` and budget 16 GiB CPU RAM for conversion. This is a conservative
 working budget, not a measured minimum or peak. A full conversion's peak depends
@@ -155,9 +163,7 @@ JOBS=2 sh tools/models/deepseek_v41_flash/model_data.sh 1214 \
 ```
 
 With 1214 it checks `official-1214.sha256`, writes `tokenizer.bin` and `original.anemone`, verifies the pack and
-checks `outputs-1214.sha256`; it builds no EXL3 map. A TP4_FITQ map of 1214 is built from a FITQ encode of this pack (see
-[FITQ_STATUS.md](results/FITQ_STATUS.md)); `make_virtual_pack.py` refuses a FITQ sidecar whose encode recorded
-another pack (the header digest and bytes the encode recorded, in the sidecar's `quantization_config.json`).
+checks `outputs-1214.sha256`. It builds no EXL3 map. For FITQ 2.0 add the [folder](#a-fitq-20-folder) as downloaded.
 
 `tools/models/deepseek_v41_flash/model_data.sh` (first argument the checkpoint: `1017` or `1214`) checks every
 source SHA256, refuses an existing destination,
@@ -201,9 +207,7 @@ required by serve/generate.
 
 ## What the EXL3 map represents
 
-The existing producer was found in the reference workstation's
-`rnd/exl3_engine_v1/scripts/make_virtual_pack.py`; its index helper was
-`rnd/curtis/make_hybrid.py`. The release copies accept explicit paths. The map
+The release copies of `make_virtual_pack.py` and its index helper `make_hybrid.py` accept explicit paths. The map
 producer's tensor selection, layout and digest calculation are unchanged.
 The unmodified reference map producer SHA256 is
 `a45877f17b3539d322af74843c06c2ff46a98c789e13b863cb9e9c9d63308b41`;
@@ -275,41 +279,15 @@ the open pack carries decides: a pack whose header digest and size the model lis
 424522379264 bytes) is served by default, any other only with `--exl3_unrated_map=1`, and refused otherwise, naming
 its digest; startup says which.
 
-An A4NX map (opt-in: GPU split TP4_A4NX, lossy against the 2.9 bpw map). The producer also admits an EXL3 checkpoint whose routed experts use the
-A4NX codebook (their marker tensors `<key>.a4nx`, or `<key>.q4nx` before its rename; widths K2, K2.5 and K3), such as
-[codebrandes/DeepSeek-V4.1-Flash-1017-A4NX-2.2bpw](https://huggingface.co/codebrandes/DeepSeek-V4.1-Flash-1017-A4NX-2.2bpw/tree/2aaf191ccb6078319ed41c1bc85ed1b2e6f2c093)
-(K2.5 on layers 0-6 and 36-39, K2 on 7-35): `make_hybrid.py` takes its routed experts as it takes LibertAI's, and
-`make_virtual_pack.py --exl3-source "codebrandes/DeepSeek-V4.1-Flash-1017-A4NX-2.2bpw @ 2aaf191c"` writes them as
-matrices of weight format 6 (`WEIGHT_FORMAT_EXL3_A4NX`: EXL3's bytes, four integer weights a trellis state; its
-decode in `source/engine/formats/weights/exl3_storage.h`), refusing a Q4N marker (the 16-bit-state variant), an A4NX
-matrix at K4 and two codebooks in one layer and kind. Its descriptor is `format_version` 2, which adds `codebooks`: a
-codebook word (`mul1` or `a4nx`) for each layer and matrix kind, which the engine holds against the pack's own
-records. On TP4_EXL3 a map that holds A4NX matrices serves only with `--exl3_unrated_map=1`, whatever quality its
-descriptor names. `--placement=tp4_a4nx` is the map's own opt-in, with no `--exl3_unrated_map`: GPU split TP4_A4NX
-serves A4NX maps alone, its golden metrics recorded (the 435-case corpus at 6 rows, FP16 operands: top-1 93.89 %, PPL 1.0996x of
-exact; [USAGE.md section 3.4](../../USAGE.md#34-weight-family-and-model-folder)). Maps of mul1 matrices keep
-`format_version` 1, read as before.
-
-To make the A4NX map beside the original pack, set `A4NX` to a download of that checkpoint at revision 2aaf191c (its
-`quantization_config.json` among its files; this release pins no sha256 list of its shards) and `OFFICIAL`, `DATA`
-and `PYTHON` as above. `a4nx.exl3map` is the name `--model_dir` reads for TP4_A4NX:
-
-```sh
-"$PYTHON" tools/models/deepseek_v41_flash/convert/make_hybrid.py "$OFFICIAL" "$A4NX" "$DATA/hybrid_a4nx"
-"$PYTHON" tools/models/deepseek_v41_flash/convert/make_virtual_pack.py --native "$DATA/original.anemone" --hybrid "$DATA/hybrid_a4nx" --exl3-config "$A4NX/quantization_config.json" --exl3-source "codebrandes/DeepSeek-V4.1-Flash-1017-A4NX-2.2bpw @ 2aaf191c" --output "$DATA/a4nx.exl3map"
-```
-
-Its descriptor's quality is `none` (neither `--quality-record` nor `--quality-established`): `--placement=tp4_a4nx`
-serves it as the map's opt-in, and TP4_EXL3 only with `--exl3_unrated_map=1`.
 
 ### A FITQ 2.0 folder
 
-A FITQ 2.0 folder (R&D, opt-in: GPU splits PP5_FITQ2, PP4_FITQ2 and TP4_FITQ2) needs no conversion and no map: the
+A FITQ 2.0 folder (opt-in, GPU splits PP5_FITQ2, PP4_FITQ2 and TP4_FITQ2) needs no conversion and no `.exl3map`: the
 engine reads `fitq_manifest.json` and the shards as they were downloaded, and checks each shard it needs against the
 manifest's SHA-256 at the first start. The original pack, or the original folder with `--safetensors_dir`, gives
 everything else.
-Of the 2.60 bpw folder the engine needs neither the draft's shards (45 to 51) nor the packed n-gram tables (53 and 54):
-without them it is 181 GB.
+The 2.60 bpw folder takes 181 GB without the draft's shards (45 to 51) and packed n-gram tables (53 and 54).
+Keep 53 and 54 as well for `--fitq2_tables=1`.
 
 ```python
 from huggingface_hub import snapshot_download
@@ -320,7 +298,8 @@ snapshot_download('Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw', revision=
 
 Of the 3.25 bpw folder it needs the manifest and shards 4 to 55, 219.2 GB of 648.4; shards 1 to 3 (7.1 GB: embedding,
 attention, shared experts, head) are read with `--fitq2_dense` alone. Its n-gram tables hold the original's values, so
-there is no reason to fetch them:
+there is no reason to fetch them. The example includes shards 1 to 3. For the 219.2 GB
+selection, use `range(4, 56)`.
 
 ```python
 from huggingface_hub import snapshot_download
@@ -330,192 +309,15 @@ snapshot_download('AdrienBrault/DeepSeek-V4.1-Flash-1214-FITQ2-3.25bpw', revisio
 ```
 
 `fitq2` beside `original.anemone` is the name `--model_dir` reads; any other place goes into `--fitq2_dir`
-([USAGE.md](../../USAGE.md)). v0.0.22-beta took the pack on these splits from the last two arguments alone.
-
-### A FITQ 1.0 map
-
-A FITQ map (R&D, opt-in: GPU split TP4_FITQ, never a release default). FITQ 1.0 is read and written in tree from its
-specification ([FORMAT.md of github.com/Morrowmake/fitq @ ab9047bd](https://github.com/Morrowmake/fitq/blob/ab9047bd0d7e08dc67aaf22bc1521372d42b0604/FORMAT.md),
-CC-BY-4.0; its conformance vectors in `tests/engine/formats/fitq/fitq_codes_test.c`). Anemone's FITQ model of this model is published,
-[anoane/DeepSeek-V4.1-Flash-1017-fitq-hybrid-3.0bpw](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1017-fitq-hybrid-3.0bpw):
-the routed experts of 34 of the 40 MoE layers in FITQ 1.0 codes, in Anemone's EXL3 layout, whose model card gives the commands
-that make its map (`make_hybrid.py`, then `make_virtual_pack.py --original-layers 9,24-26,28,29`). To encode a map in tree,
-`tools/models/deepseek_v41_flash/convert/fitq_encode.py` encodes the original pack's routed experts on the cards (code type t3, t2 on layers
-18-22 as the 2.9 bpw map's K2 layers, a beam of 16 windows a step; resumable after `--budget-seconds`; about 80 minutes
-on the reference machine's five cards). `fitq_file.py check --payload` checks the file's hashes, `fitq_sidecar.py`
-writes its records as an EXL3-layout checkpoint of the routed experts (tiles in the kernels' order, `suh` and `svh`
-from the sign bits, FP32 row scales `unit x s_row` after `svh`), and `make_hybrid.py` and `make_virtual_pack.py` make
-the map: matrices of weight format 7 (`WEIGHT_FORMAT_EXL3_FITQ`, `source/engine/formats/weights/exl3_storage.h`;
-the host decoder `source/engine/formats/fitq/fitq_codes.h`), codebook word `fitq`. Its descriptor's quality is
-`none`: `--placement=tp4_fitq` serves it with the tensor-core MoE (`--exl3_tc_moe=1`, the split's default; the other
-expert paths refuse a FITQ layer), I8X2 decode operands and relaxed numerics; TP4_EXL3 only with
-`--exl3_unrated_map=1 --exl3_tc_moe=1`, and TP4_A4NX not at all. `fitq.exl3map` is the name `--model_dir` reads for
-TP4_FITQ:
+([USAGE.md](../../USAGE.md)). For example, with the original pack and one of the two downloads
+in `$DATA/fitq2` or `$DATA/fitq2_325`, respectively, start one of these servers.
 
 ```sh
-make -j3 encoders
-"$PYTHON" tools/models/deepseek_v41_flash/convert/fitq_encode.py --pack "$DATA/original.anemone" --out "$DATA/fitq_t3.fitq" --narrow 18-22 --keep 16 --devices 0,1,2,3,4 --library build/encoders/libfitq_trellis_cuda.so
-"$PYTHON" tools/convert/fitq_file.py check --payload "$DATA/fitq_t3.fitq"
-"$PYTHON" tools/models/deepseek_v41_flash/convert/fitq_sidecar.py --fitq "$DATA/fitq_t3.fitq" --out "$DATA/sidecar_fitq"
-"$PYTHON" tools/models/deepseek_v41_flash/convert/make_hybrid.py "$OFFICIAL" "$DATA/sidecar_fitq" "$DATA/hybrid_fitq"
-"$PYTHON" tools/models/deepseek_v41_flash/convert/make_virtual_pack.py --native "$DATA/original.anemone" --hybrid "$DATA/hybrid_fitq" --exl3-config "$DATA/sidecar_fitq/quantization_config.json" --exl3-source "anemone tools/models/deepseek_v41_flash/convert/fitq_encode.py (FITQ 1.0: t3, t2 on layers 18-22, keep 16)" --output "$DATA/fitq.exl3map"
+anemone serve --placement=pp4_fitq2 --model_dir="$DATA"
+anemone serve --placement=tp4_fitq2 --model_dir="$DATA" --fitq2_dir="$DATA/fitq2_325" --concurrency=multiple --wide_rows=2048 --prefill_join_tail=0 --prefill_fast_math=17 --exactness=fast
 ```
 
-A FITQ map of per-(layer, kind) widths. `fitq_encode.py --plan` gives each layer's `gate_up` record (w1 and w3) and
-`down` record (w2) a code of their own and encodes those records alone: `layers:gate_up=code,down=code` or
-`layers:code` (both kinds), entries joined by `;`, a (layer, kind) at most once; a layer the plan leaves out is not
-encoded. `fitq_sidecar.py` joins several `--fitq` files (each record from the last file holding it, so a plan's
-partial file overrides a whole encode's records) and, with `--layers` and `--base`, links an earlier sidecar's other
-layers. `make_virtual_pack.py --original-layers` over its hybrid index keeps those layers' routed experts original
-(the `format_version` 3 descriptor above; TP4_FITQ serves such a map). `--digest-cache <file>` keeps each expert
-extent's digest, keyed by its pieces (offsets, lengths and each source file's real path, size and modification time):
-a map that changes one layer digests that layer's extents alone, its bytes those of an uncached run. The 3.0 bpw A4NX
-map's layout below (its K2.5 w1/w3 with K3 w2 as `gate_up=t2p5,down=t3`, its K3 as `t3`, its seven original layers,
-whose entries the sidecar links from the whole encode's and `--original-layers` replaces):
-
-```sh
-"$PYTHON" tools/models/deepseek_v41_flash/convert/fitq_encode.py --pack "$DATA/original.anemone" --out "$DATA/fitq_b.fitq" --plan "0-8,10-21,23,30-34:gate_up=t2p5,down=t3;22,27,36-39:t3" --keep 16 --devices 0,1,2,3,4 --library build/encoders/libfitq_trellis_cuda.so
-"$PYTHON" tools/models/deepseek_v41_flash/convert/fitq_sidecar.py --fitq "$DATA/fitq_b.fitq" --layers 0-8,10-23,27,30-34,36-39 --base "$DATA/sidecar_fitq" --out "$DATA/sidecar_fitq_b"
-"$PYTHON" tools/models/deepseek_v41_flash/convert/make_hybrid.py "$OFFICIAL" "$DATA/sidecar_fitq_b" "$DATA/hybrid_fitq_b"
-"$PYTHON" tools/models/deepseek_v41_flash/convert/make_virtual_pack.py --native "$DATA/original.anemone" --hybrid "$DATA/hybrid_fitq_b" --exl3-config "$DATA/sidecar_fitq_b/quantization_config.json" --exl3-source "anemone tools/models/deepseek_v41_flash/convert/fitq_encode.py (FITQ 1.0: the 3.0 bpw A4NX layout, keep 16)" --original-layers 9,24-26,28,29,35 --digest-cache "$DATA/digests.json" --output "$DATA/fitq.exl3map"
-```
-
-**Offline FITQ expert allocation (experimental).** `fitq_allocate.py` selects gate/up records for TP4_FITQ
-with at most two widths in each layer. Supply completed `fitq_ldlq.py --refit` files and their adjacent `.done`
-logs from one calibration. Each expert needs a t2p5 gate/up record and exactly one alternative, either t2 or t3.
-Pass the gate/up files to both commands. Pass the fixed t3 down file to the sidecar only. For example, with
-these three gate/up files covering layers 0 and 1 and a previously built sidecar for the other layers, run
-
-```sh
-convert=tools/models/deepseek_v41_flash/convert
-"$PYTHON" "$convert/fitq_allocate.py" --fitq base.fitq --fitq cold.fitq --fitq hot.fitq \
-    --probes probes.jsonl --out choices.json
-"$PYTHON" "$convert/fitq_sidecar.py" --fitq down.fitq --fitq base.fitq --fitq cold.fitq --fitq hot.fitq \
-    --selection choices.json --payload --layers 0-1 --base "$DATA/sidecar_fitq" --out "$DATA/sidecar_mix"
-```
-
-The probe file holds one JSON object per gate/up layer and domain. See `fitq_allocate.py --help` for the
-fields. Measure both perturbations separately on the same calibration targets with FP32 activations.
-The encoder's logs supply the per-expert route counts and Hessian-weighted errors. They cannot supply
-the probe KLs. Use `--proxy-only` in place of `--probes` for an initial check with equal layer sensitivity.
-
-The planner subtracts the common KL floor using the two-point slope, normalizes by each domain's median
-positive slope and combines 70% domain mean with 30% worst domain. Within a layer it weights each expert
-by the square root of its route count plus one, optionally multiplied by the square root of its normalized
-per-hit energy. The chosen substitutions minimize the resulting weighted error at the original aggregate
-gate/up trellis size. The JSON file pins the selected FITQ headers by signature. The sidecar checks the
-width and byte constraints again before writing. Run the existing hybrid and virtual pack steps on that
-sidecar and compare logical bytes, model quality and 1M capacity separately. The proxy uses calibration
-rows and gives no held-out quality guarantee. These offline controls leave all serving axes unchanged.
-Design credit goes to [Morrowmake FITQ](https://github.com/Morrowmake/fitq) and
-[TensorFold](https://github.com/ashhart/TensorFold), Apache-2.0, design only.
-
-**A FITQ map with refit row scales.** A row refit replaces each record's FP16 `s_row` with float32 row scales and
-leaves the `.fitq` files unchanged (FITQ 1.0). `fitq_index.py` lists the map's records in the order the row scales
-follow, each from the last `--fitq` file holding it (the sidecar's join). `fitq_sidecar.py --srow --srow-index`
-writes `unit x` those scales as each matrix's `.srow`, with no FP16 rounding. It refuses a record that is not the
-index's (file, unit, rows), and the scales' sha256 goes into the shard inputs and both JSON files. When some
-records are re-encoded later, `srow_transfer.py` carries the refit onto the new index: an unchanged record keeps its
-refit scales exactly. A re-encoded record gets its own scales times the refit's per-row ratio, or with `--own` its
-own scales alone. `map_plan_check.py` then checks the map on the CPU against the TP4 stage plan's width rules
-before any card is used: one format and codebook a layer, up width equal to gate width, at most two width pairs.
-It takes the map's size from the map's own tables, so maps that keep other layers original (or none) check alike.
-
-```sh
-"$PYTHON" "$convert/fitq_index.py" --fitq base.fitq --fitq refit.fitq --layers 0-8,10-23,27,30-39 --out refit.fitqindex
-"$PYTHON" "$convert/fitq_sidecar.py" --fitq base.fitq --fitq refit.fitq --layers 0-8,10-23,27,30-39 \
-    --base "$DATA/sidecar_fitq" --srow refit.srow --srow-index refit.fitqindex --out "$DATA/sidecar_refit"
-"$PYTHON" "$convert/fitq_index.py" --fitq base.fitq --fitq refit.fitq --fitq group.fitq --layers 4,12 --out group.fitqindex
-"$PYTHON" "$convert/srow_transfer.py" refit.fitqindex refit.srow group.fitqindex group.srow --own
-"$PYTHON" "$convert/map_plan_check.py" "$DATA/fitq.exl3map" --config "$DATA/sidecar_refit/quantization_config.json"
-```
-
-A hybrid map for GPU split PP5_A4NX (`--placement=pp5_a4nx`). The RTX PRO 6000 has no A4NX kernels, so PP5_A4NX keeps
-the PRO's layers in the original format: `make_virtual_pack.py --original-layers 30-39` (or `29-39`, `32-39`, each a
-layout's PRO layers) keeps those layers' routed-expert extents as the original pack holds them and maps every other
-layer's from the A4NX checkpoint. Its descriptor is `format_version` 3: version 2 with `original_layers`, the kept
-layers ascending; `widths` and `codebooks` name the A4NX layers alone. The engine checks each kept layer's matrices are
-all original in the pack. Only `--placement=pp5_a4nx` admits such a map (its own choice is the opt-in; `--model_dir`'s
-default is the folder's `pp5_a4nx.exl3map`), and it admits no other: a map without `original_layers`, or one without a
-descriptor, is refused there. An A4NX layer that a layout puts on the PRO is refused when its program is prepared,
-naming the layer. Without `--layout` the serve takes the layout of the map's original tail (the original layers that
-run to layer 39): `29-39` PP5's default layout (R5), `30-39` D30, `31-39` B31 and `32-39` P32 ([USAGE.md](../../USAGE.md)
-gives each); any other tail is refused, naming `--layout`. From the A4NX map's hybrid index above, the balanced map
-(`30-39`, D30: 11 sessions of 1M) as the folder's default, then the capacity map (`32-39`, P32: 22 sessions) and the
-quality map (`29-39`, R5: 6 sessions):
-
-```sh
-for layers in 30-39 32-39 29-39; do
-  name=pp5_a4nx_${layers%%-*}; [ $layers = 30-39 ] && name=pp5_a4nx
-  "$PYTHON" tools/models/deepseek_v41_flash/convert/make_virtual_pack.py --native "$DATA/original.anemone" --hybrid "$DATA/hybrid_a4nx" --exl3-config "$A4NX/quantization_config.json" --exl3-source "codebrandes/DeepSeek-V4.1-Flash-1017-A4NX-2.2bpw @ 2aaf191c" --original-layers $layers --output "$DATA/$name.exl3map"
-done
-anemone serve --placement=pp5_a4nx "$DATA/tokenizer.bin" "$DATA/pp5_a4nx.exl3map"
-```
-
-A hybrid A4NX map (GPU split TP4_A4NX). A delta pack holds only some layers' routed experts, such as
-[Mbelli1/DeepSeek-V4.1-Flash-1017-A4NX-3.0bpw-3x80GB](https://huggingface.co/Mbelli1/DeepSeek-V4.1-Flash-1017-A4NX-3.0bpw-3x80GB/tree/c58b32dc33dbc7051b3cfd2080f8cc7802c46603)
-(MIT; 33 layers in `shards/L<layer>-<rate>.safetensors`: A4NX K3 on layers 22, 27 and 36-39, and on 0-8, 10-21, 23
-and 30-34 w1 and w3 at K2.5 with w2 at K3; layers 9, 24-26, 28, 29 and 35 and the MTP layers stay DeepSeek's MXFP4).
-`make_hybrid.py` indexes such a pack from its shards' headers and keeps the official routed experts of the layers it
-does not hold; `make_virtual_pack.py --original-layers 9,24-26,28,29,35 --exl3-manifest <pack>/manifest.json` keeps
-those layers' routed experts as the native pack holds them, checks every other matrix's trellis against the
-manifest's widths (its `quantization_config.json` has no `tensor_storage`, and names the original layers
-`source_expert_layers`, which `--original-layers` must include; it may keep more, such as PP5_A4NX's PRO layers) and
-writes a `format_version` 3 descriptor:
-`original_layers`, with `widths` and `codebooks` for the other layers alone. Each matrix keeps its own width, so a
-layer of two widths is described a (layer, kind) and counted `mixed`. TP4_A4NX (and PP5_A4NX) serve such a map, and TP4_FITQ
-a hybrid FITQ map (`make_virtual_pack.py --original-layers` over a FITQ sidecar's hybrid index); every other split
-refuses it. On TP4_A4NX an original layer keeps the BF16 recipe's attention, shared expert and sums, and its
-routed experts are the original weights sharded 512/640 as the shared expert's (the reference expert chain, the
-ordered wide form from `--expert_tile_rows` rows, 512 on a TP split); a layer of two widths takes the tensor-core MoE's split entries (`exl3_tc.h`:
-`down_bits_x2`), its w2 at its own width.
-
-To make and serve that map, set `A4NX30` to a new directory for the delta pack, and `OFFICIAL`, `DATA` and `PYTHON` as
-above. The download takes the 36 files that `docs/models/deepseek_v41_flash/model-data/a4nx30.sha256` pins at revision
-c58b32dc (about 153 GB: 33 shards, `manifest.json`, `quantization_config.json`, the license) and checks them:
-
-```sh
-"$PYTHON" - <<'PY'
-import os
-from pathlib import Path
-from huggingface_hub import snapshot_download
-names = [line.split(None, 1)[1] for line in
-         Path('docs/models/deepseek_v41_flash/model-data/a4nx30.sha256').read_text().splitlines()]
-snapshot_download('Mbelli1/DeepSeek-V4.1-Flash-1017-A4NX-3.0bpw-3x80GB',
-                  revision='c58b32dc33dbc7051b3cfd2080f8cc7802c46603', token=False,
-                  local_dir=os.environ['A4NX30'], allow_patterns=names)
-PY
-(cd "$A4NX30" && sha256sum -c "$OLDPWD/docs/models/deepseek_v41_flash/model-data/a4nx30.sha256")
-"$PYTHON" tools/models/deepseek_v41_flash/convert/make_hybrid.py "$OFFICIAL" "$A4NX30" "$DATA/hybrid_a4nx30"
-"$PYTHON" tools/models/deepseek_v41_flash/convert/make_virtual_pack.py --native "$DATA/original.anemone" --hybrid "$DATA/hybrid_a4nx30" --exl3-config "$A4NX30/quantization_config.json" --exl3-manifest "$A4NX30/manifest.json" --exl3-source "Mbelli1/DeepSeek-V4.1-Flash-1017-A4NX-3.0bpw-3x80GB @ c58b32dc" --original-layers 9,24-26,28,29,35 --output "$DATA/a4nx30.exl3map"
-anemone serve --placement=tp4_a4nx --wide_rows=1024 "$DATA/tokenizer.bin" "$DATA/a4nx30.exl3map"
-```
-
-At 1M the 3.0 bpw map fits one session, and only with `--wide_rows=1024` (cards 1 and 3 hold its 640-column chunks:
-58.5 GB of weights each); `--context_tokens=65536` without it serves five, with it ten for 11 % of cold prefill
-(3,481 tok/s against 3,930; Fraser C4 decode 61.6 tok/s a stream either way) ([USAGE.md](../../USAGE.md)).
-
-The same checkpoint serves on PP5_A4NX from a map that also keeps the PRO's layers original (the PRO has no A4NX
-kernels), its layers of two widths on the CMPs' tensor-core MoE at the full intermediate:
-
-```sh
-"$PYTHON" tools/models/deepseek_v41_flash/convert/make_virtual_pack.py --native "$DATA/original.anemone" --hybrid "$DATA/hybrid_a4nx30" --exl3-config "$A4NX30/quantization_config.json" --exl3-manifest "$A4NX30/manifest.json" --exl3-source "Mbelli1/DeepSeek-V4.1-Flash-1017-A4NX-3.0bpw-3x80GB @ c58b32dc" --original-layers 9,24-26,28,29,31-39 --output "$DATA/pp5_a4nx30.exl3map"
-anemone serve --placement=pp5_a4nx "$DATA/tokenizer.bin" "$DATA/pp5_a4nx30.exl3map"
-```
-
-Its original tail is `31-39`, so the serve takes the layout B31 (`layers 0..7: card 0; layers 8..15: card 1; layers
-16..23: card 2; layers 24..30: card 3; layers 31..39: card 4`). Each card holds only its own layers' KV there, so this
-serve fits 14 sessions of 1M (TP4_A4NX: one): 256K prefill 3,409 tok/s, 4 x 128K 3,468 tok/s and 293.6 tok/s decode
-in all, 1M prefill 2,982 tok/s and 87.7 tok/s decode after it, Fraser C1 172.5 tok/s, C4 445.3 and all 14 sessions
-490.1 tok/s in all; `--context_tokens=65536` fits 162 sessions (Fraser C1 168.1 tok/s). On the 54-case selection its
-top-1 agreement is 97.44 %, NLL 0.098696, KL mean 0.0228 (on TP4_A4NX 97.17 %, NLL 0.104631; its layers 31-39 are
-original here);
-measured on an R&D build on 5 December 2026. With `--original-layers 9,24-26,28-39` (original tail `28-39`, so
-`--layout` must be given) and the PRO from layer 30 (`--layout` with `layers 0..6: card 0; layers 7..13: card 1;
-layers 14..22: card 2; layers 23..29: card 3; layers 30..39: card 4`, the rest as in B31's) it fits 11 sessions with
-faster prefill: 256K 4,238 tok/s, 4 x 128K 4,225 tok/s and 298.5 tok/s decode in all, 1M prefill 3,925 tok/s and
-87.0 tok/s decode after it, Fraser C1 173.7 tok/s, C4 434.7 and all 11 sessions 462.6 tok/s in all (115 sessions at
-64K, C1 178.1); 97.64 %, NLL 0.097632, KL mean 0.0218 on the 54 cases.
+### EXL3 loader checks
 
 The model is the one the pack's header names, in the engine's registry of the models it carries
 (`source/models/model_registry.c`: DeepSeek-V4.1-Flash, whose expert geometry and established packs these checks read); a pack
@@ -611,9 +413,22 @@ lower is better, with 95 % intervals over the prompts:
 
 | Set | All prompts | Without the prompts that share text with the calibration |
 | --- | --- | --- |
-| golden 54 (7 to 452 tokens) | 0.0228 -> 0.0201, -0.0027 [-0.0041, -0.0012] | 0.0270 -> 0.0237, -0.0033 [-0.0047, -0.0017] |
-| long54 (2,049 to 27,901 tokens) | 0.0514 -> 0.0516, +0.0002 [-0.0020, +0.0024] | 0.0473 -> 0.0485, +0.0013 [-0.0012, +0.0038] |
-| long54even (the same prompts, one token longer or shorter) | 0.0501 -> 0.0497, -0.0005 [-0.0028, +0.0020] | 0.0475 -> 0.0491, +0.0016 [-0.0013, +0.0046] |
+| golden 54 (7 to 452 tokens) | 0.0228 -> 0.0201, -0.0027 [-0.0041, -0.0012]\* | 0.0270 -> 0.0237, -0.0033 [-0.0047, -0.0017]\* |
+| long54 (2,049 to 27,901 tokens) | 0.0514 -> 0.0516, +0.0002 [-0.0020, +0.0024]\* | 0.0473 -> 0.0485, +0.0013 [-0.0012, +0.0038]\* |
+| long54even (the same prompts, one token longer or shorter) | 0.0501 -> 0.0497, -0.0005 [-0.0028, +0.0020]\* | 0.0475 -> 0.0491, +0.0016 [-0.0013, +0.0046]\* |
+
+\* outdated: measured with Anemone v0.0.18-beta on 23 December 2026 (checkpoint 1214).
+
+<details>
+<summary>Setup of this table</summary>
+
+- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W.
+- **Host** AMD EPYC 9J14. **Program** Anemone v0.0.18-beta on 23 December 2026 (checkpoint 1214).
+- **Environment** not recorded.
+- **Server** command not recorded.
+- **Profile and options** TP4_EXL3, `--exl3_expert_rotation=3`, LibertAIDAI `014871e1` versus eight layers re-encoded as above.
+
+</details>
 
 The gain is on short prompts; on long ones none is shown. The last column leaves out each prompt that has a run of 32
 tokens or more in common with the calibration. In golden 54 these are two prompts with the model's fixed tool
@@ -621,54 +436,8 @@ instruction and five answers that count from 1; in the long sets 20 of 54 prompt
 instruction, one by 1,022 tokens of a news page. Compare your calibration with your test sets by tokens in the same way,
 and leave out what they share, before you quote a figure.
 
-## Offline FITQ calibration experiment
-
-`tools/models/deepseek_v41_flash/convert/fitq_calibration.py` prepares an independent experiment. It leaves existing
-calibration mixtures, serving defaults, encoder input Hessians and evaluation sets unchanged. Credit to
-[Morrowmake FITQ](https://github.com/Morrowmake/fitq/tree/e89c43d91a996bf6ae8dadc754654ce517911b5f/fitq/text)
-and [TensorFold](https://github.com/ashhart/TensorFold), Apache-2.0, design only. All data is caller supplied.
-
-The three CPU stages use the Python standard library. Each accepts JSON lines, refuses existing output directories
-and writes `MANIFEST.json` last. Only use completed outputs. Keep prompts, replies, token IDs and case folders outside
-the source tree. Check both seeds and generated answers against every held-out set before using them. The tool has
-no access to the held-out sets. The example uses two domains with small illustrative quotas.
-
-```sh
-tool=tools/models/deepseek_v41_flash/convert/fitq_calibration.py
-"$PYTHON" -I "$tool" plan seeds.jsonl --out plan
-# Generate complete replies separately from plan/prompts.jsonl and apply the overlap check.
-"$PYTHON" -I "$tool" select attempts.jsonl --prompts plan/prompts.jsonl \
-    --pairs code=4 --pairs tools=3 --max-tokens 8192 --out selected
-# Export one complete, trusted, tokenized conversation per selected item.
-"$PYTHON" -I "$tool" targets rendered.jsonl --items selected/capture_items.jsonl \
-    --tokenizer "$OFFICIAL/tokenizer.json" --out targets
-```
-
-1. Each seed has a distinct string `id`, a `domain`, optional `subdomain`, Chat `messages` and optional `tools`.
-   Plan extra seeds for backfill. Within each domain the plan alternates effort 0 (thinking off) and 50 (low),
-   sorting subdivisions by name and prompts by SHA-256 of `fitq-calibration-v1:` followed by the ID. Reordering
-   the input lines gives the same prompts. Preserve the plan through generation.
-2. Each attempt repeats the planned ID, domain, effort, messages and tools. Add `reply` with `content`, optional
-   `reasoning_content` and optional `tool_calls`, `usage` with `prompt_tokens` and `completion_tokens`, `finish_reason`
-   and `rejected` (null if the generation checks, including the loop check, passed). Completed replies with a
-   final answer or calls qualify. Low requires reasoning. Off requires none. The per-document limit applies to
-   the sum of usage counts. Overlong replies are skipped whole. The selection takes one from each available
-   subdivision before taking seconds, separately within each domain and effort. A pair means one document of each
-   effort. A shortage fails the selection. Add missing attempts from the same plan. The result is a capture list
-   with the final assistant turn appended, the original tool definitions and effort, and `tokens` for reservation.
-3. Each rendered row needs the same `id`, `item_sha256` (SHA-256 of its exact capture-list line excluding newline)
-   and `token_ids` of the complete conversation including the last end-of-sentence marker. Use the engine's
-   `ds41f_chat_template_render_spans` and `tokenizer_encode_spans` with the item's effort and tools. The caller must
-   supply this export. Chat usage counts alone cannot determine the positions. Each row is one document without
-   stitching or padding. Literal marker text in user content must be encoded as payload. The digest binds the
-   declared item and the manifest records the token file's hash. The exporter is trusted for the actual tokenization.
-
-`masks.jsonl` gives half-open logit intervals. An assistant token span `[a,b)` selects logits `[a-1,b-1)`.
-Retained reasoning and final answers including serialized tool calls have separate spans. Role headers, reasoning
-delimiters, sentence boundaries, tool results and prompts are conditioning context only. Each span is also a
-`teacher_forced_text` case with its complete prefix. Use `--capture_golden=targets --capture_cases=targets/keys.txt`
-for a separate sensitivity run with `anemone capture`. These masks cannot be applied by row number to unordered
-MoE dumps. The tool measures neither model quality nor conversion time.
+The offline calibration design credits [Morrowmake](https://github.com/Morrowmake/fitq/tree/e89c43d91a996bf6ae8dadc754654ce517911b5f)
+and [ashhart (TensorFold)](https://github.com/ashhart/TensorFold), Apache-2.0.
 
 ## Runtime inventory and layout
 
@@ -678,6 +447,7 @@ MoE dumps. The tool measures neither model quality nor conversion time.
 | `original.anemone` | `make_pack.py convert` from the 48 official shards and official tokenizer/Engram reference | 517,258,440,704 bytes; `b2494e0a1d3618a5a78a61cd0ca38fa7202a75f284c1be9f9b6fe8a262f519a1` |
 | `original.anemone` of checkpoint 1214 | the same, from 1214's 48 official shards | 517,258,440,704 bytes; `8271b79e9172902884c02d769ee416b8bb0b47e020527bce5e8f2d04560a2524` |
 | `model.exl3map` | `make_virtual_pack.py` from that original pack, the generated hybrid index and 40 EXL3 shards | 9,857,696 bytes; reference-path hash `bcad60a1c78a465ea71227c0afc1855d0421badb33de28636e4e74dcedcaa70b` |
+| `fitq_manifest.json` and the selected FITQ 2.0 shards (1214) | Morrowmake 2.60 bpw or AdrienBrault 3.25 bpw | The [folder](#a-fitq-20-folder) as downloaded, with the original weights |
 | Engram rows and seven hash constants | `engram_tables.py`, called by `make_pack.py`, using official `inference/engram.py`, config and tokenizer | Embedded in the original pack, retained by the EXL3 map; slice hashes in [slices.json](model-data/slices.json) |
 | Vision/aligner weights; `image_start`, `image_end`, `image_newline` | Official shards, packed by `make_pack.py` | Embedded in both weight families through the original pack |
 | DSpark / draft / Markov-head weights, `mtp.*` | Official shards, packed by `make_pack.py` | Embedded in both families; no separately downloaded draft model |
@@ -714,6 +484,7 @@ Arrange the binary and data as follows, or pass absolute paths:
 Run from `data/` with the serving/generation options in INSTALL.md or USAGE.md,
 and pass `tokenizer.bin model.exl3map` for EXL3 or
 `tokenizer.bin original.anemone` for original PP5 / TP4_PRO / exact profiles.
+For FITQ 2.0 pass the original pack and `--fitq2_dir` as above.
 For generate, the messages filename precedes those two data arguments.
 Keep the data and map source paths stable after generation.
 
@@ -726,13 +497,26 @@ trees and the new repository were not edited.
 
 | Operation | Result | Observed wall time |
 | --- | --- | --- |
-| Tokenizer producer | Identical to both benchmark `front_end.tables` files | 4.98 s |
-| Hybrid index helper | Byte-identical index | Under 1 s, not separately timed |
-| Complete map producer, unchanged source paths | Byte-identical; all expert digests recomputed | 111.16 s |
-| Complete map producer, relocated hybrid paths | All bytes except absolute-path records identical | 100.20 s |
-| Original-pack slice | Header, regenerated layout/index and 17 payload slices identical | 10.55 s |
-| Two embedded vision generators | Generated headers byte-identical | Under 1 s combined, not separately timed |
-| Full source and reference-file SHA256 inventory | 112 source files matched pinned public metadata; full reference pack hashed | 839.10 s (13 min 59 s, two hash workers) |
+| Tokenizer producer | Identical to both benchmark `front_end.tables` files | 4.98 s\* |
+| Hybrid index helper | Byte-identical index | Under 1 s, not separately timed\* |
+| Complete map producer, unchanged source paths | Byte-identical; all expert digests recomputed | 111.16 s\* |
+| Complete map producer, relocated hybrid paths | All bytes except absolute-path records identical | 100.20 s\* |
+| Original-pack slice | Header, regenerated layout/index and 17 payload slices identical\* | 10.55 s\* |
+| Two embedded vision generators | Generated headers byte-identical | Under 1 s combined, not separately timed\* |
+| Full source and reference-file SHA256 inventory | 112 source files matched pinned public metadata; full reference pack hashed\* | 839.10 s (13 min 59 s, two hash workers)\* |
+
+\* outdated: measured with the 1017 conversion tools from engine source `a0ac3c64` (run date not recorded).
+
+<details>
+<summary>Setup of this table</summary>
+
+- **Cards** none used.
+- **Host** reference workstation. **Program** the 1017 conversion tools from engine source `a0ac3c64` (run date not recorded).
+- **Environment** GPU visibility disabled.
+- **Server** offline, command not recorded.
+- **Profile and options** offline verification, no serving profile, original slice and EXL3 hybrid inputs as above.
+
+</details>
 
 The slice regenerated all 48,504 tensor layout records and 15,794 extent records,
 the 4,096-byte header and 5,394,432-byte index. Unselected extent content digests

@@ -29,12 +29,13 @@ make host_tests TEST_BUILD=thread
 make host_tests TEST_BUILD=profile
 ```
 
-The encoders' libraries (`tools/convert/*.cu` with their CPU references: FITQ's searches,
-the exact Hessians and the refit's sums, the EXL3 tile quantizer and the A4NX tile search)
-are shared libraries the converters drive through ctypes:
+The converters drive the encoders' shared libraries (`tools/convert/*.cu` with their CPU
+references) through ctypes. For example, the [EXL3 tile quantizer](models/deepseek_v41_flash/MODEL_DATA.md#encoding-an-exl3-map-of-your-own)
+uses `build/encoders/libexl3_encode.so`. The [FITQ 2.0 folders](models/deepseek_v41_flash/MODEL_DATA.md#a-fitq-20-folder)
+are served as downloaded.
 
 ```sh
-make -j3 encoders   # build/encoders/lib{fitq_trellis_cuda,exl3_encode,a4nx_encode}.so
+make -j3 encoders
 ```
 
 Their CPU references have host tests in `tests/tools/convert/`, run with the
@@ -99,8 +100,8 @@ pass clean: the lints and both analysers report nothing, with no suppression and
 no list of accepted findings but the two named debts of [STYLE.md](STYLE.md) (D-L4, D-l5) ([CONTRIBUTING.md](../CONTRIBUTING.md)). Release
 builds and native test results have their own measured scope.
 
-`make python_tests FITQ_VECTORS=<FITQ's vectors folder>` also reads FITQ's
-conformance vectors where they lie (`tools/convert/fitq_file_test.py`).
+The optional `FITQ_VECTORS` setting of `make python_tests` points `tools/convert/fitq_file_test.py`
+at the converter's conformance vectors. It is independent of the FITQ 2.0 serving folders.
 
 `make sass_equal SASS_BASE=<another tree's build folder>` compares the machine
 code of every kernel module and encoder object with that build's, kernel by

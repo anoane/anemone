@@ -60,7 +60,7 @@ GCC vectorizer changed program-builder behavior; this is a correctness setting.
 | `make header_check` | Header-alone checks under the three hook combinations. |
 | `make release_audit` | Host/module instrumentation audits; optional Python/binutils checks. |
 | `make check_generated` | Explicit CLI/vision regeneration consistency. |
-| `make encoders` | The encoders' shared libraries, `build/encoders/lib{fitq_trellis_cuda,exl3_encode,a4nx_encode}.so` (sm_80 and sm_120), for the model converters; optional. |
+| `make encoders` | The encoders' shared libraries, including `build/encoders/libexl3_encode.so` (sm_80 and sm_120), for the model converters; optional. |
 | `make encoder_fixtures` | Rewrite the encoders' CPU-reference fixtures after a deliberate change of their outputs (x86-64). |
 | `make clean` | Remove generated build output. |
 
@@ -76,8 +76,9 @@ compilations, cppcheck and clang-tidy (0 findings), the second model and the mod
 All 1,008 runs of the host programs passed the first time.
 
 `make -j3 encoders` builds the encoders' card searches with their CPU references.
-The release build does not need them; the FITQ converters load `build/encoders/libfitq_trellis_cuda.so`
-([MODEL_DATA.md](docs/models/deepseek_v41_flash/MODEL_DATA.md)). Their host tests
+The release build and the two [FITQ 2.0 downloads](docs/models/deepseek_v41_flash/MODEL_DATA.md#a-fitq-20-folder)
+need no encoder. The [EXL3 encoder](docs/models/deepseek_v41_flash/MODEL_DATA.md#encoding-an-exl3-map-of-your-own)
+loads `build/encoders/libexl3_encode.so`. The encoders' host tests
 run with the engine's in the four builds, and their card tests with `make card_tests`
 ([DEVELOPMENT.md](docs/DEVELOPMENT.md)).
 

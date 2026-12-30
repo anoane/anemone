@@ -12,11 +12,11 @@ Hex and JSON fixture inputs are data with their generator source included.
 | `cli/` | Axis/option registries and explicit Python help generators. |
 | `check/` | Optional Python lint and release instrumentation audits. |
 | `convert/`, `models/deepseek_v41_flash/model_data.sh` | CPU model/tokenizer/pack preparation; dependencies in MODEL_DATA. |
-| `convert/*.cu`, `convert/*_reference.c` | The encoders' card searches and their CPU references, `make encoders`: `build/encoders/lib{fitq_trellis_cuda,exl3_encode,a4nx_encode}.so` for ctypes. The references' host tests: `tests/tools/convert/`, against `convert/fixtures/` (`make encoder_fixtures`). |
+| `convert/*.cu`, `convert/*_reference.c` | The encoders' card searches and their CPU references, `make encoders`: including `build/encoders/libexl3_encode.so` for ctypes. The references' host tests: `tests/tools/convert/`, against `convert/fixtures/` (`make encoder_fixtures`). |
 | `golden_score.py` | Portable aligned F32 conditional-head scorer; Python and NumPy. |
 | `golden/` | Optional capture/fixture preparation source; caller-supplied models/reference data. |
 | `measure/` | Optional C/CUDA/Python measurement probes, built from their source. `speed_table.py` is the client of the README's speed table: Python's standard library, any OpenAI-compatible server. |
-| `serving/boot/` | One script a FITQ 2.0 preset: prints its command, serves it, or installs it as a systemd service that starts at every boot. Bash and systemd; `boot.env` holds the paths. See [PRESETS.md](../docs/PRESETS.md). |
+| `serving/boot/` | Ten FITQ 2.0 presets for the 2.60 and 3.25 bpw folders. Each script prints its command, serves it, or installs it as a systemd service that starts at every boot. Bash and systemd; `boot.env` holds the paths. See [PRESETS.md](../docs/PRESETS.md). |
 | `serving/*.py` | Optional checks of a running server's Messages API and session isolation. |
 | `oracle/` | Optional CPU reference and capture comparisons; Python/NumPy/PyTorch as used by each tool. |
 | `models/deepseek_v41_flash/prefill_cone/` | Optional prefill comparison source. |

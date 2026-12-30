@@ -16,7 +16,7 @@ profile section. Without `--stage` the command runs the three in that order ([th
 --stage](#the-run-without-stage)). `--stage=copy` runs the copy stage alone:
 
 ```sh
-anemone autotune /srv/model.anemone --stage=copy --target=/srv/anemone_engram_rnd/replicas/<identity>.anemone --profile=/srv/runtime/storage-profile.json
+anemone autotune /srv/model.anemone --stage=copy --target=/srv/anemone_engram_rnd/replicas/model.anemone --profile=/srv/runtime/storage-profile.json
 ```
 
 It prepares and verifies the replicas exactly as below, writes their verification and replica-search receipts, and
@@ -28,16 +28,20 @@ chunk at a time through the source read, its SHA-256, the writes, the flush, the
 workers are one pool shared by all targets: with k targets a chunk costs 1 read + 1 hash + k writes + k readbacks. A
 copy therefore runs at about N chunks over the sum of those stage times, until a drive's rate binds. The default of 24
 measured fastest on the 9100 PRO host: 4.99 GB/s to one target against 3.62 with the earlier 4, and 4.55 against 2.77
-to two (15 Nov 2026). The bytes and digests are the same at any count, and `--copy_workers=4` keeps the
+to two (15 Nov 2026).\* The bytes and digests are the same at any count, and `--copy_workers=4` keeps the
 earlier pace. The decisions record it (`"copy_workers"`), and each stage's `storage: copy stage` line reports its busy
 seconds and its bytes per busy second.
+
+\* outdated: measured with a development build for v0.0.3-alpha on 15 November 2026 (checkpoint 1017).
 
 `--copy_hash_pairs=1` (the default) hashes the source two chunks at a time: a worker keeps a chunk whose readbacks
 matched until it has a second of the same length, then computes both SHA-256 digests in one interleaved pass (the
 x86-64 SHA extensions run two streams in about the time of one). The digests, and so the manifest, are the same; the
 copy keeps one more 64 MiB buffer a worker. It measured faster on the 9100 PRO host: 96 GiB to one target at 24
-workers copied at 4.93 and 5.02 GB/s paired against 4.84 and 5.00 with one hash a chunk (15 Nov 2026).
+workers copied at 4.93 and 5.02 GB/s paired against 4.84 and 5.00 with one hash a chunk (15 Nov 2026).\*
 `--copy_hash_pairs=0` hashes one chunk at a time, the earlier default. The load stage refuses it by name.
+
+\* outdated: measured with a development build for v0.0.3-alpha on 15 November 2026 (checkpoint 1017).
 
 `--stage=load` runs the load stage alone. It tunes the TP host arena's read, the part of a TP load that fills the
 host memory with the n-gram and front-end tables, through the loader itself (`tp_host_load_run`):
@@ -68,8 +72,10 @@ anemone autotune /srv/model.anemone --stage=load --profile=/srv/runtime/storage-
 - **Warm-ups.** Before the first grid point and before the first confirmation point a process measures (a resume
   too), two unmeasured arenas of that point's size are mapped and touched page by page over its extents, so the point
   is not the first touch of an arena that size (15 Nov 2026: a cold first A D D A point read 8.9 GB/s against 35 to
-  48; the first grid point without a warm-up, 4.41 GB/s at 360.8 s of CPU). Their bytes, wall and CPU times are
+  48; the first grid point without a warm-up, 4.41 GB/s at 360.8 s of CPU).\* Their bytes, wall and CPU times are
   recorded as `"grid_warmup"` and `"warmup"`, never ranked.
+
+  \* outdated: measured with a development build for v0.0.3-alpha on 15 November 2026 (checkpoint 1017).
 - **Cool wait.** Before each point the stage waits until every NVMe drive's composite temperature is below 60 °C, at
   most 180 s and never past the lease. The wait is recorded with the point, and a point that starts above the bound is
   flagged (`"hot_start":1` and `(started hot)` on its line).
@@ -112,7 +118,9 @@ reading. The stage refuses the copy stage's options (`--target`, `--copy_workers
     margin, whether it was an exact tie and whether the default holds.
   - `"pp"`: the PP loader's values are measured by real loads on the cards, not by this stage, so its defaults hold.
     Real PP5 serve loads (15 Nov 2026, A D D A) set its readers a copy to 4: 16.442 and 16.399 s against 16.854 and
-    17.207 s with 2, the earlier default (`--reader_threads_per_copy=2`); its piece stays 16 MiB.
+    17.207 s with 2, the earlier default (`--reader_threads_per_copy=2`)\*; its piece stays 16 MiB.
+
+    \* outdated: measured with a development build for v0.0.3-alpha on 15 November 2026 (checkpoint 1017).
 
 The section is a candidate: `"enabled":0,"qualification":"candidate"`. `anemone autotune PACK --stage=load --qualify`
 enables it once it names this pack and these copies.
@@ -130,7 +138,7 @@ Without a profile the TP load reads exactly as before.
 
 `--stage=engram` runs the Engram stage alone. It tunes serving's step I/O, the path that reads the n-gram tables'
 blocks from the drives when the Engram fit puts tables on disk (`--engram_step_io`, the default for disk Engram on
-PP5, PP5_A4NX, PP5_FITQ2, PP4_FITQ2, TP4_PRO, TP4_EXL3, TP4_FITQ and TP4_FITQ2), through serving's own code (`engram_steps` over the drives' I/O rings):
+PP5, TP4_PRO, TP4_EXL3, PP4_FITQ2, PP5_FITQ2 and TP4_FITQ2), through serving's own code (`engram_steps` over the drives' I/O rings):
 
 ```sh
 anemone autotune /srv/model.anemone --stage=engram --tokens=/srv/prompt1_ids.u32 --tokens=/srv/prompt2_ids.u32 --profile=/srv/runtime/storage-profile.json
@@ -290,8 +298,8 @@ can reuse a complete existing schema1 source manifest with `--manifest=FILE`;
 otherwise it builds the manifest during the same source fan-out pass.
 
 Copy preparation is engine C, with full preallocation before any payload write,
-statx-verified direct-I/O alignment, four bounded chunk workers,64MiB hash chunks
-and8MiB io_uring pieces. Each source chunk is read once and shared by every target
+statx-verified direct-I/O alignment, 24 chunk workers by default (`--copy_workers`), 64 MiB hash chunks
+and 8 MiB io_uring pieces. Each source chunk is read once and shared by every target
 that needs it; simultaneous writes have bounded backpressure from slow devices.
 In-process SHA-256 (SHA-NI on x86-64, plain C rounds elsewhere), target fdatasync and
 readback, durable chunk bitmaps and non-overwriting rename protect publication.

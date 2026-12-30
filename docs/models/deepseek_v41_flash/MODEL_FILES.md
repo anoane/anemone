@@ -2,30 +2,39 @@
 # Model files: every format, what it is for, when it is needed
 
 Two files are enough to serve the original weights: `tokenizer.bin`, and either `original.anemone` or the unmodified
-Hugging Face folder the weights came in. A quantized split adds that checkpoint's expert files and one `.exl3map`; a FITQ
+Hugging Face folder the weights came in. EXL3 adds that checkpoint's expert files and one `.exl3map`. A FITQ
 2.0 folder is added as it is.
 Sizes are checkpoint 1214's; how each file is made, with its hashes, is in [MODEL_DATA.md](MODEL_DATA.md).
 
 | File | What it holds | Size | Made by | Needed for |
 | --- | --- | ---: | --- | --- |
 | Official snapshot (`model-000NN-of-00048.safetensors`, `config.json`, `model.safetensors.index.json`, the tokenizer's files) | The published weights, as downloaded | 510,310,748,806 B (62 files) | DeepSeek; `snapshot_download` | Making the two files below, once; or serving directly, with `--safetensors_dir` |
-| `tokenizer.bin` | The tokenizer's tables, compiled | 2,979,103 B | `tools/convert/front_end_tables.py`, from `tokenizer.json`, in seconds | Every command that reads or writes text |
-| `original.anemone`, the pack (the default) | The same weights, laid out as the loader reads them, with a digest of every extent | 517,258,440,704 B | `tools/convert/make_pack.py`: 617.7 s to convert, 151.9 s to verify | PP5, TP4_PRO and TP5; the parts of a quantized split that stay original |
-| Quantized expert files (`fitq-layer-NN.safetensors`; an EXL3 or A4NX checkpoint's shards) | The routed experts' trellis codes, with their scales (`.srow`, `.scol`) as tensors beside them | 163,080,883,938 B for 1214's hybrid FITQ map, about 4.56 GB a layer | The checkpoint's publisher, or the encoders (`fitq_encode.py`, `fitq_sidecar.py`) | TP4_FITQ, TP4_EXL3, TP4_A4NX, PP5_A4NX |
-| FITQ 2.0 folder (`fitq_manifest.json` and its `model-000NN-of-000NN.safetensors`) | The routed experts in FITQ 2.0 codes, one code a matrix, and other matrices the engine reads only with `--fitq2_dense` (its n-gram tables with `--fitq2_tables=1`); no map | 181 GB for 1214's 2.60 bpw folder without its draft and packed n-gram shards; 219.2 GB for the 3.25 bpw one's manifest and shards 4 to 55, 226.3 GB with shards 1 to 3 | The checkpoint's publisher; used as downloaded | PP5_FITQ2, TP4_FITQ2, beside the original pack or folder |
-| `NAME.exl3map` | No weights: a pack's tables, and for every byte range the file that holds it | 10,518,176 B (1214's hybrid `fitq.exl3map`) | `make_virtual_pack.py`, from the pack and the expert files | The same quantized splits: it is the file the command names |
-| `NAME.exl3map.descriptor.json` | The map's provenance: widths, codebooks, hashes, measured quality | 7,533 B | Written beside the map by `make_virtual_pack.py` | Read at startup. Without it only a map the release lists is served by default |
+| `tokenizer.bin` | The tokenizer's tables, compiled | 2,979,103 B | `tools/convert/front_end_tables.py`, from `tokenizer.json` | Every command that reads or writes text |
+| `original.anemone`, the pack (the default) | The same weights, laid out as the loader reads them, with a digest of every extent | 517,258,440,704 B | `tools/convert/make_pack.py` | PP5 and TP4_PRO; the parts of a quantized split that stay original |
+| EXL3 expert files | The routed experts' trellis codes and scales | Depends on the widths | LibertAIDAI or the [EXL3 encoder](MODEL_DATA.md#encoding-an-exl3-map-of-your-own) | TP4_EXL3 |
+| FITQ 2.0 folder (`fitq_manifest.json` and its `model-000NN-of-000NN.safetensors`) | The routed experts in FITQ 2.0 codes, one code a matrix, and other matrices the engine reads only with `--fitq2_dense` (its n-gram tables with `--fitq2_tables=1`); no map | 181 GB for 1214's 2.60 bpw folder without its draft and packed n-gram shards; 219.2 GB for the 3.25 bpw one's manifest and shards 4 to 55, 226.3 GB with shards 1 to 3 | The checkpoint's publisher; used as downloaded | PP4_FITQ2, PP5_FITQ2, TP4_FITQ2, beside the original pack or folder |
+| `NAME.exl3map` | No weights: a pack's tables, and for every byte range the file that holds it | Depends on the map (9,857,696 B for the 1017 reference map) | `make_virtual_pack.py`, from the pack and the expert files | TP4_EXL3 |
+| `NAME.exl3map.descriptor.json` | The map's provenance: widths, codebooks, hashes, measured quality | Depends on the map | Written beside the map by `make_virtual_pack.py` | Read at startup. Without it only a map the release lists is served by default |
 
-Files only the converters use, never the engine: the hybrid index (`make_hybrid.py`), `.fitq` encodes,
-`.fitqindex` and `.srow` files of a row refit, and `quantization_config.json`. The refit's row scales reach the
-engine inside the expert files. The engine also writes files of its own, none of them needed to start: load replicas,
+`make_pack.py` took 617.7 s to convert checkpoint 1214 and 151.9 s to verify it.\*
+
+\* outdated: conversion on 14 December 2026, converter version and separate verification date not recorded.
+
+Files only the converters use include the hybrid index (`make_hybrid.py`) and `quantization_config.json`.
+The engine also writes files of its own, none of them needed to start: load replicas,
 storage and Engram profiles, session snapshots ([USAGE.md](../../USAGE.md)).
+
+`TP4_A4NX`, `PP5_A4NX` and `TP4_FITQ` still exist in this release and will be removed. See [HISTORY.md](../../HISTORY.md).
 
 ## Serving without a pack
 
+Set `$DATA` to the directory holding `tokenizer.bin` and `$OFFICIAL` to the 1214 snapshot.
+For the FITQ 2.0 starts, `$FITQ2` names Morrowmake's 2.60 bpw or AdrienBrault's 3.25 bpw folder.
+
 ```sh
 anemone serve --placement=pp5 --model_dir="$DATA" --safetensors_dir="$OFFICIAL"
-anemone serve --placement=tp4_fitq --safetensors_dir="$OFFICIAL" "$DATA/tokenizer.bin" "$DATA/fitq.exl3map"
+anemone serve --placement=pp5_fitq2 --model_dir="$DATA" --safetensors_dir="$OFFICIAL" --fitq2_dir="$FITQ2"
+anemone serve --placement=pp4_fitq2 --model_dir="$DATA" --safetensors_dir="$OFFICIAL" --fitq2_dir="$FITQ2"
 anemone serve --placement=tp4_fitq2 --model_dir="$DATA" --safetensors_dir="$OFFICIAL" --fitq2_dir="$FITQ2"
 ```
 
@@ -55,9 +64,23 @@ difference:
 
 | Split | From the pack | From the folder |
 | --- | ---: | ---: |
-| PP5 | 52.6 s, 52.6 s | 54.7 s |
-| TP4_FITQ (1214's hybrid `.exl3map`, the same one) | 46.7 s, 45.9 s | 49.2 s, 48.6 s |
+| PP5 | 52.6 s, 52.6 s\* | 54.7 s\* |
+
+\* outdated: measured with Anemone v0.0.15-beta on 20 December 2026 (checkpoint 1214).
+
+<details>
+<summary>Setup of this table</summary>
+
+- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W + 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, PCIe Gen5 x16), limited to 400 W.
+- **Host** AMD EPYC 9J14. **Program** Anemone v0.0.15-beta on 20 December 2026 (checkpoint 1214).
+- **Environment** not recorded.
+- **Server** command not recorded.
+- **Profile and options** PP5 at 1M, `--reader_threads_per_copy=4` for the pack and `16` for the folder, one NVMe drive.
+
+</details>
 
 PP5 reads a folder with 16 readers by default (`--reader_threads_per_copy`; one start in a later run: 56.5 s with 12,
-61.4 with 8, 69.0 with 4; the pack's table entry is with 4, its default). TP4_FITQ's four loads ran while the
-processors were still busy with other work. The first token of a 1,143-token prompt took the same time from both: 0.55 s on PP5, 1.02 to 1.03 s on TP4_FITQ.
+61.4 with 8, 69.0 with 4; the pack's table entry is with 4, its default).
+The first token of a 1,143-token prompt took 0.55 s from either source on PP5.\*
+
+\* outdated: measured with Anemone v0.0.15-beta on 20 December 2026 (checkpoint 1214).

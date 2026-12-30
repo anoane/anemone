@@ -209,21 +209,28 @@ In the measurements `$MAP_260` and `$MAP_325` name the respective folders.
   | SW40 | W40, with `vision: card 2` | `layers 0..4: card 0; layers 5..12: card 1; layers 13..19: card 2; layers 20..26: card 3; layers 27..28: card 0; layers 29..39: card 4` |
 
   Refused, with the reason: a folder of another model or of other activation blocks than 128 inputs, a missing or
-  changed shard, two input sign vectors in one layer's gate and up records, `--fitq2_dir` on another split, either split
+  changed shard, two input sign vectors in one layer's gate and up records, `--fitq2_dir` on another split, a FITQ 2.0 split
   without a folder, and an EXL3 map beside it.
 
 Sessions that fit on the reference machine on 30 December 2026, using the usual [presets](PRESETS.md).
 The 3.25 map uses `--concurrency=multiple --wide_rows=2048` on TP4_FITQ2 and
 `--concurrency=single --wide_rows=2048` on PP4_FITQ2.
 
+`$DATA_EXL3` holds `tokenizer.bin` and `model.exl3map` for checkpoint 1214.
+The original PP5 row uses the same pack and tokenizer as FITQ 2.0.
+
 | Preset | Sessions of 1,048,576 tokens | Rows per prompt chunk |
 | --- | --- | --- |
+| Original PP5 | 6 | 1,024 |
 | `tp4_fitq2`, 2.60 map | 4 | 2,048 |
 | `tp4_fitq2`, 3.25 map | 1 | 2,048 |
 | `pp4_fitq2`, 2.60 map | 10 | 1,024 |
 | `pp4_fitq2`, 3.25 map | 2 | 2,048 |
 | `pp5_fitq2`, 2.60 map | 18 | 1,024 |
 | `pp5_fitq2`, 3.25 map | 16 | 1,024 |
+| TP4_EXL3, 2.9 bpw | 2\* | 1,024\* |
+
+\* outdated: measured with Anemone v0.0.24-beta on 30 December 2026 (checkpoint 1214) on LibertAIDAI's 2.9 bpw map. Another public map is being chosen.
 
 <details>
 <summary>Setup: 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W; with the PRO and on PP5 also 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, PCIe Gen5 x16), limited to 400 W. Full commands, profiles, environment</summary>
@@ -234,22 +241,30 @@ The 3.25 map uses `--concurrency=multiple --wide_rows=2048` on TP4_FITQ2 and
 
 | Preset | Full server command | Profile |
 | --- | --- | --- |
-| `tp4_fitq2`, 2.60 map | `anemone serve --placement=tp4_fitq2 --fitq2_dir=$MAP_260 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 $DATA/tokenizer.bin $DATA/original.anemone` | 1 |
-| `tp4_fitq2`, 3.25 map | `anemone serve --placement=tp4_fitq2 --concurrency=multiple --wide_rows=2048 --fitq2_dir=$MAP_325 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 $DATA/tokenizer.bin $DATA/original.anemone` | 2 |
-| `pp4_fitq2`, 2.60 map | `anemone serve --placement=pp4_fitq2 --fitq2_dir=$MAP_260 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 $DATA/tokenizer.bin $DATA/original.anemone` | 3 |
-| `pp4_fitq2`, 3.25 map | `anemone serve --placement=pp4_fitq2 --fitq2_dir=$MAP_325 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --concurrency=single --wide_rows=2048 $DATA/tokenizer.bin $DATA/original.anemone` | 4 |
-| `pp5_fitq2`, 2.60 map | `anemone serve --placement=pp5_fitq2 --fitq2_dir=$MAP_260 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 $DATA/tokenizer.bin $DATA/original.anemone` | 5 |
-| `pp5_fitq2`, 3.25 map | `anemone serve --placement=pp5_fitq2 --fitq2_dir=$MAP_325 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --concurrency=balanced $DATA/tokenizer.bin $DATA/original.anemone` | 5 |
+| PP5, original weights | `anemone serve --placement=pp5 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 $DATA/tokenizer.bin $DATA/original.anemone` | 1 |
+| `tp4_fitq2`, 2.60 map | `anemone serve --placement=tp4_fitq2 --fitq2_dir=$MAP_260 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 $DATA/tokenizer.bin $DATA/original.anemone` | 2 |
+| `tp4_fitq2`, 3.25 map | `anemone serve --placement=tp4_fitq2 --concurrency=multiple --wide_rows=2048 --fitq2_dir=$MAP_325 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 $DATA/tokenizer.bin $DATA/original.anemone` | 3 |
+| `pp4_fitq2`, 2.60 map | `anemone serve --placement=pp4_fitq2 --fitq2_dir=$MAP_260 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 $DATA/tokenizer.bin $DATA/original.anemone` | 4 |
+| `pp4_fitq2`, 3.25 map | `anemone serve --placement=pp4_fitq2 --fitq2_dir=$MAP_325 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --concurrency=single --wide_rows=2048 $DATA/tokenizer.bin $DATA/original.anemone` | 5 |
+| `pp5_fitq2`, 2.60 map | `anemone serve --placement=pp5_fitq2 --fitq2_dir=$MAP_260 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 $DATA/tokenizer.bin $DATA/original.anemone` | 6 |
+| `pp5_fitq2`, 3.25 map | `anemone serve --placement=pp5_fitq2 --fitq2_dir=$MAP_325 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --concurrency=balanced $DATA/tokenizer.bin $DATA/original.anemone` | 6 |
+| TP4_EXL3, 2.9 bpw | `anemone serve --placement=tp4_exl3 --exl3_unrated_map=1 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 $DATA_EXL3/tokenizer.bin $DATA_EXL3/model.exl3map` | 7 |
 
 What each profile sets. A word of the command wins over its profile:
 
-1. `tp4_fitq2`, category/exactness/concurrency/focus = balanced/balanced/balanced/balanced; it sets `--numerics=relaxed`, `--cmp_order=reference`, `--tp_wire_bf16=1`, `--rows=8`, `--wide_rows=2048`, `--full_steps=1`, `--prefill_cone=1`, `--chunks_in_flight=1`, `--pipeline_steps=1`, `--step_graphs=1`, `--exl3_tc_moe=1`, `--tp_head_mma=1`, `--tp_trunk_mma=1`, `--tp_ordered_wide=1`, `--tp_head_shards=1`, `--tp_head_stream=1`, `--tp_draft_shards=1`, `--exl3_expert_rotation=4`, `--speculative=2`, `--draft_block=5`, `--draft_positions=5`, `--draft_learned_acceptance=1`, `--draft_base_us=13000`, `--draft_tail_us=0`, `--draft_row_us=1200`, `--tp_split_least_rows=512`, `--card_memory_kept_free_mib=0`, `--batch_rows=8,8,8,12,16,24,32,48`, `--batch_verifiers=1,2,4,4,4,4,8,8`, `--batch_wide_head=1`, `--batch_draft_rows=1`, `--draft_session_acceptance=0`, `--batch_plan_ties=0`, `--exl3_tc_product_blocks=0`, `--tp_decode_round_once=0`, `--official_hc_rows=0`, `--tp_draft_layers=1`, `--tp_parallel_launch=2`, `--prefill_first=1`, `--prefill_decode_rows=1024`, `--prefill_decode_rounds=1`, `--prefill_decode_waiters=0`, `--prefill_order=3`
-2. `tp4_fitq2`, category/exactness/concurrency/focus = balanced/balanced/multiple/balanced; it sets `--numerics=relaxed`, `--cmp_order=reference`, `--tp_wire_bf16=1`, `--rows=8`, `--full_steps=1`, `--prefill_cone=1`, `--chunks_in_flight=1`, `--pipeline_steps=1`, `--step_graphs=1`, `--exl3_tc_moe=1`, `--tp_head_mma=1`, `--tp_trunk_mma=1`, `--tp_ordered_wide=1`, `--tp_head_shards=1`, `--tp_head_stream=1`, `--tp_draft_shards=1`, `--exl3_expert_rotation=4`, `--speculative=2`, `--draft_block=5`, `--draft_positions=5`, `--draft_learned_acceptance=1`, `--draft_base_us=13000`, `--draft_tail_us=0`, `--draft_row_us=1200`, `--tp_split_least_rows=512`, `--card_memory_kept_free_mib=0`, `--batch_rows=8,8,8,12,16,24,32,48`, `--batch_verifiers=1,2,4,4,4,4,8,8`, `--batch_wide_head=1`, `--batch_draft_rows=1`, `--draft_session_acceptance=0`, `--batch_plan_ties=0`, `--exl3_tc_product_blocks=0`, `--tp_decode_round_once=0`, `--official_hc_rows=0`, `--tp_draft_layers=1`, `--tp_parallel_launch=2`, `--prefill_first=1`, `--prefill_decode_rows=1024`, `--prefill_decode_rounds=1`, `--prefill_decode_waiters=0`, `--prefill_order=3`
-3. `pp4_fitq2`, category/exactness/concurrency/focus = balanced/balanced/balanced/balanced; it sets `--rows=8`, `--wide_rows=1024`, `--prefill_cone=1`, `--step_graphs=1`, `--speculative=2`, `--draft_positions=5`, `--draft_session_acceptance=6`, `--pipeline_order=diagonal`, `--pipeline_arrival=front`, `--prefill_prompt_chunks=1`, `--prefix_reuse_tokens=0`, `--draft_probe_rounds=3`
-4. `pp4_fitq2`, category/exactness/concurrency/focus = balanced/balanced/single/balanced; it sets `--prefill_cone=1`, `--step_graphs=1`, `--speculative=2`, `--pipeline_order=diagonal`, `--pipeline_arrival=front`, `--prefill_prompt_chunks=1`, `--prefix_reuse_tokens=0`, `--rows=8`, `--draft_block=7`, `--draft_positions=7`, `--draft_sampled_block=5`, `--draft_policy=2`, `--draft_base_us=14430`, `--draft_tail_us=1600`, `--draft_row_us=1450`, `--draft_round_steps=2`, `--draft_session_acceptance=0`
-5. `pp5_fitq2`, category/exactness/concurrency/focus = balanced/balanced/balanced/balanced; it sets `--card_order=0,1,3,4,2`, `--rows=8`, `--wide_rows=1024`, `--prefill_cone=1`, `--step_graphs=1`, `--speculative=2`, `--draft_positions=5`, `"--layout=vision: card 0; embedding: card 0; layers 0..7: card 0; layers 8..13, 21: card 1; layers 14..20: card 2; layers 22..28: card 3; layers 29..39: card 4; head: card 4; draft head: card 4"`, `--draft_session_acceptance=6`, `--pipeline_order=diagonal`, `--pipeline_arrival=front`, `--prefill_prompt_chunks=1`, `--prefix_reuse_tokens=0`, `--draft_probe_rounds=3`
+1. `pp5`, category/exactness/concurrency/focus = balanced/balanced/balanced/balanced; it sets `--card_order=0,1,3,4,2`, `--rows=8`, `--wide_rows=1024`, `--prefill_cone=1`, `--step_graphs=1`, `--speculative=2`, `--draft_positions=7`, `"--layout=vision: card 0; embedding: card 0; layers 0..7: card 0; layers 8..13, 21: card 1; layers 14..20: card 2; layers 22..28: card 3; layers 29..39: card 4; head: card 4; draft head: card 4"`, `--draft_block=7`, `--draft_sampled_block=5`, `--draft_policy=2`, `--draft_base_us=14430`, `--draft_tail_us=1600`, `--draft_row_us=1450`, `--draft_round_steps=2`, `--pipeline_order=diagonal`, `--pipeline_arrival=front`, `--prefill_prompt_chunks=1`, `--decode_lane=5`, `--prefix_reuse_tokens=0`
+2. `tp4_fitq2`, category/exactness/concurrency/focus = balanced/balanced/balanced/balanced; it sets `--numerics=relaxed`, `--cmp_order=reference`, `--tp_wire_bf16=1`, `--rows=8`, `--wide_rows=2048`, `--full_steps=1`, `--prefill_cone=1`, `--chunks_in_flight=1`, `--pipeline_steps=1`, `--step_graphs=1`, `--exl3_tc_moe=1`, `--tp_head_mma=1`, `--tp_trunk_mma=1`, `--tp_ordered_wide=1`, `--tp_head_shards=1`, `--tp_head_stream=1`, `--tp_draft_shards=1`, `--exl3_expert_rotation=4`, `--speculative=2`, `--draft_block=5`, `--draft_positions=5`, `--draft_learned_acceptance=1`, `--draft_base_us=13000`, `--draft_tail_us=0`, `--draft_row_us=1200`, `--tp_split_least_rows=512`, `--card_memory_kept_free_mib=0`, `--batch_rows=8,8,8,12,16,24,32,48`, `--batch_verifiers=1,2,4,4,4,4,8,8`, `--batch_wide_head=1`, `--batch_draft_rows=1`, `--draft_session_acceptance=0`, `--batch_plan_ties=0`, `--exl3_tc_product_blocks=0`, `--tp_decode_round_once=0`, `--official_hc_rows=0`, `--tp_draft_layers=1`, `--tp_parallel_launch=2`, `--prefill_first=1`, `--prefill_decode_rows=1024`, `--prefill_decode_rounds=1`, `--prefill_decode_waiters=0`, `--prefill_order=3`
+3. `tp4_fitq2`, category/exactness/concurrency/focus = balanced/balanced/multiple/balanced; it sets `--numerics=relaxed`, `--cmp_order=reference`, `--tp_wire_bf16=1`, `--rows=8`, `--full_steps=1`, `--prefill_cone=1`, `--chunks_in_flight=1`, `--pipeline_steps=1`, `--step_graphs=1`, `--exl3_tc_moe=1`, `--tp_head_mma=1`, `--tp_trunk_mma=1`, `--tp_ordered_wide=1`, `--tp_head_shards=1`, `--tp_head_stream=1`, `--tp_draft_shards=1`, `--exl3_expert_rotation=4`, `--speculative=2`, `--draft_block=5`, `--draft_positions=5`, `--draft_learned_acceptance=1`, `--draft_base_us=13000`, `--draft_tail_us=0`, `--draft_row_us=1200`, `--tp_split_least_rows=512`, `--card_memory_kept_free_mib=0`, `--batch_rows=8,8,8,12,16,24,32,48`, `--batch_verifiers=1,2,4,4,4,4,8,8`, `--batch_wide_head=1`, `--batch_draft_rows=1`, `--draft_session_acceptance=0`, `--batch_plan_ties=0`, `--exl3_tc_product_blocks=0`, `--tp_decode_round_once=0`, `--official_hc_rows=0`, `--tp_draft_layers=1`, `--tp_parallel_launch=2`, `--prefill_first=1`, `--prefill_decode_rows=1024`, `--prefill_decode_rounds=1`, `--prefill_decode_waiters=0`, `--prefill_order=3`
+4. `pp4_fitq2`, category/exactness/concurrency/focus = balanced/balanced/balanced/balanced; it sets `--rows=8`, `--wide_rows=1024`, `--prefill_cone=1`, `--step_graphs=1`, `--speculative=2`, `--draft_positions=5`, `--draft_session_acceptance=6`, `--pipeline_order=diagonal`, `--pipeline_arrival=front`, `--prefill_prompt_chunks=1`, `--prefix_reuse_tokens=0`, `--draft_probe_rounds=3`
+5. `pp4_fitq2`, category/exactness/concurrency/focus = balanced/balanced/single/balanced; it sets `--prefill_cone=1`, `--step_graphs=1`, `--speculative=2`, `--pipeline_order=diagonal`, `--pipeline_arrival=front`, `--prefill_prompt_chunks=1`, `--prefix_reuse_tokens=0`, `--rows=8`, `--draft_block=7`, `--draft_positions=7`, `--draft_sampled_block=5`, `--draft_policy=2`, `--draft_base_us=14430`, `--draft_tail_us=1600`, `--draft_row_us=1450`, `--draft_round_steps=2`, `--draft_session_acceptance=0`
+6. `pp5_fitq2`, category/exactness/concurrency/focus = balanced/balanced/balanced/balanced; it sets `--card_order=0,1,3,4,2`, `--rows=8`, `--wide_rows=1024`, `--prefill_cone=1`, `--step_graphs=1`, `--speculative=2`, `--draft_positions=5`, `"--layout=vision: card 0; embedding: card 0; layers 0..7: card 0; layers 8..13, 21: card 1; layers 14..20: card 2; layers 22..28: card 3; layers 29..39: card 4; head: card 4; draft head: card 4"`, `--draft_session_acceptance=6`, `--pipeline_order=diagonal`, `--pipeline_arrival=front`, `--prefill_prompt_chunks=1`, `--prefix_reuse_tokens=0`, `--draft_probe_rounds=3`
+7. `tp4_exl3`, category/exactness/concurrency/focus = balanced/balanced/balanced/balanced; it sets `--numerics=relaxed`, `--cmp_order=reference`, `--tp_wire_bf16=1`, `--rows=8`, `--wide_rows=1024`, `--full_steps=1`, `--prefill_cone=1`, `--chunks_in_flight=1`, `--pipeline_steps=1`, `--step_graphs=1`, `--exl3_tc_moe=1`, `--tp_head_mma=1`, `--tp_trunk_mma=1`, `--tp_ordered_wide=1`, `--tp_head_shards=1`, `--tp_head_stream=1`, `--tp_draft_shards=1`, `--speculative=2`, `--draft_block=5`, `--draft_positions=5`, `--draft_learned_acceptance=1`, `--draft_base_us=13000`, `--draft_tail_us=0`, `--draft_row_us=1200`, `--tp_split_least_rows=512`, `--card_memory_kept_free_mib=0`, `--batch_rows=8,8,12,12,16,24,32,48`, `--batch_verifiers=1,2,2,4,4,4,8,8`, `--batch_wide_head=1`, `--batch_draft_rows=1`, `--draft_session_acceptance=0`, `--batch_plan_ties=0`, `--exl3_tc_product_blocks=0`, `--tp_decode_round_once=0`, `--official_hc_rows=0`, `--tp_draft_layers=1`, `--prefill_first=1`, `--prefill_decode_rows=1024`, `--prefill_decode_rounds=1`, `--prefill_decode_waiters=0`, `--prefill_order=3`
 
 </details>
+
+\* outdated or in progress on 30 December 2026. New runs cover original PP5 at the ten prompt
+lengths and in quality, both usual and fast, and four CMP cards at 250 W. The current TP4_EXL3 map is
+LibertAIDAI's 2.9 bpw map. Another public map is being chosen.
 
 For several users of the 3.25 bpw map take PP5_FITQ2. If a requested session count does not fit, TP4_FITQ2
 can move the token embedding to host memory and divide index keys among the cards
@@ -454,8 +469,11 @@ The earlier test recorded the slowest of the three users at 30.4 tok/s with the 
 \* outdated: measured with a pre-release build of v0.0.24-beta (checkpoint 1214, test date not recorded).
 
 **Quality** — Mean KL divergence from the original weights / agreement on the first choice of token.
-Lower KL is closer. `$REFERENCE`, `$CASES` and `$OUT` name the reference, case list and output directory.
+Lower KL is closer.
 [The three selections](PRESETS.md#quality-against-the-original-weights) use the same continuations for all starts.
+
+`$REFERENCE` is the golden dataset root, `$CASES` the file of case keys (one `set/id` per line)
+and `$OUT` a separate output directory for each capture.
 
 | Preset | 54 golden | 28 long | 54 even |
 | --- | --- | --- | --- |
@@ -1058,7 +1076,7 @@ Use this to tune the named read/worker path while checking startup time and iden
 
 **Measured effect.** Real PP5 serve loads (15 Nov 2026, from the source and three replicas, A D D A): 4 readers loaded in 16.442 and 16.399 s against 16.854 and 17.207 s with 2 (+3.58 %, spread 2.07 %), every extent digest-checked; 2 is the earlier default. From the 1214 safetensors folder (20 Dec 2026, PP5 at 1M, one start each, until `/health` answers): 69.0 s with 4, 61.4 with 8, 56.5 with 12, 54.7 with 16; 52.6 from the pack with 4.\* Source: `source/engine/cli/cli_options.c` and shipped knob catalog.
 
-\* outdated: measured with the development builds identified above (15 November 2026, also 20 December 2026 on checkpoint 1214 for the safetensors run, checkpoint 1017).
+\* outdated: measured with the development builds identified above (15 November 2026, also 20 December 2026 on checkpoint 1214 for the safetensors run, checkpoint 1017 for the pack replicas).
 
 
 <a id="knob-tp_load_threads"></a>
@@ -1138,7 +1156,9 @@ Use this to tune the named read/worker path while checking startup time and iden
 
 **Precision class:** same bits. **Four-axis mapping:** Category: orthogonal to content. Exactness: preserve the selected recipe subject to the stated cache/layout/diagnostic gates. Concurrency: resource/namespace policy, not an automatic single/multiple choice. Focus: operational startup, capacity, cache or observation as described. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
 
-**Measured effect.** rh03:32 host workers34.616s,8 workers34.780s; rh04 chooses32 card/16 host workers after measured sweep; receipts equal (R&D log, 4 Nov 2026). Source: `source/engine/cli/cli_options.c` and shipped knob catalog.
+**Measured effect.** rh03:32 host workers34.616s,8 workers34.780s; rh04 chooses32 card/16 host workers after measured sweep; receipts equal (R&D log, 4 Nov 2026).\* Source: `source/engine/cli/cli_options.c` and shipped knob catalog.
+
+\* outdated: measured with a development build on 4 November 2026 (checkpoint 1017).
 
 
 <a id="knob-tp_load_copy_split"></a>
@@ -1181,7 +1201,9 @@ Use this to tune the named read/worker path while checking startup time and iden
 
 **Precision class:** same bits. **Four-axis mapping:** Category: orthogonal to content. Exactness: preserve the selected recipe subject to the stated cache/layout/diagnostic gates. Concurrency: resource/namespace policy, not an automatic single/multiple choice. Focus: operational startup, capacity, cache or observation as described. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
 
-**Measured effect.** rh03:limit4 36.245s,limit8 35.854s; rh01 limit2 79.957s in older epoch. No selected limit improves retained unlimited default (R&D log, 4 Nov 2026). Source: `source/engine/cli/cli_options.c` and shipped knob catalog.
+**Measured effect.** rh03:limit4 36.245s,limit8 35.854s; rh01 limit2 79.957s in older epoch. No selected limit improves retained unlimited default (R&D log, 4 Nov 2026).\* Source: `source/engine/cli/cli_options.c` and shipped knob catalog.
+
+\* outdated: measured with a development build on 4 November 2026 (checkpoint 1017).
 
 
 <a id="knob-rate_mib-replicate"></a>
@@ -1642,7 +1664,7 @@ and start. We compared the generated text through at most 24 tokens. Both starts
 <details>
 <summary>Setup of this table</summary>
 
-- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, power limit not recorded).
+- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, power limit not recorded). The reference limits on 30 December were 150 W per CMP.
 - **Host** AMD EPYC 9J14. **Program** a development build for v0.0.24-beta on 29 December 2026 (checkpoint 1214).
 - **Environment** not recorded.
 - **Server** command not recorded.
@@ -1671,7 +1693,7 @@ where the most probable token agreed with the reference. The two counts can move
 <details>
 <summary>Setup of this table</summary>
 
-- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, power limit not recorded).
+- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, power limit not recorded). The reference limits on 30 December were 150 W per CMP.
 - **Host** AMD EPYC 9J14. **Program** a development build for v0.0.24-beta on 29 December 2026 (checkpoint 1214).
 - **Environment** not recorded.
 - **Server** command not recorded.
@@ -1865,7 +1887,7 @@ The 2.60-bit map of DeepSeek-V4.1-Flash-1214 at 1M with four sessions and chunks
 <details>
 <summary>Setup of this table</summary>
 
-- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, power limit not recorded).
+- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, power limit not recorded). The reference limits on 30 December were 150 W per CMP.
 - **Host** AMD EPYC 9J14. **Program** Anemone v0.0.22-beta on 28 December 2026 (checkpoint 1214).
 - **Environment** not recorded.
 - **Server** command not recorded.
@@ -1993,7 +2015,7 @@ Use this within the named subsystem and retain a startup/result receipt when cha
 <details>
 <summary>Setup of this table</summary>
 
-- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, power limit not recorded) + 1 × RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, power limit not recorded).
+- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, power limit not recorded) + 1 × RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, power limit not recorded). The reference limits on 30 December were 150 W per CMP and 400 W on the PRO.
 - **Host** AMD EPYC 9J14. **Program** Anemone v0.0.17-beta on 22 December 2026 (checkpoint 1214).
 - **Environment** not recorded.
 - **Server** command not recorded.
@@ -2038,7 +2060,7 @@ Source: `source/engine/runtime/scheduler/scheduler_flights.c` (`chunk_turn_after
 <details>
 <summary>Setup of this table</summary>
 
-- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, power limit not recorded) + 1 × RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, power limit not recorded).
+- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, power limit not recorded) + 1 × RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, power limit not recorded). The reference limits on 30 December were 150 W per CMP and 400 W on the PRO.
 - **Host** AMD EPYC 9J14. **Program** Anemone v0.0.17-beta on 22 December 2026 (checkpoint 1214).
 - **Environment** not recorded.
 - **Server** command not recorded.
@@ -2080,7 +2102,7 @@ Conversations with follow-up turns, six sessions of 1M (first prompts of 2,000 t
 <details>
 <summary>Setup of this table</summary>
 
-- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, power limit not recorded) + 1 × RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, power limit not recorded).
+- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, power limit not recorded) + 1 × RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, power limit not recorded). The reference limits on 30 December were 150 W per CMP and 400 W on the PRO.
 - **Host** AMD EPYC 9J14. **Program** Anemone v0.0.17-beta on 22 December 2026 (checkpoint 1214).
 - **Environment** not recorded.
 - **Server** command not recorded.
@@ -2131,7 +2153,7 @@ PP5 R5, six sessions of 1M, T=0, cold prompts, 22 December 2026, 0 -> 1, means o
 <details>
 <summary>Setup of this table</summary>
 
-- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, power limit not recorded) + 1 × RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, power limit not recorded).
+- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, power limit not recorded) + 1 × RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, power limit not recorded). The reference limits on 30 December were 150 W per CMP and 400 W on the PRO.
 - **Host** AMD EPYC 9J14. **Program** Anemone v0.0.17-beta on 22 December 2026 (checkpoint 1214).
 - **Environment** not recorded.
 - **Server** command not recorded.
@@ -2353,7 +2375,9 @@ Use this in a controlled proposal/verification experiment; retain a fixed-policy
 
 **Type/range:** unsigned32 decimal scalar; parser 0..1. **Default:** 1. **Commands:** generate, serve. **Placement:** the splits whose several sessions take the rate draft objective (TP4_EXL3), thin steps, no `--draft_policy`.
 
-**Mechanics.** Several sessions draft at the rate objective (the most tokens a microsecond, about 4.0 tokens a step at Fraser C1); one session at the fixed depth (about 4.7). With 1, a step whose only live command is one session's drafts at the fixed depth, as a one-session serve does; 0 keeps the rate objective whatever the live sessions. Each step's make-up counts the live commands, so a command that arrives changes the next step: the step in flight ends as planned (at most its draft rows), and the arriving prompt takes the next step's rows as before (no head-of-line blocking). BATCH keeps its own step plan (its measured step costs), and an explicit `--draft_policy` its own policy.
+**Mechanics.** Several sessions draft at the rate objective (the most tokens a microsecond, about 4.0 tokens a step at Fraser C1); one session at the fixed depth (about 4.7).\* With 1, a step whose only live command is one session's drafts at the fixed depth, as a one-session serve does; 0 keeps the rate objective whatever the live sessions. Each step's make-up counts the live commands, so a command that arrives changes the next step: the step in flight ends as planned (at most its draft rows), and the arriving prompt takes the next step's rows as before (no head-of-line blocking). BATCH keeps its own step plan (its measured step costs), and an explicit `--draft_policy` its own policy.
+
+\* outdated: measured with an earlier Anemone build (version and measurement date not recorded).
 
 **Precision class:** draft-only: the verified tokens are the target's at any depth. **Four-axis mapping:** Concurrency: balanced (thin steps of several sessions); no axis row inserts it (a default). Focus: decode.
 
@@ -2396,7 +2420,9 @@ Set 1 to choose the decode share beside a prompt by focus on eligible BATCH and 
 
 **Type/range:** unsigned32 decimal scalar; parser 1..4. **Default:** 2 on PP5 (its axis base) and on PP5_FITQ2's serve with `--concurrency=single`; 1 otherwise. **Commands:** generate, serve. **Placement:** PP5, PP4_FITQ2 and PP5_FITQ2 with `--pipeline_steps=2` or more and `--draft_policy=2`. Policy 1 also uses the cuts with [`--draft_lone_rounds=1`](#knob-draft_lone_rounds).
 
-**Mechanics.** A round verifies a session's next token and the drafts behind it. In one step, a refused draft is known only when the whole step has passed every card. With 2 or more, a lone session's round is cut into up to so many steps that set out together: the second begins with the draft behind the first one's last row and follows it down the pipeline on cards that would be idle. When a step refuses a draft, the steps behind it are void, and the next round sets out at once. The cut is the one with the most expected tokens a microsecond, from the drafts' confidences and the acceptance table; a step is priced by a lone PP5 round's measured time for its rows (14.4 ms for one row to 27.7 ms for eight, scaled by `--draft_base_us`), and a step behind another lands the RTX PRO's share of its time (30 %) after it at the soonest.
+**Mechanics.** A round verifies a session's next token and the drafts behind it. In one step, a refused draft is known only when the whole step has passed every card. With 2 or more, a lone session's round is cut into up to so many steps that set out together: the second begins with the draft behind the first one's last row and follows it down the pipeline on cards that would be idle. When a step refuses a draft, the steps behind it are void, and the next round sets out at once. The cut is the one with the most expected tokens a microsecond, from the drafts' confidences and the acceptance table; a step is priced by a lone PP5 round's measured time for its rows (14.4 ms for one row to 27.7 ms for eight\*, scaled by `--draft_base_us`), and a step behind another lands the RTX PRO's share of its time (30 %) after it at the soonest.
+
+\* outdated: measured with an earlier Anemone build (version and measurement date not recorded).
 
 **Use and interactions.** Only while one session is live: with two sessions or more, or a second session reading its prompt, every round is one step again (two decoding sessions with cut rounds lost 3 % on PP5). The other policies, BATCH and `--draft_session_acceptance=10` or `11` keep one step. A command ends once its void steps have landed, a few milliseconds after its last token, and a session goes to the decode lane's queue (`--decode_lane`) or back only behind them. `--draft_round_steps=1` gives one step a round.\*
 
@@ -2805,7 +2831,7 @@ TP4_EXL3, 2.9 bpw K3 map of the original DeepSeek-V4.1-Flash-1214 weights, BATCH
 <details>
 <summary>Setup of this table</summary>
 
-- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, power limit not recorded).
+- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, power limit not recorded). The reference limits on 30 December were 150 W per CMP.
 - **Host** AMD EPYC 9J14. **Program** a branch build of Anemone v0.0.19-beta on 23 December 2026 (checkpoint 1214).
 - **Environment** not recorded.
 - **Server** command not recorded.
@@ -2888,6 +2914,7 @@ are structured / code / prose in tok/s.
 - TP4_PRO serves its bound of 1 session at 1M on both pools, with 280.9 / 200.7 / 146.5 against 280.8 / 201.0 / 146.4.
   It refuses the 1,046,528-token prompt with 503 (a 3,087 MiB pool on card 0), where `static` reserves the whole
   context for its session.\*
+
 \* outdated: measured with build `3f8b7ac0` on 14 December 2026 (checkpoint 1017).
 
 <a id="knob-session_pool_ahead"></a>
@@ -3333,7 +3360,9 @@ Native help describes the selected path as: `--session_grace_seconds=0..3600 (de
 
 **Type/range:** unsigned32 decimal scalar; parser 0..1. **Default:** 1. **Commands:** serve. **Placement:** serve on PP5, PP4_FITQ2 and PP5_FITQ2; a TP4 split's steps take every card at once, so its images keep their turns.
 
-**Mechanics.** An image is 32 layers of the encoder on one card, about 0.2 s of work. With 1 that card gets a queue of its own for images: an image's patches, its layers and the way of its rows to card 0 are queued as one chain, and the server goes on with the steps of other prompts and of decoders and looks now and then whether the chain has ended. Then the prompt's record on card 0 is written, and its own rows are read as before. Images of several prompts are encoded one at a time, the prompts in turn. The queue goes ahead of a prompt's chunks on the encoder's card and behind a decoder's steps. With 0 each layer is a turn between the steps, and each turn first waits until every step in flight has landed: beside a prompt that is read an image then waits 32 times for a whole pipeline.
+**Mechanics.** An image is 32 layers of the encoder on one card, about 0.2 s of work.\* With 1 that card gets a queue of its own for images: an image's patches, its layers and the way of its rows to card 0 are queued as one chain, and the server goes on with the steps of other prompts and of decoders and looks now and then whether the chain has ended. Then the prompt's record on card 0 is written, and its own rows are read as before. Images of several prompts are encoded one at a time, the prompts in turn. The queue goes ahead of a prompt's chunks on the encoder's card and behind a decoder's steps. With 0 each layer is a turn between the steps, and each turn first waits until every step in flight has landed: beside a prompt that is read an image then waits 32 times for a whole pipeline.
+
+\* outdated: measured with an earlier Anemone build (version and measurement date not recorded).
 
 **Use and interactions.** A prompt's images still wait for that prompt's own steps in flight, whose rows read the window an image is written to ([`--image_session_rows`](#knob-image_session_rows)), and its steps wait for its images. A request that is cancelled ends at once; its image runs to its end and is dropped, and until then the session takes no new request's images. A session's record on card 0 is written through the same staging memory as an image: so the first step of a request whose session's last request had images, or whose own images all lie in the prefix it keeps, also waits, for at most one image of each other session. No other prompt waits for an image, and no decoder. Either value works with the encoder on every card [`--image_encoder_by_fit`](#knob-image_encoder_by_fit) may choose. 0 is for comparison. Admission: G0.
 
@@ -3354,7 +3383,7 @@ Native help describes the selected path as: `--session_grace_seconds=0..3600 (de
 <details>
 <summary>Setup of this table</summary>
 
-- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, power limit not recorded) + 1 × RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, power limit not recorded).
+- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, power limit not recorded) + 1 × RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, power limit not recorded). The reference limits on 30 December were 150 W per CMP and 400 W on the PRO.
 - **Host** AMD EPYC 9J14. **Program** Anemone v0.0.17-beta on 22 December 2026 (checkpoint 1214).
 - **Environment** not recorded.
 - **Server** command not recorded.
@@ -3472,7 +3501,7 @@ same run, first token (s):
 <details>
 <summary>Setup of this table</summary>
 
-- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, power limit not recorded) + 1 × RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, power limit not recorded).
+- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, power limit not recorded) + 1 × RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, power limit not recorded). The reference limits on 30 December were 150 W per CMP and 400 W on the PRO.
 - **Host** AMD EPYC 9J14. **Program** Anemone v0.0.16-beta on 21 December 2026 (checkpoint 1214).
 - **Environment** not recorded.
 - **Server** command not recorded.
@@ -3529,7 +3558,7 @@ A network folder keeps what was written and sends it when the file is synced or 
 <details>
 <summary>Setup of this table</summary>
 
-- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, power limit not recorded) + 1 × RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, power limit not recorded).
+- **Cards** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, power limit not recorded) + 1 × RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, power limit not recorded). The reference limits on 30 December were 150 W per CMP and 400 W on the PRO.
 - **Host** AMD EPYC 9J14. **Program** Anemone v0.0.17-beta on 22 December 2026 (checkpoint 1214).
 - **Environment** not recorded.
 - **Server** command not recorded.
