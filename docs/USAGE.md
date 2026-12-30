@@ -391,21 +391,21 @@ Both try 4,096 rows at a time. If that costs a session, try `--wide_rows=2048`.
 The second command then skips the join and the arithmetic that needs 4,096 rows.
 Both switches also work with `generate` and `capture`. Capture uses one session.
 
-**Speed** — Milliseconds to the first token of one cold prompt. Prefix reuse was off. Each figure is
+**Speed** — Milliseconds to the first token of one cold prompt, in brackets the prompt's tokens per second. Prefix reuse was off. Each figure is
 the mean of the medians of two starts with three prompts per length. The four-card commands omit `--tp_sum_card`.
 
-| Prompt tokens | `tp4_fitq2`, 2.60 map | `tp4_fitq2_pro`, 2.60 map | `tp4_fitq2_pro_fast`, 2.60 map | `tp4_fitq2_fast`, 2.60 map |
+| Prompt tokens, ms (tok/s) | `tp4_fitq2`, 2.60 map | `tp4_fitq2_pro`, 2.60 map | `tp4_fitq2_pro_fast`, 2.60 map | `tp4_fitq2_fast`, 2.60 map |
 | --- | --- | --- | --- | --- |
-| 40 | 55 | 55 | 55 | 55 |
-| 500 | 373 | 375 | 225 | 225 |
-| 1,000 | 577 | 576 | 298 | 569 |
-| 2,000 | 794 | 795 | 468 | 767 |
-| 2,700 | 1,065 | 1,063 | 618 | 690 |
-| 4,000 | 1,365 | 1,350 | 684 | 865 |
-| 8,000 | 1,997 | 1,982 | 1,052 | 1,394 |
-| 16,000 | 3,161 | 3,003 | 1,930 | 2,395 |
-| 32,000 | 5,622 | 5,122 | 3,365 | 4,450 |
-| 60,000 | 9,724 | 8,603 | 6,054 | 8,041 |
+| 40 | 55 (727) | 55 (726) | 55 (727) | 55 (728) |
+| 500 | 373 (1,342) | 375 (1,333) | 225 (2,222) | 225 (2,223) |
+| 1,000 | 577 (1,733) | 576 (1,735) | 298 (3,360) | 569 (1,758) |
+| 2,000 | 794 (2,519) | 795 (2,516) | 468 (4,271) | 767 (2,607) |
+| 2,700 | 1,065 (2,535) | 1,063 (2,540) | 618 (4,370) | 690 (3,914) |
+| 4,000 | 1,365 (2,930) | 1,350 (2,963) | 684 (5,849) | 865 (4,626) |
+| 8,000 | 1,997 (4,005) | 1,982 (4,037) | 1,052 (7,603) | 1,394 (5,740) |
+| 16,000 | 3,161 (5,062) | 3,003 (5,328) | 1,930 (8,288) | 2,395 (6,682) |
+| 32,000 | 5,622 (5,692) | 5,122 (6,247) | 3,365 (9,509) | 4,450 (7,191) |
+| 60,000 | 9,724 (6,170) | 8,603 (6,975) | 6,054 (9,911) | 8,041 (7,462) |
 
 <details>
 <summary>Setup: 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W; with the PRO and on PP5 also 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, PCIe Gen5 x16), limited to 400 W. Full commands, profiles, environment</summary>
@@ -434,7 +434,7 @@ With three users writing beside a cold 60K prompt, measured separately by the wr
 
 | Test | `tp4_fitq2`, 2.60 map | `tp4_fitq2_pro`, 2.60 map | `tp4_fitq2_pro_fast`, 2.60 map | `tp4_fitq2_fast`, 2.60 map |
 | --- | --- | --- | --- | --- |
-| First token of the prompt, s | 16.51 | 15.10 | 12.70 | 14.86 |
+| First token of the prompt, s (prompt tok/s) | 16.51 (3,709) | 15.10 (4,055) | 12.70 (4,822) | 14.86 (4,121) |
 | Three users together during the prompt, tok/s | 89.0 | 89.7 | 88.9 | 88.7 |
 | Longest wait between pieces of text, ms | 371 | 370 | 347 | 348 |
 | Sessions of 1M | 4 | 4 | 4 | 4 |
@@ -1650,14 +1650,14 @@ The current default of 2,048 scores larger chunks locally. The times below are m
 nonempty piece on a server with four sessions of 1M, two starts per setting, 11 cold prompts per length
 and start. We compared the generated text through at most 24 tokens. Both starts gave the same counts.
 
-| Prompt tokens | Default (ms) | Mode 2 (ms) | Identical answers out of 11 |
+| Prompt tokens | Default ms (tok/s) | Mode 2 ms (tok/s) | Identical answers out of 11 |
 |---:|---:|---:|---:|
-| 500 | 375.95\* | 246.94\* | 6\* |
-| 1,000 | 576.73\* | 373.67\* | 5\* |
-| 2,000 | 800.43\* | 692.53\* | 4\* |
-| 2,700 | 1,152.23\* | 939.96\* | 8\* |
-| 4,000 | 1,444.05\* | 1,448.58\* | 11\* |
-| 8,000 | 2,140.19\* | 2,149.85\* | 11\* |
+| 500 | 375.95 (1,330)\* | 246.94 (2,025)\* | 6\* |
+| 1,000 | 576.73 (1,734)\* | 373.67 (2,676)\* | 5\* |
+| 2,000 | 800.43 (2,499)\* | 692.53 (2,888)\* | 4\* |
+| 2,700 | 1,152.23 (2,343)\* | 939.96 (2,872)\* | 8\* |
+| 4,000 | 1,444.05 (2,770)\* | 1,448.58 (2,761)\* | 11\* |
+| 8,000 | 2,140.19 (3,738)\* | 2,149.85 (3,721)\* | 11\* |
 
 \* outdated: measured with a development build for v0.0.24-beta on 29 December 2026 (checkpoint 1214).
 
@@ -2044,16 +2044,16 @@ Source: `source/engine/runtime/scheduler/scheduler_flights.c` (`chunk_turn_after
 
 **Measured effect.** PP5 R5, six sessions of 1M, cold prompts sent at once, one output token each, 22 December 2026, mean of two runs; 613 of 613 answers the same:
 
-| Prompts | First token of the last prompt, 0 | 1 |
+| Prompts | First token of the last prompt, 0 (all prompts together, tok/s) | 1 |
 |---|---|---|
-| 1 of 500 tokens | 0.305 s\* | 0.252 s\* |
-| 1 of 2,000 | 1.001 s\* | 0.745 s\* |
-| 4 of 500 | 1.009 s\* | 0.854 s\* |
-| 8 of 500 | 2.165 s\* | 1.587 s\* |
-| 16 of 500 | 4.428 s\* | 3.417 s\* |
-| 4 of 2,000 | 2.922 s\* | 2.491 s\* |
-| 8 of 2,000 | 6.314 s\* | 4.264 s\* |
-| 24 of 2,000 | 25.0 s\* | 12.0 s\* |
+| 1 of 500 tokens | 0.305 s (1,639 tok/s)\* | 0.252 s (1,984 tok/s)\* |
+| 1 of 2,000 | 1.001 s (1,998 tok/s)\* | 0.745 s (2,685 tok/s)\* |
+| 4 of 500 | 1.009 s (1,982 tok/s)\* | 0.854 s (2,342 tok/s)\* |
+| 8 of 500 | 2.165 s (1,848 tok/s)\* | 1.587 s (2,520 tok/s)\* |
+| 16 of 500 | 4.428 s (1,807 tok/s)\* | 3.417 s (2,341 tok/s)\* |
+| 4 of 2,000 | 2.922 s (2,738 tok/s)\* | 2.491 s (3,212 tok/s)\* |
+| 8 of 2,000 | 6.314 s (2,534 tok/s)\* | 4.264 s (3,752 tok/s)\* |
+| 24 of 2,000 | 25.0 s (1,920 tok/s)\* | 12.0 s (4,000 tok/s)\* |
 
 \* outdated: measured with Anemone v0.0.17-beta on 22 December 2026 (checkpoint 1214).
 

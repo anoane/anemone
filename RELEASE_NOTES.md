@@ -14,9 +14,9 @@ Time to the first token of one cold prompt on TP4_FITQ2, 2.60 map, 1M context:
 
 | Prompt tokens | v0.0.23-beta | Four cards, default | Five cards, same answers | Five cards, `--exactness=fast` |
 | ---: | ---: | ---: | ---: | ---: |
-| 500 | 376 ms | 375 ms | 374 ms | 226 ms |
-| 2,000 | 796 ms | 796 ms | 792 ms | 470 ms |
-| 8,000 | 2,143 ms | 1,995 ms | 1,975 ms | 1,053 ms |
+| 500 | 376 ms (1,330 tok/s) | 375 ms (1,333 tok/s) | 374 ms (1,337 tok/s) | 226 ms (2,212 tok/s) |
+| 2,000 | 796 ms (2,513 tok/s) | 796 ms (2,513 tok/s) | 792 ms (2,525 tok/s) | 470 ms (4,255 tok/s) |
+| 8,000 | 2,143 ms (3,733 tok/s) | 1,995 ms (4,010 tok/s) | 1,975 ms (4,051 tok/s) | 1,053 ms (7,597 tok/s) |
 | 60,000 | 11,309 ms (5,306 tok/s) | 9,707 ms (6,181 tok/s) | 8,584 ms (6,990 tok/s) | 6,048 ms (9,920 tok/s) |
 
 ### New in v0.0.24-beta: a fifth card for prompts, and a fast setting
@@ -66,11 +66,11 @@ Every new default has a value that gives v0.0.23-beta's form back. The bits of a
 where the 3.25 map now gets larger prompt chunks (below).
 
 - **TP4_FITQ2 has four new defaults for prompts:** `--prompt_products=25` (was 0), `--fitq2_fast=239` (was 111),
-  `--tp_chunk_kernels=15` (was 7) and `--tp_engram_split=1` (was 0). A cold prompt of 60K tokens took 9.84 s in place
-  of 10.28 s in our comparison, and one to four users wrote 1 to 3 % faster. The pipelines keep their defaults,
+  `--tp_chunk_kernels=15` (was 7) and `--tp_engram_split=1` (was 0). A cold prompt of 60K tokens took 9.84 s (6,098 tok/s) in place
+  of 10.28 s (5,837) in our comparison, and one to four users wrote 1 to 3 % faster. The pipelines keep their defaults,
   because several users on PP5_FITQ2 lost speed with these.
 - **TP4_FITQ2 scores the experts of a lone prompt's chunk on every card** (`--tp_router_gather_rows=2048`, was 1,024).
-  The scores no longer travel between the cards: 60K tokens in 10.12 s in place of 11.21 s.
+  The scores no longer travel between the cards: 60K tokens in 10.12 s (5,929 tok/s) in place of 11.21 s (5,352).
 - **TP4_FITQ2 with the 3.25 map reads prompts in chunks of 2,048 rows at 1M, 1,024 before.** This version's programs need
   less memory, so the larger chunk fits beside the one session, with about 410 MiB free on the fullest card. A cold
   prompt of 60K tokens is read at 5,987 tok/s in place of 4,595, one of 2K at 2,533 in place of 1,951. An answer
@@ -81,8 +81,8 @@ where the 3.25 map now gets larger prompt chunks (below).
   at 140.5 tok/s in place of 104.4 and a program at 377.1 in place of 324.2, and prompts are read about as fast. This is
   advice, not a new default; the texts can differ from the default start's.
 - **PP5 and PP5_FITQ2 end a prompt of 1,024 to 2,048 tokens sooner** (`--prefill_taper=1` on a serve with shared
-  chunks and `--wide_rows=1024`). At 2,000 tokens the first token comes after 669 ms in place of 699 on PP5, and after
-  609 in place of 632 on PP5_FITQ2.
+  chunks and `--wide_rows=1024`). At 2,000 tokens the first token comes after 669 ms (2,990 tok/s) in place of 699 (2,861) on PP5, and after
+  609 (3,284) in place of 632 (3,165) on PP5_FITQ2.
 - **A server on four CMP cards survives being stopped for a while.** On the TP splits a card gave up after about
   3.5 seconds without another one, so a server paused for longer (a stopped process, a paused container) could fail
   with `CUDA_ERROR_LAUNCH_FAILED`, most easily while it read prompts. v0.0.23-beta failed at the 6th stop of six

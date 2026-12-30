@@ -103,7 +103,7 @@ Hardware: PP5 and PP5_FITQ2 on 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Ed
 | 2 users, a program each: tok/s together, the whole answers | not measured | 399.9 (396.2) | 402.8 (403.6) | not measured | not measured | not measured | not served | not measured |
 | 4 users, a program each | not measured | 706.3 (699.8) | 723.7 (715.4) | not measured | not served | 553.2 (551.6) | not served | not served |
 | Three users, a story each, beside a cold prompt of 60K tokens: tok/s together | 159.1 (158.6) | 183.5 (184.3) | 191.2 (192.1) | 153.5 (153.6) | one user: 58.7 (58.9) | 89.0 (88.6) | not served | one user: 22.0 (22.0) |
-| That prompt's first token, s | 16.62 (16.63) | 18.18 (18.12) | 17.52 (17.56) | 25.02 (25.04) | one user: 15.27 (15.25) | 16.51 (16.92) | not served | one user: 20.63 (20.64) |
+| That prompt's first token | 16.62 s, 3,685 tok/s (16.63 s, 3,682 tok/s) | 18.18 s, 3,368 tok/s (18.12 s, 3,380 tok/s) | 17.52 s, 3,495 tok/s (17.56 s, 3,487 tok/s) | 25.02 s, 2,448 tok/s (25.04 s, 2,446 tok/s) | one user: 15.27 s, 4,010 tok/s (15.25 s, 4,016 tok/s) | 16.51 s, 3,709 tok/s (16.92 s, 3,619 tok/s) | not served | one user: 20.63 s, 2,968 tok/s (20.64 s, 2,967 tok/s) |
 
 **TP4_FITQ2 with the fifth card and the fast setting,** the same questions in the same turns:
 
@@ -118,7 +118,7 @@ Hardware: PP5 and PP5_FITQ2 on 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Ed
 | One user, an explanation in prose | 226.1 | 226.0 | 225.8 | 227.2 | 162.5 | 222.2 | 162.7 | 222.4 | 222.4 |
 | 4 users, a story each: tok/s together, the whole answers | 351.2 | 351.3 | 351.2 | 351.7 | not served | not served | not served | not served | not served |
 | Three users, a story each, beside a cold prompt of 60K tokens: tok/s together | 89.0 | 88.7 | 89.7 | 88.9 | not served | not served | not served | not served | not served |
-| That prompt's first token, s | 16.51 | 14.86 | 15.09 | 12.70 | not served | not served | not served | not served | not served |
+| That prompt's first token, s (prompt tok/s) | 16.51 (3,709) | 14.86 (4,121) | 15.09 (4,058) | 12.70 (4,822) | not served | not served | not served | not served | not served |
 
 TP4_FITQ2 with the 3.25 map reads a prompt in chunks of 2,048 rows in place of 1,024, because v0.0.24-beta's programs
 leave the room for it; most of its gain comes from there. `--wide_rows=1024` gives the former chunk.
@@ -312,7 +312,7 @@ Hardware: 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB at 400 W 
 
 | Original PP5 on 1214, 6 sessions of 1M | v0.0.18-beta (v0.0.17-beta) |
 | --- | ---: |
-| 1M fill (1,046,528 tokens): first token (s) | 221.7 (232.4) |
+| 1M fill (1,046,528 tokens): first token | 221.7 s, 4,720 tok/s (232.4 s, 4,503 tok/s) |
 | Decode after the 1M fill (tok/s) | 108.9 (105.5) |
 | Four 1M prompts at once: prefill together; then one stream's decode, mean of the four (tok/s) | 4,728; 75.7 (4,505; 75.2 in v0.0.17-beta's release check, 22 December) |
 | Fraser at 512K, 10 random nonces: decode, median (tok/s) | 204.2 (202.1) |
@@ -392,7 +392,7 @@ Hardware: the Anemone PP5 rows ran on 1 × NVIDIA RTX PRO 6000 Blackwell Worksta
   fit ladder's 512 wide rows): a 1,046,556-token prompt is answered first in **367.5 s**, then decoded at **114.2
   tok/s** (v0.0.12-beta's own fit was one session of 512K). One structured stream decodes at **384.5 tok/s** (383.2).
   On the v3 weights against vLLM 0.35.0 on the same cards, Anemone leads at one stream (**385.0** / 296.1 / 204.3 tok/s
-  against 364.4 / 279.6 / 179.2), on the 1M first token (**366.6 s** against 696.9) and on decode after it (**105.5
+  against 364.4 / 279.6 / 179.2), on the 1M first token (**366.6 s**, 2,855 tok/s, against 696.9 s, 1,502) and on decode after it (**105.5
   tok/s** against 50.1); vLLM leads at four and eight streams and on the 50K prefill (4,276 against 2,870 tok/s)
   ([the comparison](#tp4_fitq-on-v0013-beta)). Against v3 at equal bytes the published model has the lower KL on the
   public golden corpus (0.027879 against 0.029063, its 95 % interval just reaching zero; NLL and top-1 agreement at
@@ -425,7 +425,7 @@ Hardware: 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W, for Anemone a
 | Four streams sent at once (Anemone: its 1 session serves them one after the other; vLLM: in parallel): structured / code / prose (tok/s) | 380.5 / 275.8 / 194.9 (379.5 / 275.1 / 194.5) | 381.1 / 275.7 / 203.1 (380.3 / 275.5 / 202.7) | 671.9 / 300.8 / 357.5 |
 | Eight streams sent at once (Anemone: one after the other; vLLM: in parallel): structured / code / prose (tok/s) | 380.1 / 276.2 / 194.9 (379.4 / 276.9 / 194.7) | 380.4 / 275.5 / 203.0 (379.7 / 275.6 / 202.6) | 678.3 / 347.8 / 336.3 |
 | 50K cold prefill (tok/s) | 2,863 (3,359) | 2,870 (3,360) | 4,276 |
-| 1M fill (1,046,556 tokens): first token (s) | 367.5 (151.3 at 522,240 tokens) | 366.6 (151.2 at 522,240 tokens) | 696.9 |
+| 1M fill (1,046,556 tokens): first token | 367.5 s, 2,848 tok/s (151.3 s, 3,452 tok/s at 522,240 tokens) | 366.6 s, 2,855 tok/s (151.2 s, 3,454 tok/s at 522,240 tokens) | 696.9 s, 1,502 tok/s |
 | Decode after the fill (tok/s) | 114.2 (120.4 at 522,240 tokens) | 105.5 (131.4 at 522,240 tokens) | 50.1 |
 | A generator alone (tok/s) | 131.4 (130.9) | 130.9 (130.7) | 122.3 |
 | A generator during a 50K read (tok/s) | - (one session: the reader waits) | - (one session: the reader waits) | 14.8 |
@@ -444,7 +444,7 @@ texts, so their drafts differ. Decode after the 1M fill: 114.2 against 105.5 tok
 On the same weights, Anemone's v3 column against vLLM:
 - Anemone leads at one stream: 385.0 / 296.1 / 204.3 against 364.4 / 279.6 / 179.2 tok/s, first tokens 12-15 ms
   against 108-128.
-- Anemone leads on the 1M fill's first token (366.6 against 696.9 s) and the decode after it (105.5 against 50.1
+- Anemone leads on the 1M fill's first token (366.6 s, 2,855 tok/s, against 696.9 s, 1,502 tok/s) and the decode after it (105.5 against 50.1
   tok/s).
 - vLLM leads at four streams in all, 671.9 / 300.8 / 357.5 against 381.1 / 275.7 / 203.1 tok/s, and at eight, 678.3 /
   347.8 / 336.3 against 380.4 / 275.5 / 203.0. The cause: Anemone holds one 1M session, so the other streams queue,
@@ -584,7 +584,7 @@ run from a fresh process to serving readiness, with model files and optional NVM
 replicas already prepared. Anemone excludes the one-time NVMe replica creation/copy;
 OS/storage caches were not cleared. Peer measurements retain their process/container
 boundaries and startup gates. [Fraser C1 TTFT](models/deepseek_v41_flash/results/COMPARISON_MATRIX.md#v3-fraser-27k-prompt-thinking-off-2048-token-cap-t0)
-measures time to first token for the 2.7K-token prompt.
+measures time to first token for the 2.7K-token prompt. Its rate is one user's 2,644 prompt tokens divided by that time.
 
 | Metric | Anemone EXL3 balanced | Anemone TP4_A4NX balanced | Anemone original PP5 weights balanced | Curtis | Morrow | GNmac |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -595,7 +595,7 @@ measures time to first token for the 2.7K-token prompt.
 | Donor C8 code, aggregate (tok/s) | 604.7 (598.1) | 770.2 (739.0) | 547.2 (547.4) | 475.0 | 436.0 | 609.3 |
 | Donor C8 prose, aggregate (tok/s) | 466.2 (468.6) | 618.3 (592.7) | 422.3 (422.5) | 348.6 | 433.7 | 448.4 |
 | Strict cold prefill, nine requests (tok/s) | 3,159 (3166.0) | 3,713 (3713.0) | 3,992 (4006.0) | 1746.0 | 3807.0 | 2343.0 |
-| Fraser C1 TTFT (ms) | 1,615 (1622.2) | 1,413 (1426.0) | 1,494 (1502.8) | 1518.0 | 857.0 | 1118.0 |
+| Fraser C1 TTFT | 1,615 ms, 1,637 tok/s (1622.2 ms, 1,630 tok/s) | 1,413 ms, 1,871 tok/s (1426.0 ms, 1,854 tok/s) | 1,494 ms, 1,770 tok/s (1502.8 ms, 1,759 tok/s) | 1518.0 ms, 1,742 tok/s | 857.0 ms, 3,085 tok/s | 1118.0 ms, 2,365 tok/s |
 | Prepared-model start to serving (s; Anemone replica copy excluded) | 31.4 (31.4) | 47.5 (46.5; the A4NX map read from one NVMe copy, no replica; includes the BATCH rerun) | 19.2 (19.2) | 499.0 | ~210–420 | ~205 |
 
 ### Fraser comparison
@@ -607,19 +607,19 @@ measures time to first token for the 2.7K-token prompt.
 PP5's column on 2 December, as above), with the documented balanced commands, the CMP cards at 150 W
 (the 6 November Anemone runs: 180 W); peer measurements retain their recorded dates, recipes and power. Curtis uses the
 speed lane. C1, C4 and C8 mean one, four and eight concurrent users. Values are medians; end-to-end aggregate rates
-include time to first token (TTFT). Original PP5 uses native PRO arithmetic, so outputs depend on assigned layers.
+include time to first token (TTFT). Beside the TTFT is one user's 2,644 prompt tokens divided by it. Original PP5 uses native PRO arithmetic, so outputs depend on assigned layers.
 
 | Metric | Anemone EXL3 balanced | Anemone TP4_A4NX balanced | Anemone original PP5 weights balanced | Curtis | Morrow | GNmac |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | C1 per-stream decode (tok/s) | 232.9 (228.9) | 278.1 (267.9) | 179.5 (175.1) | 214.1 | 231.8 | 253.8 |
 | C1 end-to-end aggregate (tok/s) | 195.9 (192.8) | 232.2 (224.6) | 158.1 (154.5) | 183.9 | 210.2 | 221.6 |
-| C1 TTFT (ms) | 1,615 (1622.2) | 1,413 (1426.0) | 1,494 (1502.8) | 1518.0 | 857.0 | 1118.0 |
+| C1 TTFT | 1,615 ms, 1,637 tok/s (1622.2 ms, 1,630 tok/s) | 1,413 ms, 1,871 tok/s (1426.0 ms, 1,854 tok/s) | 1,494 ms, 1,770 tok/s (1502.8 ms, 1,759 tok/s) | 1518.0 ms, 1,742 tok/s | 857.0 ms, 3,085 tok/s | 1118.0 ms, 2,365 tok/s |
 | C4 per-stream decode (tok/s) | 100.9 (100.8) | 129.4 (126.4) | 147.9 (146.7) | 74.2 | 94.6 | 103.0 |
 | C4 end-to-end aggregate (tok/s) | 301.1 (303.4) | 377.9 (373.1) | 431.2 (435.4) | 258.6 | 316.2 | 339.8 |
-| C4 TTFT (ms) | 6,332 (6368.8) | 5,533 (5554.9) | 4,506 (4540.6) | 4610.0 | 3547.0 | 3450.0 |
+| C4 TTFT | 6,332 ms, 418 tok/s (6368.8 ms, 415 tok/s) | 5,533 ms, 478 tok/s (5554.9 ms, 476 tok/s) | 4,506 ms, 587 tok/s (4540.6 ms, 582 tok/s) | 4610.0 ms, 574 tok/s | 3547.0 ms, 745 tok/s | 3450.0 ms, 766 tok/s |
 | C8 per-stream decode (tok/s) | 64.1 (64.0) | 82.8 (80.5) | 74.5 (74.5) | 55.5 | 55.2 | 63.1 |
 | C8 end-to-end aggregate (tok/s) | 363.2 (362.5) | 452.3 (438.1) | 462.6 (453.7) | 361.9 | 361.9 | 421.1 |
-| C8 TTFT (ms) | 12,623 (12631.7) | 11,058 (11105.8) | 7,477 (7512.1) | 6993.0 | 6825.0 | 5081.0 |
+| C8 TTFT | 12,623 ms, 209 tok/s (12631.7 ms, 209 tok/s) | 11,058 ms, 239 tok/s (11105.8 ms, 238 tok/s) | 7,477 ms, 354 tok/s (7512.1 ms, 352 tok/s) | 6993.0 ms, 378 tok/s | 6825.0 ms, 387 tok/s | 5081.0 ms, 520 tok/s |
 
 ## Earlier builds on 1017
 
@@ -949,7 +949,7 @@ faster prefill: 256K 4,238 tok/s, 4 x 128K 4,225 tok/s and 298.5 tok/s decode in
 
 On one NVMe drive with a 1M context, the hybrid TP4_FITQ map took 46.7 and 45.9 s from the
 pack and 49.2 and 48.6 s from the official folder to reach `/health`. Other work occupied
-the processors during the four starts. First token on a 1,143-token prompt took 1.02 to 1.03 s.\*
+the processors during the four starts. First token on a 1,143-token prompt took 1.02 to 1.03 s (1,110 to 1,121 tok/s).\*
 The expert files held 163,080,883,938 bytes, the map 10,518,176 bytes and its descriptor 7,533 bytes.
 
 \* outdated: measured with Anemone v0.0.15-beta on 20 December 2026 (checkpoint 1214).
@@ -1032,11 +1032,11 @@ ten repetitions and C4/C8 three batches. The cold nine restarted with `--prefix_
 | Strict cold prefill, nine requests (tok/s) | 3713.0\* |
 | Fraser C1 per stream (tok/s) | 267.9\* |
 | Fraser C1 end to end (tok/s) | 224.6\* |
-| Fraser C1 first token (ms) | 1426.0\* |
+| Fraser C1 first token, ms (tok/s) | 1426.0 (1,854)\* |
 | Fraser C4, all, end to end (tok/s) | 373.1\* |
-| Fraser C4 first token (ms) | 5554.9\* |
+| Fraser C4 first token, ms (tok/s) | 5554.9 (476)\* |
 | Fraser C8, all, end to end (tok/s) | 438.1\* |
-| Fraser C8 first token (ms) | 11105.8\* |
+| Fraser C8 first token, ms (tok/s) | 11105.8 (238)\* |
 | Start to serving, median of the starts (s) | 46.5\* |
 
 \* outdated: measured with Anemone v0.0.10-beta pre-fix build `abdc7836` on 3 December 2026 (checkpoint 1017).

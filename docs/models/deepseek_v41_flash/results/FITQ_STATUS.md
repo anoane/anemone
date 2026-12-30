@@ -34,18 +34,18 @@ used checkpoint 1017. The following measurements are complete server runs.
 
 30 December 2026, checkpoint 1214. Rates are tokens per second. The first three rates
 are for one user. Then come four users together and three users writing while a fourth
-sends a 60,000-token prompt. The last column is that prompt's time to first token.
+sends a prompt of about 61,000 tokens. The last column is that prompt's time to first token and its tokens per second.
 A dash means there is no such run. See [PRESETS.md](../../../PRESETS.md) for all ten
 starts per map, including the long-prompt layouts.
 
-| Preset | Sessions at 1M | Story | Code | Prose | Four users | Three beside 60K | First token of 60K (s) |
+| Preset | Sessions at 1M | Story | Code | Prose | Four users | Three beside 60K | First token of 60K, s (tok/s) |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `tp4_fitq2`, 2.60 map | 4 | 151.1 | 370.5 | 226.1 | 351.2 | 89.0 | 16.5 |
+| `tp4_fitq2`, 2.60 map | 4 | 151.1 | 370.5 | 226.1 | 351.2 | 89.0 | 16.51 (3,709) |
 | `tp4_fitq2`, 3.25 map | 1 | 140.5 | 377.1 | 222.2 | — | — | — |
-| `pp4_fitq2`, 2.60 map | 10 | 94.1 | 234.9 | 135.0 | 206.1 | 153.5 | 25.0 |
+| `pp4_fitq2`, 2.60 map | 10 | 94.1 | 234.9 | 135.0 | 206.1 | 153.5 | 25.02 (2,447) |
 | `pp4_fitq2`, 3.25 map | 2 | 98.2 | 236.3 | 142.8 | — | — | — |
-| `pp5_fitq2`, 2.60 map | 18 | 106.8 | 255.7 | 160.5 | 351.7 | 183.5 | 18.2 |
-| `pp5_fitq2`, 3.25 map | 16 | 104.8 | 260.1 | 156.4 | 344.2 | 191.2 | 17.5 |
+| `pp5_fitq2`, 2.60 map | 18 | 106.8 | 255.7 | 160.5 | 351.7 | 183.5 | 18.18 (3,368) |
+| `pp5_fitq2`, 3.25 map | 16 | 104.8 | 260.1 | 156.4 | 344.2 | 191.2 | 17.52 (3,494) |
 
 <details>
 <summary>Setup: 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W; with the PRO and on PP5 also 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, PCIe Gen5 x16), limited to 400 W. Full commands, profiles, environment</summary>

@@ -1211,9 +1211,9 @@ The engine on TP4_EXL3 (2.9 bpw K3 map of the original 1214 weights, `--exl3_exp
 
 | Prompt | 0 (FP16) | 1 (INT8) |
 |---|---:|---:|
-| 54K tokens (4 runs) | 13.20 s\* | 12.09 s\* |
-| 8K tokens (6 runs) | 2.87 s\* | 2.70 s\* |
-| 2K tokens (12 runs) | 1.214 s\* | 1.166 s\* |
+| 54K tokens (4 runs) | 13.20 s (4,091 tok/s)\* | 12.09 s (4,467 tok/s)\* |
+| 8K tokens (6 runs) | 2.87 s (2,787 tok/s)\* | 2.70 s (2,963 tok/s)\* |
+| 2K tokens (12 runs) | 1.214 s (1,647 tok/s)\* | 1.166 s (1,715 tok/s)\* |
 
 \* outdated: measured with a development build for Anemone v0.0.19-beta on 23 December 2026 (checkpoint 1214).
 
@@ -1589,9 +1589,9 @@ TP4_EXL3, 2.9 bpw K3 map of the original DeepSeek-V4.1-Flash-1214 weights, BATCH
 | Case | 0 | 1 |
 |---|---:|---:|
 | a decoder beside a 16,000-token prompt (12 each) | 21.34 tok/s\* | 21.26 tok/s\* |
-| that prompt's first token | 7.014 s\* | 6.904 s\* |
-| cold prompt of 1,000 tokens (10 each) | 996 ms\* | 999 ms\* |
-| cold prompt of 2,261 tokens (10 each) | 1,630 ms\* | 1,633 ms\* |
+| that prompt's first token | 7.014 s (2,281 tok/s)\* | 6.904 s (2,317 tok/s)\* |
+| cold prompt of 1,000 tokens (10 each) | 996 ms (1,004 tok/s)\* | 999 ms (1,001 tok/s)\* |
+| cold prompt of 2,261 tokens (10 each) | 1,630 ms (1,387 tok/s)\* | 1,633 ms (1,385 tok/s)\* |
 | 8 users, structured text, all together (2 each) | 802.1 tok/s\* | 804.1 tok/s\* |
 | 8 users, code | 558.1 tok/s\* | 557.3 tok/s\* |
 | 8 users, prose | 499.5 tok/s\* | 499.7 tok/s\* |

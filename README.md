@@ -15,7 +15,7 @@ Copyright (C) 2026 Fabiano Anemone <fabiano.anemone@gmail.com>.
 ## Which preset to use
 
 These are the fastest measured presets at **1M tokens per session**, with the CMP cards at 150 W.
-Writing rates count tokens per second. The prompt row shows the shortest wait for the first token.
+Writing rates count tokens per second. The prompt row shows the shortest wait for the first token and the prompt's tokens per second.
 Fast changes how the server reads a prompt and can change the answer. A dash means no result is available.
 On this page `*` marks a figure that is out of date or a measurement in progress.
 
@@ -27,7 +27,7 @@ On this page `*` marks a figure that is out of date or a measurement in progress
 | 8 users, a story each | PP5 2.60 · **501.4 tok/s** | PP5 2.60 · **502.4 tok/s** |
 | 16 users, a story each | PP5 2.60 · **675.9 tok/s** | PP5 2.60 · **674.3 tok/s** |
 | 18 users, a story each | PP5 2.60 · **689.0 tok/s** | PP5 2.60 · **691.4 tok/s** |
-| First token after 60,000 tokens | TP4 + PRO 2.60 · **8,603 ms** | PP4 2.60 long prompts · **5,917 ms** |
+| First token after 60,000 tokens | TP4 + PRO 2.60 · **8,603 ms (6,975 tok/s)** | PP4 2.60 long prompts · **5,917 ms (10,140 tok/s)** |
 
 <details>
 <summary>Setup: 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W; with the PRO and on PP5 also 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, PCIe Gen5 x16), limited to 400 W. Full commands, profiles, environment</summary>
@@ -377,39 +377,39 @@ What each profile sets. A word of the command wins over its profile:
 
 ### First token and prompt speed
 
-Each cell gives **milliseconds to the first token / prompt tok/s** for one user. A cold prompt has no reused
+Each cell gives **milliseconds to the first token (prompt tok/s)** for one user. A cold prompt has no reused
 prefix. Each start uses three prompts at each length and temperature zero. The time is the mean of the starts'
 medians. The rate is the prompt length divided by that time in seconds.
 
 **FITQ 2.0, 2.60 bpw**
 
-| Tokens | TP4 | TP4 fast | TP4 + PRO | TP4 + PRO fast | PP4 | PP4 fast | PP4 long prompts | PP5 | PP5 fast | PP5 long prompts |
+| Prompt tokens, ms (tok/s) | TP4 | TP4 fast | TP4 + PRO | TP4 + PRO fast | PP4 | PP4 fast | PP4 long prompts | PP5 | PP5 fast | PP5 long prompts |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 40 | 55 / 727 | 55 / 728 | 55 / 726 | 55 / 727 | 58 / 694 | 57 / 698 | 55 / 726 | 48 / 830 | 48 / 837 | 49 / 822 |
-| 500 | 373 / 1,342 | 225 / 2,223 | 375 / 1,333 | 225 / 2,222 | 370 / 1,352 | 371 / 1,349 | 348 / 1,437 | 294 / 1,701 | 294 / 1,700 | 286 / 1,751 |
-| 1,000 | 577 / 1,733 | 569 / 1,758 | 576 / 1,735 | 298 / 3,360 | 642 / 1,557 | 645 / 1,551 | 610 / 1,639 | 489 / 2,046 | 490 / 2,042 | 503 / 1,989 |
-| 2,000 | 794 / 2,519 | 767 / 2,607 | 795 / 2,516 | 468 / 4,271 | 780 / 2,565 | 783 / 2,554 | 737 / 2,713 | 606 / 3,298 | 627 / 3,190 | 613 / 3,262 |
-| 2,700 | 1,065 / 2,535 | 690 / 3,914 | 1,063 / 2,540 | 618 / 4,370 | 1,024 / 2,636 | 927 / 2,914 | 849 / 3,181 | 802 / 3,367 | 768 / 3,515 | 764 / 3,535 |
-| 4,000 | 1,365 / 2,930 | 865 / 4,626 | 1,350 / 2,963 | 684 / 5,849 | 1,474 / 2,713 | 1,251 / 3,198 | 978 / 4,091 | 1,124 / 3,559 | 1,042 / 3,837 | 957 / 4,182 |
-| 8,000 | 1,997 / 4,005 | 1,394 / 5,740 | 1,982 / 4,037 | 1,052 / 7,603 | 2,196 / 3,644 | 2,067 / 3,870 | 1,470 / 5,444 | 1,785 / 4,481 | 1,743 / 4,590 | 1,512 / 5,292 |
-| 16,000 | 3,161 / 5,062 | 2,395 / 6,682 | 3,003 / 5,328 | 1,930 / 8,288 | 3,919 / 4,083 | 3,574 / 4,476 | 2,457 / 6,511 | 3,071 / 5,210 | 2,985 / 5,361 | 2,534 / 6,315 |
-| 32,000 | 5,622 / 5,692 | 4,450 / 7,191 | 5,122 / 6,247 | 3,365 / 9,509 | 7,459 / 4,290 | 6,432 / 4,975 | 3,622 / 8,836 | 5,678 / 5,636 | 5,128 / 6,240 | 3,697 / 8,655 |
-| 60,000 | 9,724 / 6,170 | 8,041 / 7,462 | 8,603 / 6,975 | 6,054 / 9,911 | 13,501 / 4,444 | 11,467 / 5,233 | 5,917 / 10,140 | 10,141 / 5,916 | 8,886 / 6,752 | 6,010 / 9,984 |
+| 40 | 55 (727) | 55 (728) | 55 (726) | 55 (727) | 58 (694) | 57 (698) | 55 (726) | 48 (830) | 48 (837) | 49 (822) |
+| 500 | 373 (1,342) | 225 (2,223) | 375 (1,333) | 225 (2,222) | 370 (1,352) | 371 (1,349) | 348 (1,437) | 294 (1,701) | 294 (1,700) | 286 (1,751) |
+| 1,000 | 577 (1,733) | 569 (1,758) | 576 (1,735) | 298 (3,360) | 642 (1,557) | 645 (1,551) | 610 (1,639) | 489 (2,046) | 490 (2,042) | 503 (1,989) |
+| 2,000 | 794 (2,519) | 767 (2,607) | 795 (2,516) | 468 (4,271) | 780 (2,565) | 783 (2,554) | 737 (2,713) | 606 (3,298) | 627 (3,190) | 613 (3,262) |
+| 2,700 | 1,065 (2,535) | 690 (3,914) | 1,063 (2,540) | 618 (4,370) | 1,024 (2,636) | 927 (2,914) | 849 (3,181) | 802 (3,367) | 768 (3,515) | 764 (3,535) |
+| 4,000 | 1,365 (2,930) | 865 (4,626) | 1,350 (2,963) | 684 (5,849) | 1,474 (2,713) | 1,251 (3,198) | 978 (4,091) | 1,124 (3,559) | 1,042 (3,837) | 957 (4,182) |
+| 8,000 | 1,997 (4,005) | 1,394 (5,740) | 1,982 (4,037) | 1,052 (7,603) | 2,196 (3,644) | 2,067 (3,870) | 1,470 (5,444) | 1,785 (4,481) | 1,743 (4,590) | 1,512 (5,292) |
+| 16,000 | 3,161 (5,062) | 2,395 (6,682) | 3,003 (5,328) | 1,930 (8,288) | 3,919 (4,083) | 3,574 (4,476) | 2,457 (6,511) | 3,071 (5,210) | 2,985 (5,361) | 2,534 (6,315) |
+| 32,000 | 5,622 (5,692) | 4,450 (7,191) | 5,122 (6,247) | 3,365 (9,509) | 7,459 (4,290) | 6,432 (4,975) | 3,622 (8,836) | 5,678 (5,636) | 5,128 (6,240) | 3,697 (8,655) |
+| 60,000 | 9,724 (6,170) | 8,041 (7,462) | 8,603 (6,975) | 6,054 (9,911) | 13,501 (4,444) | 11,467 (5,233) | 5,917 (10,140) | 10,141 (5,916) | 8,886 (6,752) | 6,010 (9,984) |
 
 **FITQ 2.0, 3.25 bpw**
 
-| Tokens | TP4 | TP4 fast | TP4 + PRO | TP4 + PRO fast | PP4 | PP4 fast | PP4 long prompts | PP5 | PP5 fast | PP5 long prompts |
+| Prompt tokens, ms (tok/s) | TP4 | TP4 fast | TP4 + PRO | TP4 + PRO fast | PP4 | PP4 fast | PP4 long prompts | PP5 | PP5 fast | PP5 long prompts |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 40 | 77 / 517 | 78 / 516 | 77 / 517 | 77 / 517 | 60 / 667 | 60 / 664 | 64 / 627 | 48 / 826 | 49 / 822 | 53 / 757 |
-| 500 | 412 / 1,213 | 412 / 1,214 | 413 / 1,210 | 413 / 1,212 | 374 / 1,336 | 375 / 1,335 | 390 / 1,281 | 298 / 1,680 | 299 / 1,671 | 309 / 1,620 |
-| 1,000 | 613 / 1,630 | 601 / 1,663 | 610 / 1,641 | 601 / 1,664 | 642 / 1,559 | 643 / 1,554 | 694 / 1,441 | 500 / 2,000 | 501 / 1,995 | 528 / 1,893 |
-| 2,000 | 812 / 2,464 | 783 / 2,555 | 810 / 2,468 | 782 / 2,558 | 779 / 2,568 | 781 / 2,560 | 830 / 2,410 | 595 / 3,360 | 624 / 3,206 | 648 / 3,087 |
-| 2,700 | 1,089 / 2,479 | 1,071 / 2,521 | 1,092 / 2,472 | 1,072 / 2,519 | 953 / 2,832 | 920 / 2,933 | 931 / 2,900 | 801 / 3,370 | 768 / 3,514 | 790 / 3,419 |
-| 4,000 | 1,403 / 2,852 | 1,364 / 2,932 | 1,390 / 2,878 | 1,338 / 2,989 | 1,296 / 3,087 | 1,252 / 3,195 | 1,159 / 3,452 | 1,142 / 3,502 | 1,074 / 3,723 | 993 / 4,029 |
-| 8,000 | 2,079 / 3,847 | 1,974 / 4,053 | 2,029 / 3,942 | 1,889 / 4,236 | 2,117 / 3,779 | 2,025 / 3,952 | 1,780 / 4,493 | 1,805 / 4,431 | 1,774 / 4,510 | 1,552 / 5,154 |
-| 16,000 | 3,280 / 4,878 | 3,036 / 5,270 | 3,101 / 5,160 | 2,729 / 5,862 | 3,651 / 4,383 | 3,464 / 4,619 | 2,695 / 5,937 | 3,071 / 5,210 | 3,003 / 5,327 | 2,608 / 6,134 |
-| 32,000 | 5,796 / 5,521 | 5,305 / 6,032 | 5,393 / 5,933 | 4,570 / 7,002 | 6,527 / 4,903 | 6,168 / 5,188 | 4,398 / 7,276 | 5,651 / 5,663 | 5,113 / 6,259 | 3,819 / 8,380 |
-| 60,000 | 10,024 / 5,986 | 9,062 / 6,621 | 9,150 / 6,558 | 7,551 / 7,946 | 11,588 / 5,178 | 10,967 / 5,471 | 7,356 / 8,157 | 10,101 / 5,940 | 8,826 / 6,798 | 6,197 / 9,683 |
+| 40 | 77 (517) | 78 (516) | 77 (517) | 77 (517) | 60 (667) | 60 (664) | 64 (627) | 48 (826) | 49 (822) | 53 (757) |
+| 500 | 412 (1,213) | 412 (1,214) | 413 (1,210) | 413 (1,212) | 374 (1,336) | 375 (1,335) | 390 (1,281) | 298 (1,680) | 299 (1,671) | 309 (1,620) |
+| 1,000 | 613 (1,630) | 601 (1,663) | 610 (1,641) | 601 (1,664) | 642 (1,559) | 643 (1,554) | 694 (1,441) | 500 (2,000) | 501 (1,995) | 528 (1,893) |
+| 2,000 | 812 (2,464) | 783 (2,555) | 810 (2,468) | 782 (2,558) | 779 (2,568) | 781 (2,560) | 830 (2,410) | 595 (3,360) | 624 (3,206) | 648 (3,087) |
+| 2,700 | 1,089 (2,479) | 1,071 (2,521) | 1,092 (2,472) | 1,072 (2,519) | 953 (2,832) | 920 (2,933) | 931 (2,900) | 801 (3,370) | 768 (3,514) | 790 (3,419) |
+| 4,000 | 1,403 (2,852) | 1,364 (2,932) | 1,390 (2,878) | 1,338 (2,989) | 1,296 (3,087) | 1,252 (3,195) | 1,159 (3,452) | 1,142 (3,502) | 1,074 (3,723) | 993 (4,029) |
+| 8,000 | 2,079 (3,847) | 1,974 (4,053) | 2,029 (3,942) | 1,889 (4,236) | 2,117 (3,779) | 2,025 (3,952) | 1,780 (4,493) | 1,805 (4,431) | 1,774 (4,510) | 1,552 (5,154) |
+| 16,000 | 3,280 (4,878) | 3,036 (5,270) | 3,101 (5,160) | 2,729 (5,862) | 3,651 (4,383) | 3,464 (4,619) | 2,695 (5,937) | 3,071 (5,210) | 3,003 (5,327) | 2,608 (6,134) |
+| 32,000 | 5,796 (5,521) | 5,305 (6,032) | 5,393 (5,933) | 4,570 (7,002) | 6,527 (4,903) | 6,168 (5,188) | 4,398 (7,276) | 5,651 (5,663) | 5,113 (6,259) | 3,819 (8,380) |
+| 60,000 | 10,024 (5,986) | 9,062 (6,621) | 9,150 (6,558) | 7,551 (7,946) | 11,588 (5,178) | 10,967 (5,471) | 7,356 (8,157) | 10,101 (5,940) | 8,826 (6,798) | 6,197 (9,683) |
 
 <details>
 <summary>Setup: 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W; with the PRO and on PP5 also 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, PCIe Gen5 x16), limited to 400 W. Full commands, profiles, environment</summary>
@@ -460,13 +460,13 @@ What each profile sets. A word of the command wins over its profile:
 
 </details>
 
-**Original weights and EXL3\***, prompt speed at three lengths from the writing test. The ten lengths are in progress\*.
+**Original weights and EXL3\***, three lengths from the writing test. The ten lengths are in progress\*.
 
-| Prompt tok/s | Original | EXL3* |
+| Prompt tokens, ms (tok/s) | Original | EXL3* |
 | --- | ---: | ---: |
-| 2,000 tokens | 2,851 | 1,383 |
-| 8,000 tokens | 4,037 | 2,530 |
-| 60,000 tokens | 5,792 | 3,711 |
+| 1,949 | 684 (2,851) | 1,409 (1,383) |
+| 8,593 | 2,128 (4,037) | 3,396 (2,530) |
+| 60,526 | 10,449 (5,792) | 16,309 (3,711) |
 
 <details>
 <summary>Setup: 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W; with the PRO and on PP5 also 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, PCIe Gen5 x16), limited to 400 W. Full commands, profiles, environment</summary>
@@ -576,31 +576,31 @@ What each profile sets. A word of the command wins over its profile:
 
 ### Writing beside a long prompt
 
-A new prompt of about 60,000 tokens arrives while one or three other users write stories.
+A new prompt of about 61,000 tokens arrives while one or three other users write stories.
 A preset with only one session cannot run this test.
-The rate counts the writers together. The wait is for the new prompt's first token.
+The rate counts the writers together. The wait is for the new prompt's first token, with the prompt's own tok/s in brackets.
 The last column is the longest pause between pieces of text for a writer.
 
-| Preset | Writers | Together, tok/s | First token, ms | Longest pause, ms |
+| Preset | Writers | Together, tok/s | First token, ms (tok/s) | Longest pause, ms |
 | --- | ---: | ---: | ---: | ---: |
-| Original | 3 | 159.1 | 16,622 | 62 |
-| EXL3* | 1 | 22.0 | 20,631 | 495 |
-| TP4 2.60 | 3 | 89.0 | 16,509 | 371 |
-| TP4 2.60 fast | 3 | 88.7 | 14,862 | 348 |
-| TP4 + PRO 2.60 | 3 | 89.7 | 15,095 | 370 |
-| TP4 + PRO 2.60 fast | 3 | 88.9 | 12,702 | 347 |
-| PP4 2.60 | 3 | 153.5 | 25,020 | 62 |
-| PP4 2.60 fast | 3 | 156.0 | 21,655 | 69 |
-| PP4 2.60 long prompts | 3 | 91.0 | 9,558 | 242 |
-| PP5 2.60 | 3 | 183.5 | 18,184 | 51 |
-| PP5 2.60 fast | 3 | 181.4 | 16,034 | 70 |
-| PP5 2.60 long prompts | 3 | 124.2 | 8,689 | 785 |
-| PP4 3.25 | 1 | 58.7 | 15,266 | 55 |
-| PP4 3.25 fast | 1 | 59.2 | 14,428 | 57 |
-| PP4 3.25 long prompts | 1 | 49.3 | 9,613 | 511 |
-| PP5 3.25 | 3 | 191.2 | 17,524 | 50 |
-| PP5 3.25 fast | 3 | 185.1 | 14,875 | 70 |
-| PP5 3.25 long prompts | 3 | 121.3 | 9,096 | 181 |
+| Original | 3 | 159.1 | 16,622 (3,684) | 62 |
+| EXL3* | 1 | 22.0 | 20,631 (2,968) | 495 |
+| TP4 2.60 | 3 | 89.0 | 16,509 (3,709) | 371 |
+| TP4 2.60 fast | 3 | 88.7 | 14,862 (4,120) | 348 |
+| TP4 + PRO 2.60 | 3 | 89.7 | 15,095 (4,057) | 370 |
+| TP4 + PRO 2.60 fast | 3 | 88.9 | 12,702 (4,821) | 347 |
+| PP4 2.60 | 3 | 153.5 | 25,020 (2,447) | 62 |
+| PP4 2.60 fast | 3 | 156.0 | 21,655 (2,828) | 69 |
+| PP4 2.60 long prompts | 3 | 91.0 | 9,558 (6,407) | 242 |
+| PP5 2.60 | 3 | 183.5 | 18,184 (3,368) | 51 |
+| PP5 2.60 fast | 3 | 181.4 | 16,034 (3,819) | 70 |
+| PP5 2.60 long prompts | 3 | 124.2 | 8,689 (7,048) | 785 |
+| PP4 3.25 | 1 | 58.7 | 15,266 (4,011) | 55 |
+| PP4 3.25 fast | 1 | 59.2 | 14,428 (4,244) | 57 |
+| PP4 3.25 long prompts | 1 | 49.3 | 9,613 (6,370) | 511 |
+| PP5 3.25 | 3 | 191.2 | 17,524 (3,494) | 50 |
+| PP5 3.25 fast | 3 | 185.1 | 14,875 (4,117) | 70 |
+| PP5 3.25 long prompts | 3 | 121.3 | 9,096 (6,732) | 181 |
 
 <details>
 <summary>Setup: 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W; with the PRO and on PP5 also 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, PCIe Gen5 x16), limited to 400 W. Full commands, profiles, environment</summary>
@@ -686,31 +686,31 @@ For the breakdown per user see [the full benchmark tables](docs/PRESETS.md#the-m
 | PP5 3.25 long prompts | 277.9 / 191.6 / 149.4 | 485.9 / 303.8 / 263.1 | 762.2 / 457.1 / 422.0 | 996.8 / 648.9 / 656.5 |
 
 Fraser repeats a coding question five times with a different first line each time. The prompt has about
-2,680 tokens and the answer has 2,048. The table gives median decode speed, the range across runs and median time to the first token.
+2,680 tokens and the answer has 2,048. The table gives median decode speed, the range across runs and median time to the first token, with the prompt's tok/s in brackets.
 
-| Preset | Median tok/s | Lowest | Highest | First token, ms |
+| Preset | Median tok/s | Lowest | Highest | First token, ms (tok/s) |
 | --- | ---: | ---: | ---: | ---: |
-| Original | 209.2 | 205.4 | 219.8 | 954 |
-| TP4 2.60 | 311.8 | 299.9 | 318.2 | 1,056 |
-| TP4 2.60 fast | 307.2 | 302.4 | 315.8 | 685 |
-| TP4 + PRO 2.60 | 306.9 | 288.0 | 318.8 | 1,052 |
-| TP4 + PRO 2.60 fast | 312.1 | 293.5 | 317.4 | 609 |
-| PP4 2.60 | 191.7 | 186.1 | 196.0 | 1,096 |
-| PP4 2.60 fast | 188.5 | 181.2 | 197.5 | 946 |
-| PP4 2.60 long prompts | 187.0 | 184.8 | 194.3 | 897 |
-| PP5 2.60 | 199.8 | 198.2 | 208.0 | 859 |
-| PP5 2.60 fast | 202.8 | 197.8 | 206.9 | 788 |
-| PP5 2.60 long prompts | 214.2 | 203.3 | 217.5 | 798 |
-| TP4 3.25 | 295.4 | 281.9 | 305.5 | 1,101 |
-| TP4 3.25 fast | 290.9 | 287.3 | 310.4 | 1,084 |
-| TP4 + PRO 3.25 | 297.2 | 291.6 | 301.0 | 1,105 |
-| TP4 + PRO 3.25 fast | 296.1 | 290.5 | 301.7 | 1,082 |
-| PP4 3.25 | 199.8 | 190.3 | 201.9 | 985 |
-| PP4 3.25 fast | 199.4 | 192.5 | 206.7 | 950 |
-| PP4 3.25 long prompts | 192.7 | 190.4 | 203.0 | 976 |
-| PP5 3.25 | 202.8 | 191.3 | 206.6 | 866 |
-| PP5 3.25 fast | 202.1 | 199.9 | 209.9 | 785 |
-| PP5 3.25 long prompts | 193.8 | 188.8 | 202.2 | 828 |
+| Original | 209.2 | 205.4 | 219.8 | 954 (2,805) |
+| TP4 2.60 | 311.8 | 299.9 | 318.2 | 1,056 (2,535) |
+| TP4 2.60 fast | 307.2 | 302.4 | 315.8 | 685 (3,907) |
+| TP4 + PRO 2.60 | 306.9 | 288.0 | 318.8 | 1,052 (2,542) |
+| TP4 + PRO 2.60 fast | 312.1 | 293.5 | 317.4 | 609 (4,394) |
+| PP4 2.60 | 191.7 | 186.1 | 196.0 | 1,096 (2,443) |
+| PP4 2.60 fast | 188.5 | 181.2 | 197.5 | 946 (2,830) |
+| PP4 2.60 long prompts | 187.0 | 184.8 | 194.3 | 897 (2,982) |
+| PP5 2.60 | 199.8 | 198.2 | 208.0 | 859 (3,113) |
+| PP5 2.60 fast | 202.8 | 197.8 | 206.9 | 788 (3,399) |
+| PP5 2.60 long prompts | 214.2 | 203.3 | 217.5 | 798 (3,353) |
+| TP4 3.25 | 295.4 | 281.9 | 305.5 | 1,101 (2,430) |
+| TP4 3.25 fast | 290.9 | 287.3 | 310.4 | 1,084 (2,470) |
+| TP4 + PRO 3.25 | 297.2 | 291.6 | 301.0 | 1,105 (2,421) |
+| TP4 + PRO 3.25 fast | 296.1 | 290.5 | 301.7 | 1,082 (2,472) |
+| PP4 3.25 | 199.8 | 190.3 | 201.9 | 985 (2,715) |
+| PP4 3.25 fast | 199.4 | 192.5 | 206.7 | 950 (2,816) |
+| PP4 3.25 long prompts | 192.7 | 190.4 | 203.0 | 976 (2,740) |
+| PP5 3.25 | 202.8 | 191.3 | 206.6 | 866 (3,091) |
+| PP5 3.25 fast | 202.1 | 199.9 | 209.9 | 785 (3,407) |
+| PP5 3.25 long prompts | 193.8 | 188.8 | 202.2 | 828 (3,233) |
 
 <details>
 <summary>Setup: 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W; with the PRO and on PP5 also 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, PCIe Gen5 x16), limited to 400 W. Full commands, profiles, environment</summary>
@@ -861,11 +861,10 @@ Anemone's stories are written with thinking on, TensorFold's with thinking off\*
 
 | Four cards at 150 W, 2.60 map | TP4_FITQ2 | TP4_FITQ2, fast | PP4_FITQ2 | PP4_FITQ2, fast | PP4_FITQ2, long prompts | TensorFold |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| First token of 500 tokens, ms | 373 | 225 | 370 | 371 | 348 | **187** |
-| First token of 2,000 tokens, ms | 794 | 767 | 780 | 783 | 737 | **381** |
-| First token of 8,000 tokens, ms | 1,997 | 1,394 | 2,196 | 2,067 | 1,470 | **1,031** |
-| First token of 60,000 tokens, ms | 9,724 | 8,041 | 13,501 | 11,467 | 5,917 | **5,599** |
-| 60,000 tokens as prompt speed, tok/s | 6,170 | 7,462 | 4,444 | 5,233 | 10,140 | **10,715** |
+| First token of 500 tokens, ms (tok/s) | 373 (1,342) | 225 (2,223) | 370 (1,352) | 371 (1,349) | 348 (1,437) | **187 (2,670)** |
+| First token of 2,000 tokens, ms (tok/s) | 794 (2,519) | 767 (2,607) | 780 (2,565) | 783 (2,554) | 737 (2,713) | **381 (5,245)** |
+| First token of 8,000 tokens, ms (tok/s) | 1,997 (4,005) | 1,394 (5,740) | 2,196 (3,644) | 2,067 (3,870) | 1,470 (5,444) | **1,031 (7,757)** |
+| First token of 60,000 tokens, ms (tok/s) | 9,724 (6,170) | 8,041 (7,462) | 13,501 (4,444) | 11,467 (5,233) | 5,917 (10,140) | **5,599 (10,715)** |
 | One user, a story, tok/s | 151.1 | **151.2** | 94.1 | 94.2 | 92.3 | 133.4 |
 | One user, a C program | 370.5 | **371.1** | 234.9 | 235.3 | 230.3 | 355.9 |
 | One user, prose | 226.1 | 226.0 | 135.0 | 135.3 | 133.0 | **230.3** |
@@ -874,9 +873,10 @@ Anemone's stories are written with thinking on, TensorFold's with thinking off\*
 | 8 users, stories together | not served | not served | 252.6 | 252.6 | not served | **406.5** |
 | 16 users, stories together | not served | not served | not served | not served | not served | **574.1** |
 | Three writers together while a cold 60K is read | 89.0 | 88.7 | 153.5 | **156.0** | 91.0 | 7.0 |
-| That prompt's first token, s | 16.51 | 14.86 | 25.02 | 21.66 | 9.56 | **5.74** |
+| That prompt's first token, s (tok/s) | 16.51 (3,709) | 14.86 (4,120) | 25.02 (2,447) | 21.66 (2,828) | 9.56 (6,407) | **5.74 (10,661)** |
 | Longest wait of a writer there, ms | 371 | 348 | **62** | 69 | 242 | 5,784 |
 | Fraser, one user, tok/s | **311.8** | 307.2 | 191.7 | 188.5 | 187.0 | 287.8 |
+| Fraser, first token, ms (tok/s) | 1,056 (2,535) | 685 (3,907) | 1,096 (2,443) | 946 (2,830) | 897 (2,982) | **434 (6,168)** |
 | Loss on 54 short prompts (original 0.0859) | **0.1029** | 0.1031 | 0.1034 | 0.1034 | 0.1034 | 0.1030 |
 
 <details>
@@ -1014,7 +1014,7 @@ of nine requests with no cached tokens. Anemone's ten-length test above measures
 | C8 code total (tok/s) | Full | Full | Full | Full | 779.0 | 726.7 | 475.0 | 436.0 | 609.3 |
 | C8 prose total (tok/s) | Full | Full | Full | Full | 759.7 | 769.0 | 348.6 | 433.7 | 448.4 |
 | Strict cold, nine requests (tok/s) | — | — | — | — | — | — | 1746.0 | 3807.0 | 2343.0 |
-| Fraser C1 first token (ms) | 954 | — | 1,056 | 1,101 | 859 | 866 | 1518.0 | 857.0 | 1118.0 |
+| Fraser C1 first token, ms (tok/s) | 954 (2,805) | — | 1,056 (2,535) | 1,101 (2,430) | 859 (3,113) | 866 (3,091) | 1,518 (1,742) | 857 (3,085) | 1,118 (2,365) |
 | Prepared start (s) | 49–50 | 44–45 | 48–49 | 35–36 | 49–50 | 49 | 499.0 | ~210–420 | ~205 |
 
 <details>
@@ -1051,12 +1051,13 @@ their own process or container boundaries and readiness checks.
 The [November Fraser test](docs/models/deepseek_v41_flash/results/COMPARISON_MATRIX.md#v3-fraser-27k-prompt-thinking-off-2048-token-cap-t0)
 used a 2.7K prompt with thinking off, temperature zero and a 2,048-token cap.
 C4 means four users at once. End-to-end throughput includes the wait for the first token.
-The current Anemone test records one user's decode and first token.
+The current Anemone test records one user's decode and first token. The rate in brackets is a user's prompt tokens divided by
+that user's wait (2,644 tokens in November), so with several users it counts one prompt, not all of them.
 
 | Metric | Original | EXL3* | TP4 2.60 | TP4 3.25 | PP5 2.60 | PP5 3.25 | Curtis* | Morrow* | GNmac* |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | C1 per user (tok/s) | 209.2 | — | 311.8 | 295.4 | 199.8 | 202.8 | 214.1 | 231.8 | 253.8 |
-| C1 first token (ms) | 954 | — | 1,056 | 1,101 | 859 | 866 | 1518.0 | 857.0 | 1118.0 |
+| C1 first token, ms (tok/s) | 954 (2,805) | — | 1,056 (2,535) | 1,101 (2,430) | 859 (3,113) | 866 (3,091) | 1,518 (1,742) | 857 (3,085) | 1,118 (2,365) |
 
 The November measurements also include these tests.
 
@@ -1065,10 +1066,10 @@ The November measurements also include these tests.
 | C1 end to end (tok/s) | 183.9 | 210.2 | 221.6 |
 | C4 per user (tok/s) | 74.2 | 94.6 | 103.0 |
 | C4 end to end (tok/s) | 258.6 | 316.2 | 339.8 |
-| C4 first token (ms) | 4610.0 | 3547.0 | 3450.0 |
+| C4 first token, ms (tok/s) | 4,610 (574) | 3,547 (745) | 3,450 (766) |
 | C8 per user (tok/s) | 55.5 | 55.2 | 63.1 |
 | C8 end to end (tok/s) | 361.9 | 361.9 | 421.1 |
-| C8 first token (ms) | 6993.0 | 6825.0 | 5081.0 |
+| C8 first token, ms (tok/s) | 6,993 (378) | 6,825 (387) | 5,081 (520) |
 
 <a id="pp5-on-checkpoint-1214-v0018-beta"></a>
 <a id="tp4_fitq-on-v0013-beta"></a>

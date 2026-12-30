@@ -81,6 +81,6 @@ difference:
 
 PP5 reads a folder with 16 readers by default (`--reader_threads_per_copy`; one start in a later run: 56.5 s with 12,
 61.4 with 8, 69.0 with 4; the pack's table entry is with 4, its default).
-The first token of a 1,143-token prompt took 0.55 s from either source on PP5.\*
+The first token of a 1,143-token prompt took 0.55 s (2,078 tok/s) from either source on PP5.\*
 
 \* outdated: measured with Anemone v0.0.15-beta on 20 December 2026 (checkpoint 1214).

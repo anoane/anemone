@@ -15,22 +15,22 @@ and [AdrienBrault's 3.25 bpw](https://huggingface.co/AdrienBrault/DeepSeek-V4.1-
 The RTX PRO 6000 is visible as card 2 in these commands. Check your card numbers before starting.
 
 The table gives tokens per second for one user writing a story, code or prose, then the combined
-rate of four users, then three users while another sends 60,000 tokens. The last column gives the
-new user's time to first token. A dash means the test has no result for that preset.
+rate of four users, then three users while another sends a prompt of about 61,000 tokens. The last column
+gives the new user's time to first token and that prompt's tokens per second. A dash means the test has no result for that preset.
 
-| Preset | Sessions at 1M | Story | Code | Prose | Four users | Three beside 60K | First token of 60K (s) |
+| Preset | Sessions at 1M | Story | Code | Prose | Four users | Three beside 60K | First token of 60K, s (tok/s) |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Original PP5 | 6 | 117.0 | 257.8 | 147.0 | 321.4 | 159.1 | 16.6 |
-| `tp4_fitq2`, 2.60 map | 4 | 151.1 | 370.5 | 226.1 | 351.2 | 89.0 | 16.5 |
-| `tp4_fitq2_fast`, 2.60 map | 4 | 151.2 | 371.1 | 226.0 | 351.3 | 88.7 | 14.9 |
-| `tp4_fitq2_pro`, 2.60 map | 4 | 151.1 | 371.0 | 225.8 | 351.2 | 89.7 | 15.1 |
-| `tp4_fitq2_pro_fast`, 2.60 map | 4 | 151.7 | 372.1 | 227.2 | 351.7 | 88.9 | 12.7 |
-| `pp4_fitq2`, 2.60 map | 10 | 94.1 | 234.9 | 135.0 | 206.1 | 153.5 | 25.0 |
-| `pp4_fitq2_fast`, 2.60 map | 9 | 94.2 | 235.3 | 135.3 | 205.4 | 156.0 | 21.7 |
-| `pp4_fitq2_long`, 2.60 map | 6 | 92.3 | 230.3 | 133.0 | 204.1 | 91.0 | 9.6 |
-| `pp5_fitq2`, 2.60 map | 18 | 106.8 | 255.7 | 160.5 | 351.7 | 183.5 | 18.2 |
-| `pp5_fitq2_fast`, 2.60 map | 18 | 106.9 | 255.8 | 160.6 | 348.0 | 181.4 | 16.0 |
-| `pp5_fitq2_long`, 2.60 map | 11 | 114.1 | 260.8 | 155.7 | 313.4 | 124.2 | 8.7 |
+| Original PP5 | 6 | 117.0 | 257.8 | 147.0 | 321.4 | 159.1 | 16.62 (3,684) |
+| `tp4_fitq2`, 2.60 map | 4 | 151.1 | 370.5 | 226.1 | 351.2 | 89.0 | 16.51 (3,709) |
+| `tp4_fitq2_fast`, 2.60 map | 4 | 151.2 | 371.1 | 226.0 | 351.3 | 88.7 | 14.86 (4,120) |
+| `tp4_fitq2_pro`, 2.60 map | 4 | 151.1 | 371.0 | 225.8 | 351.2 | 89.7 | 15.10 (4,057) |
+| `tp4_fitq2_pro_fast`, 2.60 map | 4 | 151.7 | 372.1 | 227.2 | 351.7 | 88.9 | 12.70 (4,821) |
+| `pp4_fitq2`, 2.60 map | 10 | 94.1 | 234.9 | 135.0 | 206.1 | 153.5 | 25.02 (2,447) |
+| `pp4_fitq2_fast`, 2.60 map | 9 | 94.2 | 235.3 | 135.3 | 205.4 | 156.0 | 21.66 (2,828) |
+| `pp4_fitq2_long`, 2.60 map | 6 | 92.3 | 230.3 | 133.0 | 204.1 | 91.0 | 9.56 (6,407) |
+| `pp5_fitq2`, 2.60 map | 18 | 106.8 | 255.7 | 160.5 | 351.7 | 183.5 | 18.18 (3,368) |
+| `pp5_fitq2_fast`, 2.60 map | 18 | 106.9 | 255.8 | 160.6 | 348.0 | 181.4 | 16.03 (3,819) |
+| `pp5_fitq2_long`, 2.60 map | 11 | 114.1 | 260.8 | 155.7 | 313.4 | 124.2 | 8.69 (7,048) |
 | `tp4_fitq2`, 3.25 map | 1 | 140.5 | 377.1 | 222.2 | — | — | — |
 | `tp4_fitq2_fast`, 3.25 map | 1 | 140.7 | 377.7 | 222.8 | — | — | — |
 | `tp4_fitq2_pro`, 3.25 map | 1 | 140.6 | 377.2 | 222.4 | — | — | — |
@@ -38,9 +38,9 @@ new user's time to first token. A dash means the test has no result for that pre
 | `pp4_fitq2`, 3.25 map | 2 | 98.2 | 236.3 | 142.8 | — | — | — |
 | `pp4_fitq2_fast`, 3.25 map | 2 | 98.4 | 236.7 | 142.9 | — | — | — |
 | `pp4_fitq2_long`, 3.25 map | 2 | 98.6 | 234.9 | 142.4 | — | — | — |
-| `pp5_fitq2`, 3.25 map | 16 | 104.8 | 260.1 | 156.4 | 344.2 | 191.2 | 17.5 |
-| `pp5_fitq2_fast`, 3.25 map | 15 | 104.8 | 260.1 | 156.5 | 345.4 | 185.1 | 14.9 |
-| `pp5_fitq2_long`, 3.25 map | 8 | 109.5 | 256.8 | 149.3 | 315.1 | 121.3 | 9.1 |
+| `pp5_fitq2`, 3.25 map | 16 | 104.8 | 260.1 | 156.4 | 344.2 | 191.2 | 17.52 (3,494) |
+| `pp5_fitq2_fast`, 3.25 map | 15 | 104.8 | 260.1 | 156.5 | 345.4 | 185.1 | 14.88 (4,117) |
+| `pp5_fitq2_long`, 3.25 map | 8 | 109.5 | 256.8 | 149.3 | 315.1 | 121.3 | 9.10 (6,732) |
 
 <details>
 <summary>Setup: 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W; with the PRO and on PP5 also 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, PCIe Gen5 x16), limited to 400 W. Full commands, profiles, environment</summary>
@@ -101,15 +101,15 @@ writer alongside the new prompt. Cold-prompt rates here use the writing client's
 
 | Writing test | TP4_EXL3, 2.9 bpw |
 | --- | --- |
-| 2K cold prompt, tok/s | 1,383\* |
-| 8K cold prompt, tok/s | 2,530\* |
-| 60K cold prompt, tok/s | 3,711\* |
+| Cold prompt of 1,949 tokens, ms (tok/s) | 1,409 (1,383)\* |
+| Cold prompt of 8,593 tokens, ms (tok/s) | 3,396 (2,530)\* |
+| Cold prompt of 60,526 tokens, ms (tok/s) | 16,310 (3,711)\* |
 | One story, tok/s | 115.8\* |
 | One C program, tok/s | 286.2\* |
 | One explanation, tok/s | 163.7\* |
 | Two stories together, tok/s | 172.7\* |
 | One writer beside a cold 60K prompt, tok/s | 22.0\* |
-| First token of that prompt, s | 20.63\* |
+| First token of that prompt, s (prompt tok/s) | 20.63 (2,968)\* |
 
 \* outdated: measured with Anemone v0.0.24-beta on 30 December 2026 (checkpoint 1214) on LibertAIDAI's 2.9 bpw map. Another public map is being chosen.
 
@@ -132,22 +132,22 @@ What each profile sets. A word of the command wins over its profile:
 
 ### Cold first token
 
-Milliseconds from a single request to its first token. These are fresh prompts, temperature zero,
+Milliseconds from a single request to its first token, in brackets the prompt's tokens per second. These are fresh prompts, temperature zero,
 three requests per length on each of two starts. See [PRESETS.md](../../../PRESETS.md#prompts-of-every-length)
 for the fast, long and sum-card variants.
 
-| Prompt tokens | `tp4_fitq2`, 2.60 map | `tp4_fitq2`, 3.25 map | `pp4_fitq2`, 2.60 map | `pp4_fitq2`, 3.25 map | `pp5_fitq2`, 2.60 map | `pp5_fitq2`, 3.25 map |
+| Prompt tokens, ms (tok/s) | `tp4_fitq2`, 2.60 map | `tp4_fitq2`, 3.25 map | `pp4_fitq2`, 2.60 map | `pp4_fitq2`, 3.25 map | `pp5_fitq2`, 2.60 map | `pp5_fitq2`, 3.25 map |
 | --- | --- | --- | --- | --- | --- | --- |
-| 40 | 55 | 77 | 58 | 60 | 48 | 48 |
-| 500 | 373 | 412 | 370 | 374 | 294 | 298 |
-| 1,000 | 577 | 613 | 642 | 642 | 489 | 500 |
-| 2,000 | 794 | 812 | 780 | 779 | 606 | 595 |
-| 2,700 | 1,065 | 1,089 | 1,024 | 953 | 802 | 801 |
-| 4,000 | 1,365 | 1,403 | 1,474 | 1,296 | 1,124 | 1,142 |
-| 8,000 | 1,997 | 2,079 | 2,196 | 2,117 | 1,785 | 1,805 |
-| 16,000 | 3,161 | 3,280 | 3,919 | 3,651 | 3,071 | 3,071 |
-| 32,000 | 5,622 | 5,796 | 7,459 | 6,527 | 5,678 | 5,651 |
-| 60,000 | 9,724 | 10,024 | 13,501 | 11,588 | 10,141 | 10,101 |
+| 40 | 55 (727) | 77 (517) | 58 (694) | 60 (667) | 48 (830) | 48 (826) |
+| 500 | 373 (1,342) | 412 (1,213) | 370 (1,352) | 374 (1,336) | 294 (1,701) | 298 (1,680) |
+| 1,000 | 577 (1,733) | 613 (1,630) | 642 (1,557) | 642 (1,559) | 489 (2,046) | 500 (2,000) |
+| 2,000 | 794 (2,519) | 812 (2,464) | 780 (2,565) | 779 (2,568) | 606 (3,298) | 595 (3,360) |
+| 2,700 | 1,065 (2,535) | 1,089 (2,479) | 1,024 (2,636) | 953 (2,832) | 802 (3,367) | 801 (3,370) |
+| 4,000 | 1,365 (2,930) | 1,403 (2,852) | 1,474 (2,713) | 1,296 (3,087) | 1,124 (3,559) | 1,142 (3,502) |
+| 8,000 | 1,997 (4,005) | 2,079 (3,847) | 2,196 (3,644) | 2,117 (3,779) | 1,785 (4,481) | 1,805 (4,431) |
+| 16,000 | 3,161 (5,062) | 3,280 (4,878) | 3,919 (4,083) | 3,651 (4,383) | 3,071 (5,210) | 3,071 (5,210) |
+| 32,000 | 5,622 (5,692) | 5,796 (5,521) | 7,459 (4,290) | 6,527 (4,903) | 5,678 (5,636) | 5,651 (5,663) |
+| 60,000 | 9,724 (6,170) | 10,024 (5,986) | 13,501 (4,444) | 11,588 (5,178) | 10,141 (5,916) | 10,101 (5,940) |
 
 <details>
 <summary>Setup: 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W; with the PRO and on PP5 also 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, PCIe Gen5 x16), limited to 400 W. Full commands, profiles, environment</summary>
@@ -181,29 +181,29 @@ MIA gives aggregate tokens per second at one and four users. Fraser gives the me
 single-user runs with about 2,680 prompt tokens and 2,048 output tokens. The client and the
 lengths differ from the writing tests above. A dash means there is no corresponding run.
 
-| Preset | Structured C1 | C4 | Code C1 | C4 | Prose C1 | C4 | Fraser C1 | Fraser first token (ms) |
+| Preset | Structured C1 | C4 | Code C1 | C4 | Prose C1 | C4 | Fraser C1 | Fraser first token, ms (tok/s) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Original PP5 | 256.9 | 859.8 | 179.5 | 484.3 | 147.1 | 448.7 | 209.2 | 954 |
-| `tp4_fitq2`, 2.60 map | 418.1 | 750.3 | 364.9 | 373.2 | 224.7 | 440.8 | 311.8 | 1,056 |
-| `tp4_fitq2_fast`, 2.60 map | 412.9 | 747.9 | 363.8 | 371.8 | 224.5 | 441.8 | 307.2 | 685 |
-| `tp4_fitq2_pro`, 2.60 map | 414.1 | 747.5 | 363.6 | 371.5 | 224.1 | 446.3 | 306.9 | 1,052 |
-| `tp4_fitq2_pro_fast`, 2.60 map | 414.2 | 747.8 | 363.5 | 371.5 | 224.1 | 440.4 | 312.1 | 609 |
-| `pp4_fitq2`, 2.60 map | 251.4 | 611.5 | 204.9 | 446.1 | 134.5 | 344.6 | 191.7 | 1,096 |
-| `pp4_fitq2_fast`, 2.60 map | 251.7 | 613.3 | 205.1 | 447.6 | 134.7 | 345.5 | 188.5 | 946 |
-| `pp4_fitq2_long`, 2.60 map | 246.7 | 591.6 | 201.0 | 442.2 | 132.0 | 337.5 | 187.0 | 897 |
-| `pp5_fitq2`, 2.60 map | 285.4 | 957.5 | 243.0 | 639.7 | 160.8 | 553.6 | 199.8 | 859 |
-| `pp5_fitq2_fast`, 2.60 map | 284.9 | 956.4 | 242.7 | 639.5 | 160.5 | 554.0 | 202.8 | 788 |
-| `pp5_fitq2_long`, 2.60 map | 290.5 | 810.8 | 230.3 | 519.6 | 155.0 | 444.1 | 214.2 | 798 |
-| `tp4_fitq2`, 3.25 map | 400.5 | — | 287.6 | — | 222.5 | — | 295.4 | 1,101 |
-| `tp4_fitq2_fast`, 3.25 map | 402.1 | — | 288.9 | — | 223.0 | — | 290.9 | 1,084 |
-| `tp4_fitq2_pro`, 3.25 map | 404.7 | — | 288.5 | — | 222.4 | — | 297.2 | 1,105 |
-| `tp4_fitq2_pro_fast`, 3.25 map | 398.5 | — | 287.4 | — | 222.4 | — | 296.1 | 1,082 |
-| `pp4_fitq2`, 3.25 map | 230.9 | — | 194.1 | — | 142.7 | — | 199.8 | 985 |
-| `pp4_fitq2_fast`, 3.25 map | 230.9 | — | 194.9 | — | 142.8 | — | 199.4 | 950 |
-| `pp4_fitq2_long`, 3.25 map | 228.9 | — | 194.6 | — | 142.6 | — | 192.7 | 976 |
-| `pp5_fitq2`, 3.25 map | 282.8 | 974.0 | 194.1 | 549.5 | 156.0 | 544.1 | 202.8 | 866 |
-| `pp5_fitq2_fast`, 3.25 map | 282.6 | 975.1 | 194.0 | 547.6 | 155.9 | 544.4 | 202.1 | 785 |
-| `pp5_fitq2_long`, 3.25 map | 277.9 | 762.2 | 191.6 | 457.1 | 149.4 | 422.0 | 193.8 | 828 |
+| Original PP5 | 256.9 | 859.8 | 179.5 | 484.3 | 147.1 | 448.7 | 209.2 | 954 (2,805) |
+| `tp4_fitq2`, 2.60 map | 418.1 | 750.3 | 364.9 | 373.2 | 224.7 | 440.8 | 311.8 | 1,056 (2,535) |
+| `tp4_fitq2_fast`, 2.60 map | 412.9 | 747.9 | 363.8 | 371.8 | 224.5 | 441.8 | 307.2 | 685 (3,907) |
+| `tp4_fitq2_pro`, 2.60 map | 414.1 | 747.5 | 363.6 | 371.5 | 224.1 | 446.3 | 306.9 | 1,052 (2,542) |
+| `tp4_fitq2_pro_fast`, 2.60 map | 414.2 | 747.8 | 363.5 | 371.5 | 224.1 | 440.4 | 312.1 | 609 (4,394) |
+| `pp4_fitq2`, 2.60 map | 251.4 | 611.5 | 204.9 | 446.1 | 134.5 | 344.6 | 191.7 | 1,096 (2,443) |
+| `pp4_fitq2_fast`, 2.60 map | 251.7 | 613.3 | 205.1 | 447.6 | 134.7 | 345.5 | 188.5 | 946 (2,830) |
+| `pp4_fitq2_long`, 2.60 map | 246.7 | 591.6 | 201.0 | 442.2 | 132.0 | 337.5 | 187.0 | 897 (2,982) |
+| `pp5_fitq2`, 2.60 map | 285.4 | 957.5 | 243.0 | 639.7 | 160.8 | 553.6 | 199.8 | 859 (3,113) |
+| `pp5_fitq2_fast`, 2.60 map | 284.9 | 956.4 | 242.7 | 639.5 | 160.5 | 554.0 | 202.8 | 788 (3,399) |
+| `pp5_fitq2_long`, 2.60 map | 290.5 | 810.8 | 230.3 | 519.6 | 155.0 | 444.1 | 214.2 | 798 (3,353) |
+| `tp4_fitq2`, 3.25 map | 400.5 | — | 287.6 | — | 222.5 | — | 295.4 | 1,101 (2,430) |
+| `tp4_fitq2_fast`, 3.25 map | 402.1 | — | 288.9 | — | 223.0 | — | 290.9 | 1,084 (2,470) |
+| `tp4_fitq2_pro`, 3.25 map | 404.7 | — | 288.5 | — | 222.4 | — | 297.2 | 1,105 (2,421) |
+| `tp4_fitq2_pro_fast`, 3.25 map | 398.5 | — | 287.4 | — | 222.4 | — | 296.1 | 1,082 (2,472) |
+| `pp4_fitq2`, 3.25 map | 230.9 | — | 194.1 | — | 142.7 | — | 199.8 | 985 (2,715) |
+| `pp4_fitq2_fast`, 3.25 map | 230.9 | — | 194.9 | — | 142.8 | — | 199.4 | 950 (2,816) |
+| `pp4_fitq2_long`, 3.25 map | 228.9 | — | 194.6 | — | 142.6 | — | 192.7 | 976 (2,740) |
+| `pp5_fitq2`, 3.25 map | 282.8 | 974.0 | 194.1 | 549.5 | 156.0 | 544.1 | 202.8 | 866 (3,091) |
+| `pp5_fitq2_fast`, 3.25 map | 282.6 | 975.1 | 194.0 | 547.6 | 155.9 | 544.4 | 202.1 | 785 (3,407) |
+| `pp5_fitq2_long`, 3.25 map | 277.9 | 762.2 | 191.6 | 457.1 | 149.4 | 422.0 | 193.8 | 828 (3,233) |
 
 <details>
 <summary>Setup: 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W; with the PRO and on PP5 also 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, PCIe Gen5 x16), limited to 400 W. Full commands, profiles, environment</summary>

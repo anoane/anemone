@@ -27,8 +27,8 @@ On this page:
 ## In short
 
 **TensorFold reads prompts faster.** From 500 tokens on its first token comes sooner than that of every Anemone start on four cards. A
-prompt of 8,000 tokens takes it 1,031 ms, against 1,997 on TP4_FITQ2 and 1,394 with fast. At
-60,000 tokens it is 5,599 ms; PP4_FITQ2 for long prompts is close with 5,917. It also takes more
+prompt of 8,000 tokens takes it 1,031 ms (7,757 tok/s), against 1,997 ms (4,005 tok/s) on TP4_FITQ2 and 1,394 ms (5,740 tok/s) with fast. At
+60,000 tokens it is 5,599 ms (10,715 tok/s); PP4_FITQ2 for long prompts is close with 5,917 ms (10,140 tok/s). It also takes more
 users: 16 writing at once reach 574.1 tokens a second.
 
 **Anemone writes stories and programs faster for one to four users, TensorFold explanations in prose.** On TP4_FITQ2 one user's story runs at 151.1 tokens
@@ -39,7 +39,7 @@ One user's explanation in prose runs at 226.1 against 230.3.
 **Anemone keeps writing while it reads.** When a cold prompt of 60K tokens arrives beside three writers, they go on with
 153.5 tokens a second together on PP4_FITQ2 and 89.0 on TP4_FITQ2. On TensorFold
 they wait until the prompt is read, up to 5,784 ms, and the prompt is ready much sooner:
-5.74 s against 25.02 and 16.51.
+5.74 s (10,661 tok/s) against 25.02 s (2,447 tok/s) and 16.51 s (3,709 tok/s).
 
 **Quality is close**, because both read the same map: a loss of 0.1030 and 0.1029 on the short prompts,
 0.3619 and 0.3603 on the 28 long ones, 0.3904 and 0.3892 on the 54 others. Anemone makes the
@@ -68,35 +68,20 @@ The best figure of a row is in bold. Fast and "long prompts" can change an answe
 
 ### First token of a cold prompt
 
-One prompt alone that the server has not seen before. Milliseconds, lower is better.
+One prompt alone that the server has not seen before. Milliseconds, in brackets the prompt's tokens a second.
 
-| Prompt tokens | TP4_FITQ2 | TP4_FITQ2, fast | PP4_FITQ2 | PP4_FITQ2, fast | PP4_FITQ2, long prompts | TensorFold |
+| Prompt tokens, ms (tok/s) | TP4_FITQ2 | TP4_FITQ2, fast | PP4_FITQ2 | PP4_FITQ2, fast | PP4_FITQ2, long prompts | TensorFold |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 40 | **55** | **55** | 58 | 57 | **55** | 75 |
-| 500 | 373 | 225 | 370 | 371 | 348 | **187** |
-| 1,000 | 577 | 569 | 642 | 645 | 610 | **268** |
-| 2,000 | 794 | 767 | 780 | 783 | 737 | **381** |
-| 2,700 | 1,065 | 690 | 1,024 | 927 | 849 | **454** |
-| 4,000 | 1,365 | 865 | 1,474 | 1,251 | 978 | **600** |
-| 8,000 | 1,997 | 1,394 | 2,196 | 2,067 | 1,470 | **1,031** |
-| 16,000 | 3,161 | 2,395 | 3,919 | 3,574 | 2,457 | **1,859** |
-| 32,000 | 5,622 | 4,450 | 7,459 | 6,432 | 3,622 | **3,251** |
-| 60,000 | 9,724 | 8,041 | 13,501 | 11,467 | 5,917 | **5,599** |
-
-The same as prompt speed, tokens a second:
-
-| Prompt tokens | TP4_FITQ2 | TP4_FITQ2, fast | PP4_FITQ2 | PP4_FITQ2, fast | PP4_FITQ2, long prompts | TensorFold |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 40 | 727 | **728** | 694 | 698 | 726 | 535 |
-| 500 | 1,342 | 2,223 | 1,352 | 1,349 | 1,437 | **2,670** |
-| 1,000 | 1,733 | 1,758 | 1,557 | 1,551 | 1,639 | **3,728** |
-| 2,000 | 2,519 | 2,607 | 2,565 | 2,554 | 2,713 | **5,245** |
-| 2,700 | 2,535 | 3,914 | 2,636 | 2,914 | 3,181 | **5,948** |
-| 4,000 | 2,930 | 4,626 | 2,713 | 3,198 | 4,091 | **6,664** |
-| 8,000 | 4,005 | 5,740 | 3,644 | 3,870 | 5,444 | **7,757** |
-| 16,000 | 5,062 | 6,682 | 4,083 | 4,476 | 6,511 | **8,608** |
-| 32,000 | 5,692 | 7,191 | 4,290 | 4,975 | 8,836 | **9,842** |
-| 60,000 | 6,170 | 7,462 | 4,444 | 5,233 | 10,140 | **10,715** |
+| 40 | 55 (727) | **55 (728)** | 58 (694) | 57 (698) | 55 (726) | 75 (535) |
+| 500 | 373 (1,342) | 225 (2,223) | 370 (1,352) | 371 (1,349) | 348 (1,437) | **187 (2,670)** |
+| 1,000 | 577 (1,733) | 569 (1,758) | 642 (1,557) | 645 (1,551) | 610 (1,639) | **268 (3,728)** |
+| 2,000 | 794 (2,519) | 767 (2,607) | 780 (2,565) | 783 (2,554) | 737 (2,713) | **381 (5,245)** |
+| 2,700 | 1,065 (2,535) | 690 (3,914) | 1,024 (2,636) | 927 (2,914) | 849 (3,181) | **454 (5,948)** |
+| 4,000 | 1,365 (2,930) | 865 (4,626) | 1,474 (2,713) | 1,251 (3,198) | 978 (4,091) | **600 (6,664)** |
+| 8,000 | 1,997 (4,005) | 1,394 (5,740) | 2,196 (3,644) | 2,067 (3,870) | 1,470 (5,444) | **1,031 (7,757)** |
+| 16,000 | 3,161 (5,062) | 2,395 (6,682) | 3,919 (4,083) | 3,574 (4,476) | 2,457 (6,511) | **1,859 (8,608)** |
+| 32,000 | 5,622 (5,692) | 4,450 (7,191) | 7,459 (4,290) | 6,432 (4,975) | 3,622 (8,836) | **3,251 (9,842)** |
+| 60,000 | 9,724 (6,170) | 8,041 (7,462) | 13,501 (4,444) | 11,467 (5,233) | 5,917 (10,140) | **5,599 (10,715)** |
 
 <details>
 <summary>Setup: 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W. Full commands, profiles, environment</summary>
@@ -328,7 +313,7 @@ TF_X3_COPY_CAP=5
 | Three users write, a cold prompt of 60K tokens arrives | TP4_FITQ2 | TP4_FITQ2, fast | PP4_FITQ2 | PP4_FITQ2, fast | PP4_FITQ2, long prompts | TensorFold |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | The three together while it is read, tokens a second | 89.0 | 88.7 | 153.5 | **156.0** | 91.0 | 7.0 |
-| The first token of the prompt, s | 16.51 | 14.86 | 25.02 | 21.66 | 9.56 | **5.74** |
+| The first token of the prompt, s (tok/s) | 16.51 (3,709) | 14.86 (4,120) | 25.02 (2,447) | 21.66 (2,828) | 9.56 (6,407) | **5.74 (10,661)** |
 | The longest wait of a writer between two pieces of text, ms | 371 | 348 | **62** | 69 | 242 | 5,784 |
 
 <details>
@@ -454,7 +439,7 @@ MIA with several users: each user / all together. Its code answer has only 48 to
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Tokens a second, median of five | **311.8** | 307.2 | 191.7 | 188.5 | 187.0 | 287.8 |
 | Lowest to highest | 299.9 to 318.2 | 302.4 to 315.8 | 186.1 to 196.0 | 181.2 to 197.5 | 184.8 to 194.3 | 274.2 to 299.2 |
-| First token, ms | 1,056 | 685 | 1,096 | 946 | 897 | **434** |
+| First token, ms (tok/s) | 1,056 (2,535) | 685 (3,907) | 1,096 (2,443) | 946 (2,830) | 897 (2,982) | **434 (6,168)** |
 
 <details>
 <summary>Setup: 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W. Full commands, profiles, environment</summary>
@@ -676,35 +661,20 @@ Four CMP 170HX at 150 W and an RTX PRO 6000 limited to 400 W, with the same map.
 
 ### First token of a cold prompt
 
-One prompt alone that the server has not seen before. Milliseconds, lower is better.
+One prompt alone that the server has not seen before. Milliseconds, in brackets the prompt's tokens a second.
 
-| Prompt tokens | TP4_FITQ2 + PRO | TP4_FITQ2 + PRO, fast | PP5_FITQ2 | PP5_FITQ2, fast | PP5_FITQ2, long prompts |
+| Prompt tokens, ms (tok/s) | TP4_FITQ2 + PRO | TP4_FITQ2 + PRO, fast | PP5_FITQ2 | PP5_FITQ2, fast | PP5_FITQ2, long prompts |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 40 | 55 | 55 | **48** | **48** | 49 |
-| 500 | 375 | **225** | 294 | 294 | 286 |
-| 1,000 | 576 | **298** | 489 | 490 | 503 |
-| 2,000 | 795 | **468** | 606 | 627 | 613 |
-| 2,700 | 1,063 | **618** | 802 | 768 | 764 |
-| 4,000 | 1,350 | **684** | 1,124 | 1,042 | 957 |
-| 8,000 | 1,982 | **1,052** | 1,785 | 1,743 | 1,512 |
-| 16,000 | 3,003 | **1,930** | 3,071 | 2,985 | 2,534 |
-| 32,000 | 5,122 | **3,365** | 5,678 | 5,128 | 3,697 |
-| 60,000 | 8,603 | 6,054 | 10,141 | 8,886 | **6,010** |
-
-The same as prompt speed, tokens a second:
-
-| Prompt tokens | TP4_FITQ2 + PRO | TP4_FITQ2 + PRO, fast | PP5_FITQ2 | PP5_FITQ2, fast | PP5_FITQ2, long prompts |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| 40 | 726 | 727 | 830 | **837** | 822 |
-| 500 | 1,333 | **2,222** | 1,701 | 1,700 | 1,751 |
-| 1,000 | 1,735 | **3,360** | 2,046 | 2,042 | 1,989 |
-| 2,000 | 2,516 | **4,271** | 3,298 | 3,190 | 3,262 |
-| 2,700 | 2,540 | **4,370** | 3,367 | 3,515 | 3,535 |
-| 4,000 | 2,963 | **5,849** | 3,559 | 3,837 | 4,182 |
-| 8,000 | 4,037 | **7,603** | 4,481 | 4,590 | 5,292 |
-| 16,000 | 5,328 | **8,288** | 5,210 | 5,361 | 6,315 |
-| 32,000 | 6,247 | **9,509** | 5,636 | 6,240 | 8,655 |
-| 60,000 | 6,975 | 9,911 | 5,916 | 6,752 | **9,984** |
+| 40 | 55 (726) | 55 (727) | 48 (830) | **48 (837)** | 49 (822) |
+| 500 | 375 (1,333) | **225 (2,222)** | 294 (1,701) | 294 (1,700) | 286 (1,751) |
+| 1,000 | 576 (1,735) | **298 (3,360)** | 489 (2,046) | 490 (2,042) | 503 (1,989) |
+| 2,000 | 795 (2,516) | **468 (4,271)** | 606 (3,298) | 627 (3,190) | 613 (3,262) |
+| 2,700 | 1,063 (2,540) | **618 (4,370)** | 802 (3,367) | 768 (3,515) | 764 (3,535) |
+| 4,000 | 1,350 (2,963) | **684 (5,849)** | 1,124 (3,559) | 1,042 (3,837) | 957 (4,182) |
+| 8,000 | 1,982 (4,037) | **1,052 (7,603)** | 1,785 (4,481) | 1,743 (4,590) | 1,512 (5,292) |
+| 16,000 | 3,003 (5,328) | **1,930 (8,288)** | 3,071 (5,210) | 2,985 (5,361) | 2,534 (6,315) |
+| 32,000 | 5,122 (6,247) | **3,365 (9,509)** | 5,678 (5,636) | 5,128 (6,240) | 3,697 (8,655) |
+| 60,000 | 8,603 (6,975) | 6,054 (9,911) | 10,141 (5,916) | 8,886 (6,752) | **6,010 (9,984)** |
 
 <details>
 <summary>Setup: 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W + 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, PCIe Gen5 x16), limited to 400 W. Full commands, profiles, environment</summary>
@@ -788,7 +758,7 @@ What each profile sets. A word of the command wins over its profile:
 | Three users write, a cold prompt of 60K tokens arrives | TP4_FITQ2 + PRO | TP4_FITQ2 + PRO, fast | PP5_FITQ2 | PP5_FITQ2, fast | PP5_FITQ2, long prompts |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | The three together while it is read, tokens a second | 89.7 | 88.9 | **183.5** | 181.4 | 124.2 |
-| The first token of the prompt, s | 15.10 | 12.70 | 18.18 | 16.03 | **8.69** |
+| The first token of the prompt, s (tok/s) | 15.10 (4,057) | 12.70 (4,821) | 18.18 (3,368) | 16.03 (3,819) | **8.69 (7,048)** |
 | The longest wait of a writer between two pieces of text, ms | 370 | 347 | **51** | 70 | 785 |
 
 <details>
@@ -840,7 +810,7 @@ MIA with several users: each user / all together. Its code answer has only 48 to
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Tokens a second, median of five | 306.9 | **312.1** | 199.8 | 202.8 | 214.2 |
 | Lowest to highest | 288.0 to 318.8 | 293.5 to 317.4 | 198.2 to 208.0 | 197.8 to 206.9 | 203.3 to 217.5 |
-| First token, ms | 1,052 | **609** | 859 | 788 | 798 |
+| First token, ms (tok/s) | 1,052 (2,542) | **609 (4,394)** | 859 (3,113) | 788 (3,399) | 798 (3,353) |
 
 <details>
 <summary>Setup: 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W + 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, PCIe Gen5 x16), limited to 400 W. Full commands, profiles, environment</summary>
@@ -915,6 +885,7 @@ What each profile sets. A word of the command wins over its profile:
   users on Anemone, which are written with thinking on.
 - First tokens: three prompts a length in each of two starts, no reuse of earlier prompts (Anemone `--prefix_reuse=0`, TensorFold
   `TF_DSV41_SESSIONS=0`). A figure is the mean of the two starts' medians.
+- In brackets, the prompt's tokens a second are its own tokens divided by the wait for its first token. The "60K" prompt beside writers has 60,298 tokens in the first round and 62,167 in the second; its rate uses their mean.
 - Writing: two starts or more; one for "long prompts". Stories and programs have 256 tokens, explanations 400.
 - Quality: Anemone's own capture; for TensorFold one pass over each text through its API, which gives the chance of each reference token but not
   the full distribution. So there is no KL for it. At 80 of the 1,190 positions where its first choice differs, a separate greedy request at the same
