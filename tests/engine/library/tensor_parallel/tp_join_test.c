@@ -258,7 +258,7 @@ static void refusals(void)
 	description.row_count = 0;
 	refused(&description, TEST_ARENA_BYTES, TEST_HANDLE,
 		"zero rows refused");
-	description.row_count = LINEAR_WIDE_MOST_ROWS + 1u;
+	description.row_count = STEP_HALF_MOST_ROWS + 1u;
 	refused(&description, TEST_ARENA_BYTES, TEST_HANDLE,
 		"too many rows refused");
 	description = description_make();

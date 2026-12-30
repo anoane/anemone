@@ -969,6 +969,7 @@ static void driver_free(struct step_driver *driver)
 	free(driver->run_graphs);
 	free(driver->beside_graphs);
 	free(driver->companion_segments);
+	free(driver->auxiliary);
 	free(driver->hand_off_staging);
 	free(driver->staged_ids);
 	free(driver->ahead_rows);
@@ -1204,7 +1205,7 @@ step_driver_create(const struct backend_operations *backend,
 		/* a step's rows find one program: a wide program takes front rows, a full one other rows of its
 		 * exact count, the thin ones the rest, so two programs of one kind and row count would compete; BATCH
 		 * programs of one row count are told apart by their verifiers (step_batch_verifiers_attach), a thin
-		 * one of several drafting sessions by them */
+		 * one of several drafting sessions by them, a padded FULL by its dedicated flag */
 		for (uint32_t other = 0; other < index && problem == NULL;
 		     other++) {
 			problem =
@@ -1215,6 +1216,9 @@ step_driver_create(const struct backend_operations *backend,
 							programs[index]->kind &&
 						programs[index]->kind !=
 							PROGRAM_BATCH &&
+						programs[other]->padded_full ==
+							programs[index]
+								->padded_full &&
 						drafting_sessions(
 							programs[other]) ==
 							drafting_sessions(
@@ -1345,6 +1349,8 @@ step_driver_create(const struct backend_operations *backend,
 		&first->cards[first->result_card];
 	uint64_t round_bytes = 0; /* the most a program's rounds take */
 	for (uint32_t index = 0; index < program_count; index++) {
+		driver->fit_padded_full = driver->fit_padded_full ||
+					  programs[index]->padded_full;
 		const uint64_t bytes = step_round_bytes(programs[index]);
 		round_bytes = bytes > round_bytes ? bytes : round_bytes;
 	}
@@ -1633,7 +1639,8 @@ step_program_of(const struct step_driver *driver, uint32_t row_count,
 		const struct execution_program *const candidate =
 			driver->programs[index];
 		const bool holds =
-			index + 1u == driver->left_out_program ?
+			index + 1u == driver->left_out_program ||
+					candidate->padded_full ?
 				false :
 			candidate->kind == PROGRAM_WIDE ?
 				is_front && candidate->row_count == row_count :
@@ -1667,7 +1674,7 @@ uint32_t step_chunk_rows(const struct step_driver *driver,
 	for (uint32_t index = 0; index < driver->program_count; index++) {
 		const struct execution_program *const program =
 			driver->programs[index];
-		rows = program->kind == kind &&
+		rows = program->kind == kind && !program->padded_full &&
 				       program->row_count <= most_rows &&
 				       program->row_count > rows ?
 			       program->row_count :

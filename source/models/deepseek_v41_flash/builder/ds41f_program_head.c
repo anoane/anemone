@@ -798,7 +798,7 @@ _Static_assert(
 
 /* A BATCH program's verifiers (model_program.h): a DRAFTS row and its proposals a session (or the description's
  * batch_verifiers, a step's drafting sessions apart from its rows), at most the sessions and
- * DS41F_DRAFT_SHARE_VERIFIERS (8, the C8 cell). */
+ * DS41F_DRAFT_SHARE_VERIFIERS unless an explicit menu gives a second group on the TP draft layers. */
 uint32_t
 ds41f_batch_verifiers(const struct ds41f_tp2_program_description *description,
 		      const struct program_limits *limits, uint32_t rows)
@@ -809,9 +809,11 @@ ds41f_batch_verifiers(const struct ds41f_tp2_program_description *description,
 	verifiers = verifiers < limits->session_capacity ?
 			    verifiers :
 			    limits->session_capacity;
-	verifiers = verifiers < DS41F_DRAFT_SHARE_VERIFIERS ?
-			    verifiers :
-			    DS41F_DRAFT_SHARE_VERIFIERS;
+	const uint32_t most = description->batch_verifiers >
+					      DS41F_DRAFT_SHARE_VERIFIERS ?
+				      STEP_BATCH_EXTENDED_SESSIONS :
+				      DS41F_DRAFT_SHARE_VERIFIERS;
+	verifiers = verifiers < most ? verifiers : most;
 	return verifiers == 0 ? 1u : verifiers;
 }
 
@@ -1327,10 +1329,9 @@ MUST_CHECK static result_status batch_rows_share(struct ds41f_builder *b,
  * verifier's rows slab by slab (layers outermost: a slab's attention behind the earlier slabs' of its layer, as a
  * FULL program's); then each verifier's positions (Markov bias and sampler) and its confidence into the round
  * table. Run as a thin program's (slab_count 1, the card selected so). */
-MUST_CHECK result_status ds41f_batch_draft_rows_walk(struct ds41f_builder *b,
-						     uint32_t verifiers)
+MUST_CHECK static result_status draft_group(struct ds41f_builder *b,
+					    uint32_t first, uint32_t verifiers)
 {
-	const uint32_t first_launch = b->made->cards[b->card].launch_count;
 	const struct program_limits *const limits = &b->plan->limits;
 	const struct ds41f_tp2_stage_plan *const stage = b->batch_stage;
 	const uint32_t positions = limits->draft_positions,
@@ -1388,7 +1389,7 @@ MUST_CHECK result_status ds41f_batch_draft_rows_walk(struct ds41f_builder *b,
 			positions,
 			DS41F_END_TOKEN,
 			DS41F_VOCABULARY_VALUE,
-			verifier,
+			first + verifier,
 			DS41F_DRAFT_ROUND_TABLE | DS41F_DRAFT_SLAB_RESULTS |
 				DS41F_DRAFT_BATCHED |
 				(wide_step ? DS41F_DRAFT_WIDE_STEP : 0u),
@@ -1755,7 +1756,10 @@ MUST_CHECK result_status ds41f_batch_draft_rows_walk(struct ds41f_builder *b,
 					(uint64_t)position *
 						DS41F_DRAFT_SLAB_RESULT_BYTES,
 				DS41F_DRAFT_SLAB_RESULT_BYTES },
-			b->batch_slabs + position, b->plan->draft_top_p == 0));
+			b->batch_slabs +
+				(first / DS41F_DRAFT_BATCH_SLOTS) * positions +
+				position,
+			b->plan->draft_top_p == 0));
 	}
 	for (uint32_t position = 0;
 	     position < positions && status == DS41F_OK && !vocabulary_cut;
@@ -1826,6 +1830,24 @@ MUST_CHECK result_status ds41f_batch_draft_rows_walk(struct ds41f_builder *b,
 	ds41f_chunk_select(b);
 	if (!receives)
 		ds41f_draft_swap(b, false);
+	return status;
+}
+
+/* One target step and round table. Each rank runs the groups in order on one stream. Once confidence has
+ * consumed a group's scratch, its rows can be reused. Sampler calls have distinct tags across groups. */
+MUST_CHECK result_status ds41f_batch_draft_rows_walk(struct ds41f_builder *b,
+						     uint32_t verifiers)
+{
+	const uint32_t first_launch = b->made->cards[b->card].launch_count;
+	result_status status = DS41F_OK;
+	for (uint32_t first = 0; first < verifiers && status == DS41F_OK;
+	     first += DS41F_DRAFT_BATCH_SLOTS) {
+		const uint32_t left = verifiers - first;
+		status = draft_group(b, first,
+				     left < DS41F_DRAFT_BATCH_SLOTS ?
+					     left :
+					     DS41F_DRAFT_BATCH_SLOTS);
+	}
 	if (!b->draft_tail_begun) /* draft_layers, draft_shards: one draft tail, a segment a rank */
 		b->made->program.draft_segment_first =
 			b->made->program.segment_count;

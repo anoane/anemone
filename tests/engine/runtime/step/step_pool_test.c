@@ -461,6 +461,58 @@ static void test_hold_again(struct step_driver *driver)
 	       "a cut to the checkpoint gives back all behind its reach");
 }
 
+static void test_primed(struct step_driver *driver)
+{
+	const uint64_t granules[CARDS] = { GRANULE, GRANULE },
+		       budgets[CARDS] = { BUDGET_BYTES, BUDGET_BYTES };
+	uint64_t base[CARDS] = { 0 }, whole[CARDS] = { 0 }, need[CARDS] = { 0 },
+		 budget[CARDS] = { 0 };
+	expect(step_pool_attach(driver, granules, budgets, AHEAD_TOKENS) ==
+			       STATUS_OK &&
+		       step_pool_need(driver, 1, base, budget) &&
+		       step_pool_need(driver, CONTEXT_TOKENS, whole, budget),
+	       "the original costs of the first reach and a full session");
+	hold_answer = STATUS_OUT_OF_MEMORY;
+	holds_answered = 0;
+	expect(step_pool_prime(driver, SLOTS) == STATUS_OUT_OF_MEMORY &&
+		       step_pool_held(driver, 0) == 0,
+	       "a refused hold fails the open");
+	hold_answer = STATUS_OK;
+	expect(step_pool_prime(driver, SLOTS) == STATUS_OK &&
+		       step_pool_prime(driver, SLOTS) ==
+			       STATUS_INVALID_ARGUMENT &&
+		       step_pool_cap(driver, 1) == STATUS_INVALID_ARGUMENT &&
+		       step_pool_need(driver, 1, need, budget),
+	       "prime each slot exactly once");
+	for (uint32_t card = 0; card < CARDS; card++)
+		expect(need[card] == 0 && budget[card] + SLOTS * base[card] ==
+						  BUDGET_BYTES / GRANULE,
+		       "an idle slot's first reach stays charged");
+	hold_answer = STATUS_OUT_OF_MEMORY;
+	const uint32_t before = drops_asked;
+	for (uint32_t slot = 0; slot < SLOTS; slot++)
+		expect(step_pool_trim(driver, slot, 0) == STATUS_OK &&
+			       step_pool_grow(driver, slot, 1) == STATUS_OK &&
+			       step_pool_held(driver, slot) ==
+				       STEP_POOL_REACH_BLOCKS * AHEAD_TOKENS,
+		       "reset and start need neither an unmap nor an allocation");
+	hold_answer = STATUS_OK;
+	expect(drops_asked == before && bytes_are_holds(driver) &&
+		       step_pool_need(driver, CONTEXT_TOKENS, need, budget),
+	       "every initial hold survives a reset");
+	for (uint32_t card = 0; card < CARDS; card++)
+		expect(need[card] + base[card] == whole[card] &&
+			       need[card] <= budget[card],
+		       "a whole session charges the remainder once");
+	expect(step_pool_grow(driver, 0, CONTEXT_TOKENS) == STATUS_OK &&
+		       step_pool_trim(driver, 0, 0) == STATUS_OK &&
+		       step_pool_held(driver, 0) ==
+			       STEP_POOL_REACH_BLOCKS * AHEAD_TOKENS &&
+		       bytes_are_holds(driver),
+	       "pressure releases only the growth");
+	step_pool_destroy(driver);
+}
+
 int main(void)
 {
 	const struct session_range ranges[] = {
@@ -560,10 +612,24 @@ int main(void)
 		       budget[0] == BUDGET_BYTES / GRANULE,
 	       "need counts a slot's granules and a shared one more");
 
+	/* A reader still uses the first reach. Plant a double hold and an early release together.
+	 * The byte counter cannot see this pair, the per-granule check must. */
+	const uint64_t first = token_first(0),
+		       last = token_end(0, first_reach) - 1u;
+	holds[0][first]++;
+	holds[0][last]--;
+	expect(bytes_are_holds(&driver) && !holds_are(0, first, last + 1u, 1),
+	       "a repeated page cannot hide a released page of the same size");
+	holds[0][first]--;
+	holds[0][last]++;
+	const uint32_t before_growth = drops_asked;
 	/* slot 0 to the context's end shares its last granule with slot 1's first */
 	expect(step_pool_grow(&driver, 0, CONTEXT_TOKENS) == STATUS_OK &&
 		       step_pool_grow(&driver, 1, 1) == STATUS_OK,
 	       "slot 0 grows to the context, slot 1 begins");
+	expect(drops_asked == before_growth && holds[0][first] == 1u &&
+		       holds[0][last] == 1u,
+	       "growth never releases or remaps the reader's first or last page");
 	const uint64_t shared = token_first(1);
 	expect(token_end(0, CONTEXT_TOKENS) == shared + 1u &&
 		       holds[0][shared] == SHARED_HOLDS &&
@@ -827,12 +893,16 @@ int main(void)
 	step_pool_host_free(&driver, false);
 	expect(blocks_made == 1u && blocks_freed == 1u,
 	       "one block, gone with the driver's staging once");
+	for (uint32_t slot = 0; slot < SLOTS; slot++)
+		expect(step_pool_trim(&driver, slot, 0) == STATUS_OK,
+		       "clear the test arena");
 	step_pool_destroy(&driver);
 	expect(driver.pool == NULL &&
 		       step_pool_grow(&driver, 0, 1) == STATUS_OK &&
 		       step_pool_cap(&driver, 1) == STATUS_INVALID_ARGUMENT &&
 		       step_pool_card_bytes(&driver, 0, NULL) == 0,
 	       "without a pool nothing is held, nor capped");
+	test_primed(&driver);
 	test_mirrors(&driver, &program);
 	return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

@@ -89,7 +89,7 @@
 #define FIT_LINE_BYTES 512u /* a start's printed line */
 #define RERUN_RUNS 2u /* a start and its rerun */
 #define RERUN_WORDS 3u /* knobs a start gives beside its pool and context */
-#define FIT_MOST_KNOBS 8u /* knobs a real-pack run takes beside the serve */
+#define FIT_MOST_KNOBS 16u /* knobs a real-pack run takes beside the serve */
 #define FIT_BATCH_ROUNDED_AREAS \
 	2u /* a BATCH plan's areas of a session count times a small record: rounds, sampler settings */
 #define FIT_FIXED_WORDS \
@@ -2953,6 +2953,75 @@ static bool floor_run_passed(const char *slots, uint32_t run,
 	}
 }
 
+/* On the fixture's four-session memory edge the fifth-card start holds all four at 1M.
+ * One step below it, a fixed count fails and max cannot pass the front's serving floor. */
+static bool front_start(const char *slots, bool full, bool tight,
+			uint32_t *edge)
+{
+	const char *const brief[] = { slots, "--fitq2_dir=folder",
+				      "--tp_sum_card=2", "--exactness=fast",
+				      NULL };
+	const char *const all[] = { slots,
+				    "--fitq2_dir=folder",
+				    "--tp_sum_card=2",
+				    "--concurrency=multiple",
+				    "--context_tokens=1048576",
+				    "--prompt_products=25",
+				    "--fitq2_fast=239",
+				    "--tp_chunk_kernels=15",
+				    "--tp_engram_split=1",
+				    "--wide_rows=4096",
+				    "--tp_router_gather_rows=4096",
+				    "--exl3_expert_rotation=4",
+				    "--tp_split_overlap=5",
+				    "--tp_sum_1024=1",
+				    "--prefill_join_tail=3",
+				    "--prefill_fast_math=61",
+				    NULL };
+	if (!tables_open("--placement=tp4_fitq2", full ? all : brief,
+			 DS41F_TP4_RANKS, false,
+			 DS41F_TEST_MODEL_V41_CHANGE_FITQ2) ||
+	    !large_front() || !batch_serving())
+		return false;
+	uint32_t *const homes =
+		calloc(pack_header_of(pack)->unit_count, sizeof(*homes));
+	if (homes == NULL)
+		return false;
+	const uint64_t kept =
+		(uint64_t)card_memory_kept_free_mib * BYTES_PER_MIB;
+	if (full) {
+		/* Price the same four-session menu as tensor_plan_fit. */
+		batch_menu_trim(FLOOR_SESSIONS);
+		*edge = sweep_edge(homes, kept, FLOOR_SESSIONS);
+	}
+	sweep_cards(tight ? *edge - 1u : *edge);
+	struct program_limits limits = options_limits();
+	const result_status planned = tensor_plan_fit(
+		&limits, kept, homes, tensor_served_sessions(&limits));
+	if (planned == STATUS_OK)
+		plan_release();
+	free(homes);
+	if (limits.context_token_limit != FIT_CONTEXT_1M || !large_front())
+		return false;
+	char hint[FIT_LINE_BYTES];
+	FILE *const stream = fmemopen(hint, sizeof(hint), "w");
+	if (stream == NULL)
+		return false;
+	narrower_front_hint(stream);
+	if (fclose(stream) != 0 || strstr(hint, "--wide_rows=2048") == NULL ||
+	    strstr(hint, "--prefill_join_tail=0") == NULL ||
+	    strstr(hint, "--prefill_fast_math=29") == NULL)
+		return false;
+	if (tight && !session_slots_max)
+		return planned == STATUS_OUT_OF_MEMORY &&
+		       session_slots == FLOOR_SESSIONS;
+	session_slots = limits.session_capacity;
+	return planned == STATUS_OK &&
+	       (tight ? session_slots < FLOOR_SESSIONS :
+			session_slots == FLOOR_SESSIONS) &&
+	       front_sessions_refused() == tight;
+}
+
 static bool floor_starts(void)
 {
 	static const char *const slots[] = { "--session_slots=max",
@@ -2964,7 +3033,24 @@ static bool floor_starts(void)
 		return false;
 	bool passed = true;
 	for (size_t index = 0; index < sizeof(slots) / sizeof(slots[0]);
-	     index++)
+	     index++) {
+		enum { LONG, SHORT, TIGHT };
+		for (unsigned start = LONG; start <= TIGHT; start++) {
+			const pid_t child = fork();
+			if (child == 0)
+				_exit(front_start(slots[index], start == LONG,
+						  start == TIGHT,
+						  &record->step) ?
+					      0 :
+					      1);
+			if (!child_passed(child)) {
+				(void)fprintf(
+					stderr,
+					"failed 4096 rows %s start %u at step %u\n",
+					slots[index], start, record->step);
+				passed = false;
+			}
+		}
 		for (uint32_t run = 0; run < FLOOR_RUNS; run++) {
 			(void)fflush(stdout);
 			const pid_t child = fork();
@@ -2981,6 +3067,7 @@ static bool floor_starts(void)
 				passed = false;
 			}
 		}
+	}
 	(void)munmap(record, sizeof(*record));
 	return passed;
 }

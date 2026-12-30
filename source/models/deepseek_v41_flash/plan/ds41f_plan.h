@@ -22,6 +22,21 @@
 #include "models/model_program.h"
 #include "models/deepseek_v41_flash/vision/ds41f_vision_tower.h"
 
+/* The layer-20 input is prepared over all rows. Its output and later layers
+ * use two equal spans covering the cone even with a granule less one pads. */
+#define DS41F_UPPER_HALF_ROWS 1344u
+#define DS41F_UPPER_ROWS (DS41F_HALF_VIEWS * DS41F_UPPER_HALF_ROWS)
+
+/* Three quarter-width programs leave enough room for both tilings,
+ * including the longer inactive suffix. Smaller programs reuse the first. */
+static inline uint32_t ds41f_upper_rows(uint32_t rows)
+{
+	return rows <= STEP_HALF_MOST_ROWS ||
+			       rows == PROGRAM_THREE_QUARTER_ROWS ?
+		       rows :
+		       DS41F_UPPER_ROWS;
+}
+
 struct ds41f_packing;
 
 /*
@@ -106,6 +121,42 @@ struct ds41f_packing;
  * Failed downloads fail load and retain unfinished staging until card close. */
 #define DS41F_MOE_ROWS_CAPACITY \
 	65536u /* DIAG_MOE_ROWS: a card's row slots (without :slots), a 64K-token prompt's, shared by its layers */
+/* --prefill_fast_math. The bits change the arithmetic of wide and full prompts. */
+#define DS41F_FAST_DENSE 1u
+#define DS41F_FAST_ACTIVATIONS 2u
+#define DS41F_FAST_EXPERTS 4u
+#define DS41F_FAST_SUMS 8u
+#define DS41F_FAST_ATTENTION 16u
+#define DS41F_FAST_UPPER 32u
+#define DS41F_FAST_ALL                                                    \
+	(DS41F_FAST_DENSE | DS41F_FAST_ACTIVATIONS | DS41F_FAST_EXPERTS | \
+	 DS41F_FAST_SUMS | DS41F_FAST_ATTENTION | DS41F_FAST_UPPER)
+#define DS41F_FAST_ENABLED (DS41F_FAST_FITTED | DS41F_FAST_UPPER)
+#define DS41F_FAST_FITTED                                          \
+	(DS41F_FAST_DENSE | DS41F_FAST_EXPERTS | DS41F_FAST_SUMS | \
+	 DS41F_FAST_ATTENTION)
+#define DS41F_FAST_LEAST_ROWS 512u
+/* --prompt_products. Each bit selects one 1024-row CMP product in the reference order. */
+#define DS41F_PROMPT_MIX 1u
+#define DS41F_PROMPT_GROUPS 2u
+#define DS41F_PROMPT_QUERY 4u
+#define DS41F_PROMPT_PAIR 8u
+#define DS41F_PROMPT_HALF 16u
+#define DS41F_PROMPT_ALL                                               \
+	(DS41F_PROMPT_MIX | DS41F_PROMPT_GROUPS | DS41F_PROMPT_QUERY | \
+	 DS41F_PROMPT_PAIR | DS41F_PROMPT_HALF)
+/* TP4_FITQ2's default: its three of them */
+#define DS41F_PROMPT_TP4 \
+	(DS41F_PROMPT_MIX | DS41F_PROMPT_PAIR | DS41F_PROMPT_HALF)
+/* split_overlap's chunk: halves A (0) and B (1); a half of CHUNK_HALVES is the whole chunk, none selected */
+#define DS41F_CHUNK_HALVES 2u
+static inline bool ds41f_half_array(uint32_t array)
+{
+	return array == DS41F_ARRAY_QUERIES ||
+	       array == DS41F_ARRAY_ATTENTION_OUTPUT ||
+	       array == DS41F_ARRAY_ATTENTION_SCORES;
+}
+
 /* A card: per walk layer the offsets of what ds41f_plan.h's contract lists, the expert table first. */
 struct ds41f_card {
 	uint64_t array_offset[DS41F_ARRAY_COUNT];
@@ -145,6 +196,9 @@ struct ds41f_card {
 	 * layers: the counters of a shared expert's gate and up in one launch (ds41f_fitq2_counters_take); zero ranges
 	 * elsewhere */
 	struct linear_range fitq2_workspace, fitq2_scratch, fitq2_counters;
+	struct linear_range
+		math_workspace; /* --prefill_fast_math, shared by successive sites */
+	struct linear_range math_weights; /* TP4 Qb, Oa, Ob for one layer */
 	uint64_t producer_arrivals_offset; /* behind front scratch; zero after every producer */
 	uint64_t sampler_counts_offset; /* DIAG_SAMPLER_NUCLEUS: uint32 [SAMPLER_SHARD_COUNTS]; 0: none */
 	uint64_t lane_sampler_counts_offset; /* the same of a TP stage's decode lane */
@@ -322,6 +376,7 @@ struct ds41f_plan {
 				  * blocks a row (--core_row_blocks=4) */
 	bool chunk_products; /* paired projections, staged router and atomic masks */
 	bool slice_kernels; /* TP4_FITQ2 halves only */
+	bool chunk_state; /* TP4_FITQ2 wide fronts on class 80, one rotation and one set of layer 20 writes */
 	bool core_rank_joined; /* a TP stage's: a wide chunk's pooled halves of a FITQ 2.0 map take a rank's row form
 				* (any --core_row_blocks but 0) */
 	bool exl3_tc_only; /* a TP stage whose EXL3 layers take the tensor-core MoE in every program (exl3_tc_moe on
@@ -330,6 +385,8 @@ struct ds41f_plan {
 			    * which hold the rows of a draft's site (DS41F_ROWS_SITE); a rank's part of the shared
 			    * expert has its hidden vectors behind its gate's product (shared_launches). Never on a PP
 			    * plan, whose chunks' shared expert takes the pair arrays whole */
+	bool math_overlay; /* a compact TP4 core leaves the full output to dense prompt products */
+	bool half_scratch; /* TP4_FITQ2 at 4,096 rows uses the same attention core scratch for both halves */
 	bool heads_narrow; /* pairs_narrow on a stage whose chunks take their queries from wq_b's compact rows
 			    * (queries_piece): the heads' array holds the rows of a draft's site, a BATCH step or a
 			    * thin tail (DS41F_ROWS_SITE), whose queries may lie apart from wq_b */
@@ -342,6 +399,8 @@ struct ds41f_plan {
 				      * (--index_span_kernels) */
 	uint32_t expert_tile_rows; /* the rows from which a chunk's original routed experts on a CMP card take the
 				    * ordered tiles (--expert_tile_rows) */
+	uint32_t prefill_fast_math; /* wide and full prompt chunks */
+	uint32_t prompt_products; /* --prompt_products on a CMP card's full prompt chunk */
 	uint32_t dense_staged; /* a PP plan's CMP cards: 0, or the staged wide dense form's outputs a block
 				  (--dense_staged; a TP stage's: ds41f_tp_stage.h) */
 };

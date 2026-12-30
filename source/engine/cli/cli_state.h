@@ -115,6 +115,9 @@ extern uint32_t prefix_reuse;
 extern uint32_t prefix_reuse_tokens;
 extern uint32_t full_steps;
 extern uint32_t chunks_in_flight;
+extern uint32_t prefill_join_tail;
+#define PREFILL_TAPER_AUTO UINT32_MAX /* prefill_taper_applied */
+extern uint32_t prefill_taper;
 extern uint32_t prefill_prefix_stable;
 extern uint32_t prefill_order;
 extern uint32_t prefill_decode_rows;
@@ -156,6 +159,8 @@ extern struct model_plan *plan;
 extern struct model_tensor *tensor_model;
 
 /* The steps the tests drive, then the command main.c runs. */
+/* Same parse, optionally recording the settled tables for host comparisons. */
+bool parse_arguments_table(int argument_count, char **arguments, FILE *table);
 bool take_option(const char *argument, const char *name, uint32_t least,
 		 uint32_t most, uint32_t most_numbers, bool repeats,
 		 uint32_t *numbers_out, uint32_t *number_count_out);
@@ -358,8 +363,8 @@ bool sessions_refused(const struct slot_fit *fit,
 #define MOST_CHUNK_PROGRAMS \
 	4 /* of each kind: 1,024, 256 and 64 rows; 2,048, 512, 128 and 64 */
 #define EXTRA_CHUNK_PROGRAMS \
-	30u /* --prefill_ladder_1024's two, --prefill_ladder_1536's two, --prefill_ladder_fine's
-	       six, --prefill_ladder_halves' four, --prefill_front_tail's three, the two long
+	40u /* two cold programs and eight padded ones, --prefill_ladder_1024's two, --prefill_ladder_1536's two,
+	       --prefill_ladder_fine's six, --prefill_ladder_halves' four, --prefill_front_tail's three, the two long
 	       tails' and --prefill_thin_tail's six and twelve past the slack */
 #define MOST_PROGRAMS                                                         \
 	(MOST_THIN_PROGRAMS + PROGRAM_BATCH_COSTS + 2 * MOST_CHUNK_PROGRAMS + \
@@ -373,6 +378,7 @@ enum serve_program_rule {
 			       with --full_steps */
 	SERVE_TAIL, /* a TP split's --prefill_tail_rows and --prefill_front_tail */
 	SERVE_THIN_TAIL, /* a TP split's --prefill_thin_tail */
+	SERVE_PADDED_FULL, /* fitted steps ending at the draw */
 	SERVE_PROGRAM_RULES
 };
 struct serve_program {
@@ -443,7 +449,7 @@ MUST_CHECK result_status plan_grown(struct model_plan *grown_plan);
 
 /* REUSE-IgnoreStart: the tag below is the printed notice's, not this file's */
 #define PROGRAM_ATTRIBUTION_NOTICE                                                               \
-	"Anemone v0.0.23-beta\nCopyright (C) 2026 Fabiano Anemone <fabiano.anemone@gmail.com>\n" \
+	"Anemone v0.0.24-beta\nCopyright (C) 2026 Fabiano Anemone <fabiano.anemone@gmail.com>\n" \
 	"SPDX-License-Identifier: AGPL-3.0-or-later\n" /* REUSE-IgnoreEnd */
 #define NANOSECONDS_PER_SECOND 1e9
 #define DECIMAL_BASE 10
@@ -504,6 +510,7 @@ extern uint32_t tp_parallel_launch;
 	2u /* --tp_parallel_launch: a front step's groups from a launcher a card, other graph steps in turn */
 /* in the environment: at the end of generate or serve the digests of every session's state */
 #define STATE_DIGESTS_ENVIRONMENT "DIAG_STATE_DIGESTS"
+#define SESSION_HOST_PRIMED 2u
 extern uint32_t session_pool, session_pool_ahead, session_pool_growth,
 	session_pool_tokens, session_host_copy;
 extern uint64_t pool_granule_bytes
@@ -639,6 +646,9 @@ bool image_prefix_is_off(void);
 bool shared_chunks_are_possible(void);
 uint32_t prefill_shared_chunks_applied(void);
 uint32_t prefill_mixed_chunks_applied(void);
+/* --prefill_taper as the engine takes it: the given value, else 1 for a serve on PP5 or PP5_FITQ2 whose chunks are
+ * shared and whose widest is the ladder's top (a cold 2K prompt 699 -> 669 and 632 -> 609 ms, 29 Dec 2026) */
+uint32_t prefill_taper_applied(void);
 /* the engine's values a model's options read, as they stand; the run's model's options */
 struct engine_option_values engine_values(void);
 /* --prefill_tail_rows as a parse of the values as they stand resolves it: the command's own, else the model's default
@@ -671,6 +681,10 @@ void pipeline_schedule_report(void);
 void sessions_max_report(const struct program_limits *limits,
 			 const uint64_t *budget_bytes_of_card,
 			 const char *kept);
+/* The largest front keeps the requested width and serving reserve, even when narrower steps hold more. */
+bool large_front(void);
+void narrower_front_hint(FILE *stream);
+bool front_sessions_refused(void);
 bool sessions_max_refused(const struct slot_fit *fit,
 			  const struct program_limits *limits);
 /* Whether the ladder's rung gives the split's fit_rung_order_key (another TP sum order): the exact recipe takes no

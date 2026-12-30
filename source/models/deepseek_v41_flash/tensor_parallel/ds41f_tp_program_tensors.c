@@ -6,6 +6,7 @@
 #include "common/checked_size.h"
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
 #include "models/deepseek_v41_flash/plan/ds41f_plan.h"
+#include "ds41f_sum_fast_records.h"
 #include "ds41f_tp_layer.h"
 #include "ds41f_tp_program.h"
 #include "models/model_registry.h"
@@ -371,6 +372,22 @@ ds41f_tp2_program_tensor_kernels(struct ds41f_builder *build, uint32_t card,
 {
 	result_status status = tp2_join_kernel_prepare(
 		build->backend, build->cards[card], &build->tensor_join_kernel);
+	if (build->made->program.padded_full &&
+	    (build->plan->prefill_fast_math & DS41F_FAST_UPPER) != 0) {
+		status = DS41F_THEN(build->backend->kernel_prepare(
+			build->cards[card], DS41F_SUM_WIRE_MODULE, "sum_pack",
+			sizeof(struct ds41f_sum_pack_arguments),
+			&build->upper_pack));
+		status = DS41F_THEN(build->backend->kernel_prepare(
+			build->cards[card], DS41F_SUM_WIRE_MODULE,
+			"sum_upper_fold", sizeof(struct ds41f_upper_arguments),
+			&build->upper_fold));
+		status = DS41F_THEN(build->backend->kernel_prepare(
+			build->cards[card], DS41F_SUM_WIRE_MODULE,
+			"sum_upper_expand",
+			sizeof(struct ds41f_upper_arguments),
+			&build->upper_expand));
+	}
 	if (tensor->exact_output_shards || tensor->bf16_ring ||
 	    tensor->index_share_bank != 0 || tensor->key_picks_bank != 0)
 		status = DS41F_THEN(build->backend->kernel_prepare(
@@ -579,9 +596,14 @@ MUST_CHECK result_status ds41f_tp2_program_rotations(
 			status = DS41F_THEN(ds41f_step_launches(build, true));
 			build->tensor_layer = held;
 		}
-		for (uint32_t slab = 0;
-		     slab < build->slab_count && status == DS41F_OK; slab++) {
-			if (build->slab_count > 1u)
+		const bool whole = status == DS41F_OK &&
+				   ds41f_tp_chunk_state(build);
+		const uint32_t parts = whole ? 1u : build->slab_count;
+		for (uint32_t slab = 0; slab < parts && status == DS41F_OK;
+		     slab++) {
+			if (whole)
+				ds41f_chunk_select(build);
+			else if (parts > 1u)
 				ds41f_slab_select(build, slab);
 			status = ds41f_step_launches(build, false);
 		}

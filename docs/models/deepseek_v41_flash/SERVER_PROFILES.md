@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-# Server profiles for Anemone v0.0.23-beta
+# Server profiles for Anemone v0.0.24-beta
 
 The default-off [Messages adapter](../../ANTHROPIC_MESSAGES.md) and shared HTTP
 `top_k` extension are newer than the `6b9e276` option-map snapshots and functional
@@ -9,7 +9,7 @@ enables nor exercises them.
 
 Use this page for the four release launch recipes: original exact, original
 balanced, EXL3 balanced and TP4_A4NX balanced (new in v0.0.10-beta). Each complete command below is checked with the
-real axis resolver and argument parser at source `9a10547ec45fc77592afa43a30ec61b3f21db827` (v0.0.23-beta):
+real axis resolver and argument parser at source `fe8e9206f5d3b58bda692c53bb77fd1d52c7cb9c` (v0.0.24-beta):
 9 of 9 passed (the seven arrays that name their data files with these missing, and `original_1214` and `fitq_1214` with
 the folder missing;
 the runs over prepared 1017 maps are not repeated); at source `519227b876b268abc206d9ac9838c420af19131d` (v0.0.13-beta)
@@ -40,7 +40,7 @@ numerical controls when comparing a measurement.
 
 1. Follow [BUILD.md](../../../BUILD.md) from a fresh release export on Linux x86-64.
    The tested CUDA 13.5 V13.5.37 and GCC 14.2.0 release build needs neither Git nor Python nor
-   GPU devices. Check `./build/release/anemone --version` for `v0.0.23-beta`.
+   GPU devices. Check `./build/release/anemone --version` for `v0.0.24-beta`.
 2. Follow [MODEL_DATA.md](MODEL_DATA.md) for the separate CPU Python
    environment, all 112 pinned input files, SHA256 verification and every
    producer command. The official source is
@@ -207,7 +207,6 @@ CUDA_DEVICE_ORDER=PCI_BUS_ID ./build/release/anemone serve \
   --pipeline_arrival=front \
   --prefill_prompt_chunks=1 \
   --decode_lane=5 \
-  --prefix_reuse_tokens=0 \
   --card_memory_kept_free_mib=0 \
   --reasoning_effort=0 \
   --context_tokens=65536 \
@@ -684,7 +683,7 @@ serve takes `--session_slots=max` and 1M context when they are omitted.
 | [--tp_pool_chunk](SERVING.md#knob-tp_pool_chunk): 0..1. Prepare pooled entries/keys before chunk-slab scans. | 1 | 1 (I) | 1 (I) | 1 |
 | [--tp_pool_gather](SERVING.md#knob-tp_pool_gather): 0..1. Partition pooled-source compressor rows over ranks and gather results. | 1 | 1 (I) | 1 (I) | 1 |
 | [--tp_router_first_whole](SERVING.md#knob-tp_router_first_whole): 0..1. Compute first-half router rows on every rank without gathering. | 0 | 0 (I) | 0 (I) | 0 |
-| [--tp_router_gather_rows](SERVING.md#knob-tp_router_gather_rows): 32..2048. Gather a half's router rows, a quarter a rank, from halves of at least N rows. | 1024 | 1024 (I) | 1024 (I) | 1024 |
+| [--tp_router_gather_rows](SERVING.md#knob-tp_router_gather_rows): 32..4096 on TP4_FITQ2 (default 2048), 32..2048 elsewhere. Gather a half's router rows, a quarter a rank, from halves of at least N rows. | 1024 | 1024 (I) | 1024 (I) | 1024 |
 | [--tp_queries_piece](SERVING.md#knob-tp_queries_piece): 0..1. Project wide-program queries by piece alongside wq_b. | 1 | 1 (I) | 1 (I) | 1 |
 | [--tp_index_span](SERVING.md#knob-tp_index_span): 0..1. Scan/select a span of chunk index rows per launch. | 1 | 1 (I) | 1 (I) | 1 |
 | [--tp_core_compact_halves](SERVING.md#knob-tp_core_compact_halves): 0..1. Write split-half core results into compact wo_a rows. | 1 | 1 (I) | 1 (I) | 1 |
@@ -900,9 +899,9 @@ their resolved values. Its snapshot and complete command were checked separately
 
 ## Evidence and limits of this setup check
 
-At source `9a10547ec45fc77592afa43a30ec61b3f21db827` (v0.0.23-beta), the release executable runs the same
-check over the five arrays without data paths and the four 1214 arrays with the folder missing: 9 of 9 passed (the
-runs over prepared 1017 maps are not repeated). At source `519227b876b268abc206d9ac9838c420af19131d` (v0.0.13-beta),
+At source `fe8e9206f5d3b58bda692c53bb77fd1d52c7cb9c` (v0.0.24-beta), the release executable runs the same
+check over the seven arrays that name their data files, with these missing, and over `original_1214` and `fitq_1214`
+with the folder missing: 9 of 9 passed (the runs over prepared 1017 maps are not repeated). At source `519227b876b268abc206d9ac9838c420af19131d` (v0.0.13-beta),
 the release executable ran it: 8 of 8 passed (the five arrays without data paths, and the EXL3 balanced, TP4_A4NX balanced and EXL3 guard
 arrays with their maps). At source `8b4d8a74aff8d86ab59c7e03980b33a5f31f5a52` (v0.0.12-beta), the release executable ran it
 too: 8 of 8 passed (the five arrays without data paths, and the EXL3 balanced, TP4_A4NX balanced and EXL3 guard

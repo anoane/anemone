@@ -1250,8 +1250,8 @@ struct member_refusal {
 /* The words: the refused count as the error line states it (each line states every rule). */
 static const struct member_refusal member_refusals[] = {
 	{ ROWS_MEMBER, 0, ", 0 rows," },
-	{ ROWS_MEMBER, LINEAR_WIDE_MOST_ROWS + 1u,
-	  ", 1025 rows," }, /* chunk_core */
+	{ ROWS_MEMBER, STEP_HALF_MOST_ROWS + 1u,
+	  ", 2049 rows," }, /* chunk_core */
 	{ SESSIONS_MEMBER, 0, " 0 sessions," },
 	{ LIMIT_MEMBER, 0, " 0 tokens," },
 	{ LIMIT_MEMBER,

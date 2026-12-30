@@ -109,6 +109,9 @@ struct command_cursor {
 	bool restores_checkpoint; /* worker restores it before planning or dispatching any row */
 	bool images_pending,
 		images_started; /* image encoder quanta precede this request's text prefill */
+	bool session_waits; /* a session command that has not begun; none is ever is_ready, a generation command's */
+	bool upper_tail; /* cold text: one final full step after the priced front */
+	bool runs_again; /* its next row is one whose draw does not fit its constraint (answer_constraint) */
 	/* 0, or where the prompt's steps end until its images' window moves on: a complete window that holds fewer rows
 	 * than a step takes (images_end) */
 	uint32_t images_end;
@@ -117,8 +120,6 @@ struct command_cursor {
 	bool voids_on_lane; /* void_steps' queue: the decode lane */
 	/* the growing reserve (scheduler_pool.c): not POOL_RUNS is not ready; a paused one's pages are in the file */
 	enum pool_state pool_state;
-	bool session_waits; /* a session command that has not begun; none is ever is_ready, a generation command's */
-	bool runs_again; /* its next row is one whose draw does not fit its constraint (answer_constraint) */
 	int pool_descriptor;
 	uint32_t pool_paged_tokens; /* how far they reach (step_session_page) */
 };

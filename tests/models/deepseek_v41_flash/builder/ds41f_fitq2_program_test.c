@@ -363,6 +363,7 @@ static void check_holds(const struct program_card_record *held,
 		const char *stem;
 		bool is_product;
 	} experts[] = { { "fitq2_chunk_gate_up", true },
+			{ "fitq2_slice_gate_up", true },
 			{ "fitq2_chunk_down", true },
 			{ "fitq2_pro_gate_up", true },
 			{ "fitq2_pro_down", true },

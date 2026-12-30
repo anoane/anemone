@@ -3,6 +3,7 @@
  * ds41f_plan.c: describe, plan create and destroy, the cards' layout.
  */
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "models/deepseek_v41_flash/linear/ds41f_linear_records.h"
 #include "models/deepseek_v41_flash/options/ds41f_options.h"
 #include "models/deepseek_v41_flash/official/ds41f_official_hc.h"
 #include "models/deepseek_v41_flash/official/ds41f_official_reference.h"
@@ -497,7 +498,16 @@ bool ds41f_card_lay_out_attention(struct ds41f_plan *plan,
 				    DS41F_BIT(array_rules[array].holder)) != 0;
 		card->array_offset[array] = ds41f_take(
 			in_core_scratch(plan, card, array) ? &scratch : &next,
-			holds ? bytes : 0);
+			!holds ? 0 :
+			plan->half_scratch && array == DS41F_ARRAY_VIEWS ?
+				 bytes +
+					 (uint64_t)DS41F_HALF_VIEWS *
+						 STEP_BLOCK_BYTES_VALUE +
+					 (uint64_t)DS41F_UPPER_ROWS *
+						 STEP_ROW_BYTES_VALUE :
+			plan->half_scratch && ds41f_half_array(array) ?
+				 bytes / DS41F_CHUNK_HALVES :
+				 bytes);
 		if (array == DS41F_ARRAY_ATTENTION_SCORES)
 			scratch = card->array_offset[array];
 		if (array == DS41F_ARRAY_PAIR_OUTPUT)
@@ -633,6 +643,34 @@ bool ds41f_card_lay_out_attention(struct ds41f_plan *plan,
 						       0 ?
 				       ds41f_fitq2_counters_take(&next) :
 				       (struct linear_range){ 0 };
+	uint64_t math_bytes = (plan->prefill_fast_math & DS41F_FAST_DENSE) !=
+						      0 &&
+					      rows >= DS41F_FAST_LEAST_ROWS &&
+					      card->layers != 0 ?
+				      DS41F_ROUTE_SCRATCH(rows) :
+				      0;
+	if (math_bytes != 0 && math_bytes < DS41F_MIX_SCRATCH(rows))
+		math_bytes = DS41F_MIX_SCRATCH(rows);
+	const bool projection = math_bytes != 0 && plan->chunk_attention_arrays;
+	if (projection && math_bytes < DS41F_PROJECT_VALUES(rows))
+		math_bytes = DS41F_PROJECT_VALUES(rows);
+	/* A compact core writes the rank's separate compact buffer. WIDE and FULL
+	 * programs using these ranges must verify that choice at each core. */
+	uint64_t full = card->array_offset[DS41F_ARRAY_ATTENTION_OUTPUT];
+	uint64_t *const area = plan->math_overlay ? &full : &next;
+	card->math_weights =
+		projection ?
+			(struct linear_range){ ds41f_take(area,
+							  DS41F_PROJECT_BYTES),
+					       DS41F_PROJECT_BYTES } :
+			(struct linear_range){ 0 };
+	card->math_workspace = (struct linear_range){
+		math_bytes != 0 ? ds41f_take(area, math_bytes) : 0, math_bytes
+	};
+	if (plan->math_overlay &&
+	    (!projection || full == UINT64_MAX ||
+	     full > card->array_offset[DS41F_ARRAY_ATTENTION_SCORES]))
+		return false;
 	card->arena_byte_count = next;
 	return next != UINT64_MAX;
 }
@@ -1440,6 +1478,8 @@ result_status ds41f_plan_create(const struct pack_record *pack,
 		plan->pair_draft_top1 = ds41f_pair_draft_top1;
 		plan->step_shell_kernels = ds41f_step_shell_kernels;
 		plan->expert_tile_rows = ds41f_expert_tile_rows;
+		plan->prompt_products = ds41f_prompt_products;
+		plan->prefill_fast_math = ds41f_prefill_fast_math;
 		plan->fitq2_fast = ds41f_fitq2_fast;
 		plan->routed_first = ds41f_routed_first;
 		ds41f_engram_rows_take(pack, plan);

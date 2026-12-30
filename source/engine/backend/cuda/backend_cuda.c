@@ -26,6 +26,7 @@
 #include "backend_cuda_card.h"
 
 #include <ctype.h>
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <inttypes.h>
 #include <pthread.h>
@@ -33,6 +34,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -730,6 +732,87 @@ card_describe(uint32_t card_index,
 	description_out->link_generation = speed_now > stated ? speed_now :
 								stated;
 	return STATUS_OK;
+}
+
+/* The NVML v3 compute query uses the v2 process record. Keep the optional
+ * driver library independent of toolkit development headers. */
+struct compute_process {
+	unsigned int pid;
+	unsigned long long bytes;
+	unsigned int gpu_instance, compute_instance;
+};
+#define COMPUTE_MORE_PROCESSES 7 /* NVML_ERROR_INSUFFICIENT_SIZE */
+#define INITIAL_PID_NAMESPACE 0xeffffffcu /* Linux PROC_PID_INIT_INO */
+
+MUST_CHECK static result_status process_idle(unsigned int pid)
+{
+	/* A device query returns host PIDs even in a container. Only compare
+	 * them in Linux's initial PID namespace. */
+	struct stat record;
+	if (stat("/proc/self/ns/pid", &record) != 0 ||
+	    record.st_ino != INITIAL_PID_NAMESPACE)
+		return STATUS_UNSUPPORTED;
+	return pid == (unsigned int)getpid() ? STATUS_OK : STATUS_BUSY_VALUE;
+}
+
+/* Only the optional auxiliary card needs NVML. The primary context
+ * retained at startup may already make this process visible to it.
+ * One slot suffices. If a second process exists the card is busy. */
+MUST_CHECK static result_status compute_idle(const char *bus)
+{
+	void *const lib = dlopen("libnvidia-ml.so.1", RTLD_LOCAL | RTLD_NOW);
+	if (lib == NULL)
+		return STATUS_UNSUPPORTED;
+	int (*init)(void), (*stop)(void);
+	int (*lookup)(const char *, void **);
+	int (*running)(void *, unsigned int *, struct compute_process *);
+	_Static_assert(sizeof(init) == sizeof(void *) &&
+			       sizeof(stop) == sizeof(void *) &&
+			       sizeof(lookup) == sizeof(void *) &&
+			       sizeof(running) == sizeof(void *),
+		       "POSIX function addresses");
+	void *sym = dlsym(lib, "nvmlInit_v2");
+	memcpy((void *)&init, (const void *)&sym, sizeof(init));
+	sym = dlsym(lib, "nvmlShutdown");
+	memcpy((void *)&stop, (const void *)&sym, sizeof(stop));
+	sym = dlsym(lib, "nvmlDeviceGetHandleByPciBusId_v2");
+	memcpy((void *)&lookup, (const void *)&sym, sizeof(lookup));
+	sym = dlsym(lib, "nvmlDeviceGetComputeRunningProcesses_v3");
+	memcpy((void *)&running, (const void *)&sym, sizeof(running));
+	result_status status = STATUS_UNSUPPORTED;
+	if (init != NULL && stop != NULL && lookup != NULL && running != NULL &&
+	    init() == 0) {
+		void *device;
+		if (lookup(bus, &device) == 0) {
+			unsigned int n = 1;
+			struct compute_process process = { 0 };
+			const int rc = running(device, &n, &process);
+			if (rc == COMPUTE_MORE_PROCESSES)
+				status = STATUS_BUSY_VALUE;
+			else if (rc == 0)
+				status = n == 0 ? STATUS_OK :
+					 n == 1 ? process_idle(process.pid) :
+						  STATUS_BUSY_VALUE;
+		}
+		(void)stop();
+	}
+	(void)dlclose(lib);
+	return status;
+}
+
+MUST_CHECK static result_status card_idle(uint32_t card_index)
+{
+	struct device_card *const card =
+		&cards[card_index < NO_CARD_INDEX ? card_index : NO_CARD_INDEX];
+	result_status status = STATUS_OK;
+	const struct open_card_state *const state =
+		cuda_card_enter(card, false, &status);
+	if (state == NULL)
+		return status;
+	const bool opened = state->is_open;
+	cuda_card_leave(card);
+	return opened ? STATUS_BUSY_VALUE :
+			compute_idle(card->description.bus_address);
 }
 
 MUST_CHECK static result_status kernel_stack_release(uint32_t card_index)
@@ -2016,6 +2099,23 @@ address_word_write(struct open_card_state *state, uint64_t word,
 				state->stream));
 }
 
+/* Past capacity a word remains available to kernels alone. Reattaching
+ * an existing word replaces its bounds and memory type together. */
+static void copy_word_keep(struct open_card_state *state, uint64_t word,
+			   CUdeviceptr address, uint64_t byte_count, bool host)
+{
+	uint32_t entry = 0;
+	while (entry < state->peer_word_count &&
+	       state->peer_words[entry].word != word)
+		entry++;
+	if (entry == PEER_WORD_CAPACITY)
+		return;
+	state->peer_words[entry] =
+		(struct peer_word){ word, address, byte_count, host };
+	if (entry == state->peer_word_count)
+		state->peer_word_count++;
+}
+
 /* The exchange block's address in this card's context, from the byte exchange names on. */
 MUST_CHECK static result_status
 exchange_attach(struct device_card *card, const void *exchange, uint64_t word)
@@ -2026,6 +2126,10 @@ exchange_attach(struct device_card *card, const void *exchange, uint64_t word)
 	const uint32_t index = staging_block_holding(exchange, 1);
 	const bool is_inside = block != NULL && index < staging_block_count &&
 			       staging_blocks[index].address == block;
+	const uint64_t remaining =
+		is_inside ? staging_blocks[index].byte_count -
+				    ((uintptr_t)exchange - (uintptr_t)block) :
+			    0;
 	(void)pthread_mutex_unlock(&staging_mutex);
 	if (!is_inside)
 		return STATUS_INVALID_ARGUMENT;
@@ -2045,6 +2149,9 @@ exchange_attach(struct device_card *card, const void *exchange, uint64_t word)
 		status = address_word_write(
 			state, word,
 			address + ((uintptr_t)exchange - (uintptr_t)block));
+	if (status == STATUS_OK)
+		copy_word_keep(state, word, (CUdeviceptr)(uintptr_t)exchange,
+			       remaining, true);
 	cuda_card_leave(card);
 	return status;
 }
@@ -2119,21 +2226,12 @@ MUST_CHECK static result_status peer_connect(struct device_card *accessor,
 			}
 		}
 	}
-	if (status == STATUS_OK) {
-		const CUdeviceptr address = owner_address + owner_offset;
-		/* the word's host record, for copies that name it (backend_seam.h); past the record's capacity a word
-		 * stays unrecorded, and a copy naming it is refused */
-		uint32_t entry = 0;
-		while (entry < state->peer_word_count && state->peer_words[entry].word != word)
-			entry++;
-		if (entry < PEER_WORD_CAPACITY)
-			state->peer_words[entry] = (struct peer_word){ word, address, owner_bytes - owner_offset };
-		state->peer_word_count += entry == state->peer_word_count && entry < PEER_WORD_CAPACITY ? 1u : 0u;
-	}
-	if (status == STATUS_OK) {
-		const CUdeviceptr address = owner_address + owner_offset;
-		status = address_word_write(state, word, address);
-	}
+	if (status == STATUS_OK)
+		status = address_word_write(state, word,
+					    owner_address + owner_offset);
+	if (status == STATUS_OK)
+		copy_word_keep(state, word, owner_address + owner_offset,
+			       owner_bytes - owner_offset, false);
 	cuda_card_leave(accessor);
 	return status;
 }
@@ -2331,6 +2429,7 @@ const struct backend_operations backend_cuda_value = {
 	.name = "cuda",
 	.card_count = card_count,
 	.card_describe = card_describe,
+	.card_idle = card_idle,
 	.kernel_stack_release = kernel_stack_release,
 	.card_open = card_open,
 	.card_close = card_close,

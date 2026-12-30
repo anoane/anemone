@@ -34,7 +34,7 @@
  *                  interleaved form of a matrix of more than one slice or of bfloat16 rows;
  *       counts     a width (of quantized rows, and of a row sum: the output_size of the routed experts' down) that
  *                  is 0 or no multiple of LINEAR_VALUES_PER_LOAD; a row_count of 0 or above its bound
- *                  (trunk launches and the shared expert LINEAR_WIDE_MOST_ROWS, quantized rows and the
+ *                  (trunk launches and the shared expert STEP_HALF_MOST_ROWS, quantized rows and the
  *                  routed experts STEP_WIDE_MOST_ROWS); a pairs_per_row of 0, or so many that row_count *
  *                  pairs_per_row passes 32 bits; a job_count of 0; an activation_limit that is not above zero (a
  *                  not-a-number is not; a model without a limit gives +infinity);

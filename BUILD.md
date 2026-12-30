@@ -18,25 +18,25 @@ env -i PATH=/usr/local/cuda/bin:/usr/bin:/bin make -j32 header_check
 sha256sum build/release/anemone
 ```
 
-The release executable is `build/release/anemone`. The v0.0.23-beta reference
-executable SHA256 (source `9a10547ec45fc77592afa43a30ec61b3f21db827`) with the
+The release executable is `build/release/anemone`. The v0.0.24-beta reference
+executable SHA256 (source `fe8e9206f5d3b58bda692c53bb77fd1d52c7cb9c`) with the
 recorded toolchain and flags is:
 
 ```text
-caaf100426b3f3cae94aa43d45e9410ccf6bcfa432397ca43f27aff4e34936d6
+be38aacd00067341c73c6b437d3ef022b76929eef7100783f1c76de3572f066a
 ```
 
 Compilation and native host/header checks need no weights or GPU context.
 Release compilation uses native C/CUDA helpers and pinned inputs, with no Python,
 Git checkout, package download or code-generation overlay prerequisite. It
-compiles 155 CUDA modules for the selected class-80/class-120 targets; host tests
-run 252 programs excluding `_card_test`, and header checks cover 1,194 compilations.
+compiles 162 CUDA modules for the selected class-80/class-120 targets; host tests
+run 252 programs excluding `_card_test`, and header checks cover 1,212 compilations.
 The command above gives `make host_tests` an empty `HOME`, so that no test reads
 or writes the operator's own. The suite also passes without one: `anemone
 autotune` names a missing default profile (no `XDG_CONFIG_HOME` or `HOME`) and its
 own option refusals first, where v0.0.3-alpha printed the usage alone and a case of
 `replica_prepare_test` failed under `env -i`.
-The `v0.0.23-beta` tag marks the published source snapshot. Its build inputs are
+The `v0.0.24-beta` tag marks the published source snapshot. Its build inputs are
 those of the release source named above, which is not in the
 published repository; [VALIDATION.md](docs/VALIDATION.md) gives the scope. Since that source the published
 tree changes nine documents alone (one is the list of the server profiles' commands),
@@ -70,7 +70,7 @@ included in both the public checkout and source archive. They are described in
 Optional checks have their own dependencies. `make check` runs lint, header_check,
 analysis, layering, no_models, second_model, guests_empty, the host suites in all
 four builds, python_tests, release_audit and
-self_test, and must pass clean. For v0.0.23-beta all of it ran on the reference machine at the release source: the
+self_test, and must pass clean. For v0.0.24-beta all of it ran on the reference machine at the release source: the
 host suites (252 programs in each of the four builds), the python tests, the lints, the header
 compilations, cppcheck and clang-tidy (0 findings), the second model and the module audit.
 All 1,008 runs of the host programs passed the first time.

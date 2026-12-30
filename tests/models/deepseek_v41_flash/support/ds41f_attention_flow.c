@@ -276,6 +276,9 @@ static const struct flow_access {
 	  FLOW_AT(trunk_mma_pair_arguments, second.output_offset),
 	  FLOW_AT(trunk_mma_pair_arguments, second.row_count), true,
 	  sizeof(struct trunk_mma_pair_arguments) },
+	{ DS41F_KERNEL_GROUPS_HALF,
+	  FLOW_COUNTED(trunk_relaxed_bfloat16_arguments, values_offset), false,
+	  0 },
 	{ TRUNK_MMA_WIDE_KERNEL,
 	  FLOW_COUNTED(trunk_relaxed_bfloat16_arguments, values_offset), false,
 	  0 },
@@ -338,6 +341,10 @@ static const struct flow_idle {
 	const char *function;
 	uint32_t offset_at;
 } flow_idles[] = {
+	/* The in-place conversion carries the product's output in the
+     * record. Only the next launch accesses it. */
+	{ DS41F_KERNEL_GROUPS_HALF,
+	  FLOW_AT(trunk_relaxed_bfloat16_arguments, output_offset) },
 	FLOW_IDLE(FLOW_SCORES_STEM, output_offset),
 	FLOW_IDLE(DS41F_KERNEL_ATTENTION_CORE_SOFTMAX, queries_offset),
 	FLOW_IDLE(DS41F_KERNEL_ATTENTION_CORE_SOFTMAX, output_offset),
@@ -457,10 +464,12 @@ static uint32_t flow_array_at(const struct flow_card *own, uint64_t offset,
 		const enum ds41f_array array = flow_arrays[held].array;
 		*start_out = own->plan->cards[own->card].array_offset[array];
 		const uint32_t capacity = own->plan->limits.row_capacity;
-		const uint64_t rows = array == DS41F_ARRAY_HEADS &&
-						      own->plan->heads_narrow ?
-					      ds41f_site_rows(capacity) :
-					      capacity;
+		const uint64_t rows =
+			own->plan->half_scratch && ds41f_half_array(array) ?
+				capacity / DS41F_CHUNK_HALVES :
+			array == DS41F_ARRAY_HEADS && own->plan->heads_narrow ?
+				ds41f_site_rows(capacity) :
+				capacity;
 		if (*start_out != PROGRAM_NOWHERE && offset >= *start_out &&
 		    offset - *start_out < rows * flow_row_bytes[array])
 			return held;
@@ -496,7 +505,7 @@ static struct flow_place flow_place_of(const struct flow_card *own,
 			       flow_is_packed(launch, access);
 	const uint64_t row_bytes =
 		is_compact ? own->stage->compact.byte_count /
-				     own->plan->limits.row_capacity :
+				     own->stage->channel_rows :
 			     flow_row_bytes[flow_arrays[place.held].array] /
 				     (is_packed ? FLOW_PACKED_IN_A_ROW : 1u);
 	place.first = (uint32_t)((place.offset - start) / row_bytes);
@@ -785,6 +794,40 @@ flow_cone_is_judged(const struct flow_card *own,
 	return is_judged;
 }
 
+/* Fixed shapes keep the general kernel's record and its reads and writes. The reduction's name
+ * starts with the product's stem too. */
+static const char *
+flow_record_name(const struct test_host_memory_backend_kernel *kernel)
+{
+	const char *const name = kernel->function_name;
+	if (kernel->argument_byte_count ==
+		    TRUNK_RELAXED_QUANTIZED_ARGUMENT_BYTES &&
+	    (strcmp(name, DS41F_KERNEL_DRAFT_TILE_QKV) == 0 ||
+	     strcmp(name, DS41F_KERNEL_DRAFT_TILE_WO_B) == 0))
+		return KERNEL_ORDERED_WIDE_QUANTIZED_SMALL;
+	if (kernel->argument_byte_count ==
+		    TRUNK_RELAXED_REDUCE_ARGUMENT_BYTES &&
+	    strncmp(name, TRUNK_MMA_RUN_REDUCE_STEM,
+		    strlen(TRUNK_MMA_RUN_REDUCE_STEM)) == 0)
+		return KERNEL_RELAXED_REDUCE;
+	if (kernel->argument_byte_count ==
+		    TRUNK_RELAXED_BFLOAT16_ARGUMENT_BYTES &&
+	    strncmp(name, TRUNK_MMA_RUN_STEM, strlen(TRUNK_MMA_RUN_STEM)) == 0)
+		return TRUNK_MMA_WIDE_KERNEL;
+	if (kernel->argument_byte_count ==
+		    sizeof(struct trunk_ordered_pair_arguments) &&
+	    strcmp(name, DS41F_KERNEL_PAIR_PRODUCT) == 0)
+		return DS41F_KERNEL_ORDERED_PAIR;
+	if (kernel->argument_byte_count ==
+		    TRUNK_RELAXED_BFLOAT16_ARGUMENT_BYTES &&
+	    (strcmp(name, DS41F_KERNEL_RANK_QUERY) == 0 ||
+	     strcmp(name, DS41F_KERNEL_RANK_OUTPUT) == 0 ||
+	     strcmp(name, DS41F_KERNEL_QUERY_PRODUCT) == 0 ||
+	     strcmp(name, DS41F_KERNEL_GROUPS_PRODUCT) == 0))
+		return KERNEL_ORDERED_WIDE_BFLOAT16_SMALL;
+	return ds41f_test_usual_name(name);
+}
+
 /* The reads of the card's launches that find rows of another hidden row (the header's contract), with one change. */
 static void flow_walk(const struct execution_program *program,
 		      const struct ds41f_plan *plan,
@@ -819,7 +862,7 @@ static void flow_walk(const struct execution_program *program,
 		kernel = prepared;
 		(void)snprintf(kernel.function_name,
 			       sizeof(kernel.function_name), "%s",
-			       ds41f_test_usual_name(prepared.function_name));
+			       flow_record_name(&prepared));
 		uint32_t row = flow_step_row(own, launch, kernel.function_name);
 		if (row != FLOW_NO_ROW) {
 			row += change.launch == index &&

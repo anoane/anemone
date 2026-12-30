@@ -112,7 +112,7 @@
  *     The wide instances of the two trunk products (trunk_linear_quantized_wide_<S>,
  *     trunk_linear_bfloat16_wide_<S>) have the block and shared memory of their thin instance, and grid[0] its
  *     tiles times n, any n from 1 to the groups of 8 rows (row_count / 8 rounded up).
- *   - A wide trunk launch takes its thin instance's record with a row_count of up to LINEAR_WIDE_MOST_ROWS.
+ *   - A wide trunk launch takes its thin instance's record with a row_count of up to STEP_HALF_MOST_ROWS.
  *     Group g is rows 8 g .. 8 g + 7 (the last group fewer); of grid[0] = tiles times n, block b computes tile b / n
  *     for the groups b % n, b % n + n, .., one after the other, each exactly as the thin instance computes a launch
  *     of those rows alone. So every output has the thin instance's bits, whatever n. linear.c prepares the n of the
@@ -281,7 +281,7 @@ struct expert_row_sum_cone_arguments {
 
 /* kernel_trunk_linear, trunk_linear_quantized_<S>: y = W x for one or two matrices stored as
  * WEIGHT_FORMAT_E4M3_SCALED, of one input_size, and rows 0 .. row_count - 1 of quantized vectors; row_count
- * is 1 to LINEAR_MAXIMUM_ROWS (trunk_linear_quantized_wide_<S>: to LINEAR_WIDE_MOST_ROWS).
+ * is 1 to LINEAR_MAXIMUM_ROWS (trunk_linear_quantized_wide_<S>: to STEP_HALF_MOST_ROWS).
  * Matrix m takes the tiles from the first one's on; output_size[1] is 0 where
  * there is one matrix, and its offsets are then not read. A tile of either has the bits it has in a launch of its
  * matrix alone.
@@ -301,7 +301,7 @@ struct trunk_linear_quantized_arguments {
 };
 
 /* kernel_trunk_linear, trunk_linear_bfloat16_<S>: the same product for rows that are not quantized, row_count
- * as above (trunk_linear_bfloat16_wide_<S>: to LINEAR_WIDE_MOST_ROWS). The
+ * as above (trunk_linear_bfloat16_wide_<S>: to STEP_HALF_MOST_ROWS). The
  * outputs are cut into segment_count equal runs, each a whole number of tiles, and run i multiplies the values
  * i * input_size .. (i + 1) * input_size - 1 of a row: 1 for an ordinary matrix, the number of groups for one that
  * is block-diagonal over groups.

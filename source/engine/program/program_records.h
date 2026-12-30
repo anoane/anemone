@@ -95,6 +95,24 @@ struct step_model_numbers {
 	program_limits_identity limits_identity; /* NULL: no words */
 };
 
+/* The short fitted widths keep all upper rows, so their live interval
+ * may extend down to the previous width plus one. Suffix-only programs
+ * must keep the original granule bound. */
+#define PROGRAM_QUARTER_ROWS (STEP_WIDE_MOST_ROWS / 4u)
+#define PROGRAM_THREE_QUARTER_ROWS (STEP_WIDE_MOST_ROWS - PROGRAM_QUARTER_ROWS)
+#define PROGRAM_EIGHTH_ROWS (PROGRAM_QUARTER_ROWS / 2u)
+static inline uint32_t program_full_padding(uint32_t rows, bool fitted)
+{
+	if (fitted && rows == PROGRAM_QUARTER_ROWS)
+		return PROGRAM_EIGHTH_ROWS - 1u;
+	if (fitted &&
+	    (rows == STEP_HALF_MOST_ROWS || rows == PROGRAM_THREE_QUARTER_ROWS))
+		return PROGRAM_QUARTER_ROWS - 1u;
+	return (rows == PROGRAM_THREE_QUARTER_ROWS ? PROGRAM_EIGHTH_ROWS :
+						     STEP_FULL_GRANULE_ROWS) -
+	       1u;
+}
+
 /* prefill_cone_skip's value for the cone of a prompt's last row alone (a margin of 0) */
 #define PROGRAM_CONE_SKIP_TIGHT 2u
 
@@ -351,6 +369,10 @@ struct execution_program {
 	/* of a thin program: the sessions its draft tail drafts for in one step; from 2 on their rounds lie in a table
 	 * by session slot at round_offset, else one round does (0 and 1 alike). A BATCH program's: its verifiers */
 	uint32_t draft_sessions;
+	/* Dedicated FULL variant. A lone prompt ends one row after its live prefix, with at most
+	 * program_full_padding(row_count, fitted_padding) inactive rows. Sums and gathers rely on both bounds. */
+	bool padded_full;
+	bool fitted_padding;
 };
 
 /* The sessions that draw in one step of a pipeline which several share (draft_sessions of a thin program) */

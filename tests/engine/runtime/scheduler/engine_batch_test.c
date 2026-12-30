@@ -1010,12 +1010,17 @@ static struct menu menu_begin(const struct menu *whole, uint32_t count,
 static void menu_run(const struct trace *solo, const struct menu *menu,
 		     uint32_t users)
 {
-	static struct trace traces[OWNERS];
+	static struct trace traces[STEP_BATCH_EXTENDED_SESSIONS];
 	const uint32_t last = menu->count - 1u;
 	test_batch_set_menu(menu->count, menu->rows, menu->verifiers);
 	test_batch_set_draft_costs(0, menu->costs);
 	struct inference_engine *const engine =
 		open_engine(users, menu->rows[last], DRAFTS, CONTEXT);
+	if (menu->count == 1u &&
+	    menu->rows[0] == STEP_BATCH_EXTENDED_SESSIONS &&
+	    menu->verifiers[0] == STEP_BATCH_EXTENDED_SESSIONS)
+		REQUIRE(engine->draft_positions == 0 &&
+			engine->description.speculative_depth == 0);
 	test_batch_set_step_delay(0);
 	memset(traces, 0, sizeof(traces));
 	test_batch_hold_first_step(true);
@@ -1049,9 +1054,10 @@ static void menus_run(void)
 		  { 1, 2, 4, 4, 4, 4, 8, 8 },
 		  { 14300, 18800, 19700, 26300, 30500, 37400, 44000, 55500 } }
 	};
-	static struct trace solo[OWNERS];
+	static struct trace solo[STEP_BATCH_EXTENDED_SESSIONS];
 	const struct draft_policy_record saved_policy = policy;
-	for (uint32_t owner = 0; owner < OWNERS; owner++) {
+	for (uint32_t owner = 0; owner < STEP_BATCH_EXTENDED_SESSIONS;
+	     owner++) {
 		struct inference_engine *const engine =
 			open_engine(1, 1, 0, CONTEXT);
 		test_batch_set_step_delay(0);
@@ -1070,6 +1076,13 @@ static void menus_run(void)
 					menu_begin(&whole[index], count, users);
 				menu_run(solo, &begun, users);
 			}
+	static const struct menu extended = { 4,
+					      { 8, 32, 48, 64 },
+					      { 4, 16, 16, 16 },
+					      { 19700, 44000, 55500, 67000 } };
+	menu_run(solo, &extended, STEP_BATCH_EXTENDED_SESSIONS);
+	static const struct menu anchors = { 1, { 16 }, { 16 }, { 0 } };
+	menu_run(solo, &anchors, STEP_BATCH_EXTENDED_SESSIONS);
 	test_batch_set_menu(0, NULL, NULL);
 	test_batch_set_draft_costs(0, NULL);
 	policy = saved_policy;

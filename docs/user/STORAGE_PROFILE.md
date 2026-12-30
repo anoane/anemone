@@ -130,7 +130,7 @@ Without a profile the TP load reads exactly as before.
 
 `--stage=engram` runs the Engram stage alone. It tunes serving's step I/O, the path that reads the n-gram tables'
 blocks from the drives when the Engram fit puts tables on disk (`--engram_step_io`, the default for disk Engram on
-PP5, PP5_A4NX, TP4_PRO, TP4_EXL3 and TP4_FITQ), through serving's own code (`engram_steps` over the drives' I/O rings):
+PP5, PP5_A4NX, PP5_FITQ2, PP4_FITQ2, TP4_PRO, TP4_EXL3, TP4_FITQ and TP4_FITQ2), through serving's own code (`engram_steps` over the drives' I/O rings):
 
 ```sh
 anemone autotune /srv/model.anemone --stage=engram --tokens=/srv/prompt1_ids.u32 --tokens=/srv/prompt2_ids.u32 --profile=/srv/runtime/storage-profile.json
@@ -153,8 +153,8 @@ anemone autotune /srv/model.anemone --stage=engram --tokens=/srv/prompt1_ids.u32
   ([anoane/anemone-ds41f1017-golden](https://huggingface.co/datasets/anoane/anemone-ds41f1017-golden)), one
   messages file a prompt. The rows come from the pack's hashing constants, as serving computes them. The profile
   records the files' digest, cases, tokens, rows and distinct blocks, never a token.
-- **Points.** Each point opens a flight of serving's shape (9 steps of 1024 slots, serving's read limit), with its
-  I/O threads pinned where serving pins them when the arm pins, and replays the trace at seven levels: D1, D2, D4 and
+- **Points.** Each point opens a flight in the shape of one serving pipeline (9 steps of 1024 slots, serving's read
+  limit), with its I/O threads pinned where serving pins them when the arm pins, and replays the trace at seven levels: D1, D2, D4 and
   D8 (1, 2, 4 and 8 streams of 8-token decode steps), P1 and P2 (1 and 2 streams of 1024-token prefill chunks) and M
   (4 decode streams beside a prefill stream, the decode recorded). Every stream replays the trace once from its own
   first case; a level stops after 4 s. A step records the time to its first table's rows (table 0 is read at layer 1,
@@ -209,13 +209,14 @@ point, as for the load stage.
   the arms left out.
 
 The section is a candidate: `"enabled":0,"qualification":"candidate"`. `anemone autotune PACK --stage=engram
---qualify` enables it once it names this pack, these copies and serving's flight shape. When the default holds,
+--qualify` enables it once it names this pack, these copies and the flight shape of one of serving's step pipelines
+(9 steps of 1,024 rows; a serve keeps records for two pipelines, and the profile's shape stays that of one). When the default holds,
 enabling it changes nothing; when another arm wins, enable it only after a serving check of that arm (PP5 and
 TP4_PRO with `--engram_ram_percent=0`, every stream identical to all-RAM).
 
 Serving applies an enabled section where step I/O starts, only while tables are read from disk (`--engram_ram_percent`
 below 100, by the knob or the fit) and only while it names this pack, exactly the disk store's copies by their device
-keys in their order (`--engram_sources` naming other copies makes it stale) and serving's flight shape. Each
+keys in their order (`--engram_sources` naming other copies makes it stale) and that flight shape. Each
 parameter is taken from its knob when one is given, then from the section, then from the default; the RAM share is
 never the section's. The startup line `engram step io: N copies, T threads a copy (knob|profile|profile =
 default|default), spin S us (...), pin P (...), ...` says which applied, and then `engram section applied` or `engram

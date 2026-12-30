@@ -12,6 +12,7 @@
 #include <unistd.h>
 
 #include "engine/program/step_records.h"
+#include "engine/runtime/scheduler/front_end_seam.h"
 
 #define AXIS_DECIMAL_BASE 10 /* knob values are decimal */
 
@@ -25,7 +26,8 @@ enum {
 	AXIS_FALLBACK_WORDS_MOST = 4,
 	/* 8 a row's bounds, a BATCH rerun's wide rows (AXIS_BATCH_WIDE_SETTING), twelve of the split's own words
 	 * (split_words) and the row's fallback knobs */
-	AXIS_BOUND_WORDS_MOST = 21 + AXIS_FALLBACK_WORDS_MOST
+	AXIS_FRONT_WORDS = 3, /* width, math and joined tail */
+	AXIS_BOUND_WORDS_MOST = 21 + AXIS_FALLBACK_WORDS_MOST + AXIS_FRONT_WORDS
 };
 enum axis_index { AXIS_CATEGORY, AXIS_EXACTNESS, AXIS_CONCURRENCY, AXIS_FOCUS };
 #define AXIS_PLACEMENT_OPTION "--placement="
@@ -180,7 +182,8 @@ static const char *final_value(const char *option,
 
 /* The policy of the GPU split named split where it runs another split's axis rows (gpu_splits.h axes_of); NULL: its
  * rows are its own */
-static const struct model_split_support *borrowed_rows_support(const char *split)
+static const struct model_split_support *
+borrowed_rows_support(const char *split)
 {
 	const struct gpu_split *const row = gpu_split_named(split);
 	return row != NULL && row->axes_of != NULL ?
@@ -270,8 +273,8 @@ static const char *row_hold(const struct axis_choice *choice, const char *split)
 	const struct model_split_support *const support =
 		borrowed_rows_support(split);
 	return support != NULL && support->axis_exact_refusal != NULL &&
-			       strcmp(choice->value[AXIS_EXACTNESS],
-				      "exact") == 0 ?
+			       strcmp(choice->value[AXIS_EXACTNESS], "exact") ==
+				       0 ?
 		       support->axis_exact_refusal :
 		       choice->hold;
 }
@@ -514,6 +517,21 @@ static void selection_log(const struct axis_arguments_record *arguments,
 	(void)fprintf(stream, " weight_family=%s\n", arguments->weight_family);
 }
 
+/* The split's conditional settings precede the borrowed row. Its own source line yields their keys. */
+static void front_source_log(const struct axis_arguments_record *arguments,
+			     FILE *stream)
+{
+	for (unsigned index = 0; index < arguments->front_count; index++) {
+		const char *const word =
+			arguments->values[AXIS_OPTION_START + index];
+		(void)fprintf(stream, " %.*s", (int)strcspn(word, "="), word);
+	}
+	if (arguments->dropped_bit != 0)
+		(void)fprintf(stream,
+			      " (dropped bit %u for narrower --wide_rows)",
+			      arguments->dropped_bit);
+}
+
 /* The knobs each axis value inserted: a source line's keys without the ones
  * the user gave explicitly, each applied bound after its key, then the line's
  * note (an inactive-draft note: dropped when the final speculation is on). A
@@ -524,6 +542,25 @@ static void sources_log(const struct axis_arguments_record *arguments,
 	const bool serving = strcmp(arguments->values[1], "serve") == 0;
 	const char *line = serving ? arguments->choice->sources :
 				     arguments->choice->generate_sources;
+	static const char fast[] = "exactness=fast:";
+	const struct model_split_support *const front =
+		borrowed_rows_support(arguments->gpu_split);
+	const bool has_front = front != NULL && front->front_card_key != NULL &&
+			       arguments->front_count != 0;
+	const bool fast_front =
+		has_front &&
+		strcmp(arguments->choice->value[AXIS_EXACTNESS], "fast") == 0;
+	if (has_front && (!fast_front || strstr(line, fast) == NULL)) {
+		const char *const key = front->front_card_key;
+		(void)fputs("axes from ", stream);
+		if (fast_front)
+			(void)fputs(fast, stream);
+		else
+			(void)fprintf(stream, "%.*s:", (int)strcspn(key, "="),
+				      key);
+		front_source_log(arguments, stream);
+		(void)fputc('\n', stream);
+	}
 	while (line[0] != '\0') {
 		const char *end = strchr(line, '\n');
 		const char *last = end != NULL ? end : line + strlen(line);
@@ -544,7 +581,12 @@ static void sources_log(const struct axis_arguments_record *arguments,
 			if (bytes < sizeof(option)) {
 				memcpy(option, cursor, bytes);
 				option[bytes] = '\0';
-				if (!explicit_key(option,
+				if (!explicit_key(
+					    option,
+					    AXIS_OPTION_START +
+						    (int)arguments->front_count,
+					    arguments->values) &&
+				    !explicit_key(option,
 						  arguments->explicit_count,
 						  arguments->explicit_values)) {
 					if (!printed)
@@ -580,6 +622,12 @@ static void sources_log(const struct axis_arguments_record *arguments,
 				}
 			}
 			cursor = space != NULL ? space + 1 : note;
+		}
+		if (fast_front && strncmp(line, fast, strlen(fast)) == 0) {
+			if (!printed)
+				(void)fprintf(stream, "axes from %s", fast);
+			front_source_log(arguments, stream);
+			printed = true;
 		}
 		/* The inactive-draft note goes only when the final
 		 * speculation is on (an explicit --speculative=0 keeps it). */
@@ -953,6 +1001,65 @@ bool scheduling_help_asked(int count, char *const *values)
 	       strcmp(values[AXIS_OPTION_START], "--help-scheduling") == 0;
 }
 
+/* The front's width overrides the row's, including on a BATCH rerun. A narrower width given by hand
+ * leaves out the upper pass and its join. Explicit math and join options still go through admission. */
+static unsigned front_settings(const struct model_split_support *split,
+			       bool card, bool serving,
+			       struct axis_arguments_record *result,
+			       char *words, char **expanded)
+{
+	const bool fast =
+		strcmp(result->choice->value[AXIS_EXACTNESS], "fast") == 0;
+	if (split == NULL || split->front_card_key == NULL || (!card && !fast))
+		return 0;
+	bool given = false;
+	const char *const rows = final_value("--wide_rows=", result->choice,
+					     serving, result->explicit_count,
+					     result->explicit_values, &given);
+	const bool wide = !given || strtoul(rows, NULL, AXIS_DECIMAL_BASE) ==
+					    split->front_rows;
+	/* Explicit sharing applies only on the BATCH pass of a serve. */
+	const char *const share = final_value(
+		"--prefill_shared_chunks=", result->choice, serving,
+		result->explicit_count, result->explicit_values, &given);
+	const char *const batch =
+		serving && share != NULL &&
+				strtoul(share, NULL, AXIS_DECIMAL_BASE) != 0 ?
+			final_value("--batch_rows=", result->choice, serving,
+				    result->explicit_count,
+				    result->explicit_values, &given) :
+			NULL;
+	const bool sharing = batch != NULL &&
+			     strtoul(batch, NULL, AXIS_DECIMAL_BASE) != 0;
+	const uint32_t math = card ? split->front_card_fast : split->front_fast;
+	const struct {
+		const char *key;
+		uint32_t value;
+	} settings[] = { { "--wide_rows=", split->front_rows },
+			 { fast ? split->front_math_key : NULL,
+			   wide ? math : math & ~split->front_upper },
+			 { fast && wide && !sharing ? "--prefill_join_tail=" :
+						      NULL,
+			   PREFILL_JOIN_UPPER } };
+	_Static_assert(sizeof(settings) / sizeof(settings[0]) ==
+			       AXIS_FRONT_WORDS,
+		       "front word storage");
+	for (unsigned index = 0; index < AXIS_FRONT_WORDS; index++) {
+		const char *const key = settings[index].key;
+		if (key == NULL || explicit_key(key, result->explicit_count,
+						result->explicit_values))
+			continue;
+		if (key == split->front_math_key && !wide)
+			result->dropped_bit = math & split->front_upper;
+		char *const word = words + (size_t)result->front_count *
+						   AXIS_BOUND_WORD_BYTES;
+		(void)snprintf(word, AXIS_BOUND_WORD_BYTES, "%s%u", key,
+			       settings[index].value);
+		expanded[AXIS_OPTION_START + result->front_count++] = word;
+	}
+	return result->front_count;
+}
+
 bool axis_expand(int count, char **values, struct axis_arguments_record *result)
 {
 	if (result == NULL || count < 1 || values == NULL)
@@ -1052,10 +1159,19 @@ bool axis_expand(int count, char **values, struct axis_arguments_record *result)
 	/* a model without an EXL3 split (exl3_split NULL) takes its default split, whose family then refuses */
 	if (split == NULL)
 		split = weights != NULL && strcmp(weights, "exl3") == 0 &&
-				profiles()->exl3_split != NULL ?
+					profiles()->exl3_split != NULL ?
 				profiles()->exl3_split :
 				profiles()->default_split;
 	const bool serving = strcmp(values[1], "serve") == 0;
+	const struct model_split_support *const share_split =
+		borrowed_rows_support(split);
+	const bool front_card =
+		share_split != NULL && share_split->front_card_key != NULL &&
+		explicit_key(share_split->front_card_key, count, values);
+	/* The separate card needs the BATCH decoder cap. Capture has a single session and no BATCH heads. */
+	if (front_card && result->selected[AXIS_CONCURRENCY] == NULL &&
+	    strcmp(values[1], "capture") != 0)
+		result->selected[AXIS_CONCURRENCY] = "multiple";
 	result->choice = split_row(result, split);
 	if (result->choice == NULL && result->selected_count == 0)
 		return rerun_unused(
@@ -1205,7 +1321,9 @@ bool axis_expand(int count, char **values, struct axis_arguments_record *result)
 	memcpy(storage + settings_bytes + 1u, serve, serve_bytes);
 	storage[settings_bytes + 1u + serve_bytes] = '\0';
 	char *const words = storage + settings_bytes + 1u + serve_bytes + 1u;
-	unsigned words_used = 0;
+	unsigned words_used = front_settings(share_split, front_card, serving,
+					     result, words, expanded);
+	result->inserted_count = words_used;
 	/* a BATCH rerun (or its oracle) with the row's fallback knobs: those words the user's own, behind the user's
 	 * options (fallback_open bounds them), so every knob check below reads them */
 	char **given = NULL;
@@ -1237,7 +1355,7 @@ bool axis_expand(int count, char **values, struct axis_arguments_record *result)
 		option_end = given_count;
 		values = given;
 	}
-	int expanded_count = AXIS_OPTION_START;
+	int expanded_count = AXIS_OPTION_START + (int)result->front_count;
 	expanded[0] = values[0];
 	expanded[1] = values[1];
 	char *save = NULL;
@@ -1251,7 +1369,10 @@ bool axis_expand(int count, char **values, struct axis_arguments_record *result)
 			free(storage);
 			return false;
 		}
-		if (names_other_cards(split, setting) ||
+		if (explicit_key(setting,
+				 AXIS_OPTION_START + (int)result->front_count,
+				 expanded) ||
+		    names_other_cards(split, setting) ||
 		    (serving &&
 		     split_key_taken(split, result->choice, setting)))
 			continue;
@@ -1294,8 +1415,6 @@ bool axis_expand(int count, char **values, struct axis_arguments_record *result)
 			result->inserted_count++;
 		}
 	}
-	const struct model_split_support *const share_split =
-		borrowed_rows_support(split);
 	bool given_share = false;
 	const char *const share =
 		serving && share_split != NULL &&
@@ -1511,6 +1630,20 @@ static void borrowed_rows_help(FILE *stream)
 			(void)fputs(
 				"  no --card_order and no --layout: its four cards and its cuts are its own\n",
 				stream);
+		const struct model_split_support *const support =
+			borrowed_rows_support(gpu_splits[split].name);
+		if (support != NULL && support->front_card_key != NULL)
+			(void)fprintf(
+				stream,
+				"  %sN or exactness=fast gives --wide_rows=%u\n"
+				"  exactness=fast gives %s%u (%u with %sN) and --prefill_join_tail=%u\n"
+				"  fewer rows omit bit %u and the join\n",
+				support->front_card_key, support->front_rows,
+				support->front_math_key, support->front_fast,
+				support->front_card_fast,
+				support->front_card_key,
+				(unsigned)PREFILL_JOIN_UPPER,
+				support->front_upper);
 		for (const struct axis_split_word *own =
 			     split_words(gpu_splits[split].name);
 		     own != NULL && own->here != NULL; own++)

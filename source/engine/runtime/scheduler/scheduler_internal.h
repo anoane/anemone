@@ -197,7 +197,7 @@ struct inference_engine {
 	uint32_t lead_chunks_in_turn; /* prefill_lead_chunks: the lead prompt's chunks in its current turn */
 	uint32_t decode_rounds_left; /* remaining ordinary rounds in a sliced-prefill burst */
 	uint32_t head_bypass_steps; /* prefill_order_wait: the steps of a head other than the oldest prompt in a row */
-	/* The sessions of a full BATCH step, 1 to STEP_BATCH_MAXIMUM_SESSIONS: a row for each, and with the device's
+	/* The sessions of a full BATCH step, up to STEP_BATCH_EXTENDED_SESSIONS: a row each, and with the device's
 	 * draft a draft walk (step_batch_sessions). Each one that draws may ask for a draft, so with one more a step
 	 * could come that no program holds, which ends every request. More slots than these take turns. */
 	uint32_t batch_step_sessions;
@@ -273,6 +273,13 @@ void engine_live_step(struct inference_engine *engine,
  * round that did not fit stays in *left_ns for the next chunk, so the share holds on average. */
 uint32_t engine_burst_rounds(uint32_t rounds, uint32_t share, uint64_t chunk_ns,
 			     uint64_t round_ns, uint64_t *left_ns);
+/* Mode 3 only, after admission and the cap beside a writer. */
+void engine_upper_plan(const struct inference_engine *engine,
+		       struct command_cursor *cursor);
+/* The full step of a lone cold prompt, or zero to keep its ordinary cut. */
+uint32_t engine_cold_chunk_rows(const struct inference_engine *engine,
+				const struct command_cursor *cursor,
+				uint32_t rows);
 /* Exact plan: only whole-granule chunks obey prefill_chunk_limit; the reference tail retains its own forms. */
 uint32_t engine_exact_chunk_rows(const struct inference_engine *engine,
 				 enum program_kind kind, uint32_t rows,
@@ -424,6 +431,11 @@ uint32_t engine_cone_start(const struct inference_engine *engine,
 			   const struct generation_command_record *command);
 bool is_cancelled(struct inference_engine *engine, uint32_t session_slot);
 uint32_t command_end(const struct generation_command_record *command);
+
+/* The BATCH head's shared chunk, or zero to keep its own program. A forecast only fills the rows. */
+uint32_t engine_batch_shared_chunk(struct inference_engine *engine,
+				   uint32_t head, struct flight *flight,
+				   bool forecast);
 
 /* A shortest-first prompt order's candidate (scheduler_flights.c prompt_order_pick): its prompt's granules left and in
  * all, its command's turn, its last head chunk's turn (command_cursor.head_chunk_turn; 0: none yet). */

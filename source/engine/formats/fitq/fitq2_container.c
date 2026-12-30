@@ -46,6 +46,7 @@
 
 /* The strings of a record that name other things: its parts in the shard, its input signs */
 struct record_names {
+	bool used;
 	struct json_value name, sign_in, parts[FITQ2_PARTS];
 };
 struct shard_text {
@@ -58,6 +59,8 @@ struct reading {
 	struct record_names *names; /* a record's */
 	struct shard_text *shard_texts;
 	struct json_value model_type;
+	const struct fitq2_expert_shape *experts;
+	bool partial;
 	uint64_t manifest_bytes;
 	struct sha256_stream weights; /* the text of weights_sha256 */
 	result_status status;
@@ -639,6 +642,36 @@ static bool shards_read(struct reading *reading, struct json_value shards)
 	return reading->status == STATUS_OK;
 }
 
+/* A layer set may stand beside the original only if it names every layer in order, without the ends. */
+static bool all_layers(struct reading *reading, struct json_value partial)
+{
+	const struct fitq2_expert_shape *const shape = reading->experts;
+	struct json_value key, layers, item;
+	size_t cursor = partial.begin;
+	if (shape == NULL || shape->module == NULL || !shape->layers ||
+	    !shape->per_layer || !is_kind(partial, '{') ||
+	    !json_next(partial, &cursor, &key, &layers) ||
+	    !is_word(key, "layers") || !is_kind(layers, '[') ||
+	    items_of(partial) != 1u)
+		return refuse(
+			reading, STATUS_UNSUPPORTED,
+			MANIFEST_NAME
+			": a part of a model (expected only meta.partial.layers)");
+	cursor = layers.begin;
+	for (uint32_t layer = 0; layer < shape->layers; layer++) {
+		uint32_t value = 0;
+		if (!json_next(layers, &cursor, NULL, &item) ||
+		    !count32_of(item, &value) || value != layer)
+			return refuse(
+				reading, STATUS_UNSUPPORTED,
+				"meta.partial.layers: expected layer %" PRIu32,
+				layer);
+	}
+	return !json_next(layers, &cursor, NULL, &item) ||
+	       refuse(reading, STATUS_UNSUPPORTED,
+		      "meta.partial.layers: too many layers");
+}
+
 static bool meta_read(struct reading *reading, struct json_value meta,
 		      struct json_value *tensor_digests_out)
 {
@@ -660,7 +693,10 @@ static bool meta_read(struct reading *reading, struct json_value meta,
 			": meta lacks a key of version 2 or holds sizes or stats");
 	if (!signature_holds(reading, values[META_SIGNATURE]))
 		return false;
-	if (!is_null(values[META_PARTIAL]) || !is_null(values[META_TRIM]))
+	reading->partial = !is_null(values[META_PARTIAL]);
+	if (reading->partial && !all_layers(reading, values[META_PARTIAL]))
+		return false;
+	if (!is_null(values[META_TRIM]))
 		return refuse(
 			reading, STATUS_UNSUPPORTED,
 			MANIFEST_NAME
@@ -842,6 +878,13 @@ static bool record_read(struct reading *reading, struct json_value name,
 			      shown(values[KEY_KIND]));
 	const struct kind_rule *const rule = &kinds[kind];
 	record->kind = (enum fitq2_kind)kind;
+	if (reading->partial &&
+	    !(kind == FITQ2_SIGNS && is_word(values[KEY_ROLE], "signs")) &&
+	    !(kind == FITQ2_PACKED && is_word(values[KEY_ROLE], "experts")))
+		return refuse(
+			reading, STATUS_UNSUPPORTED,
+			"meta.partial: %.*s is no packed expert or input signs",
+			shown_bytes(name), shown(name));
 	if ((mask | (rule->keys & KEY(SIGN_IN))) != rule->keys)
 		return refuse(
 			reading, STATUS_CORRUPT_PACK,
@@ -1001,6 +1044,55 @@ static bool names_close(struct reading *reading)
 		record->sign_in = (uint32_t)(signs - container->records);
 	}
 	return true;
+}
+
+/* Check even the layers a placement might keep original. Record names are unique. */
+static bool experts_present(struct reading *reading)
+{
+	const struct fitq2_expert_shape *const shape = reading->experts;
+	const struct fitq2_container *const container = &reading->container;
+	uint32_t matrices = 0;
+	for (uint32_t layer = 0; layer < shape->layers; layer++)
+		for (uint32_t expert = 0; expert < shape->per_layer; expert++) {
+			static const char *const projections[] = { "down",
+								   "gate_up" };
+			for (uint32_t part = 0; part < COUNT_OF(projections);
+			     part++) {
+				char name[FITQ2_PROBLEM_BYTES];
+				(void)snprintf(name, sizeof(name),
+					       "layers.%" PRIu32 ".%s.%" PRIu32
+					       ".%s",
+					       layer, shape->module, expert,
+					       projections[part]);
+				const struct fitq2_record *const r =
+					fitq2_container_find(container, name);
+				if (r == NULL || r->kind != FITQ2_PACKED ||
+				    r->layer != (int32_t)layer ||
+				    r->inputs != (part == 0 ? shape->inner :
+							      shape->hidden) ||
+				    r->outputs !=
+					    (part == 0 ?
+						     shape->hidden :
+						     shape->inner +
+							     shape->inner) ||
+				    r->sign_in == FITQ2_NO_RECORD ||
+				    container->records[r->sign_in].layer !=
+					    r->layer)
+					return refuse(
+						reading, STATUS_CORRUPT_PACK,
+						"meta.partial: missing or invalid %s",
+						name);
+				reading->names[r->sign_in].used = true;
+				matrices++;
+			}
+		}
+	for (uint32_t i = 0; i < container->record_count; i++)
+		if (container->records[i].kind == FITQ2_SIGNS &&
+		    reading->names[i].used)
+			matrices++;
+	return matrices == container->record_count ||
+	       refuse(reading, STATUS_UNSUPPORTED,
+		      "meta.partial: unexpected tensors beside the experts");
 }
 
 /* ---- the shards ---- */
@@ -1262,22 +1354,32 @@ static bool folder_read(struct reading *reading, const char *folder_path)
 			      " is not of FITQ's container version 2");
 	if (!meta_read(reading, values[META], &digests) ||
 	    !records_read(reading, values[TENSORS], digests) ||
-	    !names_close(reading) || !parts_count(reading))
+	    !names_close(reading) ||
+	    (reading->partial && !experts_present(reading)) ||
+	    !parts_count(reading))
 		return false;
 	for (uint32_t shard = 0; shard < reading->container.shard_count;
-	     shard++)
+	     shard++) {
 		if (!shard_open(reading, folder_path, shard))
 			return false;
+		if (reading->partial &&
+		    !reading->container.shards[shard].is_present)
+			return refuse(
+				reading, STATUS_CORRUPT_PACK,
+				"meta.partial: missing shard %s",
+				reading->container.shards[shard].file_name);
+	}
 	return true;
 }
 
 result_status fitq2_container_open(const char *folder_path,
+				   const struct fitq2_expert_shape *experts,
 				   struct fitq2_container *container_out,
 				   char problem[FITQ2_PROBLEM_BYTES])
 {
 	if (folder_path == NULL || container_out == NULL || problem == NULL)
 		return STATUS_INVALID_ARGUMENT;
-	struct reading reading = { .problem = problem };
+	struct reading reading = { .problem = problem, .experts = experts };
 	const bool is_read = folder_read(&reading, folder_path);
 	free(reading.names);
 	free(reading.shard_texts);

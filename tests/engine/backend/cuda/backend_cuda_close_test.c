@@ -24,6 +24,7 @@
 
 #include "common/hooks.h"
 #include "engine/backend/backend_seam.h"
+#include "engine/backend/copy_records.h"
 #include "engine/topology/machine_topology.h"
 
 #define CARDS MACHINE_MOST_CARDS
@@ -72,6 +73,7 @@ static uint32_t stream_count;
 static enum stream_state made_state; /* the next streams' */
 static int64_t device_blocks, registered_blocks, retained_contexts;
 static int64_t reserved_ranges, memory_handles, mapped_runs;
+static const void *copy_host;
 static unsigned int registered_flags; /* the last block's */
 static CUdeviceptr word_places[WORD_HALVES];
 static unsigned int
@@ -257,6 +259,7 @@ CUresult CUDAAPI cuMemsetD32Async(CUdeviceptr to, unsigned int value,
 CUresult CUDAAPI cuMemcpyHtoDAsync(CUdeviceptr to, const void *from,
 				   size_t byte_count, CUstream stream)
 {
+	copy_host = from;
 	return to != 0 && from != NULL && byte_count != 0 && stream != NULL ?
 		       CUDA_SUCCESS :
 		       CUDA_ERROR_INVALID_VALUE;
@@ -282,6 +285,83 @@ CUresult CUDAAPI cuMemsetD8Async(CUdeviceptr to, unsigned char value,
 	return to != 0 && value == 0 && byte_count != 0 && stream != NULL ?
 		       CUDA_SUCCESS :
 		       CUDA_ERROR_INVALID_VALUE;
+}
+
+/* Record the edges and CPU addresses the backend hands the graph driver. */
+enum copy_node { SEND_A, READ_A, SEND_B, READ_B, AFTER_READS, COPY_NODES };
+#define COPY_PART (HALF_BLOCK / 2u)
+static struct {
+	uint32_t edges[COPY_NODES];
+	const void *from[COPY_NODES];
+	void *to[COPY_NODES];
+	unsigned int count;
+} copies;
+
+CUresult CUDAAPI cuGraphCreate(CUgraph *graph, unsigned int flags)
+{
+	memset(&copies, 0, sizeof(copies));
+	void *const address = &copies;
+	*graph = address;
+	return flags == 0 ? CUDA_SUCCESS : CUDA_ERROR_INVALID_VALUE;
+}
+
+CUresult CUDAAPI cuGraphAddMemcpyNode(CUgraphNode *node, CUgraph graph,
+				      const CUgraphNode *dependencies,
+				      size_t count, const CUDA_MEMCPY3D *copy,
+				      CUcontext context)
+{
+	const uint32_t i = copies.count;
+	if (graph == NULL || context == NULL || i >= COPY_NODES ||
+	    copy->WidthInBytes != COPY_PART || copy->Height != 1 ||
+	    copy->Depth != 1)
+		return CUDA_ERROR_INVALID_VALUE;
+	for (size_t dep = 0; dep < count; dep++) {
+		uint32_t found = 0;
+		while (found < i &&
+		       (const void *)dependencies[dep] != &copies.edges[found])
+			found++;
+		if (found == i)
+			return CUDA_ERROR_INVALID_VALUE;
+		copies.edges[i] |= 1u << found;
+	}
+	if (copy->srcMemoryType == CU_MEMORYTYPE_HOST &&
+	    copy->dstMemoryType == CU_MEMORYTYPE_DEVICE)
+		copies.from[i] = copy->srcHost;
+	else if (copy->srcMemoryType == CU_MEMORYTYPE_DEVICE &&
+		 copy->dstMemoryType == CU_MEMORYTYPE_HOST)
+		copies.to[i] = copy->dstHost;
+	else
+		return CUDA_ERROR_INVALID_VALUE;
+	void *const edge = &copies.edges[i];
+	*node = edge;
+	copies.count++;
+	return CUDA_SUCCESS;
+}
+
+CUresult CUDAAPI cuGraphInstantiateWithFlags(CUgraphExec *executable,
+					     CUgraph graph,
+					     unsigned long long flags)
+{
+	void *const address = &copies;
+	*executable = address;
+	return graph != NULL && flags == 0 ? CUDA_SUCCESS :
+					     CUDA_ERROR_INVALID_VALUE;
+}
+
+CUresult CUDAAPI cuGraphUpload(CUgraphExec executable, CUstream stream)
+{
+	return executable != NULL && stream != NULL ? CUDA_SUCCESS :
+						      CUDA_ERROR_INVALID_VALUE;
+}
+
+CUresult CUDAAPI cuGraphExecDestroy(CUgraphExec executable)
+{
+	return executable != NULL ? CUDA_SUCCESS : CUDA_ERROR_INVALID_VALUE;
+}
+
+CUresult CUDAAPI cuGraphDestroy(CUgraph graph)
+{
+	return graph != NULL ? CUDA_SUCCESS : CUDA_ERROR_INVALID_VALUE;
 }
 
 /* an elastic arena's memory: a reserved range, its runs created and mapped */
@@ -624,6 +704,79 @@ static void exchange_run(void)
 			       (uint64_t)(uintptr_t)inside + MAPPED_DISTANCE &&
 		       word_places[high] == word_places[low] + sizeof(uint32_t),
 	       "it holds the card's own address of that byte");
+	struct kernel_launch launch = { .kernel = BACKEND_COPY,
+					.argument_byte_count =
+						EXCHANGE_COPY_ARGUMENT_BYTES };
+	struct exchange_copy_arguments copy = {
+		.source = { word, 0 },
+		.destination = { EXCHANGE_OWN_ARENA, 0 },
+		.byte_count = HALF_BLOCK
+	};
+	memcpy(launch.argument, &copy, sizeof(copy));
+	expect(backend_cuda_value.launch_run(card, &launch, 1) == STATUS_OK &&
+		       copy_host == inside,
+	       "H2D uses the host address behind the word");
+	copy.source.offset++;
+	memcpy(launch.argument, &copy, sizeof(copy));
+	expect(backend_cuda_value.launch_run(card, &launch, 1) ==
+		       STATUS_INVALID_ARGUMENT,
+	       "H2D stays within the attached suffix");
+	copy.destination = (struct exchange_place){ word, 0 };
+	copy.source.offset = 0;
+	memcpy(launch.argument, &copy, sizeof(copy));
+	expect(backend_cuda_value.launch_run(card, &launch, 1) ==
+		       STATUS_INVALID_ARGUMENT,
+	       "two host endpoints refused");
+	copy.source = (struct exchange_place){ EXCHANGE_OWN_ARENA, 0 };
+	copy.byte_count--;
+	copy.destination.offset++;
+	memcpy(launch.argument, &copy, sizeof(copy));
+	expect(backend_cuda_value.launch_run(card, &launch, 1) == STATUS_OK &&
+		       copy_host == inside + 1u,
+	       "D2H uses the host destination offset");
+	/* Two independent runs, then a join. An upload need not wait for
+	 * the reply to its predecessor. Inspect both graph directions. */
+	struct kernel_launch nodes[COPY_NODES];
+	for (uint32_t i = 0; i < COPY_NODES; i++) {
+		const bool down = i == READ_A || i >= READ_B;
+		const struct exchange_place local = { EXCHANGE_OWN_ARENA,
+						      i * COPY_PART };
+		const struct exchange_place host = { word, i < SEND_B ?
+								   0 :
+								   COPY_PART };
+		copy = (struct exchange_copy_arguments){ down ? host : local,
+							 down ? local : host,
+							 COPY_PART };
+		nodes[i] = launch;
+		memcpy(nodes[i].argument, &copy, sizeof(copy));
+	}
+	nodes[READ_A].reply = LAUNCH_REPLY;
+	nodes[READ_B].reply = LAUNCH_REPLY_JOIN;
+	uint32_t graph = 0;
+	expect(backend_cuda_value.graph_capture(card, nodes, READ_B, &graph) ==
+			       STATUS_INVALID_ARGUMENT &&
+		       backend_cuda_value.graph_capture(
+			       card, &nodes[SEND_B], AFTER_READS - SEND_B,
+			       &graph) == STATUS_INVALID_ARGUMENT,
+	       "a reply needs both ends");
+	nodes[SEND_B].branch = LAUNCH_SIDE;
+	expect(backend_cuda_value.graph_capture(card, nodes, COPY_NODES,
+						&graph) ==
+		       STATUS_INVALID_ARGUMENT,
+	       "a reply stays within its run");
+	nodes[SEND_B].branch = LAUNCH_CHAIN;
+	expect(backend_cuda_value.graph_capture(card, nodes, COPY_NODES,
+						&graph) == STATUS_OK &&
+		       copies.count == COPY_NODES &&
+		       copies.edges[SEND_A] == 0 &&
+		       copies.edges[READ_A] == 1u &&
+		       copies.edges[SEND_B] == 1u &&
+		       copies.edges[READ_B] ==
+			       ((1u << READ_A) | (1u << SEND_B)) &&
+		       copies.edges[AFTER_READS] == (1u << READ_B) &&
+		       copies.to[SEND_A] == inside &&
+		       copies.from[READ_A] == inside,
+	       "graph copies overlap until the join");
 	expect(closed(card, 0), "the card closes");
 	backend_cuda_value.exchange_free(staging);
 	expect(registered_blocks == EXCHANGE_AND_STAGING,

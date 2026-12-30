@@ -380,6 +380,67 @@ static bool router_rows_measured(uint32_t rows)
 	return index < count;
 }
 
+/* Reuse the checked dense launch and append its reduction. Each rank computes all rows. */
+MUST_CHECK static result_status prompt_router(struct ds41f_builder *b,
+					      struct kernel_launch *launch,
+					      uint64_t weights, uint64_t input,
+					      uint64_t output)
+{
+	const struct linear_range scratch =
+		b->plan->cards[b->card].math_workspace;
+	if (scratch.byte_count < DS41F_ROUTE_SCRATCH(b->rows) ||
+	    scratch.byte_offset > b->arena ||
+	    scratch.byte_count > b->arena - scratch.byte_offset ||
+	    ds41f_slots(b, 1) == NULL)
+		return STATUS_INVALID_ARGUMENT;
+	const bool tall = b->rows > DS41F_ROUTE_SMALL &&
+			  b->rows % DS41F_ROUTE_TALL == 0;
+	const uint32_t m = tall ? DS41F_ROUTE_TALL : DS41F_MATH_ROWS;
+	const uint32_t parts = b->rows <= DS41F_ROUTE_SHORT ?
+				       DS41F_ROUTE_SHORT_PARTS :
+				       DS41F_ROUTE_PARTS;
+	const struct ds41f_math_arguments a = { weights, input,
+						output,	 scratch.byte_offset,
+						b->rows, parts };
+	prepare_launch_fill(launch, tall ? b->math_tall : b->math_small,
+			    b->rows / m,
+			    DS41F_EXPERTS / DS41F_ROUTE_OUTPUTS * parts,
+			    DS41F_MATH_THREADS, 0, &a, sizeof(a));
+	prepare_launch_fill(launch + 1, b->math_reduce,
+			    b->rows * DS41F_EXPERTS / DS41F_ROUTE_THREADS, 1,
+			    DS41F_ROUTE_THREADS, 0, &a, sizeof(a));
+	return DS41F_OK;
+}
+
+/* Replace the checked site product. Scratch is private to the card. In split_layer only a peer
+ * sum runs beside this half, never another site. The finish writes the ordinary mix array. */
+MUST_CHECK static result_status prompt_mix(struct ds41f_builder *b,
+					   struct kernel_launch *launch,
+					   uint64_t weights, uint64_t input,
+					   uint64_t output)
+{
+	const struct linear_range scratch =
+		b->plan->cards[b->card].math_workspace;
+	if (scratch.byte_count < DS41F_MIX_SCRATCH(b->rows) ||
+	    scratch.byte_offset > b->arena ||
+	    scratch.byte_count > b->arena - scratch.byte_offset ||
+	    ds41f_slots(b, DS41F_MIX_EXTRA_LAUNCHES) == NULL)
+		return STATUS_INVALID_ARGUMENT;
+	const struct ds41f_math_arguments a = { weights, input,
+						output,	 scratch.byte_offset,
+						b->rows, 0 };
+	prepare_launch_fill(launch, b->math_expand,
+			    DS41F_MIX_WEIGHTS / DS41F_EXPAND_THREADS, 1,
+			    DS41F_EXPAND_THREADS, 0, &a, sizeof(a));
+	prepare_launch_fill(launch + 1, b->math_mix, b->rows / DS41F_MATH_ROWS,
+			    DS41F_MIX_SLICES, DS41F_MATH_THREADS, 0, &a,
+			    sizeof(a));
+	prepare_launch_fill(launch + DS41F_MIX_EXTRA_LAUNCHES, b->math_finish,
+			    b->rows / DS41F_MIX_FINISH_ROWS, 1,
+			    DS41F_EXPAND_THREADS, 0, &a, sizeof(a));
+	return DS41F_OK;
+}
+
 /* A dense product; with cone_layer (a full program's decoder layer) and a wide launch, DENSE_CONE_ROWS. */
 MUST_CHECK result_status ds41f_dense_cone(struct ds41f_builder *b,
 					  const struct ds41f_tensor *weights,
@@ -419,6 +480,29 @@ MUST_CHECK result_status ds41f_dense_cone(struct ds41f_builder *b,
 	struct kernel_launch *const launch = ds41f_slots(b, 1);
 	const result_status status =
 		dense_linear_prepare(&description, b->arena, &b->dense, launch);
+	if (status == DS41F_OK && b->math_small != BACKEND_NO_KERNEL &&
+	    b->rows % DS41F_MATH_ROWS == 0 && !is_float32 && flags == 0 &&
+	    shape->input_size == DS41F_HIDDEN &&
+	    shape->output_size == DS41F_EXPERTS &&
+	    output_type == DS41F_ELEMENT_F32 && output_scale == 1.0f)
+		return prompt_router(b, launch, weights->stored.byte_offset,
+				     rows.byte_offset, output.byte_offset);
+	if (status == DS41F_OK && flags == DENSE_ROW_SCALE && is_float32 &&
+	    output_type == DS41F_ELEMENT_F32 &&
+	    shape->input_size == DS41F_HIDDEN * DS41F_STREAMS &&
+	    shape->output_size == DS41F_MIXES) {
+		if (b->math_mix != BACKEND_NO_KERNEL &&
+		    b->rows % DS41F_MATH_ROWS == 0 && output_scale == 1.0f)
+			return prompt_mix(b, launch,
+					  weights->stored.byte_offset,
+					  rows.byte_offset, output.byte_offset);
+		if (b->mix_kernel != BACKEND_NO_KERNEL &&
+		    b->rows == DS41F_PROMPT_ROWS) {
+			launch->kernel = b->mix_kernel;
+			launch->grid[0] = DS41F_MIXES / DS41F_MIX_BLOCK_OUTPUTS;
+			launch->grid[1] = b->rows / DS41F_MIX_BLOCK_ROWS;
+		}
+	}
 	if (status == DS41F_OK &&
 	    b->staged_router_kernel != BACKEND_NO_KERNEL &&
 	    launch->kernel ==
@@ -553,7 +637,16 @@ MUST_CHECK result_status ds41f_trunk_of(
 		if (status == DS41F_OK)
 			ds41f_step_shell_draft(b, launch);
 	}
-	return DS41F_THEN(trunk_cone(b, launch));
+	status = DS41F_THEN(trunk_cone(b, launch));
+	if (status == DS41F_OK &&
+	    b->query_product_kernel != BACKEND_NO_KERNEL &&
+	    launch->kernel ==
+		    b->relaxed.ordered_wide_quantized[RELAXED_TILE_SMALL] &&
+	    b->rows == DS41F_PROMPT_ROWS && second == NULL &&
+	    first->shape.input_size == DS41F_QUERY_RANK &&
+	    first->shape.output_size == DS41F_PROMPT_HEAD_VALUES)
+		launch->kernel = b->query_product_kernel;
+	return status;
 }
 
 MUST_CHECK result_status ds41f_trunk(struct ds41f_builder *b,
@@ -664,10 +757,108 @@ struct linear_range ds41f_site_workspace(const struct ds41f_builder *b,
 		       own;
 }
 
+/* Convert the rows in place at their last use. The old launch becomes the conversion, its copy the product. */
+MUST_CHECK static result_status half_launches(struct ds41f_builder *b,
+					      struct kernel_launch *launch,
+					      uint32_t product, uint32_t width)
+{
+	/* Both launches keep the site's cone, branch and priority. The projection consumes the converted rows. */
+	launch->kernel = product;
+	const result_status placed = ds41f_put(b, launch);
+	launch->kernel = b->groups_half_kernel;
+	launch->grid[0] = DS41F_PROMPT_ROWS * width /
+			  (DS41F_HALF_THREADS * DS41F_HALF_VALUES);
+	launch->grid[1] = 1;
+	launch->block[0] = DS41F_HALF_THREADS;
+	launch->dynamic_shared_byte_count = 0;
+	return placed;
+}
+
+/* Keep one expanded layer. The same compact matrix can serve both split halves and
+ * the converted rows can be reused after each product. The graph only overlaps
+ * the chain with a sum, never two products. */
+MUST_CHECK static result_status
+prompt_projection(struct ds41f_builder *b, struct kernel_launch *launch,
+		  const struct linear_trunk_bfloat16_description *p)
+{
+	static const struct {
+		uint32_t inputs, outputs, groups;
+		uint64_t offset;
+	} forms[DS41F_PROJECT_MATRICES] = {
+		{ DS41F_QUERY_RANK, DS41F_RANK_HEAD_VALUES, 1, 0 },
+		{ DS41F_GROUP_INPUTS, DS41F_RANK_GROUP_VALUES,
+		  DS41F_PROJECT_GROUPS, DS41F_QB_BYTES },
+		{ DS41F_RANK_GROUP_VALUES, DS41F_HIDDEN, 1,
+		  DS41F_QB_BYTES + DS41F_OA_BYTES }
+	};
+	const uint32_t k = p->matrix.shape.input_size,
+		       n = p->matrix.shape.output_size, g = p->segment_count;
+	uint32_t i = 0;
+	while (i < DS41F_PROJECT_MATRICES &&
+	       (forms[i].inputs != k || forms[i].outputs != n ||
+		forms[i].groups != g))
+		i++;
+	if (i == DS41F_PROJECT_MATRICES)
+		return DS41F_OK;
+	const struct ds41f_card *const card = &b->plan->cards[b->card];
+	const struct linear_range w = card->math_weights,
+				  x = card->math_workspace;
+	if (w.byte_count < DS41F_PROJECT_BYTES || w.byte_offset > b->arena ||
+	    w.byte_count > b->arena - w.byte_offset ||
+	    x.byte_count < DS41F_PROJECT_VALUES(p->row_count) ||
+	    x.byte_offset > b->arena || x.byte_count > b->arena - x.byte_offset)
+		return STATUS_INVALID_ARGUMENT;
+	const uint64_t from = p->matrix.stored.byte_offset;
+	const bool expand = b->expanded_from[b->card][i] != from + 1u;
+	const uint32_t pieces =
+		(p->row_count + DS41F_PROJECT_LIMIT - 1u) / DS41F_PROJECT_LIMIT;
+	if (ds41f_slots(b, pieces * DS41F_PROJECT_STEPS - (expand ? 0u : 1u)) ==
+	    NULL)
+		return STATUS_INVALID_ARGUMENT;
+	struct ds41f_projection_arguments a = { from,
+						p->values.byte_offset,
+						p->output.byte_offset,
+						w.byte_offset + forms[i].offset,
+						x.byte_offset,
+						0,
+						k,
+						n,
+						g };
+	if (expand) {
+		prepare_launch_fill(launch++, b->math_weights,
+				    n * k / DS41F_EXPAND_WEIGHTS, 1,
+				    DS41F_EXPAND_THREADS, 0, &a, sizeof(a));
+		b->expanded_from[b->card][i] = from + 1u;
+	}
+	for (uint32_t left = p->row_count; left != 0; left -= a.rows) {
+		a.rows = left < DS41F_PROJECT_LIMIT ? left :
+						      DS41F_PROJECT_LIMIT;
+		prepare_launch_fill(launch++, b->math_values,
+				    a.rows * g * k / DS41F_EXPAND_VALUES, 1,
+				    DS41F_EXPAND_THREADS, 0, &a, sizeof(a));
+		prepare_launch_fill(
+			launch++, b->math_project,
+			(a.rows + DS41F_PROJECT_ROWS - 1u) / DS41F_PROJECT_ROWS,
+			n / DS41F_PROJECT_OUTPUTS, DS41F_MATH_THREADS,
+			DS41F_PROJECT_SHARED, &a, sizeof(a));
+		a.input += (uint64_t)a.rows * g * k * sizeof(uint16_t);
+		a.output += (uint64_t)a.rows * n * sizeof(uint16_t);
+	}
+	return DS41F_OK;
+}
+
+static bool project_rows(const struct ds41f_builder *b,
+			 const struct linear_trunk_bfloat16_description *p)
+{
+	return b->math_project != BACKEND_NO_KERNEL &&
+	       b->tensor_layer != NULL && p->row_count % DS41F_MATH_ROWS == 0 &&
+	       p->matrix.weight_format == WEIGHT_FORMAT_E4M3_SCALED;
+}
+
 /* Preserve the BF16 inputs of EXL3 attention, with the sibling's four ordered product slices. */
 MUST_CHECK result_status ds41f_exl3_trunk_bfloat16(
 	struct ds41f_builder *b, const struct ds41f_tensor *matrix,
-	struct linear_range values, struct linear_range output)
+	struct linear_range values, struct linear_range output, bool last_read)
 {
 	const struct linear_trunk_bfloat16_description description = {
 		.matrix = { matrix->stored, matrix->shape,
@@ -706,7 +897,23 @@ MUST_CHECK result_status ds41f_exl3_trunk_bfloat16(
 		status == DS41F_OK ?
 			ds41f_trunk_mma_wide_rows(b, launch, &description) :
 			status;
-	return wide == DS41F_OK ? trunk_cone(b, launch) : wide;
+	const result_status prepared =
+		wide == DS41F_OK ? trunk_cone(b, launch) : wide;
+	if (prepared == DS41F_OK && project_rows(b, &description))
+		return prompt_projection(b, launch, &description);
+	if (prepared != DS41F_OK || !last_read ||
+	    b->rank_query_kernel == BACKEND_NO_KERNEL ||
+	    b->rows != DS41F_PROMPT_ROWS ||
+	    launch->kernel !=
+		    b->relaxed.ordered_wide_bfloat16[RELAXED_TILE_SMALL])
+		return prepared;
+	const uint32_t inputs = matrix->shape.input_size,
+		       outputs = matrix->shape.output_size;
+	if (inputs == DS41F_QUERY_RANK && outputs == DS41F_RANK_HEAD_VALUES)
+		return half_launches(b, launch, b->rank_query_kernel, inputs);
+	if (inputs == DS41F_RANK_GROUP_VALUES && outputs == DS41F_HIDDEN)
+		return half_launches(b, launch, b->rank_output_kernel, inputs);
+	return prepared;
 }
 
 /* The attention output's grouped product (wo_a, block-diagonal over the groups), trunk_mma where it applies. */
@@ -732,7 +939,22 @@ ds41f_groups_product(struct ds41f_builder *b,
 					      CMP_ORDER_REFERENCE ?
 			ds41f_trunk_mma_wide_rows(b, launch, groups) :
 			status;
-	return wide == DS41F_OK ? trunk_cone(b, launch) : wide;
+	if (wide != DS41F_OK)
+		return wide;
+	const result_status prepared = trunk_cone(b, launch);
+	if (prepared == DS41F_OK && project_rows(b, groups))
+		return prompt_projection(b, launch, groups);
+	if (prepared != DS41F_OK ||
+	    b->groups_product_kernel == BACKEND_NO_KERNEL ||
+	    launch->kernel !=
+		    b->relaxed.ordered_wide_bfloat16[RELAXED_TILE_SMALL] ||
+	    b->rows != DS41F_PROMPT_ROWS ||
+	    groups->segment_count != DS41F_OUTPUT_GROUPS ||
+	    groups->matrix.shape.input_size != DS41F_GROUP_INPUTS ||
+	    groups->matrix.shape.output_size != DS41F_WIDEST_ROW)
+		return prepared;
+	return half_launches(b, launch, b->groups_product_kernel,
+			     DS41F_PROMPT_HEAD_VALUES);
 }
 
 /* A site's launches (ds41f_hyper_connection.h) for the rows the next launches take, into launches. */

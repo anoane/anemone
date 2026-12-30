@@ -83,6 +83,10 @@
 #define STEP_MOST_PINNED_EXPERT_BYTES \
 	(64ull << 30u) /* page-locked host experts: a 64 GiB card's worth */
 #define STEP_PIPELINE_MOST 8u /* steps in flight at once */
+/* The Engram step records (engram_step_create) of one driver at most: its own, for steps without a pipeline, and one a
+ * slot of its pipeline. A serve's driver and its decode lane's take them from one flight. */
+#define STEP_DRIVER_ENGRAM_RECORDS (1u + STEP_PIPELINE_MOST)
+#define STEP_SERVE_ENGRAM_RECORDS (2u * STEP_DRIVER_ENGRAM_RECORDS)
 
 struct step_driver;
 
@@ -137,6 +141,13 @@ MUST_CHECK result_status
 step_groups_attach(struct step_driver *driver,
 		   const struct step_companion_program *programs,
 		   uint32_t program_count, uint32_t members);
+
+/* An independent graph on another card for this program's four-member
+ * front. Attach after graph preparation, before any steps. The caller
+ * keeps the card and graph open until the driver ends. */
+MUST_CHECK result_status step_auxiliary_attach(
+	struct step_driver *driver, const struct execution_program *program,
+	struct device_card *card, uint32_t graph);
 
 /* After a groups attach: each card's submissions of a group from a thread of its own (a launcher a card), the step's
  * thread waiting for all of them before the group's hand-offs and waits; the same launches on each card in the same
@@ -522,15 +533,21 @@ MUST_CHECK result_status step_pool_host_attach(struct step_driver *driver,
 	1024u /* --session_host_copy's tokens a download: about 3 MiB in all, once in some 170 decode rounds */
 /* A slot whose ranges were written by other than its steps (a load, a clone, a page-in): the copy holds none of it. */
 void step_pool_host_reset(struct step_driver *driver, uint32_t session_slot);
-/* The bytes the host copy downloaded so far (0 without one). Any thread. */
+/* The pool has a host copy reserved at startup. A pause and resume need no file in that case. */
+bool step_pool_host_holds(const struct step_driver *driver);
+/* The bytes the host copy transferred so far (0 without one). Any thread. */
 uint64_t step_pool_host_bytes(const struct step_driver *driver);
 /* Lowers each card's budget to the granules one session of token_count tokens holds there (--session_pool_tokens:
  * the pool backs at most that many tokens of sessions a card, as a block-count override bounds a paged cache);
  * after the attach, before the first step. INVALID_ARGUMENT without a pool or with 0 tokens. */
 MUST_CHECK result_status step_pool_cap(struct step_driver *driver,
 				       uint32_t token_count);
+/* Back the fit's first reach for each served slot before the first step. A failure ends the open. */
+MUST_CHECK result_status step_pool_prime(struct step_driver *driver,
+					 uint32_t slots);
 /* Whether the driver has a pool; then granules_out[card] (card_count entries) the most granules one session of
- * token_count tokens holds on each card, and budgets_out[card] the granules each can back. Immutable once attached. */
+ * token_count tokens holds on each card, and budgets_out[card] the granules each can back. Both exclude the
+ * first reaches already paid for by step_pool_prime. Immutable while serving. */
 bool step_pool_need(const struct step_driver *driver, uint32_t token_count,
 		    uint64_t *granules_out, uint64_t *budgets_out);
 /* How many sessions every card's budget backs at once, the least over the cards, when one holds whole_tokens and every
@@ -549,9 +566,9 @@ MUST_CHECK result_status step_pool_grow(struct step_driver *driver,
  * earlier call's tokens lie below it. INVALID_ARGUMENT past the context. */
 MUST_CHECK result_status step_pool_hold(struct step_driver *driver,
 					uint32_t session_slot, uint32_t reach);
-/* Drops what session_slot holds past token_count tokens and the reach ahead (0: everything). No step of the slot
- * may be in flight; the cards finish their queued work before memory goes back. OK without a pool; a failed driver's
- * failure, its cards left alone. */
+/* Drop past token_count and the reach ahead. At zero keep only a primed reach. No step of the slot may be
+ * in flight. The cards finish their queued work before memory goes back. OK without a pool. A failed driver
+ * returns its failure and leaves the cards alone. */
 MUST_CHECK result_status step_pool_trim(struct step_driver *driver,
 					uint32_t session_slot,
 					uint32_t token_count);
@@ -609,6 +626,11 @@ uint32_t step_cone_rows(const struct step_driver *driver);
 enum cmp_order_code step_cmp_order(const struct step_driver *driver);
 /* The rows of its largest wide program (model_program.h): a front step of exactly that many runs it; 0: none. */
 uint32_t step_wide_rows(const struct step_driver *driver);
+/* A dedicated padded FULL program within its own padding bound. */
+bool step_padded_full_fits(const struct step_driver *driver, uint32_t rows);
+/* A dedicated padded FULL program at every granule up through capacity. */
+bool step_padded_full_ready(const struct step_driver *driver,
+			    uint32_t capacity);
 /* The rows of its largest program of kind (wide, full or explicit batch) of at most most_rows; 0: none. A front step of
  * exactly a wide program's rows runs it; a step of exactly a full program's rows, none a front row and none with
  * logits, runs that and answers no token (a full program has no head, the model's builder). */

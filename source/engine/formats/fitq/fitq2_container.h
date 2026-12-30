@@ -7,8 +7,10 @@
  *   - fitq2_container_open reads the manifest and the shards' headers and no tensor byte. It checks the manifest's
  *     signature and its weights_sha256, every record against its kind's rules, every shard's size and header against
  *     the manifest, and the dtype, the shape and the place of every part.
- *   - A shard that is not in the folder is no error: is_present is false and its parts' byte_offset is 0; who needs one
- *     of them refuses. Every other file that differs is an error.
+ *   - A partial folder is accepted only with the model's expert shape, for its complete set of routed experts and
+ *     their input signs. Its declared layers, tensors and shards must all be present. No trim or ends are accepted.
+ *   - A full manifest can name absent shards. Their is_present is false and their parts have byte_offset zero.
+ *     A reader that needs one of them refuses. Every other file that differs is an error.
  *   - It refuses, with the reason in problem: STATUS_UNSUPPORTED for a part of a model (partial, trim), a required
  *     feature, another container version, and a kind or a code that version 2 does not have (version 1's t2 to t6
  *     among them); STATUS_CORRUPT_PACK for what contradicts the format or a digest; STATUS_INPUT_OUTPUT_ERROR for a
@@ -97,9 +99,15 @@ struct fitq2_container {
 	unsigned char weights_sha256[SHA256_DIGEST_BYTES];
 };
 
+struct fitq2_expert_shape {
+	const char *module; /* NULL without support for an experts-only folder */
+	uint32_t layers, per_layer, hidden, inner;
+};
+
 /* First user: the pack over a FITQ 2.0 folder (fitq2_pack.h). On failure container_out is untouched. */
 MUST_CHECK result_status fitq2_container_open(
-	const char *folder_path, struct fitq2_container *container_out,
+	const char *folder_path, const struct fitq2_expert_shape *experts,
+	struct fitq2_container *container_out,
 	char problem[FITQ2_PROBLEM_BYTES]);
 void fitq2_container_close(struct fitq2_container *container);
 /* What the values of its matrices in a code (FITQ2_PACKED) hold in all, in thousandths of a bit a weight; 0: it has

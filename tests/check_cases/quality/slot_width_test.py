@@ -26,7 +26,9 @@ KINDS = {
              # an overlapped pipeline side's cards, [first_card, card_end) (step_pipeline.c's host copy mask)
              'first_card', 'card_end'),
     'rank or collective member': ('rank', 'ranks', 'group_ranks', 'members', 'source', 'arguments->rank', 'arguments->rank_count',
-                                  'row->rank_count', 'stage->rank_count'),
+                                  'row->rank_count', 'stage->rank_count',
+                                  # the four ranks whose shares a sum card adds, a warp lane each (ds41f_sum_card.cu)
+                                  'DS41F_SUM_RANKS'),
     'storage copy': ('copy', 'copies', 'copies[miss]', 'context->copies', 'read->copy'),
     # a replica layout of one mount (replicas.c's stale receipts, a bit each): below REPLICA_LAYOUTS (3)
     'replica layout': ('layout',),

@@ -1456,7 +1456,7 @@ static void test_wide_rows(void)
                                                             : &wide.quantized.row_count;
         context_text = kind_names[kind];
 	wide_case_make(&wide, kind, LINEAR_WIDE_MOST_ROWS);
-	*row_count = LINEAR_WIDE_MOST_ROWS + 1u;
+	*row_count = STEP_HALF_MOST_ROWS + 1u;
 	wide_case_refused(&wide, ARENA_BYTES, &made_up_kernels, RULE_ROWS, "one row more than a wide launch takes");
         *row_count = 0;
         wide_case_refused(&wide, ARENA_BYTES, &made_up_kernels, RULE_ROWS, "no row");

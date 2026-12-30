@@ -149,8 +149,7 @@ result_status ds41f_attention_state_key_records_prepare(
 	return status;
 }
 
-/* most: LINEAR_MAXIMUM_ROWS, a step's (of qr alone and the queries alone, a chunk's:
- * STEP_WIDE_MOST_ROWS). */
+/* The upper bound depends on which parts of the state a launch writes. */
 static bool rows_are_valid(const char *what, uint32_t row_count, uint32_t most)
 {
     if (row_count == 0 || row_count > most) {
@@ -189,7 +188,7 @@ result_status ds41f_attention_rotation_prepare(
     if (!prepare_kernel_is_prepared(what, kernels->rotation,
 				    DS41F_KERNEL_ATTENTION_ROTATION) ||
 	!prepare_reserved_is_zero(what, description->reserved_zero) ||
-	!rows_are_valid(what, row_count, LINEAR_MAXIMUM_ROWS) ||
+	!rows_are_valid(what, row_count, STEP_WIDE_MOST_ROWS) ||
 	!prepare_ranges_are_valid(what, ranges, COUNT_OF(ranges),
 				  arena_byte_count)) {
 	    return STATUS_INVALID_ARGUMENT;
@@ -328,7 +327,9 @@ static bool layer_is_valid(const char *what,
 			   const struct ds41f_attention_state_kernels *kernels)
 {
     const uint32_t ratio = layer->pool_ratio;
-    if (!rows_are_valid(what, layer->row_count, LINEAR_MAXIMUM_ROWS) ||
+    const bool front = ratio == 1u && layer->head_count == 0;
+    if (!rows_are_valid(what, layer->row_count,
+			front ? STEP_WIDE_MOST_ROWS : LINEAR_MAXIMUM_ROWS) ||
 	!pool_records_are_valid(what, layer, kernels) ||
 	!key_records_are_valid(what, layer->key_records, layer->has_index,
 			       ratio, kernels) ||

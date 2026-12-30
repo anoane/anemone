@@ -77,7 +77,9 @@
  *     round_capacity rounds); a verifier without a DRAFTS row writes no round, and its draft's step area and views
  *     hold no row, so no launch of its draft writes state and the confidence writes nothing.
  *   SLAB_RESULTS: the step's result area one per slab of 8 rows (PROGRAM_BATCH_SLAB_RESULT_BYTES apart).
- *   BATCHED (with ROUND_TABLE): every verifier's draft in one draft. Its layers: one draft step of draft_slabs slab
+ *   BATCHED (with ROUND_TABLE): a group of up to eight consecutive verifiers shares scratch. D and v below are
+ *     the group's live count and local index. Only the choice of the DRAFTS row uses the global verifier ordinal.
+ *     The next group reuses the space after confidence. Its layers: one draft step of draft_slabs slab
  *     blocks (a block and 8 rows each, DS41F_DRAFT_SLAB_STEP_BYTES apart), verifier v's rows draft rows v R ..
  *     v R + R - 1 (R the draft positions), row i in slab block i / 8 at place i % 8; verifier 0 writes every slab
  *     block's header (the step's sequence and its rows of the DRAFTS rows' count D x R). Its positions, position-major
@@ -105,7 +107,9 @@
 #define DS41F_DRAFT_BATCH_MOST_ROWS \
 	64u /* a BATCH step's rows (model_program.h) */
 #define DS41F_DRAFT_BATCH_SLOTS \
-	DS41F_DRAFT_SLAB_ROWS /* BATCHED: a position's verifier slots, the most verifiers */
+	DS41F_DRAFT_SLAB_ROWS /* BATCHED: a position's verifier slots in one group */
+/* The verifier ordinal selects a DRAFTS row in the target step. Scratch is local to its group of eight. */
+#define DS41F_DRAFT_SLOT(verifier) ((verifier) % DS41F_DRAFT_BATCH_SLOTS)
 
 /* Of the step it answers; written: the round's first members, the draft's step area and its views. */
 struct ds41f_verify_matches_arguments {

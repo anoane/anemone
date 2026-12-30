@@ -72,7 +72,6 @@ _Static_assert(
 	DS41F_HEADS_VALUE *DS41F_HEAD_DIMS <= TP_JOIN_MOST_WIDTH,
 	"the attention output's TP join, the model's widest, fits a join row");
 /* half views count from 1 behind the slabs': the second behind the first's block and rows */
-#define SECOND_HALF_VIEW 2u
 /* the chunks whose products of bfloat16 rows write whole words without --core_row_blocks=3 too, as measured */
 #define CHUNK_WORDS_ROWS_LEAST 1024u
 #define CHUNK_WORDS_ROWS_MOST 2048u
@@ -346,9 +345,18 @@ void ds41f_rows_select(struct ds41f_builder *b, uint32_t view,
 					(enum ds41f_array)array,
 					(enum ds41f_rows)ds41f_array_bytes[array]
 						.rows);
+		/* The preceding half has finished its core and output products. A whole
+         * 4,096-row view must never pass a half-sized array to a launch. */
+		const bool shared = b->plan->half_scratch &&
+				    ds41f_half_array(array);
 		const uint64_t into =
+			shared && b->chunk_view != 0 &&
+					b->made->program.padded_full &&
+					b->program_rows > STEP_HALF_MOST_ROWS ?
+				first_row - b->chunk_first :
+			shared ? first_row % (capacity / DS41F_CHUNK_HALVES) :
 			kind == DS41F_ROWS_CHUNK || kind == DS41F_ROWS_SITE ?
-				first_row :
+				 first_row :
 			kind == DS41F_ROWS_SPAN ? first_row % span_rows :
 						  0;
 		const uint64_t array_rows =
@@ -357,15 +365,22 @@ void ds41f_rows_select(struct ds41f_builder *b, uint32_t view,
 				rows;
 		/* an array ds41f_array_rows narrows holds no row past its span's, slab's or site's: a view beyond them
 		 * is no range, so that a launch which would take one is refused at its prepare */
-		const bool beyond = kind != ds41f_array_bytes[array].rows &&
-				    into + array_rows >
-					    (overlaid ?
-						     planned->core_span_rows :
-					     kind == DS41F_ROWS_SPAN ?
-						     ds41f_span_rows(capacity) :
-					     kind == DS41F_ROWS_SITE ?
-						     ds41f_site_rows(capacity) :
-						     ds41f_slab_rows(capacity));
+		const bool beyond =
+			shared ?
+				into + array_rows >
+					capacity / DS41F_CHUNK_HALVES :
+				kind != ds41f_array_bytes[array].rows &&
+					into + array_rows >
+						(overlaid ?
+							 planned->core_span_rows :
+						 kind == DS41F_ROWS_SPAN ?
+							 ds41f_span_rows(
+								 capacity) :
+						 kind == DS41F_ROWS_SITE ?
+							 ds41f_site_rows(
+								 capacity) :
+							 ds41f_slab_rows(
+								 capacity));
 		b->arrays[array] = (struct linear_range){
 			offset == PROGRAM_NOWHERE || beyond ?
 				PROGRAM_NOWHERE :
@@ -381,22 +396,8 @@ void ds41f_rows_select(struct ds41f_builder *b, uint32_t view,
 			DS41F_DRAFT_EMBEDDING_CODES_BYTES :
 			b->arrays[DS41F_ARRAY_DRAFT_EMBEDDING].byte_count;
 	if (view != 0) {
-		/* a half view lies behind the slabs' (VIEW_BYTES apart), the second behind the first's block and
-		 * rows */
-		const uint32_t half =
-			b->half_view_first != 0 && view >= b->half_view_first ?
-				view - b->half_view_first + 1u :
-				0;
-		const uint32_t slabs_before =
-			half != 0 ? b->half_view_first - 1u : view - 1u;
 		b->arrays[DS41F_ARRAY_STEP] = (struct linear_range){
-			planned->array_offset[DS41F_ARRAY_VIEWS] +
-				(uint64_t)slabs_before * DS41F_VIEW_BYTES +
-				(half == SECOND_HALF_VIEW ?
-					 STEP_BLOCK_BYTES_VALUE +
-						 (uint64_t)b->half_rows *
-							 STEP_ROW_BYTES_VALUE :
-					 0u),
+			b->made->views[b->card][view - 1u].block_offset,
 			STEP_BLOCK_BYTES_VALUE +
 				(uint64_t)rows * STEP_ROW_BYTES_VALUE
 		};
@@ -502,18 +503,23 @@ void ds41f_draft_slab_select(struct ds41f_builder *b, uint32_t slab)
 
 /* A wide program's chunk in pieces of at most LINEAR_WIDE_MOST_ROWS rows, a wide trunk launch's: their
  * count, and piece p's rows through the step area (which no launch of a piece reads). */
+static uint32_t piece_rows(const struct ds41f_builder *b)
+{
+	return b->plan->half_scratch && b->chunk_rows > LINEAR_WIDE_MOST_ROWS &&
+			       b->chunk_view != 0 ?
+		       b->chunk_rows :
+		       LINEAR_WIDE_MOST_ROWS;
+}
 uint32_t ds41f_piece_count_of(const struct ds41f_builder *b)
 {
-	return (b->chunk_rows + LINEAR_WIDE_MOST_ROWS - 1u) /
-	       LINEAR_WIDE_MOST_ROWS;
+	return (b->chunk_rows + piece_rows(b) - 1u) / piece_rows(b);
 }
 void ds41f_piece_select(struct ds41f_builder *b, uint32_t piece)
 {
-	const uint32_t first_row = piece * LINEAR_WIDE_MOST_ROWS,
+	const uint32_t first_row = piece * piece_rows(b),
 		       left = b->chunk_rows - first_row;
 	ds41f_rows_select(b, b->chunk_view, b->chunk_first + first_row,
-			  left < LINEAR_WIDE_MOST_ROWS ? left :
-							 LINEAR_WIDE_MOST_ROWS);
+			  left < piece_rows(b) ? left : piece_rows(b));
 }
 
 /* The table of the linear, its experts' kernels those of the plan's scale codes. */
@@ -553,6 +559,16 @@ MUST_CHECK result_status ds41f_card_select(struct ds41f_builder *b,
 	b->arithmetic_class = arithmetic_class;
 	b->unequal_ring_kernel = BACKEND_NO_KERNEL;
 	b->staged_router_kernel = BACKEND_NO_KERNEL;
+	b->math_small = BACKEND_NO_KERNEL;
+	b->math_project = BACKEND_NO_KERNEL;
+	b->math_mix = BACKEND_NO_KERNEL;
+	b->mix_kernel = BACKEND_NO_KERNEL;
+	b->pair_product_kernel = BACKEND_NO_KERNEL;
+	b->rank_query_kernel = BACKEND_NO_KERNEL;
+	b->rank_output_kernel = BACKEND_NO_KERNEL;
+	b->groups_half_kernel = BACKEND_NO_KERNEL;
+	b->groups_product_kernel = BACKEND_NO_KERNEL;
+	b->query_product_kernel = BACKEND_NO_KERNEL;
 	result_status status = experts_kernels_prepare(
 		b, opened, arithmetic_class, &b->linear);
 	status = DS41F_THEN(
@@ -718,6 +734,87 @@ MUST_CHECK result_status ds41f_card_select(struct ds41f_builder *b,
 				 b->backend, opened, DS41F_MODULE_TRUNK_RELAXED,
 				 arithmetic_class, &b->relaxed)) :
 			 status;
+	if (arithmetic_class == ARITHMETIC_CLASS_SM_80 &&
+	    b->plan->cards[card].layers != 0 &&
+	    ds41f_prefill_math(b, DS41F_FAST_DENSE)) {
+		const uint32_t bytes = sizeof(struct ds41f_math_arguments);
+		status = DS41F_THEN(b->backend->kernel_prepare(
+			opened, DS41F_MATH_MODULE, DS41F_MATH_TALL, bytes,
+			&b->math_tall));
+		status = DS41F_THEN(b->backend->kernel_prepare(
+			opened, DS41F_MATH_MODULE, DS41F_MATH_SMALL, bytes,
+			&b->math_small));
+		status = DS41F_THEN(b->backend->kernel_prepare(
+			opened, DS41F_MATH_MODULE, DS41F_MATH_REDUCE, bytes,
+			&b->math_reduce));
+		status = DS41F_THEN(b->backend->kernel_prepare(
+			opened, DS41F_MATH_MODULE, DS41F_MATH_EXPAND, bytes,
+			&b->math_expand));
+		status = DS41F_THEN(b->backend->kernel_prepare(
+			opened, DS41F_MATH_MODULE, DS41F_MATH_MIX, bytes,
+			&b->math_mix));
+		status = DS41F_THEN(b->backend->kernel_prepare(
+			opened, DS41F_MATH_MODULE, DS41F_MATH_FINISH, bytes,
+			&b->math_finish));
+		if (b->plan->cards[card].math_weights.byte_count != 0) {
+			const uint32_t size =
+				sizeof(struct ds41f_projection_arguments);
+			status = DS41F_THEN(b->backend->kernel_prepare(
+				opened, DS41F_MATH_MODULE, DS41F_MATH_WEIGHTS,
+				size, &b->math_weights));
+			status = DS41F_THEN(b->backend->kernel_prepare(
+				opened, DS41F_MATH_MODULE, DS41F_MATH_VALUES,
+				size, &b->math_values));
+			status = DS41F_THEN(b->backend->kernel_prepare(
+				opened, DS41F_MATH_MODULE, DS41F_MATH_PROJECT,
+				size, &b->math_project));
+		}
+	}
+	if (arithmetic_class == ARITHMETIC_CLASS_SM_80 &&
+	    b->program_rows >= DS41F_PROMPT_ROWS &&
+	    b->plan->cards[card].layers != 0) {
+		const uint32_t mask = b->plan->prompt_products;
+		if ((mask & DS41F_PROMPT_MIX) != 0)
+			status = DS41F_THEN(b->backend->kernel_prepare(
+				opened, DS41F_MODULE_DENSE_LINEAR,
+				DS41F_KERNEL_DENSE_MIX, DENSE_ARGUMENT_BYTES,
+				&b->mix_kernel));
+		const bool tensor = b->tp_description != NULL;
+		if (tensor && (mask & DS41F_PROMPT_PAIR) != 0)
+			status = DS41F_THEN(b->backend->kernel_prepare(
+				opened, DS41F_MODULE_TRUNK_RELAXED,
+				DS41F_KERNEL_PAIR_PRODUCT,
+				sizeof(struct trunk_ordered_pair_arguments),
+				&b->pair_product_kernel));
+		if ((mask &
+		     (tensor ? DS41F_PROMPT_HALF : DS41F_PROMPT_GROUPS)) != 0) {
+			status = DS41F_THEN(b->backend->kernel_prepare(
+				opened, DS41F_MODULE_TRUNK_RELAXED,
+				DS41F_KERNEL_GROUPS_HALF,
+				TRUNK_RELAXED_BFLOAT16_ARGUMENT_BYTES,
+				&b->groups_half_kernel));
+			status = DS41F_THEN(b->backend->kernel_prepare(
+				opened, DS41F_MODULE_TRUNK_RELAXED,
+				tensor ? DS41F_KERNEL_RANK_QUERY :
+					 DS41F_KERNEL_GROUPS_PRODUCT,
+				TRUNK_RELAXED_BFLOAT16_ARGUMENT_BYTES,
+				tensor ? &b->rank_query_kernel :
+					 &b->groups_product_kernel));
+			if (tensor)
+				status = DS41F_THEN(b->backend->kernel_prepare(
+					opened, DS41F_MODULE_TRUNK_RELAXED,
+					DS41F_KERNEL_RANK_OUTPUT,
+					TRUNK_RELAXED_BFLOAT16_ARGUMENT_BYTES,
+					&b->rank_output_kernel));
+		}
+		if (b->tp_description == NULL &&
+		    (mask & DS41F_PROMPT_QUERY) != 0)
+			status = DS41F_THEN(b->backend->kernel_prepare(
+				opened, DS41F_MODULE_TRUNK_RELAXED,
+				DS41F_KERNEL_QUERY_PRODUCT,
+				TRUNK_RELAXED_QUANTIZED_ARGUMENT_BYTES,
+				&b->query_product_kernel));
+	}
 	/* --core_row_blocks=3: a chunk's dense products read and write whole words, by kernels in the same places */
 	if (b->plan->core_row_joined && b->slab_count > 1u &&
 	    b->plan->cards[card].core_span_rows != 0 &&

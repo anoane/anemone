@@ -27,8 +27,8 @@
  *     its own). It reports no ticket finished: that is upload_wait's alone.
  *   - A driver error in any of the three fails the card, as backend_cuda.c says of an upload. On a failed card
  *     they answer DEVICE_ERROR behind the refusals of their arguments.
- *   - Beside the driver calls there is one fault point, backend_cuda_kernel_table_full: no build has as many
- *     kernels as a card may prepare.
+ *   - Beside the driver calls there is one fault point, backend_cuda_kernel_table_full. It exercises the
+ *     refusal without depending on the number of distinct functions in a build.
  */
 #include "backend_cuda_card.h"
 #include "common/refusal.h"
@@ -263,7 +263,7 @@ kernel_prepare_entered(const struct device_card *card,
     if (state->kernel_count >= BACKEND_MAXIMUM_KERNELS ||
 	FAULT_POINT(backend_cuda_kernel_table_full)) {
 	    REFUSED("kernel_prepare: the card has prepared %" PRIu32
-		    " kernels and takes no more",
+		    " kernels and takes no more. Reduce the number of fixed-shape kernels or step sizes",
 		    state->kernel_count);
 	    return STATUS_UNSUPPORTED;
     }
@@ -387,28 +387,86 @@ static uint32_t side_mark(uint32_t branch, uint32_t before, CUgraphNode node,
 	return side_count;
 }
 
-/* A copy's place: the card's own arena, or the owner's arena behind an address word peer_connect wrote; false when
- * it does not hold byte_count bytes from the place's offset. */
+/* Resolve the same bounded endpoints for validation, eager submission and
+ * the graph. The only host endpoint is a registered exchange block. */
 static bool copy_place(const struct open_card_state *state,
-		       struct exchange_place place, uint64_t byte_count,
-		       CUdeviceptr *address_out)
+		       struct exchange_place place, uint64_t bytes,
+		       CUdeviceptr *address, bool *host)
 {
-    CUdeviceptr base = state->arena_address;
-    uint64_t limit = state->arena_byte_count;
-    if (place.address_word_offset != EXCHANGE_OWN_ARENA) {
-	    uint32_t entry = 0;
-	    while (entry < state->peer_word_count &&
-		   state->peer_words[entry].word != place.address_word_offset)
-		    entry++;
-	    if (entry == state->peer_word_count)
-		    return false;
-	    base = state->peer_words[entry].address;
-	    limit = state->peer_words[entry].byte_count;
-    }
-    if (place.offset > limit || byte_count > limit - place.offset)
-        return false;
-    *address_out = base + place.offset;
-    return true;
+	CUdeviceptr base = state->arena_address;
+	uint64_t limit = state->arena_byte_count;
+	*host = false;
+	if (place.address_word_offset != EXCHANGE_OWN_ARENA) {
+		uint32_t i = 0;
+		while (i < state->peer_word_count &&
+		       state->peer_words[i].word != place.address_word_offset)
+			i++;
+		if (i == state->peer_word_count)
+			return false;
+		base = state->peer_words[i].address;
+		limit = state->peer_words[i].byte_count;
+		*host = state->peer_words[i].host;
+	}
+	if (place.offset > limit || bytes > limit - place.offset)
+		return false;
+	*address = base + place.offset;
+	return true;
+}
+
+static bool copy_parameters(const struct open_card_state *state,
+			    const struct kernel_launch *launch,
+			    CUDA_MEMCPY3D *parameters)
+{
+	struct exchange_copy_arguments copy;
+	memcpy(&copy, launch->argument, sizeof(copy));
+	const uint64_t bytes = copy.byte_count;
+	CUdeviceptr from, to;
+	bool read_host, write_host;
+	if (bytes == 0 ||
+	    !copy_place(state, copy.source, bytes, &from, &read_host) ||
+	    !copy_place(state, copy.destination, bytes, &to, &write_host))
+		return false;
+	const bool local_from = copy.source.address_word_offset ==
+				EXCHANGE_OWN_ARENA;
+	const bool local_to = copy.destination.address_word_offset ==
+			      EXCHANGE_OWN_ARENA;
+	if ((read_host && !local_to) || (write_host && !local_from) ||
+	    (local_from && local_to && from + bytes > to && to + bytes > from))
+		return false;
+	*parameters = (CUDA_MEMCPY3D){
+		.srcMemoryType = read_host ? CU_MEMORYTYPE_HOST :
+					     CU_MEMORYTYPE_DEVICE,
+		.srcHost = read_host ? (const void *)(uintptr_t)from : NULL,
+		.srcDevice = read_host ? 0 : from,
+		.srcPitch = bytes,
+		.dstMemoryType = write_host ? CU_MEMORYTYPE_HOST :
+					      CU_MEMORYTYPE_DEVICE,
+		.dstHost = write_host ? (void *)(uintptr_t)to : NULL,
+		.dstDevice = write_host ? 0 : to,
+		.dstPitch = bytes,
+		.WidthInBytes = bytes,
+		.Height = 1,
+		.Depth = 1
+	};
+	return true;
+}
+
+static bool copy_queued(const struct open_card_state *state,
+			const struct kernel_launch *launch)
+{
+	CUDA_MEMCPY3D copy;
+	if (!copy_parameters(state, launch, &copy))
+		return false;
+	if (copy.srcMemoryType == CU_MEMORYTYPE_HOST)
+		return DRIVER_CALL(cuMemcpyHtoDAsync, copy.dstDevice,
+				   copy.srcHost, copy.WidthInBytes,
+				   state->stream);
+	if (copy.dstMemoryType == CU_MEMORYTYPE_HOST)
+		return DRIVER_CALL(cuMemcpyDtoHAsync, copy.dstHost,
+				   copy.srcDevice, copy.WidthInBytes,
+				   state->stream);
+	return DRIVER_CALL(cuMemcpyDtoDAsync, copy.dstDevice, copy.srcDevice,
+			   copy.WidthInBytes, state->stream);
 }
 
 /* Whether launch_run may hand a launch to the driver: its kernel is prepared, its record has the kernel's size,
@@ -429,18 +487,8 @@ static bool launch_is_valid(const struct card_launch_limits *limits,
 			0) {
 		    return false;
 	    }
-	    struct exchange_copy_arguments copy;
-	    memcpy(&copy, launch->argument, sizeof(copy));
-	    CUdeviceptr source = 0, destination = 0;
-	    const bool own =
-		    copy.source.address_word_offset == EXCHANGE_OWN_ARENA &&
-		    copy.destination.address_word_offset == EXCHANGE_OWN_ARENA;
-	    return copy.byte_count != 0 &&
-		   copy_place(state, copy.source, copy.byte_count, &source) &&
-		   copy_place(state, copy.destination, copy.byte_count,
-			      &destination) &&
-		   (!own || source + copy.byte_count <= destination ||
-		    destination + copy.byte_count <= source);
+	    CUDA_MEMCPY3D copy;
+	    return copy_parameters(state, launch, &copy);
     }
     if (launch->kernel >= state->kernel_count) {
         return false;
@@ -514,10 +562,23 @@ launches_validate(const struct device_card *card,
 		  const struct kernel_launch *launches, uint32_t launch_count)
 {
     uint32_t valid_count = 0;
+    bool replying = false;
     while (launches != NULL && valid_count < launch_count &&
            launch_is_valid(&card->launch_limits, state, &launches[valid_count])) {
-        valid_count++;
+	    const struct kernel_launch *const next = &launches[valid_count];
+	    if (next->reply != 0 || replying) {
+		    if (valid_count == 0 || next->reply > LAUNCH_REPLY_JOIN ||
+			(next->reply == LAUNCH_REPLY_JOIN && !replying) ||
+			(next->branch != LAUNCH_SIDE &&
+			 next->branch != LAUNCH_CHAIN) ||
+			next->branch != launches[valid_count - 1u].branch)
+			    break;
+		    replying = next->reply != LAUNCH_REPLY_JOIN;
+	    }
+	    valid_count++;
     }
+    if (replying && valid_count == launch_count)
+	    valid_count--; /* a reply must join within its run */
     if (launches == NULL || launch_count == 0 || valid_count < launch_count) {
 	    launch_refused(card, state, launches, launch_count, valid_count);
 	    return STATUS_INVALID_ARGUMENT;
@@ -540,15 +601,7 @@ MUST_CHECK result_status cuda_launch_run(struct device_card *card,
 	 status == STATUS_OK && launch_index < launch_count; launch_index++) {
 	    const struct kernel_launch *const launch = &launches[launch_index];
 	    if (launch->kernel == BACKEND_COPY) {
-		    struct exchange_copy_arguments copy;
-		    memcpy(&copy, launch->argument, sizeof(copy));
-		    CUdeviceptr source = 0, destination = 0; /* checked above */
-		    if (!copy_place(state, copy.source, copy.byte_count,
-				    &source) ||
-			!copy_place(state, copy.destination, copy.byte_count,
-				    &destination) ||
-			!DRIVER_CALL(cuMemcpyDtoDAsync, destination, source,
-				     copy.byte_count, state->stream)) {
+		    if (!copy_queued(state, launch)) {
 			    state->first_failed_ticket =
 				    state->last_ticket_finished + 1;
 			    status = STATUS_DEVICE_ERROR;
@@ -622,7 +675,7 @@ MUST_CHECK result_status cuda_graph_capture(
 	}
 	if (status == STATUS_OK) {
 		const uint32_t graph_index = state->graph_count;
-		CUgraphNode previous = NULL,
+		CUgraphNode previous = NULL, reply = NULL,
 			    fork = NULL; /* the branch's fork */
 		CUgraphNode side_lasts[LAUNCH_MOST_SIDE_RUNS] = {
 			NULL
@@ -666,35 +719,20 @@ MUST_CHECK result_status cuda_graph_capture(
 					previous
 			};
 			size_t depend_count = depends[0] == NULL ? 0u : 1u;
+			if (launch->reply != 0 && reply != NULL)
+				depends[depend_count++] = reply;
+			if (launch->reply == LAUNCH_REPLY_JOIN)
+				reply = NULL;
 			for (uint32_t run = 0;
 			     branch == LAUNCH_JOIN && run < side_count; run++)
 				depends[depend_count++] = side_lasts[run];
 			if (launch->kernel == BACKEND_COPY) {
-				struct exchange_copy_arguments copy;
-				memcpy(&copy, launch->argument, sizeof(copy));
-				CUdeviceptr
-					source = 0,
-					destination =
-						0; /* checked by launches_validate */
-				if (!copy_place(state, copy.source,
-						copy.byte_count, &source) ||
-				    !copy_place(state, copy.destination,
-						copy.byte_count,
-						&destination)) {
+				CUDA_MEMCPY3D parameters;
+				if (!copy_parameters(state, launch,
+						     &parameters)) {
 					is_built = false;
 					break;
 				}
-				const CUDA_MEMCPY3D parameters = {
-					.srcMemoryType = CU_MEMORYTYPE_DEVICE,
-					.srcDevice = source,
-					.srcPitch = copy.byte_count,
-					.dstMemoryType = CU_MEMORYTYPE_DEVICE,
-					.dstDevice = destination,
-					.dstPitch = copy.byte_count,
-					.WidthInBytes = copy.byte_count,
-					.Height = 1,
-					.Depth = 1
-				};
 				CUgraphNode next = NULL;
 				is_built = DRIVER_CALL(
 					cuGraphAddMemcpyNode, &next,
@@ -702,6 +740,10 @@ MUST_CHECK result_status cuda_graph_capture(
 					depend_count == 0 ? NULL : depends,
 					depend_count, &parameters,
 					card->context);
+				if (launch->reply == LAUNCH_REPLY) {
+					reply = next;
+					continue;
+				}
 				side_count = side_mark(branch, before, next,
 						       side_lasts, side_count);
 				previous = next;
@@ -731,6 +773,10 @@ MUST_CHECK result_status cuda_graph_capture(
 					    depend_count, &parameters) &&
 				(launch->priority == 0 || node_hasten(next));
 			has_priority = has_priority || launch->priority != 0;
+			if (launch->reply == LAUNCH_REPLY) {
+				reply = next;
+				continue;
+			}
 			side_count = side_mark(branch, before, next, side_lasts,
 					       side_count);
 			previous = next;

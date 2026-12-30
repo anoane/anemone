@@ -769,9 +769,9 @@ static bool width_is_valid(const char *what, const char *name, uint32_t width)
  * LINEAR_MAXIMUM_ROWS. */
 static bool trunk_rows_are_valid(const char *what, uint32_t row_count)
 {
-	if (row_count == 0 || row_count > LINEAR_WIDE_MOST_ROWS) {
+	if (row_count == 0 || row_count > STEP_HALF_MOST_ROWS) {
 		LOG_ERROR("%s: %" PRIu32 " rows: a trunk launch takes 1 to %u",
-			  what, row_count, LINEAR_WIDE_MOST_ROWS);
+			  what, row_count, STEP_HALF_MOST_ROWS);
 		return false;
 	}
     return true;

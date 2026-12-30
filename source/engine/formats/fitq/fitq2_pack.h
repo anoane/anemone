@@ -60,6 +60,7 @@ enum fitq2_pack_rest {
 /* What a model says of its FITQ 2.0 containers. */
 struct fitq2_pack_model {
 	const char *model_type; /* the containers' */
+	struct fitq2_expert_shape experts;
 	/* false: the containers hold no such matrix, or not one the engine takes from them */
 	bool (*place)(const char *name, uint32_t name_byte_count,
 		      struct fitq2_source *source_out);

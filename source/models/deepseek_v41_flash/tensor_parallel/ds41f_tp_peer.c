@@ -133,7 +133,8 @@ static bool peer_arguments_valid(const struct ds41f_tp2_model *model,
 	    cards == NULL || output == NULL || wait == 0 ||
 	    model->load_attempted || model->ready ||
 	    model->canonical->limits.row_capacity == 0 ||
-	    model->canonical->limits.row_capacity > DS41F_TP_SPLIT_MOST_ROWS)
+	    ds41f_tp_channel_rows(model->canonical->limits.row_capacity) >
+		    DS41F_TP_SPLIT_MOST_ROWS)
 		return false;
 	const bool quad_all = model->description.tensor_layout ==
 			      DS41F_TP_LAYOUT_QUAD_ALL;
@@ -142,9 +143,9 @@ static bool peer_arguments_valid(const struct ds41f_tp2_model *model,
 	if (model->canonical->card_count != card_count)
 		return false;
 	*region_bytes = 0;
-	const uint64_t values =
-		(uint64_t)model->canonical->limits.row_capacity * DS41F_HIDDEN *
-		sizeof(float);
+	const uint64_t values = (uint64_t)ds41f_tp_channel_rows(
+					model->canonical->limits.row_capacity) *
+				DS41F_HIDDEN * sizeof(float);
 	const uint64_t signals = (uint64_t)PEER_MAXIMUM_RANKS *
 				 ORDERED_PUSH_PHASES *
 				 ORDERED_COLLECTIVE_LINE_BYTES;
@@ -169,7 +170,8 @@ static bool peer_arguments_valid(const struct ds41f_tp2_model *model,
 		if (stage == NULL || stage->channels == NULL ||
 		    stage->channel_count == 0 ||
 		    stage->channel_rows <
-			    model->canonical->limits.row_capacity ||
+			    ds41f_tp_channel_rows(
+				    model->canonical->limits.row_capacity) ||
 		    stage->description.card != card ||
 		    (ranks != DS41F_TP2_RANKS && ranks != DS41F_TP4_RANKS) ||
 		    stage->description.rank != card % ranks ||
@@ -198,7 +200,8 @@ static bool peer_arguments_valid(const struct ds41f_tp2_model *model,
 		    args->payload_format != model->description.wire_format ||
 		    args->payload_format > ORDERED_PUSH_BF16 ||
 		    args->element_count !=
-			    model->canonical->limits.row_capacity *
+			    ds41f_tp_channel_rows(
+				    model->canonical->limits.row_capacity) *
 				    DS41F_HIDDEN ||
 		    args->incoming_host_mask != 0 ||
 		    args->step_offset !=
@@ -288,7 +291,9 @@ peer_round(const struct ds41f_tp2_model *model,
 	const bool shared = model->canonical->limits.row_capacity >
 			    LINEAR_MAXIMUM_ROWS;
 	const uint32_t capacity =
-		shared ? model->canonical->limits.row_capacity * DS41F_HIDDEN :
+		shared ? ds41f_tp_channel_rows(
+				 model->canonical->limits.row_capacity) *
+				 DS41F_HIDDEN :
 			 count;
 	const uint64_t bytes = (uint64_t)count * sizeof(float);
 	const uint64_t output_bytes = (uint64_t)capacity * sizeof(float);
@@ -421,7 +426,8 @@ ds41f_tp2_peer_qualify(const struct ds41f_tp2_model *model,
 		return STATUS_UNSUPPORTED;
 	const uint32_t counts[PEER_SIZES] = {
 		DS41F_HIDDEN,
-		model->canonical->limits.row_capacity * DS41F_HIDDEN
+		ds41f_tp_channel_rows(model->canonical->limits.row_capacity) *
+			DS41F_HIDDEN
 	};
 	const uint64_t value_bytes = (uint64_t)counts[1] * sizeof(float);
 	const uint64_t scratch_bytes =

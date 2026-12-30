@@ -233,6 +233,7 @@ command_submitted(struct inference_engine *engine,
 	const bool restores_checkpoint =
 		command->kept_token_count != 0 &&
 		slot->checkpoint_count == command->kept_token_count &&
+		command->kept_token_count >= slot->decoder_from &&
 		slot->reach_count >= command->kept_token_count &&
 		slot->reach_count - command->kept_token_count >
 			engine->model.kept_lag;

@@ -85,6 +85,7 @@
 #include "engine/backend/hold_records.h"
 #include "engine/library/bf16_linear/dense_linear.h"
 #include "models/deepseek_v41_flash/linear/ds41f_linear_records.h"
+#include "models/deepseek_v41_flash/linear/ds41f_prefill_math_records.h"
 #include "engine/library/bf16_linear/dense_linear_records.h"
 #include "models/deepseek_v41_flash/engram/ds41f_engram_rows_records.h"
 #include "common/hooks.h"
@@ -5245,6 +5246,126 @@ no_second_form_expect(const struct model_program_operations *model,
 	}
 }
 
+/* The pipeline's full chunk with --prompt_products. Each grouped product must read its own conversion. */
+static void prompt_products_expect(const struct model_program_operations *model,
+				   struct ds41f_plan *plan,
+				   struct device_card **cards,
+				   struct card_description_record *descriptions)
+{
+	struct execution_program *made = NULL;
+	const uint32_t before = plan->prompt_products;
+	plan->prompt_products = DS41F_PROMPT_ALL;
+	expect_status(model->program_prepare((const void *)plan,
+					     &test_host_memory_backend, cards,
+					     descriptions, PROGRAM_FULL,
+					     WIDE_CAPACITY, &made),
+		      STATUS_OK, "the prompt products are made");
+	plan->prompt_products = before;
+	if (made == NULL)
+		return;
+	expect(ds41f_test_program_fits("the prompt products", made),
+	       "all prompt products fit");
+	uint32_t mixes = 0, groups = 0, queries = 0;
+	for (uint32_t card = 0; card < made->card_count; card++) {
+		const struct program_card_record *const own =
+			&made->cards[card];
+		const bool cmp = descriptions[card].arithmetic_class ==
+				 ARITHMETIC_CLASS_SM_80;
+		bool converted = false;
+		for (uint32_t i = 0; i < own->launch_count; i++) {
+			struct test_host_memory_backend_kernel kernel;
+			const struct kernel_launch *const launch =
+				&own->launches[i];
+			const char *const name =
+				kernel_name(card, launch, &kernel);
+			const bool grouped =
+				strcmp(name, DS41F_KERNEL_GROUPS_PRODUCT) == 0;
+			expect(converted == grouped,
+			       "one conversion immediately ahead of each grouped product");
+			if (grouped) {
+				groups++;
+				expect(cmp && i != 0 &&
+					       memcmp(launch[-1].argument,
+						      launch->argument,
+						      launch->argument_byte_count) ==
+						       0,
+				       "the same cone and offsets");
+			}
+			converted = strcmp(name, DS41F_KERNEL_GROUPS_HALF) == 0;
+			if (strcmp(name, DS41F_KERNEL_DENSE_MIX) == 0) {
+				mixes++;
+				expect(cmp &&
+					       launch->grid[0] *
+							       DS41F_MIX_BLOCK_OUTPUTS ==
+						       DS41F_MIXES &&
+					       launch->grid[1] *
+							       DS41F_MIX_BLOCK_ROWS ==
+						       WIDE_CAPACITY,
+				       "the site's whole matrix");
+			}
+			if (strcmp(name, DS41F_KERNEL_QUERY_PRODUCT) == 0) {
+				queries++;
+				expect(cmp,
+				       "the full query projection on class 80");
+			}
+		}
+		expect(!converted, "no unconsumed conversion");
+	}
+	expect(groups != 0 && queries == groups && mixes == groups + groups,
+	       "all three products on each CMP layer");
+	model->program_destroy(made);
+}
+
+/* PP5 R5 has both arithmetic classes. Only the CMP sites use the alternate router. */
+static void check_prompt_router(const struct model_program_operations *model,
+				const struct pack_record *pack,
+				const struct interleaved_layout *placed,
+				struct device_card **cards,
+				struct card_description_record *descriptions)
+{
+	const uint32_t before = ds41f_prefill_fast_math;
+	ds41f_prefill_fast_math = DS41F_FAST_DENSE;
+	struct ds41f_plan *const plan =
+		interleaved_plan_of(pack, placed, WIDE_CAPACITY, CONTEXT);
+	ds41f_prefill_fast_math = before;
+	if (plan == NULL)
+		return;
+	plan->limits.linear_order = LINEAR_ORDER_REFERENCE;
+	struct execution_program *made = NULL;
+	expect_status(model->program_prepare((const void *)plan,
+					     &test_host_memory_backend, cards,
+					     descriptions, PROGRAM_FULL,
+					     WIDE_CAPACITY, &made),
+		      STATUS_OK, "the prompt router is made");
+	if (made != NULL) {
+		expect(ds41f_test_program_fits("the prompt router", made),
+		       "all launches fit");
+		uint32_t routers = 0, mixes = 0;
+		for (uint32_t card = 0; card < made->card_count; card++) {
+			const struct program_card_record *const own =
+				&made->cards[card];
+			for (uint32_t i = 0; i < own->launch_count; i++) {
+				struct test_host_memory_backend_kernel kernel;
+				const char *name = kernel_name(
+					card, &own->launches[i], &kernel);
+				if (strcmp(name, DS41F_MATH_REDUCE) == 0)
+					routers++;
+				else if (strcmp(name, DS41F_MATH_MIX) == 0)
+					mixes++;
+				else
+					continue;
+				expect(descriptions[card].arithmetic_class ==
+					       ARITHMETIC_CLASS_SM_80,
+				       "only class 80 takes the router or mix");
+			}
+		}
+		expect(routers != 0 && mixes == routers + routers,
+		       "the pipeline has two CMP mixes per router");
+		model->program_destroy(made);
+	}
+	model->plan_destroy((void *)plan);
+}
+
 /* --core_row_blocks=1 on PP5's layout R5, which visits a card twice: chunks of whole and of broken spans, one behind
  * the ring's reach, thin steps, and plans whose pair arrays hold no span. */
 static void test_row_blocks(const struct model_program_operations *model,
@@ -5281,6 +5402,8 @@ static void test_row_blocks(const struct model_program_operations *model,
 	expect(placed != NULL, "PP5's layout R5 is among the layouts");
 	ds41f_core_softmax_once = 1u;
 	cards_open(cards, descriptions);
+	if (placed != NULL)
+		check_prompt_router(model, pack, placed, cards, descriptions);
 	for (size_t index = 0; placed != NULL && index < COUNT_OF(cases);
 	     index++) {
 		struct ds41f_plan *plans[] = { NULL, NULL, NULL, NULL, NULL };
@@ -5370,6 +5493,14 @@ static void test_row_blocks(const struct model_program_operations *model,
 				model->program_destroy(beside_joined);
 			}
 			model->program_destroy(beside);
+		}
+		if (cases[index].rows == WIDE_CAPACITY && plans[0] != NULL &&
+		    plans[DS41F_CORE_ROW_BLOCKS_JOINED] != NULL) {
+			prompt_products_expect(model, plans[0], cards,
+					       descriptions);
+			prompt_products_expect(
+				model, plans[DS41F_CORE_ROW_BLOCKS_JOINED],
+				cards, descriptions);
 		}
 		for (uint32_t with = 0; with < COUNT_OF(plans); with++) {
 			model->program_destroy(made[with]);

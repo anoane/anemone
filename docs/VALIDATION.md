@@ -1,6 +1,104 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Validation and evidence boundaries
 
+## v0.0.24-beta
+
+The v0.0.24-beta release executable, built from source `fe8e9206f5d3b58bda692c53bb77fd1d52c7cb9c`, has SHA256:
+
+```text
+be38aacd00067341c73c6b437d3ef022b76929eef7100783f1c76de3572f066a
+```
+
+The whole `make check` ran on 30 December 2026 (`env -i`, `HOME` an empty folder, no visible GPU) at that source, every
+program with its own exit code: 252 native host programs in each of the four builds (v0.0.23-beta's 252), 20 python test
+programs, the lints, 1,212 header compilations, cppcheck and clang-tidy (0 findings), the layering check, the build
+without models, the second model's build and the audit of the 162 CUDA modules. All 1,008 runs of the host programs
+passed the first time.
+
+The published source differs from the release source in ten files, all manuals. A clean `make release`
+of it gave the SHA256 above. The server-profile parser check with the release executable: 9 of 9 passed.
+
+GPU evidence, checkpoint 1214: original weights on PP5, the public 2.9 bpw EXL3 map on TP4_EXL3, Morrowmake's 2.60 bpw
+FITQ 2.0 folder (revision `7909f6e2e8`, "the 2.60 map") and AdrienBrault's 3.25 bpw one (revision `41d8f8f3b3`, "the
+3.25 map") on PP5_FITQ2, PP4_FITQ2 and TP4_FITQ2. Not every run was made with the release executable; each is named by
+the first eight digits of its SHA-256.
+
+| Executable | What it ran |
+| --- | --- |
+| `be38aacd`, the release | the logits against the earlier releases', n-gram tables on a drive, the speed table, five stability runs |
+| `25083e5a`, the candidate before it | the same logits, two chat turns, the 3.25 map's quality, the stopped process, the other stability runs |
+| `60b13eec`, before the review's last repairs | the same logits, the speed of the two start commands with a fifth card, a long prompt beside three users |
+| `30c4e4c5` and `724b3a21`, with counters that show which steps ran | the quality of `--exactness=fast` on prose, code and technical texts, and on short chat prompts |
+| `be8c3547`, an earlier build | the quality of `--exactness=fast` on long chat prompts |
+
+- **The release executable's logits:** it gives the logits of the releases before in every bit, one session at a time.
+  Golden 54 (54 cases, 7,969 positions) on PP5, TP4_EXL3, PP5_FITQ2, PP4_FITQ2 and TP4_FITQ2 with the 2.60 map, and on
+  PP4_FITQ2 with the 3.25 map; the 28 long prompts (3,584 positions) on PP5_FITQ2 and TP4_FITQ2 with both maps. The
+  references are those of v0.0.23-beta's check. TP4_FITQ2 with the 3.25 map ran at 1,024 rows a chunk. `anemone
+  capture` runs these prompts, one session without a server and without drafts, so this comparison covers the kernels
+  and their arithmetic, not a server's schedule.
+- **The candidate before the release** differs from it in one repair of host code, the step records for n-gram tables
+  on a drive. All 162 GPU modules inside the two executables are the same bytes, so its runs stand for the release
+  too.
+- **N-gram tables on a drive.** The release executable's plain start with 100, 60 and 0 % of the tables in memory on
+  PP4_FITQ2 (2.60 map) and PP5, with 100 and 60 % on PP5_FITQ2 (3.25 map) and TP4_FITQ2 (2.60 map). Each start answered
+  15 prompts at temperature 0: seven alone, up to about 21,000 tokens, one of 48,000 beside three writers, and four
+  together. Every text was the one with all tables in memory. v0.0.23-beta did not start with 60 % on PP4_FITQ2, PP5
+  and PP5_FITQ2, nor v0.0.21-beta on PP5.
+- **The fifth card and larger chunks.** On the 28 long prompts (3,584 positions) with the 2.60 map, `--tp_sum_card`
+  gives the logits of the four cards alone at 4,096 rows a chunk in every bit, and 4,096 rows give those of 2,048.
+- **The quality of `--exactness=fast` on TP4_FITQ2 with the 2.60 map,** against the original weights, KL in nats a
+  token, the usual answers -> the fast setting. The limits were set before the runs; every step the setting changes
+  was counted as run, and planted faults were seen.
+  - Five cards, prose, code and technical texts: 96 texts of 6,000 to 31,000 tokens 0.019685 -> 0.020039 (12,288
+    positions, 97.5 % upper end of the rise 0.000890, limit 0.001000); 36 texts of 400 to 3,700 tokens 0.024401 ->
+    0.024455 (4,608 positions, 95 % upper end 0.000963, limit 0.001220).
+  - Five cards, chat prompts: 48 of 500 to 3,500 tokens 0.008554 -> 0.008374, 48 of 9,000 to 31,000 tokens 0.000913 ->
+    0.001152 (3,072 positions each, 95 % upper ends 0.000079 and 0.000657, limit about 0.001). The long ones ran with
+    `--prefill_fast_math=29`, without the packed form of the joined step's sums that 61 adds.
+  - Four cards: not settled. 24 chat prompts of 2,700 and 4,000 tokens 0.001419 -> 0.001220. The long natural texts rise
+    by 0.000354 on average, but the upper end, 0.001026, is above the limit; the short ones end at 0.001545 with a limit
+    of 0.001162.
+- **The quality of `--exactness=fast` on TP4_FITQ2 with the 3.25 map,** the candidate before the release at 2,048 rows
+  a chunk, KL and the share of positions with the original's first choice. No limit was set for these runs. The 28
+  long prompts (3,584 positions): usual 0.027241, 95.45 %; fast on four cards (`--prefill_join_tail=0
+  --prefill_fast_math=17`) 0.026693, 95.01 %; fast with the fifth card 0.026593, 95.06 %. 54 other long prompts (6,853
+  positions): 0.030555, 94.51 %; 0.030898, 94.24 %; 0.029846, 94.38 %.
+- **Two chat turns on the fast setting,** five cards, the 2.60 map, one session of a server: the second turn over the
+  kept first one gives the same 129,280 logits whether its rows lie in one piece or wrap around the session's end; the
+  first turn asked again, and with the kept prefix switched off, gives the same logits. A planted change of one bit was
+  seen. The second turn's logits differ from those of a cold read of the same text by up to 1.16, as they may on
+  TP4_FITQ2, whose arithmetic depends on a step's rows; the first choice was the same.
+- **A stopped process.** TP4_FITQ2 with the 2.60 map, two users writing and two sending prompts of about 12,000
+  tokens; the server was stopped (SIGSTOP) for six seconds again and again. v0.0.23-beta failed at the 6th stop and an
+  earlier build of this version at the 9th, all with `CUDA_ERROR_LAUNCH_FAILED` on the CMP cards. The candidate before
+  the release took 73 stops on four cards and 73 with the fifth card and the fast setting, and answered 20 prompts in
+  each run.
+- **Memory.** Four sessions of 1M with `--tp_sum_card` leave 664 MiB free on the fullest CMP card, 472 MiB with
+  `--exactness=fast`.
+- **Speed:** two starts of each executable a split, three for TP4_FITQ2 with the 2.60 map, the release and v0.0.23-beta in turns
+  on a quiet machine. No row is more than 1.5 % slower than v0.0.23-beta's, the limit set before the run, and every text
+  at temperature 0 is the same. The figures are in the [README](../README.md).
+- **Stability runs:** the plain start at 1M, every session in use, with streams, whole answers, tools,
+  JSON schemas, kept prefixes, clients that leave, a server stopped for a moment and an orderly end. No request failed,
+  and no line of a failure stood in a server's log. Asked at temperature 0 beside others and alone, every answer was the
+  same text; with `--exactness=fast` a text may differ there, which that run counted apart.
+
+  | GPU split | Executable | Sessions | Minutes | Requests |
+  | --- | --- | ---: | ---: | ---: |
+  | PP5, original weights | `be38aacd` | 6 | 10.5 | 941 |
+  | TP4_FITQ2, 2.60 map | `be38aacd` | 4 | 7.5 | 402 |
+  | TP4_FITQ2, 3.25 map | `be38aacd` | 1 | 7.6 | 290 |
+  | the same with `--concurrency=multiple --wide_rows=2048` | `be38aacd` | 1 | 7.4 | 307 |
+  | PP4_FITQ2, 2.60 map, 60 % of the n-gram tables in memory | `be38aacd` | 10 | 8.6 | 167 |
+  | PP5_FITQ2, 3.25 map | `25083e5a` | 16 | 9.2 | 528 |
+  | PP4_FITQ2, 2.60 map | `25083e5a` | 10 | 5.9 | 129 |
+  | TP4_FITQ2, 2.60 map, with the fifth card | `25083e5a` | 4 | 5.6 | 229 |
+  | the same with `--exactness=fast` | `25083e5a` | 4 | 5.3 | 232 |
+
+- **A lone writer whom others visit** on plain PP5: 140 visits beside four answers of 2,048 tokens, 170 of 170 texts the
+  same as alone, 773 void steps met.
+
 ## v0.0.23-beta
 
 The v0.0.23-beta release executable, built from source `9a10547ec45fc77592afa43a30ec61b3f21db827`, has SHA256:

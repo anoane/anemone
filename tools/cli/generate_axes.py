@@ -1384,7 +1384,7 @@ def markdown_text(registry, choices, registry_sha256):
     lines = ["# Axis table", "", "Generated from `tools/cli/axes.json` (the engine's sections) and "
              f"`tools/models/{MODEL}/cli/axes.json` (the model's) by `tools/cli/generate_axes.py`.",
              f"Registry SHA256: `{registry_sha256[0]}` (engine), `{registry_sha256[1]}` (model).", "",
-             "The four selectors apply to generate and serve. There are no selectable names or aliases.", "",
+             "The four selectors apply to generate, serve and capture. Capture runs one session and refuses multiple. There are no selectable names or aliases.", "",
              "| Axis | Values | Meaning |", "| --- | --- | --- |"]
     for axis in registry["axes"]:
         lines.append(f"| `--{axis['name']}` | " + " / ".join(axis["values"]) + f" | {axis['meaning']} |")

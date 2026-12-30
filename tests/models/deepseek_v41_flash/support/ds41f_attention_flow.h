@@ -33,7 +33,7 @@
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_stage.h"
 
 #define DS41F_ATTENTION_FLOW_ARRAYS 15u
-#define DS41F_ATTENTION_FLOW_MOST_ROWS 2048u
+#define DS41F_ATTENTION_FLOW_MOST_ROWS DS41F_TP_LARGE_ROWS
 
 /* What the checks of one test found, added up */
 struct ds41f_attention_flow_totals {

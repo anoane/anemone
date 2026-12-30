@@ -155,7 +155,7 @@ bool storage_engram_section_matches(const struct storage_engram_section *section
 				    uint32_t slots,
 				    char reason[STORAGE_PROFILE_REASON_BYTES])
 {
-	/* another flight shape is another measurement (serving's: 1 + STEP_PIPELINE_MOST steps of ENGRAM_STEP_SLOTS) */
+	/* another flight shape is another measurement (one driver's: STEP_DRIVER_ENGRAM_RECORDS steps) */
 	return storage_stage_section_names(
 		       STORAGE_ENGRAM_SECTION_NAME, section->pack_identity,
 		       section->file_byte_count,

@@ -9,6 +9,7 @@
 #include "engine/backend/fill_records.h"
 #include "engine/formats/weights/exl3_storage.h"
 #include "engine/runtime/step/step.h"
+#include "engine/runtime/step/step_images.h"
 #include "support/step_model_numbers.h"
 #include "engine/program/program_attach.h"
 #include "support/host_memory_backend.h"
@@ -30,6 +31,11 @@
 #define GROUP_IDENTITY 0x5450345F53554D31ull
 
 static struct device_card *opened[GROUP_CARDS];
+static struct device_card *extra;
+enum extra_kind { ABSENT, ACTIVE, FAIL_SUBMIT, FAIL_WAIT, EAGER };
+static enum extra_kind kind;
+static uint32_t extra_runs, extra_waits;
+static const struct kernel_launch *captured[GROUP_CARDS];
 static struct engram_record *engram;
 static uint32_t row_bytes, row_code; /* of its tables */
 static uint64_t upload_sequence[GROUP_CARDS];
@@ -135,8 +141,12 @@ MUST_CHECK static result_status enqueue(struct device_card *card,
 	const uint32_t index = index_of(card);
 	if (index >= GROUP_CARDS)
 		return STATUS_INVALID_ARGUMENT;
-	if (index == 0)
+	if (index == 0) {
+		if (extra != NULL && kind != EAGER)
+			expect(extra_runs == groups_seen + 1u,
+			       "auxiliary graph starts before the first rank");
 		submitted = 0;
+	}
 	submitted |= 1u << index;
 	const result_status status =
 		test_host_memory_backend.launch_run(card, launches, count);
@@ -145,9 +155,44 @@ MUST_CHECK static result_status enqueue(struct device_card *card,
 		       status;
 }
 
+MUST_CHECK static result_status capture(struct device_card *card,
+					const struct kernel_launch *launches,
+					uint32_t count, uint32_t *graph)
+{
+	const uint32_t index = index_of(card);
+	if (index >= GROUP_CARDS || count != 1)
+		return STATUS_INVALID_ARGUMENT;
+	if (kind == EAGER && index + 1u == GROUP_CARDS)
+		return STATUS_BUSY_VALUE;
+	captured[index] = launches;
+	*graph = 0;
+	return STATUS_OK;
+}
+
+MUST_CHECK static result_status replay(struct device_card *card, uint32_t graph)
+{
+	if (graph != 0)
+		return STATUS_INVALID_ARGUMENT;
+	if (card == extra) {
+		expect(extra_waits == extra_runs,
+		       "previous auxiliary flight retired");
+		extra_runs++;
+		return kind == FAIL_SUBMIT ? STATUS_INJECTED_FAULT : STATUS_OK;
+	}
+	const uint32_t index = index_of(card);
+	if (index >= GROUP_CARDS || captured[index] == NULL)
+		return STATUS_INVALID_ARGUMENT;
+	return enqueue(card, captured[index], 1);
+}
+
 MUST_CHECK static result_status wait_card(struct device_card *card,
 					  uint64_t limit)
 {
+	if (card == extra && extra != NULL) {
+		extra_waits++;
+		waited_early = waited_early || submitted != GROUP_MASK;
+		return kind == FAIL_WAIT ? STATUS_INJECTED_FAULT : STATUS_OK;
+	}
 	const uint32_t index = index_of(card);
 	if (index >= GROUP_CARDS)
 		return STATUS_INVALID_ARGUMENT;
@@ -158,7 +203,8 @@ MUST_CHECK static result_status wait_card(struct device_card *card,
 	return test_host_memory_backend.launch_wait(card, limit);
 }
 
-static void run_case(bool fail_first, bool pipeline, bool shares)
+static void run_case(bool fail_rank, bool pipeline, bool shares,
+		     enum extra_kind mode)
 {
 	struct backend_operations backend = test_host_memory_backend;
 	backend.launch_run = enqueue;
@@ -176,8 +222,22 @@ static void run_case(bool fail_first, bool pipeline, bool shares)
 	waited_early = sequence_mismatch = false;
 	group_sequence = 0;
 	groups_seen = 0;
-	inject_failure = fail_first;
-	test_host_memory_backend_reset(GROUP_CARDS, GROUP_ARENA_BYTES);
+	const bool fail_first = fail_rank || mode == FAIL_SUBMIT ||
+				mode == FAIL_WAIT;
+	kind = mode;
+	extra = NULL;
+	extra_runs = extra_waits = 0;
+	inject_failure = fail_rank;
+	test_host_memory_backend_reset(GROUP_CARDS + 1u, GROUP_ARENA_BYTES);
+	if (mode != ABSENT) {
+		backend.graph_capture = capture;
+		backend.graph_run = replay;
+		test_host_memory_backend_set_arithmetic_class(
+			GROUP_CARDS, ARITHMETIC_CLASS_SM_120);
+		expect(backend.card_open(GROUP_CARDS, GROUP_ARENA_BYTES,
+					 &extra) == STATUS_OK,
+		       "separate card opens");
+	}
 	result_status status = test_host_memory_backend_set_stand_in(
 		KERNEL_FILE_FILL, KERNEL_FILL_WORDS, stand_in, NULL);
 	for (uint32_t card = 0; card < GROUP_CARDS && status == STATUS_OK;
@@ -271,7 +331,34 @@ static void run_case(bool fail_first, bool pipeline, bool shares)
 		expect(step_engram_share(driver) == STATUS_INVALID_ARGUMENT,
 		       "sharing is attached once");
 	}
+	if (status == STATUS_OK && extra != NULL) {
+		expect(step_auxiliary_attach(driver, pointer, extra, 0) ==
+			       STATUS_INVALID_ARGUMENT,
+		       "auxiliary requires captured members");
+		status = step_graphs_prepare(driver);
+		expect(status == STATUS_OK, "graphs prepared");
+		const struct execution_program unknown = program;
+		expect(step_auxiliary_attach(driver, &unknown, extra, 0) ==
+				       STATUS_INVALID_ARGUMENT &&
+			       step_auxiliary_attach(driver, pointer, extra,
+						     BACKEND_MAXIMUM_GRAPHS) ==
+				       STATUS_INVALID_ARGUMENT &&
+			       step_auxiliary_attach(driver, pointer, opened[0],
+						     0) ==
+				       STATUS_INVALID_ARGUMENT,
+		       "refuse foreign program, invalid handle and repeated member");
+		if (mode != EAGER) {
+			status = step_auxiliary_attach(driver, pointer, extra,
+						       0);
+			expect(status == STATUS_OK,
+			       "four captured ranks accept a separate graph");
+		}
+		expect(step_auxiliary_attach(driver, pointer, extra, 0) ==
+			       STATUS_INVALID_ARGUMENT,
+		       "refuse partial capture and duplicate attachment");
+	}
 	if (status == STATUS_OK) {
+		step_beside_programs_take(driver, true);
 		const uint32_t depth = pipeline ? GROUP_QUEUE_DEPTH : 1u;
 		if (pipeline) {
 			status = step_pipeline_start(driver, depth);
@@ -357,6 +444,13 @@ static void run_case(bool fail_first, bool pipeline, bool shares)
 		       "late sharing is refused and poison is preserved");
 	}
 	step_driver_destroy(driver);
+	if (extra != NULL) {
+		expect(extra_runs == extra_waits &&
+			       extra_runs == (kind == EAGER ? 0u : groups_seen),
+		       "each auxiliary submit drained once, even on failure");
+		backend.card_close(extra, GROUP_WAIT_NS);
+		extra = NULL;
+	}
 	if (fail_first) {
 		for (uint32_t card = 0; card < GROUP_CARDS; card++)
 			expect(waits[card] != 0,
@@ -381,10 +475,15 @@ static void run_cases(const struct test_engram_rows *rows)
 	row_bytes = tables->row_bytes;
 	row_code = tables->row_code;
 	for (uint32_t shares = 0; shares <= 1u; shares++) {
-		run_case(false, false, shares != 0);
-		run_case(true, false, shares != 0);
-		run_case(false, true, shares != 0);
-		run_case(true, true, shares != 0);
+		for (uint32_t queued = 0; queued <= 1u; queued++) {
+			run_case(false, queued != 0, shares != 0, ABSENT);
+			run_case(true, queued != 0, shares != 0, ABSENT);
+			run_case(false, queued != 0, shares != 0, EAGER);
+			run_case(false, queued != 0, shares != 0, ACTIVE);
+			run_case(true, queued != 0, shares != 0, ACTIVE);
+			run_case(false, queued != 0, shares != 0, FAIL_SUBMIT);
+			run_case(false, queued != 0, shares != 0, FAIL_WAIT);
+		}
 	}
 	engram_close(engram);
 	free(pack);

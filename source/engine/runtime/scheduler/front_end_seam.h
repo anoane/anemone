@@ -245,6 +245,15 @@ struct session_state {
 #define PREFILL_LEAD_MOST_CHUNKS 4u
 /* prefill_mixed_chunks: mixed chunks and longer turns for a prompt beside a much longer one */
 #define PREFILL_MIXED_TURNS 2u
+/* Extra full programs for one cold text prompt. Joined tails split into two halves of whole spans. */
+#define PREFILL_JOIN_PADDED 2u
+#define PREFILL_JOIN_UPPER 3u
+#define PREFILL_UPPER_SHORT_ROWS 2816u
+#define PREFILL_UPPER_LONG_ROWS 4096u
+#define PREFILL_JOIN_ROWS 1920u
+#define PREFILL_JOIN_LAST 640u
+#define PREFILL_TAPER_ROWS 320u
+#define PREFILL_TAPER_LAST 192u
 
 #define PREFILL_DECODE_MOST_ROUNDS 64u
 #define PREFILL_DECODE_MOST_SHARE 100u
@@ -293,6 +302,8 @@ struct engine_description_record {
 	uint32_t chunks_in_flight; /* a prompt's chunked rows in about so many chunks at least (scheduler.c); 0: 1 */
 	uint32_t prefill_margin; /* chunks_in_flight 1: full rows beyond a prompt's cone (scheduler.c); 0: the
 				  * default */
+	uint32_t prefill_join_tail; /* 1 joins groups, 2 pads, 3 merges the lower and upper passes */
+	uint32_t prefill_taper; /* 1: shorter full steps toward the pipeline's end */
 	uint32_t prefill_fast_plan; /* chunks_in_flight 1: 1 the largest chunk that fits, not the exact plan */
 	/* Experimental fixed-capacity prefill; aligned fronts, inactive tail
          * rows and an eight-row cache phase. Requires uncapped reserved chunks
@@ -325,7 +336,8 @@ struct engine_description_record {
 	 * a pipeline depth's part of them, so every card has a step (scheduler_flights.c shared_chunk_rows). No
 	 * prompt keeps the exact plan's tail of 64-row chunks. For programs that give a row the same bits at any row
 	 * count and beside any rows (refused with the relaxed CMP order's); 0: each prompt its own chunks, the exact
-	 * plan's */
+	 * plan's. On BATCH, 1 instead joins runs with the same form on the exact plan, with a shortest order
+	 * and its decode cap. Front and full rows stay apart. */
 	uint32_t prefill_shared_chunks;
 	/* with prefill_shared_chunks, 1: a full chunk that the prompts behind their fronts do not fill takes front rows
 	 * of the others too (scheduler_flights.c shared_turn_count), the short end of a front goes in full chunks

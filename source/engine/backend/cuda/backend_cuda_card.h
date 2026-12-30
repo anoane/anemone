@@ -66,13 +66,15 @@ enum cuda_measurement_phase {
 #define MODULE_CAPACITY            \
 	(BACKEND_MAXIMUM_KERNELS + \
 	 1) /* the digest's, and one for each prepared kernel */
-#define PEER_WORD_CAPACITY 256u                 /* address words peer_connect wrote, which copies may name */
+#define PEER_WORD_CAPACITY 256u /* address words for copy-engine transfers */
 
-/* An address word peer_connect wrote into the card's arena: the owner's address it holds and the bytes behind it. */
+/* Copies name the word in the arena. Host copies use the CPU address of
+ * exchange memory, which can differ from the mapped address used by kernels. */
 struct peer_word {
     uint64_t word;
     CUdeviceptr address;
     uint64_t byte_count;
+    bool host;
 };
 #define KERNEL_FUNCTION_NAME_CAPACITY 64        /* bytes of a kernel's function name, its terminating zero included */
 /* kernel_resident_blocks' answers an open card keeps (the glue's entries: 15) */

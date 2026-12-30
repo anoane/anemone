@@ -406,7 +406,8 @@ static uint32_t narrower_set_rows(const struct axis_arguments_record *arguments)
 	static const char key[] = "--wide_rows=";
 	const char *const word = strstr(arguments->batch_auto->settings, key);
 	const unsigned long rows =
-		word != NULL && !explicit_key(key, arguments->explicit_count,
+		word != NULL && arguments->front_count == 0 &&
+				!explicit_key(key, arguments->explicit_count,
 					      arguments->explicit_values) ?
 			strtoul(word + strlen(key), NULL, DECIMAL_BASE) :
 			0u;
@@ -677,7 +678,7 @@ uint32_t tensor_served_sessions(const struct program_limits *limits)
 }
 
 /* A TP4_EXL3 BATCH serve at its sessions (once the fit resolved them): each program's draft walks at most the
- * sessions of a step (STEP_BATCH_MAXIMUM_SESSIONS of more; the driver refuses more walks than sessions:
+ * sessions of a step (the driver refuses more walks than sessions at
  * step_batch_verifiers_attach), a program equal to an earlier one dropped, and the menu through the first that holds a
  * whole step of them (draft_positions + 1 rows and a walk each), the larger ones dropped with their step prices: a
  * step takes the fewest-row program holding its rows and its drafting sessions, so no step of that many sessions takes
@@ -691,8 +692,11 @@ static uint32_t batch_menu_kept(uint32_t sessions,
 {
 	if (!is_serving || rows[0] == 0 || batch_count_fixed() || sessions == 0)
 		return 0;
-	if (sessions > STEP_BATCH_MAXIMUM_SESSIONS)
-		sessions = STEP_BATCH_MAXIMUM_SESSIONS;
+	uint32_t seats = STEP_BATCH_MAXIMUM_SESSIONS;
+	for (uint32_t index = 0; index < PROGRAM_BATCH_COSTS; index++)
+		seats = walks[index] > seats ? walks[index] : seats;
+	if (sessions > seats)
+		sessions = seats;
 	const uint32_t session_rows =
 		speculative >= SPECULATIVE_DEVICE ? draft_positions + 1u : 1u;
 	uint32_t kept = 0;
@@ -822,6 +826,23 @@ void images_fit_report(const struct images_fit *images,
 		     (uint64_t)(facts.image_card_free_bytes / BYTES_PER_MIB));
 }
 
+/* A trial at narrower rows, never a change to the requested geometry. */
+static uint32_t narrower_sessions(const struct slot_fit *fit,
+				  const struct program_limits *limits,
+				  uint32_t rows)
+{
+	const uint32_t run_wide = wide_rows, run_tail = prefill_tail_rows;
+	wide_rows = rows;
+	prefill_tail_rows = tail_rows_resolved();
+	struct program_limits trial = *limits;
+	trial.row_capacity = effective_row_capacity();
+	result_status refusal = STATUS_OK;
+	const uint32_t most = slots_most(fit, &trial, &refusal);
+	wide_rows = run_wide;
+	prefill_tail_rows = run_tail;
+	return refusal == STATUS_OK ? most : 0u;
+}
+
 /* The TP plan of limits' sessions. For --session_slots=max the most sessions its cards hold (slots_most), at most
  * served (tensor_served_sessions; UINT32_MAX: the memory alone), then their plan; limits' session_capacity is that
  * count, or 1 with STATUS_OUT_OF_MEMORY when not even one fits (or one session's own refusal). A count given above
@@ -850,6 +871,16 @@ MUST_CHECK result_status tensor_plan_fit(struct program_limits *limits,
 				      false };
 	result_status refusal = STATUS_OK;
 	uint32_t most = slots_most(&fit, limits, &refusal);
+	if (large_front() && most != 0) {
+		const uint32_t other =
+			narrower_sessions(&fit, limits, AXIS_BATCH_WIDE_ROWS);
+		if (other > most) {
+			(void)printf(
+				"session slots: max holds %u sessions at --wide_rows=%u, %u at %u rows\n",
+				most, wide_rows, other, AXIS_BATCH_WIDE_ROWS);
+			narrower_front_hint(stdout);
+		}
+	}
 	if (most > served) {
 		(void)printf("session slots: max: %" PRIu32 " of %" PRIu32
 			     " tokens fit, this GPU split serves %" PRIu32
@@ -1085,6 +1116,9 @@ static bool fit_rung_trial(const char *candidate, const struct slot_fit *fit,
 		uint32_t *const target =
 			key_bytes != 0u ? fit_rung_numbers(word, key_bytes) :
 					  NULL;
+		/* A smaller rung would invalidate the upper pass or the separate card. */
+		if (target == &wide_rows && large_front())
+			usable = false;
 		/* a key the command gives: the user's word stands (so the rerun's words end the ladder) */
 		for (int index = ARGUMENTS_BEFORE_THE_OPTIONS;
 		     usable && !skipped && index < count; index++)
@@ -1500,7 +1534,7 @@ static bool fit_word_given(const struct axis_arguments_record *arguments)
 		model_options()->splits[execution_placement].fit_memory_keys;
 	const int count = arguments->explicit_count;
 	char *const *const values = arguments->explicit_values;
-	bool given = step_graphs == 0u ||
+	bool given = step_graphs == 0u || arguments->front_count != 0 ||
 		     explicit_key("--wide_rows=", count, values);
 	for (const char *const *key = keys != NULL ? keys : none;
 	     !given && *key != NULL; key++)
@@ -1766,6 +1800,38 @@ uint32_t batch_oracle_over_rung(const int64_t held[ORACLES],
 		       batch_oracle_taken(answered, floor);
 }
 
+/* cli_state.h */
+void narrower_front_hint(FILE *stream)
+{
+	const struct model_split_support *const split =
+		&model_options()->splits[execution_placement];
+	const char *const key = split->front_math_key;
+	const uint32_t *const math =
+		key != NULL ? fit_rung_numbers(key, strlen(key)) : NULL;
+	(void)fprintf(stream, "try --wide_rows=%u", AXIS_BATCH_WIDE_ROWS);
+	if (prefill_join_tail != 0)
+		(void)fputs(" --prefill_join_tail=0", stream);
+	if (math != NULL && (*math & split->front_upper) != 0)
+		(void)fprintf(stream, " %s%u", key,
+			      *math & ~split->front_upper);
+	(void)fputs(" (narrower prefill steps)\n", stream);
+}
+
+/* cli_state.h */
+bool front_sessions_refused(void)
+{
+	const uint32_t least =
+		model_options()->splits[execution_placement].front_sessions;
+	if (session_slots >= least)
+		return false;
+	(void)fprintf(
+		stderr,
+		"refused: --wide_rows=%u requires %u sessions, only %u selected\n",
+		wide_rows, least, session_slots);
+	narrower_front_hint(stderr);
+	return true;
+}
+
 #define WIDE_ROWS_NARROWER \
 	1024u /* the refusal's trial: wide steps of half the default rows, whose step arrays and graphs are smaller */
 
@@ -1775,20 +1841,10 @@ uint32_t batch_oracle_over_rung(const int64_t held[ORACLES],
 bool sessions_max_refused(const struct slot_fit *fit,
 			  const struct program_limits *limits)
 {
-	uint32_t narrower = 0;
-	if (wide_rows > WIDE_ROWS_NARROWER) {
-		const uint32_t run_wide_rows = wide_rows;
-		const uint32_t run_tail_rows = prefill_tail_rows;
-		wide_rows = WIDE_ROWS_NARROWER;
-		prefill_tail_rows = tail_rows_resolved();
-		struct program_limits trial = *limits;
-		trial.row_capacity = effective_row_capacity();
-		result_status refusal = STATUS_OK;
-		narrower = slots_most(fit, &trial, &refusal);
-		narrower = refusal == STATUS_OK ? narrower : 0u;
-		wide_rows = run_wide_rows;
-		prefill_tail_rows = run_tail_rows;
-	}
+	const uint32_t rows = large_front() ? AXIS_BATCH_WIDE_ROWS :
+					      WIDE_ROWS_NARROWER;
+	const uint32_t narrower =
+		wide_rows > rows ? narrower_sessions(fit, limits, rows) : 0;
 	if (narrower != 0)
 		(void)fprintf(
 			stderr,
@@ -1796,8 +1852,7 @@ bool sessions_max_refused(const struct slot_fit *fit,
 			" tokens fits the cards at --wide_rows=%" PRIu32
 			"; --wide_rows=%u fits %" PRIu32
 			" (narrower prefill steps); the context is never shrunk\n",
-			limits->context_token_limit, wide_rows,
-			WIDE_ROWS_NARROWER, narrower);
+			limits->context_token_limit, wide_rows, rows, narrower);
 	else
 		(void)fprintf(
 			stderr,
@@ -1805,6 +1860,8 @@ bool sessions_max_refused(const struct slot_fit *fit,
 			" tokens fits the cards; the context is never shrunk "
 			"(give a smaller --context_tokens or --session_slots)\n",
 			limits->context_token_limit);
+	if (large_front())
+		narrower_front_hint(stderr);
 	return true;
 }
 
@@ -1853,5 +1910,14 @@ bool sessions_refused(const struct slot_fit *fit,
 				   BYTES_PER_MIB),
 			(uint64_t)(budget_bytes_of_card[card] / BYTES_PER_MIB));
 	(void)fputc('\n', stderr);
+	if (large_front()) {
+		const uint32_t other =
+			narrower_sessions(fit, limits, AXIS_BATCH_WIDE_ROWS);
+		(void)fprintf(
+			stderr,
+			"session slots: %u fit at --wide_rows=%u, %u at %u rows\n",
+			most, wide_rows, other, AXIS_BATCH_WIDE_ROWS);
+		narrower_front_hint(stderr);
+	}
 	return true;
 }

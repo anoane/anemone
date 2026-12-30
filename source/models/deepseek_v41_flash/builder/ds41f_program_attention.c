@@ -54,6 +54,7 @@
 
 #include "ds41f_builder.h"
 #include "ds41f_program_internal.h"
+#include "models/deepseek_v41_flash/tensor_parallel/ds41f_sum_trunk.h"
 
 /* The segments of a step's scan of a whole pool on a CMP card, at most: the launch follows the pool's capacity, and
  * every block past the session's entries starts for nothing. A lone row's blocks take four times the keys */
@@ -216,7 +217,7 @@ input_products(struct ds41f_builder *b, const struct ds41f_tensor *query,
 		if (bf16_rows || ds41f_fitq2_matrix(products[at].matrix))
 			status = DS41F_THEN(ds41f_exl3_trunk_bfloat16(
 				b, products[at].matrix, DS41F_ARRAY(HIDDEN),
-				products[at].output));
+				products[at].output, false));
 	if (status == DS41F_OK && !reads_codes && !window_reads_codes)
 		/* one launch where both took the pair form's kernel */
 		ds41f_trunk_mma_pair_merge(b);
@@ -246,8 +247,8 @@ query_products(struct ds41f_builder *b, const struct ds41f_tensor *up,
 		if (bf16_rows || ds41f_fitq2_matrix(products[at].matrix)) {
 			status = DS41F_THEN(ds41f_exl3_trunk_bfloat16(
 				b, products[at].matrix,
-				DS41F_ARRAY(QUERY_NORMED),
-				products[at].output));
+				DS41F_ARRAY(QUERY_NORMED), products[at].output,
+				index_up == NULL));
 		} else {
 			status = has_codes ?
 					 status :
@@ -325,7 +326,10 @@ static bool rank_is_joined(const struct ds41f_builder *b, uint32_t layer,
 			   uint32_t ratio)
 {
 	return b->plan->core_rank_joined && b->tensor_layer != NULL &&
-	       b->made->program.kind == PROGRAM_WIDE &&
+	       (b->made->program.kind == PROGRAM_WIDE ||
+		(b->made->program.padded_full &&
+		 (b->program_rows > STEP_HALF_MOST_ROWS || b->sum != NULL) &&
+		 layer < DS41F_DECODER_FIRST_LAYER)) &&
 	       b->rows >= RANK_CORE_LEAST_ROWS && ratio == DS41F_POOLED_RATIO &&
 	       ds41f_fitq2_layer(b->plan, layer);
 }
@@ -934,6 +938,10 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 					ds41f_no_range;
 			written.output_compact = 1;
 		}
+		if ((steps & DS41F_SCAN) == 0 && b->plan->math_overlay &&
+		    ds41f_prefill_math(b, DS41F_FAST_DENSE) &&
+		    !written.output_compact)
+			return STATUS_INVALID_ARGUMENT;
 		if ((steps & DS41F_SCAN) == 0 &&
 		    DS41F_OFFICIAL_REFERENCE(b->plan->limits) != 0) {
 			status = DS41F_THEN(ds41f_official_attention_prepare(
@@ -955,6 +963,27 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 						&written, b->arena, &b->core,
 						core_launches,
 						&core_launch_count));
+		}
+		/* Only an actual rank pair has the FP16 pool, order and head shape of the online kernel.
+		 * Keep its checked record, including compact output and row offsets. */
+		if (status == DS41F_OK &&
+		    written.row_blocks == DS41F_ATTENTION_CORE_ROWS_RANK &&
+		    ds41f_prefill_math(b, DS41F_FAST_ATTENTION) &&
+		    core_launch_count ==
+			    DS41F_ATTENTION_CORE_REFERENCE_LAUNCHES &&
+		    core_launches[0].kernel ==
+			    b->core.attention_core_rank_scores) {
+			struct kernel_launch *const online = &core_launches[0];
+			status = b->backend->kernel_prepare(
+				b->cards[b->card], DS41F_MODULE_ATTENTION_CORE,
+				DS41F_KERNEL_ATTENTION_CORE_RANK_ONLINE,
+				DS41F_ATTENTION_CORE_ARGUMENT_BYTES,
+				&online->kernel);
+			online->grid[LAUNCH_DIMENSIONS - 1] = 1u;
+			online->block[0] = DS41F_ATTENTION_CORE_ONLINE_THREADS;
+			online->dynamic_shared_byte_count =
+				DS41F_ATTENTION_CORE_ONLINE_SHARED_BYTES;
+			core_launch_count = 1;
 		}
 		if (status == DS41F_OK)
 			ds41f_step_shell_core(b, &written, core_launches,
@@ -1025,7 +1054,8 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 			if (is_exl3) {
 				status = DS41F_THEN(ds41f_exl3_trunk_bfloat16(
 					b, DS41F_WEIGHTS(OUTPUT),
-					DS41F_ARRAY(GROUPS), own_outputs));
+					DS41F_ARRAY(GROUPS), own_outputs,
+					false));
 			} else {
 				status = DS41F_THEN(ds41f_quantize(
 					b, DS41F_ARRAY(GROUPS),
@@ -1099,7 +1129,7 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 		} else if (bf16_rows || is_output_fitq2) {
 			status = DS41F_THEN(ds41f_exl3_trunk_bfloat16(
 				b, DS41F_WEIGHTS(OUTPUT), DS41F_ARRAY(GROUPS),
-				DS41F_ARRAY(SUBLAYER_OUTPUT)));
+				DS41F_ARRAY(SUBLAYER_OUTPUT), true));
 		} else {
 			status = DS41F_THEN(
 				ds41f_trunk(b, DS41F_WEIGHTS(OUTPUT),
@@ -1128,6 +1158,15 @@ MUST_CHECK result_status ds41f_layer_steps(struct ds41f_builder *b,
 					   uint32_t layer, uint32_t source,
 					   uint32_t group, uint32_t steps)
 {
+	if (b->sum != NULL) {
+		if (ds41f_sum_has_qa(b->sum, layer))
+			steps &= ~(uint32_t)DS41F_INPUT_PRODUCTS;
+		if (steps == DS41F_SITE_POST_ONLY)
+			return ds41f_sum_join(b, false);
+		if (layer != 0)
+			steps &= ~(uint32_t)(DS41F_ENGRAM_STEPS |
+					     DS41F_SITE_MIX);
+	}
 	const bool has_engram = (DS41F_ENGRAM_LAYERS >> layer & 1u) != 0;
 	b->launch_layer = layer + 1u;
 	result_status status = has_engram && (steps & DS41F_ENGRAM_STEPS) != 0 ?

@@ -1685,6 +1685,11 @@ static void resumed_run(uint32_t depth, uint32_t lane, uint32_t flush_tokens,
 					  GENERATION_EVENT_FINISHED_AT_LIMIT &&
 				  alone[RESUMED_SLOT].count == RESUMED_LIMIT,
 			  "the session's text alone");
+#if CHECKING_HOOKS_ENABLED
+	if (flush_tokens != 0)
+		expect(fault_arm("pool_page", 1),
+		       "refuse a temporary file during the pause");
+#endif
 	for (uint32_t behind = 0; is_made && behind <= RESUMED_BEHIND_MOST;
 	     behind += RESUMED_BEHIND_STEP) {
 		struct session_state state = { 0 };
@@ -1723,6 +1728,11 @@ static void resumed_run(uint32_t depth, uint32_t lane, uint32_t flush_tokens,
 	       is_set_up(
 		       within != 0,
 		       "a pause within the checkpoint's reach, the slot past it"));
+#if CHECKING_HOOKS_ENABLED
+	if (flush_tokens != 0)
+		expect(fault_disarm() == 0,
+		       "a pause with a host copy never opens a file");
+#endif
 	test_serving_close();
 	test_serving_set_ring(TEST_SERVING_STATE_POSITIONS,
 			      TEST_SERVING_WINDOW);

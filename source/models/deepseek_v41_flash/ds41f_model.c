@@ -12,6 +12,7 @@
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_layer.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_program.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_model.h"
+#include "models/deepseek_v41_flash/tensor_parallel/ds41f_sum_card.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_plan.h"
 #include "models/model_tensor.h"
 #include "models/deepseek_v41_flash/head_offload/ds41f_head.h"
@@ -294,6 +295,9 @@ static void table_tensor_facts(const struct model_tensor *tensor,
 {
 	const struct ds41f_tp2_model *const model = (const void *)tensor;
 	*facts_out = (struct model_tensor_facts){
+		.packed_upper = (model->canonical->prefill_fast_math &
+				 DS41F_FAST_UPPER) != 0,
+		.auxiliary_card = model->sum != NULL ? model->sum->card : NULL,
 		.host_arena = model->host_arena,
 		.host_offsets = model->host_offsets,
 		.host_bytes = model->host_bytes,
@@ -307,6 +311,25 @@ static void table_tensor_facts(const struct model_tensor *tensor,
 		.image_card_free_bytes =
 			model->fit_free_bytes[model->description.image_card]
 	};
+	if (model->sum == NULL || model->stages[0] == NULL)
+		return;
+	_Static_assert(DS41F_SUM_WIDTHS <= MODEL_AUXILIARY_WIDTHS,
+		       "all companion widths fit");
+	facts_out->fitted_auxiliary =
+		model->sum->rows == DS41F_TP_LARGE_ROWS &&
+		(model->canonical->prefill_fast_math & DS41F_FAST_FITTED) ==
+			DS41F_FAST_FITTED &&
+		model->stages[0]->description.split_least_rows <=
+			DS41F_SUM_GRANULE;
+	for (uint32_t i = 0; i < DS41F_SUM_WIDTHS; i++) {
+		const struct ds41f_sum_card *const sum =
+			i == 0 ? model->sum : model->sum->smaller[i - 1u];
+		if (sum != NULL)
+			facts_out->auxiliary[i] =
+				(struct model_auxiliary_programs){ sum->program,
+								   sum->merged,
+								   sum->graph };
+	}
 }
 
 _Static_assert(sizeof(struct ds41f_tp2_program_description) <=
@@ -347,13 +370,21 @@ table_tensor_program_prepare(const struct model_tensor_programs *programs,
 			     struct device_card *const *cards,
 			     const struct card_description_record *descriptions,
 			     enum program_kind kind, uint32_t row_count,
-			     uint32_t verifiers,
+			     uint32_t verifiers, bool padded_full,
+			     bool solo_full,
 			     struct execution_program **program_out,
 			     struct step_companion_program *companions_out)
 {
 	struct ds41f_tp2_program_description description;
 	memcpy(&description, programs->bytes, sizeof(description));
 	description.batch_verifiers = verifiers;
+	if (padded_full &&
+	    (kind != PROGRAM_FULL || row_count % STEP_FULL_GRANULE_ROWS != 0))
+		return STATUS_INVALID_ARGUMENT;
+	if (solo_full && (kind != PROGRAM_FULL || padded_full))
+		return STATUS_INVALID_ARGUMENT;
+	description.solo_full = solo_full;
+	description.padded_full = padded_full;
 	return kind == PROGRAM_THIN ?
 		       ds41f_tp2_program_prepare(&description, backend, cards,
 						 descriptions, row_count,

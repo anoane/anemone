@@ -89,7 +89,9 @@ static bool split_applies(const struct ds41f_builder *b, uint32_t layer)
 	       b->half_rows > EXL3_TC_MOST_ROWS && !ds41f_tail_program(b) &&
 	       b->chunk_rows >= tensor->split_least_rows &&
 	       b->chunk_rows - b->half_rows <=
-		       LINEAR_WIDE_MOST_ROWS; /* each half a wide launch */
+		       (b->plan->half_scratch ?
+				DS41F_TP_SPLIT_MOST_ROWS :
+				LINEAR_WIDE_MOST_ROWS); /* each half a wide launch */
 }
 
 /* Half h of the chunk (rows, slabs, view) for chunk_select, piece_select and slab_select; h ==
@@ -98,10 +100,14 @@ static bool split_applies(const struct ds41f_builder *b, uint32_t layer)
 static void half_select(struct ds41f_builder *b, uint32_t half,
 			uint32_t chunk_rows)
 {
-	b->chunk_first = half == 1u ? b->half_rows : 0u;
-	b->chunk_rows = half == 0  ? b->half_rows :
-			half == 1u ? chunk_rows - b->half_rows :
-				     chunk_rows;
+	b->chunk_first = 0;
+	b->chunk_rows = chunk_rows;
+	if (half < DS41F_CHUNK_HALVES) {
+		const struct step_view *const view =
+			&b->made->views[b->card][b->half_view_first - 1u + half];
+		b->chunk_first = view->first_row;
+		b->chunk_rows = view->row_limit;
+	}
 	b->chunk_view = half < DS41F_CHUNK_HALVES ? b->half_view_first + half :
 						    0u;
 	b->slab_count = (b->chunk_rows + LINEAR_MAXIMUM_ROWS - 1u) /
@@ -314,7 +320,7 @@ MUST_CHECK static result_status index_gather(struct ds41f_builder *b,
  * be beside it. */
 static bool engram_is_apart(const struct ds41f_builder *b, uint32_t layer)
 {
-	return b->plan->engram_split &&
+	return b->sum == NULL && b->plan->engram_split &&
 	       (DS41F_ENGRAM_LAYERS >> layer & 1u) != 0;
 }
 
@@ -597,6 +603,9 @@ tp2_program_layer_steps_inner(struct ds41f_builder *build, uint32_t layer,
 					  DS41F_REST_STEPS;
 		return ds41f_layer_steps(build, layer, source, group, steps);
 	}
+	if (!front && build->chunk_rows > DS41F_TP_SPLIT_MOST_ROWS &&
+	    !pipelined(build, layer))
+		return STATUS_INVALID_ARGUMENT;
 	if (!front &&
 	    pipelined(
 		    build,
@@ -654,6 +663,12 @@ tp2_program_layer_steps_inner(struct ds41f_builder *build, uint32_t layer,
 						   piece_queries),
 			true);
 		ds41f_chunk_select(build);
+		/* Layer 20 ends a wide front. It reads no window here and each consecutive position owns
+		 * a distinct ring slot and a ratio-one pool entry. Keep wk between the pool and key writes. */
+		if (front && ds41f_tp_chunk_state(build))
+			return DS41F_THEN(
+				ds41f_layer_steps(build, layer, source, group,
+						  DS41F_STATE_WRITES));
 		status = window ? DS41F_THEN(ds41f_layer_steps(
 					  build, layer, source, group,
 					  DS41F_WINDOW_WRITES)) :

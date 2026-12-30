@@ -97,6 +97,7 @@ extern uint32_t ds41f_tp_gather_balance;
 extern uint32_t ds41f_tp_pool_chunk;
 extern uint32_t ds41f_tp_pool_gather;
 extern uint32_t ds41f_tp_router_first_whole;
+extern uint32_t ds41f_tp_sum_card, ds41f_tp_sum_1024;
 extern uint32_t ds41f_tp_router_gather_rows;
 extern uint32_t ds41f_exl3_tcp_two_blocks;
 extern uint32_t ds41f_exl3_tc_form;
@@ -121,6 +122,8 @@ extern uint32_t ds41f_tp_index_span;
 extern uint32_t ds41f_tp_core_compact_halves;
 extern uint32_t ds41f_dense_skinny_bf16;
 extern uint32_t ds41f_dense_skinny_f32;
+extern uint32_t ds41f_prompt_products;
+extern uint32_t ds41f_prefill_fast_math;
 extern uint32_t ds41f_dense_staged;
 extern uint32_t ds41f_tp_graph_parts;
 extern uint32_t ds41f_tp_ordered_wide;
@@ -136,8 +139,10 @@ extern uint32_t ds41f_tp_full_split_overlap;
 #define DS41F_TP_CHUNK_RANK 1u
 #define DS41F_TP_CHUNK_SLICES 2u
 #define DS41F_TP_CHUNK_PRODUCTS 4u
-#define DS41F_TP_CHUNK_ALL \
-	(DS41F_TP_CHUNK_RANK | DS41F_TP_CHUNK_SLICES | DS41F_TP_CHUNK_PRODUCTS)
+#define DS41F_TP_CHUNK_STATE 8u
+#define DS41F_TP_CHUNK_ALL                             \
+	(DS41F_TP_CHUNK_RANK | DS41F_TP_CHUNK_SLICES | \
+	 DS41F_TP_CHUNK_PRODUCTS | DS41F_TP_CHUNK_STATE)
 extern uint32_t ds41f_tp_chunk_kernels;
 extern uint32_t ds41f_tp_chunk_core;
 extern uint32_t ds41f_tp_replicated_embedding;
@@ -196,7 +201,7 @@ extern uint32_t ds41f_prefill_tail_sets;
 #define DS41F_PREFILL_SCHEDULING_WIDE_ROWS_MOST 2048u
 #define DS41F_TAIL_LEAST_WIDE_ROWS \
 	1024u /* the tail programs' least wide rows */
-#define DS41F_NUMBER_OPTIONS 127u /* its rows of the cli's number options */
+#define DS41F_NUMBER_OPTIONS 131u /* its rows of the cli's number options */
 extern const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS];
 #define DS41F_CORE_HEADS_STEP \
 	8u /* the attention core's tile of heads (ds41f_attention_core_records.h) */

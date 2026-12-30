@@ -176,10 +176,26 @@
     "commands": "TAKEN_BY_ALL"
   },
   {
+    "name": "tp_sum_1024",
+    "variable": "&ds41f_tp_sum_1024",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL | CHANGES_BITS"
+  },
+  {
+    "name": "tp_sum_card",
+    "variable": "&ds41f_tp_sum_card",
+    "least": "0",
+    "most": "BACKEND_MAXIMUM_CARDS - 1u",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
     "name": "tp_router_gather_rows",
     "variable": "&ds41f_tp_router_gather_rows",
     "least": "32",
-    "most": "DS41F_PREFILL_SCHEDULING_WIDE_ROWS_MOST",
+    "most": "DS41F_TP_LARGE_ROWS",
     "count": "1",
     "commands": "TAKEN_BY_ALL"
   },
@@ -358,6 +374,22 @@
     "most": "DS41F_DENSE_SKINNY_MOST_OUTPUTS",
     "count": "1",
     "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "prompt_products",
+    "variable": "&ds41f_prompt_products",
+    "least": "0",
+    "most": "DS41F_PROMPT_ALL",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "prefill_fast_math",
+    "variable": "&ds41f_prefill_fast_math",
+    "least": "0",
+    "most": "DS41F_FAST_ALL",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL | CHANGES_BITS"
   },
   {
     "name": "dense_staged",

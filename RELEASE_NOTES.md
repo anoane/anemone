@@ -1,13 +1,150 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Release notes
 
+## v0.0.24-beta
+
+Anemone v0.0.24-beta reads prompts faster on four CMP 170HX cards with a FITQ 2.0 folder (TP4_FITQ2). An RTX PRO 6000
+beside them can now help with a prompt, and an optional fast setting shortens the wait again. Writing speed is level
+or a little better. A server that keeps part of the n-gram tables on a drive starts again on the pipelines. Packs, maps and folders are unchanged and need no new download. "The 2.60 map" is
+[Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw](https://huggingface.co/Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw),
+"the 3.25 map"
+[AdrienBrault/DeepSeek-V4.1-Flash-1214-FITQ2-3.25bpw](https://huggingface.co/AdrienBrault/DeepSeek-V4.1-Flash-1214-FITQ2-3.25bpw).
+
+Time to the first token of one cold prompt on TP4_FITQ2, 2.60 map, 1M context:
+
+| Prompt tokens | v0.0.23-beta | Four cards, default | Five cards, same answers | Five cards, `--exactness=fast` |
+| ---: | ---: | ---: | ---: | ---: |
+| 500 | 376 ms | 375 ms | 374 ms | 226 ms |
+| 2,000 | 796 ms | 796 ms | 792 ms | 470 ms |
+| 8,000 | 2,143 ms | 1,995 ms | 1,975 ms | 1,053 ms |
+| 60,000 | 11,309 ms (5,306 tok/s) | 9,707 ms (6,181 tok/s) | 8,584 ms (6,990 tok/s) | 6,048 ms (9,920 tok/s) |
+
+### New in v0.0.24-beta: a fifth card for prompts, and a fast setting
+
+Both are off by default and are for TP4_FITQ2.
+[USAGE.md](docs/USAGE.md#four-cmp-170hx-and-an-rtx-pro-6000-the-fastest-start) has the two start commands with their
+speed, memory and quality.
+
+- **`--tp_sum_card=N` lets an RTX PRO 6000 help read prompts, with the same answers.** Give its visible number. It
+  adds the four cards' partial results in the first 20 layers and does the small work between them. The option also
+  sets what it needs: 4,096 rows a chunk and the settings for several users. Four sessions of 1M still fit. The card
+  must be free. The answers are those of four cards with these settings. The 2.60 map's default start reads 2,048 rows a
+  chunk and gave the same logits on our 28 long prompts; the 3.25 map's default start has other settings.
+- **`--exactness=fast` on TP4_FITQ2 changes answers a little and reads prompts much faster.** It reads the end of a
+  prompt in one step (`--prefill_join_tail=3`) and uses faster arithmetic for prompts (`--prefill_fast_math`, 61 with
+  the fifth card and 49 without). On five cards it stayed inside our limit against the original weights on chat
+  prompts, prose, code and technical texts from 400 to 31,000 tokens (the long chat prompts ran with 29 in place of 61,
+  without one packed form of sums). On four cards the averages are about the same,
+  but the test did not settle it.
+- The joined last step and the faster arithmetic follow ideas of Zack's engine
+  [MoNaiZi-170HX](https://github.com/ZackO2o/MoNaiZi-170HX),
+  [thanked below](#thanks-to-zack-and-monaizi-170hx).
+- `--wide_rows=4096` on TP4_FITQ2 reads a lone prompt in larger chunks. 28 long prompts gave the same logits as at
+  2,048 rows, in every bit. A prompt of another length can end in other steps, so a text can still differ.
+
+### Thanks to Zack and MoNaiZi-170HX
+
+This release owes a great deal to Zack ([@ZackO2o](https://github.com/ZackO2o)), the author of
+[MoNaiZi-170HX](https://github.com/ZackO2o/MoNaiZi-170HX), an inference engine written in Rust for modified CMP 170HX
+cards and for this same model. We read its source and ran a build of it, adapted to our cards, beside Anemone. It read
+prompts much faster than v0.0.23-beta did. That showed us how much time a prompt could still save, and the prompt work
+of this release started there. Three parts follow ideas we learned from it:
+
+- **The joined last step** (`--prefill_join_tail`): a short prompt, or the end of a long one, goes through all layers in
+  one step.
+- **Prompt arithmetic without a fixed order** (`--prefill_fast_math`): sums and attention in fewer passes over the data.
+- **Larger prompt chunks** (`--wide_rows=4096`): its much larger chunks showed how much of a long prompt's time hangs on
+  the chunk size.
+
+Measuring the two engines step by step also led us to the parts of our own kernels that were slow, and several of the
+new defaults below come from that. The code in Anemone is our own and none of theirs was copied; any fault in it is
+ours. Thank you, Zack, for building it and for publishing it. If you run these cards, have a look at their project.
+
+### Changed in v0.0.24-beta
+
+Every new default has a value that gives v0.0.23-beta's form back. The bits of an answer are the same either way, except
+where the 3.25 map now gets larger prompt chunks (below).
+
+- **TP4_FITQ2 has four new defaults for prompts:** `--prompt_products=25` (was 0), `--fitq2_fast=239` (was 111),
+  `--tp_chunk_kernels=15` (was 7) and `--tp_engram_split=1` (was 0). A cold prompt of 60K tokens took 9.84 s in place
+  of 10.28 s in our comparison, and one to four users wrote 1 to 3 % faster. The pipelines keep their defaults,
+  because several users on PP5_FITQ2 lost speed with these.
+- **TP4_FITQ2 scores the experts of a lone prompt's chunk on every card** (`--tp_router_gather_rows=2048`, was 1,024).
+  The scores no longer travel between the cards: 60K tokens in 10.12 s in place of 11.21 s.
+- **TP4_FITQ2 with the 3.25 map reads prompts in chunks of 2,048 rows at 1M, 1,024 before.** This version's programs need
+  less memory, so the larger chunk fits beside the one session, with about 410 MiB free on the fullest card. A cold
+  prompt of 60K tokens is read at 5,987 tok/s in place of 4,595, one of 2K at 2,533 in place of 1,951. An answer
+  behind a long prompt can differ from v0.0.23-beta's there; at 2,048 rows the distance from the original weights is
+  0.0272 on 28 long prompts, the figure of v0.0.22-beta's notes.
+  `--wide_rows=1024` gives the former chunk.
+- **For one user of the 3.25 map on four cards, start with `--concurrency=multiple --wide_rows=2048`.** A story then comes
+  at 140.5 tok/s in place of 104.4 and a program at 377.1 in place of 324.2, and prompts are read about as fast. This is
+  advice, not a new default; the texts can differ from the default start's.
+- **PP5 and PP5_FITQ2 end a prompt of 1,024 to 2,048 tokens sooner** (`--prefill_taper=1` on a serve with shared
+  chunks and `--wide_rows=1024`). At 2,000 tokens the first token comes after 669 ms in place of 699 on PP5, and after
+  609 in place of 632 on PP5_FITQ2.
+- **A server on four CMP cards survives being stopped for a while.** On the TP splits a card gave up after about
+  3.5 seconds without another one, so a server paused for longer (a stopped process, a paused container) could fail
+  with `CUDA_ERROR_LAUNCH_FAILED`, most easily while it read prompts. v0.0.23-beta failed at the 6th stop of six
+  seconds in our test; this version took 146 of them without a fault. The cards now wait about 70 seconds.
+- **PP5, PP5_FITQ2 and PP4_FITQ2 start again when part of the n-gram tables stays on a drive** (`--engram_ram_percent`
+  below 100, or a host whose memory does not hold them). The server ended with `the step "start the decode lane's
+  pipeline" failed: busy`, because it kept 9 records for steps that read from a drive and its two pipelines need 12. It
+  now keeps 18, enough for the deepest pipelines. We saw the fault in v0.0.21-beta and v0.0.23-beta. On those versions
+  `--pipeline_steps=3` gets a server started. Our tests had kept the whole tables in memory; the release check now has
+  runs with 60 % and with none of them there. Thanks to the user who reported this with its cause.
+- **A pause of an elastic session with a host copy opens no file,** so a full file table can no longer end a user's
+  answer there.
+- **A FITQ 2.0 folder may hold the routed experts alone.** The rest comes from the original pack. An incomplete folder
+  is refused, and the start names what is missing.
+
+### New in v0.0.24-beta, off by default
+
+- `--prefill_shared_chunks=1` on TP4_FITQ2: prompts of one length read in the same chunks.
+- `--batch_verifiers` up to 16 on TP4_FITQ2 with `--batch_draft_rows=1 --tp_draft_layers=1`: up to sixteen users in
+  one writing step.
+- `--session_host_copy=2` on TP4_FITQ2 with an elastic pool: every session's first memory is ready from the start,
+  about 1 GiB a card. With four users the longest wait between two tokens was 31 ms in place of 108.
+- `--prefill_join_tail=1` and `2` on TP4_FITQ2 at 2,048 rows: a short lone prompt in fewer steps. Answers can change.
+- `tools/measure/speed_table.py` measures a running server the way the README's speed table does. It needs only
+  Python; for several users the server must count its tokens at `/metrics` (`--metrics=1` on Anemone).
+
+### Limits of v0.0.24-beta
+
+- **The fifth card helps prompts, not writing.** Each user's words come from the four CMP cards at the same speed.
+- **`--exactness=fast` moves code most:** the distance from the original weights on long code texts goes from 0.00842
+  to 0.00909. Leave it off where answers must repeat those of the default start.
+- **The joined last step needs a lone cold prompt.** Beside other users, with images or with a kept prefix a prompt
+  takes the ordinary steps.
+- **The fast setting leaves little free memory:** 472 MiB on the fullest CMP card with four sessions of 1M.
+- **TP4_FITQ2 with the 3.25 map holds one session of 1M,** and `--exactness=fast` alone does not start there; the
+  refusal names the words that do. On four cards: `--exactness=fast --wide_rows=2048 --prefill_join_tail=0
+  --prefill_fast_math=17`. With the fifth card: `--tp_sum_card=N --wide_rows=2048`, and `--exactness=fast` beside it.
+  The distance from the original weights stayed about the same: 0.0272 usual, 0.0267 and 0.0266 fast on 28 long prompts.
+- The help texts of `--engram_step_io`, `--fitq2_dense` and `--fitq2_tables` leave out PP4_FITQ2. It takes all three as
+  PP5_FITQ2 does.
+- The limits of v0.0.23-beta below stay.
+
+### Release check of v0.0.24-beta
+
+[VALIDATION.md](docs/VALIDATION.md#v0024-beta) has the whole list. In short, for the release executable:
+
+- `make check` passed: 252 host programs in each of four builds, all the first time, 20 python test programs, the lints
+  and the audit of 162 CUDA modules.
+- The logits are those of the releases before in every bit on PP5, TP4_EXL3, PP5_FITQ2, PP4_FITQ2 and TP4_FITQ2, on 54
+  short prompts and, on PP5_FITQ2 and TP4_FITQ2, on 28 long ones.
+- Stability runs at 1M with mixed users: no request failed, on PP5 (941 requests), TP4_FITQ2 (402 with the 2.60
+  map, 290 and 307 with the 3.25 map's two starts above) and PP4_FITQ2 with 60 % of the n-gram tables in memory (167).
+  The build before it, with the same GPU code, ran the other splits, the fifth card and the fast setting.
+- No row of the speed table is more than 1.5 % slower than v0.0.23-beta's.
+
 ## v0.0.23-beta
 
 Anemone v0.0.23-beta is faster for several users: on PP5_FITQ2, where a weak draft leaves a user without one for two
 rounds in place of seven, and beside a prompt on plain PP5 and TP4_FITQ2. It runs a FITQ 2.0 folder on four CMP 170HX
 alone in a pipeline, PP4_FITQ2, and mends the faults that v0.0.22-beta's notes named. Packs, maps and folders are
 unchanged and need no new download. The speeds of the release executable beside v0.0.22-beta's are in the
-[README](README.md#pp5-and-the-map-splits-on-checkpoint-1214-v0023-beta), several users now counted in two ways. "The
+[README](https://github.com/anoane/anemone/blob/v0.0.23-beta/README.md#pp5-and-the-map-splits-on-checkpoint-1214-v0023-beta), several users now counted in two ways. "The
 2.60 map" is
 [Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw](https://huggingface.co/Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw),
 "the 3.25 map"

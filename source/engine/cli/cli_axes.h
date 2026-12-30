@@ -76,6 +76,8 @@ struct axis_arguments_record {
 	bool thin_if_refused, batch_refused;
 	const char *selected[AXIS_COUNT];
 	unsigned selected_count, inserted_count;
+	/* The split's front settings lead the inserted words. */
+	unsigned front_count, dropped_bit;
 	const char *weight_family, *gpu_split;
 };
 

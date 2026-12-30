@@ -179,6 +179,35 @@ struct chunk_product {
 	enum fitq2_chunk_form form;
 	uint32_t groups, columns, threads;
 };
+/* The short tiles on class 80. Narrow gates give an idle side up's product. The other sets reuse the
+ * 512-row slice's kernels at 1,024 rows, except for down over a whole matrix, which streams its cells. */
+static const char *prompt_kernel_of(const struct chunk_set *set,
+				    const struct chunk_product *product,
+				    uint32_t rows)
+{
+	if (product->groups == FITQ2_TALL_RUN &&
+	    product->form == FITQ2_CHUNK_GATE_UP &&
+	    (rows == QUARTER_CHUNK_ROWS || rows == HALF_CHUNK_ROWS)) {
+#define PROMPT_GATE_UP(name, mask, resident) \
+	if (set->codes == (mask))            \
+		return "fitq2_chunk_gate_up_beside_" #name;
+		FITQ2_TALL_SLICE_SETS(PROMPT_GATE_UP)
+#undef PROMPT_GATE_UP
+	}
+	if (product->groups != FITQ2_CHUNK_GROUPS || rows != QUARTER_CHUNK_ROWS)
+		return NULL;
+#define PROMPT_KERNEL(name, mask)                               \
+	if (set->codes == (mask))                               \
+		return product->form == FITQ2_CHUNK_GATE_UP ?   \
+			       "fitq2_slice_gate_up_" #name :   \
+		       product->form == FITQ2_CHUNK_DOWN_HELD ? \
+			       "fitq2_slice_down_" #name :      \
+			       "fitq2_chunk_down_short_" #name;
+	FITQ2_PROMPT_SETS(PROMPT_KERNEL)
+#undef PROMPT_KERNEL
+	return NULL;
+}
+
 static struct chunk_product
 product_of(const struct fitq2_moe_description *description,
 	   const struct fitq2_moe_geometry *geometry,
@@ -236,9 +265,12 @@ product_of(const struct fitq2_moe_description *description,
 			FITQ2_PRO_GROUPS, outputs,
 			is_down ? FITQ2_CHUNK_THREADS : FITQ2_PRO_GATE_THREADS
 		};
-	const char *const of_slice = slice_kernel_of(description, set, is_down);
-	if (of_slice != NULL)
-		product.name = of_slice;
+	const char *name = slice_kernel_of(description, set, is_down);
+	if (name == NULL && description->short_tiles &&
+	    description->arithmetic_class == ARITHMETIC_CLASS_SM_80)
+		name = prompt_kernel_of(set, &product, rows);
+	if (name != NULL)
+		product.name = name;
 	return product;
 }
 

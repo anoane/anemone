@@ -103,8 +103,10 @@
  *   - A launch whose kernel is BACKEND_COPY copies by the card's copy engine, in the table's order: its
  *     record is copy_records.h's copy. This build supports nonoverlapping places in the card's own arena
  *     (EXCHANGE_OWN_ARENA) and places behind an address word peer_connect wrote into the card's arena (the
- *     owner's arena from the word's offset on: a copy engine transfer to or from a peer); it refuses other mapped
- *     words. Its bounds and record are checked as launches'; a copy may stand on a graph branch as a kernel does.
+ *     owner's arena from the word's offset on). One endpoint may instead name page-locked host memory by a word
+ *     exchange_attach wrote, with the opposite endpoint in the card's own arena. Keep the mapping and its word
+ *     until all graphs using it are destroyed and the cards drained. Bounds and argument records are checked as for
+ *     kernel launches. Copies and kernels may use the same graph branches.
  *   - graph_capture checks a launch table as launch_run does and makes of it, in its order, one graph of the card
  *     that never changes (at most BACKEND_MAXIMUM_GRAPHS a card: one more is STATUS_BUSY_VALUE, and so is a graph
  *     that finds no card memory, the card sound, and every later one of that card);
@@ -133,7 +135,7 @@
 
 #define BACKEND_MAXIMUM_CARDS 16
 #define BACKEND_MAXIMUM_KERNELS \
-	256 /* target, native draft, wide, fused and BF16 tensor-core families a card */
+	384 /* per card, including the fixed shapes of target, draft and wide steps */
 #define BACKEND_NO_KERNEL UINT32_MAX /* in place of a kernel handle */
 #define BACKEND_COPY  \
 	(UINT32_MAX - \
@@ -206,6 +208,12 @@ struct device_card;
 #define LAUNCH_JOIN 3u
 #define LAUNCH_SIDE_MORE 4u
 #define LAUNCH_MOST_SIDE_RUNS 4u
+/* Inside a CHAIN or SIDE run, a reply waits for the preceding ordinary launch
+ * and the previous reply. The ordinary run continues independently until
+ * REPLY_JOIN, which waits for both and becomes its next launch. Thus the
+ * next slab can leave while the preceding one returns. Eager order is legal. */
+#define LAUNCH_REPLY 1u
+#define LAUNCH_REPLY_JOIN 2u
 struct kernel_launch {
 	uint32_t kernel; /* from kernel_prepare, on the card it is run on */
 	uint32_t grid[LAUNCH_DIMENSIONS];
@@ -214,7 +222,7 @@ struct kernel_launch {
 	uint32_t argument_byte_count;
 	uint32_t branch;
 	uint32_t priority;
-	uint32_t reserved; /* 0: the record stays whole 8-byte words */
+	uint32_t reply; /* 0, LAUNCH_REPLY or LAUNCH_REPLY_JOIN */
 	unsigned char argument[LAUNCH_ARGUMENT_BYTES];
 };
 
@@ -228,6 +236,10 @@ struct backend_operations {
 	MUST_CHECK result_status (*card_describe)(
 		uint32_t card_index,
 		struct card_description_record *description_out);
+	/* Optional. Before opening an auxiliary card, refuse an already open
+	 * card or another compute process with STATUS_BUSY_VALUE. A snapshot,
+	 * not a reservation. Unavailable occupancy information is UNSUPPORTED. */
+	MUST_CHECK result_status (*card_idle)(uint32_t card_index);
 	/* Optional: the memory the driver holds on a card for its kernels' local memory goes back, so
 	 * card_describe's free bytes grow (148 MiB on a CMP 170HX, 282 on a PRO 6000). No kernel of this build has
 	 * local memory (the Makefile's NVCC_FLAGS refuse one); the driver would take the memory again at the launch

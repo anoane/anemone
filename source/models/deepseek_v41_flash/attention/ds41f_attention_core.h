@@ -18,7 +18,7 @@
  *       records    a pool_records other than 0 or 1 (INVALID_ARGUMENT); 1 without a pool, in the fixed order or on
  *                  class 120's emulation of class 80 (STATUS_UNSUPPORTED);
  *       counts     (one line that states them all) an order outside enum linear_order_code; a row_count of 0
- *                  or above LINEAR_WIDE_MOST_ROWS (the block core: 64, a BATCH step's, each block of a
+ *                  or above STEP_HALF_MOST_ROWS (the block core: 64, a BATCH step's, each block of a
  *                  launch a draft's rows); a session_capacity of 0; a context_token_limit of 0, not a
  *                  multiple of DS41F_CONTEXT_GRANULE or above DS41F_CONTEXT_MOST; a
  *                  pool_ratio other than 0, DS41F_DIRECT_RATIO and DS41F_POOLED_RATIO; a first_head

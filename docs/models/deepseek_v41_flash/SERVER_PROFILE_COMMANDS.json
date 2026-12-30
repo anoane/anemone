@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "source_commit": "9a10547ec45fc77592afa43a30ec61b3f21db827",
-  "release": "v0.0.23-beta",
-  "binary_sha256": "caaf100426b3f3cae94aa43d45e9410ccf6bcfa432397ca43f27aff4e34936d6",
-  "parser_helper_sha256": "caaf100426b3f3cae94aa43d45e9410ccf6bcfa432397ca43f27aff4e34936d6",
+  "source_commit": "fe8e9206f5d3b58bda692c53bb77fd1d52c7cb9c",
+  "release": "v0.0.24-beta",
+  "binary_sha256": "be38aacd00067341c73c6b437d3ef022b76929eef7100783f1c76de3572f066a",
+  "parser_helper_sha256": "be38aacd00067341c73c6b437d3ef022b76929eef7100783f1c76de3572f066a",
   "scope": "Real axis resolver/parser checks only. At source_commit, the release executable itself ran them (binary_sha256; parser_helper_sha256 names the same file, as no separate helper was used): each positional profile's argv, with its environment, argv[0] replaced and both data paths nonexistent, parsed (parser_exit 0; a refused parse exits 2) and stopped with exit 1 at the first front-end step, \"open the tables and the socket\", before any model, GPU backend, socket or server start; the two --model_dir arrays (original_1214 and fitq_1214, new in v0.0.14-beta; no positional data paths), the folder nonexistent: each parsed, resolved its split's all-balanced row and stopped with exit 1 at the folder's resolution (\"model_dir: ... is no folder\"), before any file, card or socket. 9 of 9 passed; fitq2_1214_pp5 and fitq2_1214_tp4 also ran with the files in place and no card, and stopped at the look at the cards. The runs of the two EXL3 arrays with a prepared 2.9 bpw map and the TP4_A4NX array with a prepared A4NX map last ran at source 519227b876b268abc206d9ac9838c420af19131d (v0.0.13-beta, 8 of 8). The smoke_requests of the four earlier profiles last ran against servers at source 6b9e276 (SERVER_PROFILES.md); a4nx_balanced's are not yet run as smoke requests; original_1214's ran on 14 December 2026 on an executable whose code is the release's (SERVER_PROFILES.md); GPU health/request execution is recorded separately in the comparison matrix.",
   "transport_adaptation": "Replace argv[0] and, in a positional array, the two trailing data paths for the chosen install (in a --model_dir array, the folder after --model_dir=); the map's embedded absolute source paths must remain valid. Record transport substitutions, preserve numerical flags, and validate target backend card ordering before launching. No authentication/key-file input is included.",
   "base_url": "http://127.0.0.1:8321",

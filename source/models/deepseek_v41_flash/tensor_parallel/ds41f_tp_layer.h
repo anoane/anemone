@@ -13,6 +13,7 @@
 #include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
 #include "models/deepseek_v41_flash/plan/ds41f_plan.h"
 #include "engine/library/collectives/ordered_push.h"
+#include "engine/library/peer_wait.h"
 #include "engine/storage/load/tp_load.h"
 #include "engine/formats/exl3/exl3_format.h"
 #include "engine/library/moe/moe_groups_records.h"
@@ -41,7 +42,7 @@
 	(DS41F_TENSOR_LAYER_COUNT + DS41F_EXPERTS * DS41F_EXPERT_MATRICES)
 #define DS41F_TP2_LAYER_LAUNCHES 96u
 #define DS41F_TP2_DEFAULT_SLICES 4u
-#define DS41F_TP2_DEADLINE_CYCLES 5000000000ull
+#define DS41F_TP2_DEADLINE_CYCLES PEER_WAIT_CYCLES
 
 struct exl3_output_shard_plan;
 

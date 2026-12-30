@@ -23,7 +23,7 @@
  *     vectors, and trunk_linear_quantized_value for its down.
  *   - No atomic operation. A product's block passes the barriers of its ordered slices (more than one slice: see
  *     linear_ordered_chains) and one before its results, which every thread of the block reaches.
- *   - A wide instance (up to LINEAR_WIDE_MOST_ROWS rows) runs the thin instance's body once for each group of
+ *   - A wide instance (up to STEP_HALF_MOST_ROWS rows) runs the thin instance's body once for each group of
  *     8 rows, on a copy of the record whose arrays begin at the group's first row and whose row_count is the group's:
  *     the same lane setup, chains, barriers and stores, so every output keeps its thin bits. Its grid is the tiles
  *     times n blocks a tile, n from 1 to the groups (trunk_wide_place_of). linear.c gives every group a block (n = the
@@ -204,7 +204,7 @@ __device__ static __forceinline__ struct trunk_wide_place trunk_wide_place_of(ui
                                      blocks_per_tile * unit_rows};
 }
 
-/* The block of trunk_linear_quantized, for row_count rows of up to LINEAR_WIDE_MOST_ROWS. */
+/* The block of trunk_linear_quantized, for row_count rows of up to STEP_HALF_MOST_ROWS. */
 template <uint32_t slice_count>
 __device__ __forceinline__ void
 trunk_linear_quantized_wide(struct trunk_linear_quantized_arguments arguments,
@@ -243,7 +243,7 @@ trunk_linear_quantized_wide(struct trunk_linear_quantized_arguments arguments,
     }
 }
 
-/* The block of trunk_linear_bfloat16, for row_count rows of up to LINEAR_WIDE_MOST_ROWS. */
+/* The block of trunk_linear_bfloat16, for row_count rows of up to STEP_HALF_MOST_ROWS. */
 template <uint32_t slice_count>
 __device__ __forceinline__ void
 trunk_linear_bfloat16_wide(struct trunk_linear_bfloat16_arguments arguments,

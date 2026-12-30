@@ -37,10 +37,12 @@ NATIVE_KERNEL_SOURCES += source/models/deepseek_v41_flash/hyper_connection/ds41f
 REGISTER_CHECKED_INSTANCES += expert_shared_join
 WIDE_SLICE_INSTANCES += attention_groups
 REQUIRED_TRAPS_ds41f_draft_share := draft_share_wait
+REQUIRED_TRAPS_ds41f_sum_card := sum_wait sum_arrive
 # the TP exchange instance (tensor_parallel/ds41f_tp_exchange.cu): its body's required traps
 REQUIRED_TRAPS_ds41f_tp_exchange = $(TP_EXCHANGE_REQUIRED_TRAPS)
 # the relaxed trunk instance (linear/ds41f_trunk_relaxed.cu) uses class 80's operands, as its body
 SM_80_ONLY_KERNEL_SOURCES += source/models/deepseek_v41_flash/linear/ds41f_trunk_relaxed.cu
+SM_80_ONLY_KERNEL_SOURCES += source/models/deepseek_v41_flash/linear/ds41f_prefill_math.cu
 # the EXL3 tensor-core MoE instances (moe/ds41f_exl3_tc.cu, its keep-pairs twins moe/ds41f_exl3_tc_keep.cu,
 # moe/ds41f_exl3_tcp.cu, and the operands of both at FITQ's 1,024-wide input rotation, _h1024.cu), sm_80 only as their bodies; the prefill body's required traps
 SM_80_ONLY_KERNEL_SOURCES += source/models/deepseek_v41_flash/moe/ds41f_exl3_tc.cu

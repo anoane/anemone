@@ -358,9 +358,22 @@ static void test_registry(void)
 				       kernel == index,
 			       "kernels up to the most a card prepares");
 		}
+		char last[NAME_BUFFER_BYTES];
+		(void)snprintf(last, sizeof(last), "function_%" PRIu32,
+			       BACKEND_MAXIMUM_KERNELS - 1u);
+		expect(kernel > UINT8_MAX &&
+			       test_host_memory_backend_kernel_of(
+				       card_index, kernel, &recorded) &&
+			       strcmp(recorded.function_name, last) == 0 &&
+			       prepare(card, KERNEL_FILE_FILL, last,
+				       FILL_RECORD_BYTES, &kernel,
+				       NULL) == STATUS_OK &&
+			       kernel == BACKEND_MAXIMUM_KERNELS - 1u,
+		       "a full table keeps its last handle beyond one byte");
 		expect(prepare(card, KERNEL_FILE_FILL, "one_more",
 			       FILL_RECORD_BYTES, &kernel,
-			       "takes no more") == STATUS_UNSUPPORTED,
+			       "Reduce the number of fixed-shape kernels") ==
+			       STATUS_UNSUPPORTED,
 		       "one kernel more");
 	}
     context_text = "a closed card";

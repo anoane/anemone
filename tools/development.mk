@@ -42,6 +42,7 @@ python_tests: $(MESSAGES_FIXTURES)
 	$(PYTHON) tools/cli/axes_registry_test.py
 	$(PYTHON) tools/cli/generate_help_test.py
 	$(PYTHON) tools/golden_score_test.py
+	$(PYTHON) tools/measure/speed_table_test.py
 	$(PYTHON) tools/golden/golden_capture_score_test.py
 	$(PYTHON) tools/golden/make_golden_root_test.py
 	$(PYTHON) tools/models/deepseek_v41_flash/convert/make_virtual_pack_test.py

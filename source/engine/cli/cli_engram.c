@@ -208,7 +208,7 @@ static void engram_section_apply(char reason[STORAGE_PROFILE_REASON_BYTES],
 		.header = pack_header_of(pack),
 		.copy_keys = (const char (*)[SHA256_HEX_BYTES])keys,
 		.copy_count = engram_copy_count,
-		.steps = 1u + STEP_PIPELINE_MOST,
+		.steps = STEP_DRIVER_ENGRAM_RECORDS, /* as the autotune's */
 		.slots = ENGRAM_STEP_SLOTS,
 		.ram_percent = engram_ram_percent,
 		.explicit_threads = explicit_engram_threads,
@@ -225,10 +225,11 @@ static void engram_section_apply(char reason[STORAGE_PROFILE_REASON_BYTES],
 	engram_io_pin = choice->pin;
 }
 
-/* Step I/O over the disk store: one record for a driver without a pipeline and one per pipeline slot, each sized for
- * the largest step any program takes. A read's deadline fits its re-reads on every other copy into half the cards'
- * wait limit (1.25 s for three copies): a pipeline that sees no progress for that limit fails the step, so a stalled
- * read fails over to another copy before it does. */
+/* Step I/O over the disk store: a record for each driver's steps without a pipeline and one per slot of its pipeline,
+ * the decode lane's driver included (STEP_SERVE_ENGRAM_RECORDS), each sized for the largest step any program takes. A
+ * read's deadline fits its re-reads on every other copy into half the cards' wait limit (1.25 s for three copies): a
+ * pipeline that sees no progress for that limit fails the step, so a stalled read fails over to another copy before it
+ * does. */
 MUST_CHECK result_status engram_steps_start(void)
 {
 	if (engram_disk == NULL)
@@ -238,7 +239,7 @@ MUST_CHECK result_status engram_steps_start(void)
 	engram_section_apply(reason, &choice);
 	struct engram_steps_options options = {
 		.threads_per_copy = engram_io_threads,
-		.steps = 1u + STEP_PIPELINE_MOST,
+		.steps = STEP_SERVE_ENGRAM_RECORDS,
 		.slots_per_step = ENGRAM_STEP_SLOTS,
 		.rows_most = effective_row_capacity(),
 		.spin_nanoseconds =

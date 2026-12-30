@@ -132,6 +132,19 @@ uint32_t prefill_mixed_chunks_applied(void)
 		       0u;
 }
 
+uint32_t prefill_taper_applied(void)
+{
+	if (prefill_taper != PREFILL_TAPER_AUTO)
+		return prefill_taper;
+	const uint32_t top = model_options()->prefill_schedule->ladder_top;
+	const bool tapers = execution_placement == GPU_SPLIT_PP5 ||
+			    execution_placement == GPU_SPLIT_PP5_FITQ2;
+	return is_serving && tapers && prefill_shared_chunks_applied() != 0 &&
+			       full_steps != 0 && wide_rows == top ?
+		       1u :
+		       0u;
+}
+
 /* Every peer reader must retire before either arena of its pair can close. Unknown completion retains the
  * entire pair through process teardown; neither a failed wait nor closing its partner is a retirement proof. */
 uint32_t tensor_cards_drain(void)

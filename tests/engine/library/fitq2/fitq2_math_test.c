@@ -699,6 +699,30 @@ static const struct chunk_choice choices[] = {
 	  "fitq2_chunk_gate_up_fq2_fq3", "fitq2_chunk_down_held_fq2_fq3", 5u },
 };
 
+/* With short tiles selected, only the measured class-80 sets and row counts change. */
+static const struct chunk_choice prompt_choices[] = {
+	{ 1024u, NARROW_SLICE, ARITHMETIC_CLASS_SM_80,
+	  FITQ2_THREE_CODES(FITQ2_FQ2), "fitq2_slice_gate_up_fq2_fq3",
+	  "fitq2_slice_down_fq2_fq3", 5u },
+	{ 1024u, SLICE, ARITHMETIC_CLASS_SM_80, FITQ2_THREE_CODES(FITQ2_FQ2P5),
+	  "fitq2_slice_gate_up_fq2p5_fq3p5", "fitq2_slice_down_fq2p5_fq3p5",
+	  5u },
+	{ 1024u, FITQ2_DOWN_INPUTS, ARITHMETIC_CLASS_SM_80,
+	  FITQ2_THREE_CODES(FITQ2_FQ2), "fitq2_slice_gate_up_fq2_fq3",
+	  "fitq2_chunk_down_short_fq2_fq3", 40u },
+	{ 1024u, SLICE, ARITHMETIC_CLASS_SM_80, FITQ2_THREE_CODES(FITQ2_FQ1P25),
+	  "fitq2_chunk_gate_up_beside_fq1p25_fq1p75",
+	  "fitq2_slice_down_tall_fq1p25_fq1p75", 5u },
+	{ 2048u, SLICE, ARITHMETIC_CLASS_SM_80, FITQ2_THREE_CODES(FITQ2_FQ1P5),
+	  "fitq2_chunk_gate_up_beside_fq1p5_fq2",
+	  "fitq2_chunk_down_held_fq1p5_fq2", 5u },
+	{ 1024u, FITQ2_DOWN_INPUTS, ARITHMETIC_CLASS_SM_120,
+	  FITQ2_THREE_CODES(FITQ2_FQ2), "fitq2_pro_gate_up_fq2_fq3",
+	  "fitq2_pro_down_fq2_fq3", 40u },
+	{ 1023u, SLICE, ARITHMETIC_CLASS_SM_80, FITQ2_THREE_CODES(FITQ2_FQ2),
+	  "fitq2_chunk_gate_up_fq2_fq3", "fitq2_chunk_down_held_fq2_fq3", 5u }
+};
+
 /* those whose long tiles go apart, on class 80, and the kernels these take */
 struct long_choice {
 	struct chunk_choice choice;
@@ -846,6 +870,7 @@ static void tiles_expect(const struct kernel_launch *launches, uint32_t count,
 /* The launches of a chunk of these rows, slice and codes; false: it does not prepare */
 static bool choice_prepare(const struct chunk_choice *choice,
 			   bool has_wide_step, bool has_scratch,
+			   bool short_tiles,
 			   struct kernel_launch launches[FITQ2_MOE_LAUNCHES],
 			   uint32_t *count_out)
 {
@@ -883,7 +908,8 @@ static bool choice_prepare(const struct chunk_choice *choice,
 					    0u),
 		.has_wide_step = has_wide_step,
 		.row_count = choice->rows,
-		.slice_kernels = true,
+		.slice_kernels = choice->slice != FITQ2_DOWN_INPUTS,
+		.short_tiles = short_tiles,
 		.intermediate = choice->slice,
 		.gate_up_codes = choice->codes,
 		.down_codes = choice->codes,
@@ -899,7 +925,7 @@ static bool choice_prepare(const struct chunk_choice *choice,
 /* A chunk's launches: the operands, a kernel or, with one for the long tiles, two for each pass, the sums */
 static void choice_case(const struct chunk_choice *choice,
 			const char *long_gate_up, const char *long_down,
-			bool has_wide_step, bool has_scratch)
+			bool has_wide_step, bool has_scratch, bool short_tiles)
 {
 	struct kernel_launch launches[FITQ2_MOE_LAUNCHES];
 	uint32_t count = 0;
@@ -908,8 +934,8 @@ static void choice_case(const struct chunk_choice *choice,
 	const uint32_t gate_up = is_long ? GATE_UP_LAUNCH + 1u : GATE_UP_LAUNCH,
 		       down = is_long ? LONG_DOWN_LAUNCH + 1u : DOWN_LAUNCH;
 	const bool is_right =
-		choice_prepare(choice, has_wide_step, has_scratch, launches,
-			       &count) &&
+		choice_prepare(choice, has_wide_step, has_scratch, short_tiles,
+			       launches, &count) &&
 		count == (is_long ? LONG_CHUNK_LAUNCHES : CHUNK_LAUNCHES) &&
 		strcmp(listed[launches[gate_up].kernel], choice->gate_up) ==
 			0 &&
@@ -941,8 +967,8 @@ static void mixed_code_cases(void)
 			};
 			struct kernel_launch launches[FITQ2_MOE_LAUNCHES];
 			uint32_t count = 0, wide = 0;
-			expect(choice_prepare(&choice, true, true, launches,
-					      &count),
+			expect(choice_prepare(&choice, true, true, false,
+					      launches, &count),
 			       "a call of mixed codes prepares");
 			tiles_expect(launches, count, choice.codes);
 			for (uint32_t at = GATE_UP_LAUNCH; at + 1u < count;
@@ -969,17 +995,22 @@ static void choice_cases(void)
 	mixed_code_cases();
 	for (uint32_t which = 0; which < sizeof(choices) / sizeof(choices[0]);
 	     which++)
-		choice_case(&choices[which], NULL, NULL, false, false);
+		choice_case(&choices[which], NULL, NULL, false, false, false);
+	for (uint32_t which = 0;
+	     which < sizeof(prompt_choices) / sizeof(prompt_choices[0]);
+	     which++)
+		choice_case(&prompt_choices[which], NULL, NULL, false, false,
+			    true);
 	for (uint32_t which = 0;
 	     which < sizeof(long_choices) / sizeof(long_choices[0]); which++)
 		choice_case(&long_choices[which].choice,
 			    long_choices[which].long_gate_up,
-			    long_choices[which].long_down, false, false);
+			    long_choices[which].long_down, false, false, false);
 	for (uint32_t which = 0;
 	     which < sizeof(step_choices) / sizeof(step_choices[0]); which++)
 		choice_case(&step_choices[which].choice, NULL, NULL,
 			    step_choices[which].has_wide_step,
-			    step_choices[which].has_scratch);
+			    step_choices[which].has_scratch, false);
 }
 
 int main(void)

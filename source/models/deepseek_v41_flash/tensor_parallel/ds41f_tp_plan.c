@@ -27,6 +27,7 @@
 #include "models/deepseek_v41_flash/official/ds41f_official_reference.h"
 #include "models/deepseek_v41_flash/options/ds41f_options.h"
 #include "ds41f_tp_plan.h"
+#include "ds41f_sum_card.h"
 #include "models/model_tensor.h"
 #include "engine/formats/exl3/exl3_format.h"
 #include "ds41f_tp_program.h"
@@ -147,8 +148,12 @@ static uint32_t batch_most_rows(const struct engine_option_values *values,
 	for (uint32_t index = 0; index < PROGRAM_BATCH_COSTS; index++) {
 		const uint32_t rows = values->batch_rows[index],
 			       given = values->batch_verifiers[index];
+		/* The two draft groups reuse the same scratch and ring banks. */
+		const uint32_t group = given > STEP_BATCH_MAXIMUM_SESSIONS ?
+					       STEP_BATCH_MAXIMUM_SESSIONS :
+					       given;
 		const uint32_t drafts =
-			(given != 0 ? given : rows / (positions + 1u)) *
+			(group != 0 ? group : rows / (positions + 1u)) *
 			positions;
 		most = rows > most ? rows : most;
 		most = rows != 0 && drafts > most ? drafts : most;
@@ -224,6 +229,7 @@ ds41f_tensor_create(const struct model_tensor_request *request,
 		.pool_chunk = exl3 && ds41f_tp_pool_chunk != 0,
 		.pool_gather = exl3 && ds41f_tp_pool_gather != 0,
 		.router_first_whole = exl3 && ds41f_tp_router_first_whole != 0,
+		.sum_card = ds41f_tp_sum_card != UINT32_MAX,
 		.router_gather_rows = ds41f_tp_router_gather_rows,
 		.tcp_two_blocks = exl3 && ds41f_exl3_tcp_two_blocks != 0,
 		.tcp_row_sums = exl3 && ds41f_fitq_prefill_row_sums != 0,
@@ -390,6 +396,8 @@ ds41f_tensor_load(struct ds41f_tp2_model *model,
 				 request->granule_bytes_out == NULL) ?
 			STATUS_UNSUPPORTED :
 			STATUS_OK;
+	if (status == STATUS_OK && model->description.sum_card)
+		status = ds41f_sum_plan(model, request, ds41f_tp_sum_card);
 	/* the elastic pool's: each card's growing session ranges, every slot of them */
 	struct session_range *const ranges =
 		request->elastic_sessions && status == STATUS_OK ?
@@ -476,6 +484,11 @@ ds41f_tensor_load(struct ds41f_tp2_model *model,
 	TIMER_END(tp_peer_qualify);
 	status = status != STATUS_OK ? status :
 				       ds41f_tp2_model_load(model, &load);
+	if (status == STATUS_OK && model->description.sum_card)
+		status = ds41f_sum_open(model, request, ds41f_tp_sum_card);
+	if (status == STATUS_OK && ds41f_tp_sum_1024 != 0)
+		status = ds41f_sum_smaller(
+			model->sum, DS41F_PREFILL_SCHEDULING_DEFAULT_WIDE_ROWS);
 	status = status != STATUS_OK ?
 			 status :
 			 ds41f_tp2_model_front_end_match(model, request->tables,

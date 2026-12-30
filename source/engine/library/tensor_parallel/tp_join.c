@@ -64,7 +64,7 @@ result_status tp2_join_prepare(const struct tp2_join_description *description,
 	const bool has_step = description->source_slot_stride != 0 ||
 			      description->output_slot_stride != 0;
 	if (width == 0 || width > TP_JOIN_MOST_WIDTH || rows == 0 ||
-	    rows > LINEAR_WIDE_MOST_ROWS ||
+	    rows > STEP_HALF_MOST_ROWS ||
 	    description->operation >= TP2_JOIN_OPERATION_COUNT ||
 	    description->source_row_stride < width ||
 	    description->output_row_stride < width ||

@@ -7,8 +7,8 @@
  *                      [--wait_limit_ms=10000] [--io_threads=2] [--spin_us=200] [--pin=1] [--scan_threads=2]
  *
  * The store opens as serving opens it (engram_disk_sources_open, the startup digest scan, every table on disk, no
- * cache), and the flight as engram_steps_start starts it: (1 + STEP_PIPELINE_MOST) steps of ENGRAM_STEP_SLOTS
- * slots, the read deadline engram_steps_read_limit_within(wait limit, copies), threads pinned to the drives'
+ * cache), and the flight as engram_steps_start starts it, with one driver's records: STEP_DRIVER_ENGRAM_RECORDS steps
+ * of ENGRAM_STEP_SLOTS slots, the read deadline engram_steps_read_limit_within(wait limit, copies), threads pinned to the drives'
  * completion CPUs. Then, for the seconds given, one thread issues and waits decode steps of decode_rows rows (one a
  * session) while prefill_threads threads each issue and wait chunks of prefill_rows rows at once, back to back. Row
  * ids are uniform over each table, as the n-gram hashes make them, so every read is cold. Every block is checked
@@ -319,7 +319,7 @@ int main(int argument_count, char **arguments)
 	const uint64_t opened = monotonic_nanoseconds();
 	struct engram_steps_options options = {
 		.threads_per_copy = settings.io_threads,
-		.steps = 1u + STEP_PIPELINE_MOST,
+		.steps = STEP_DRIVER_ENGRAM_RECORDS,
 		.slots_per_step = ENGRAM_STEP_SLOTS,
 		.rows_most = settings.prefill_rows > settings.decode_rows ?
 				     settings.prefill_rows :

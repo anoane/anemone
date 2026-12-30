@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 #include "ds41f_tp_model.h"
 #include "ds41f_tp_vision.h"
+#include "ds41f_sum_card.h"
 
 #include <inttypes.h>
 #include <pthread.h>
@@ -98,10 +99,26 @@ static uint32_t primary_card(const struct ds41f_tp2_model *model,
 static bool limits_fit(const struct ds41f_tp2_model_description *description)
 {
 	const struct program_limits *const limits = &description->limits;
-	const uint32_t rows = limits->row_capacity,
-		       most_rows = description->split_overlap != 0 ?
-					   DS41F_TP_SPLIT_MOST_ROWS :
-					   LINEAR_WIDE_MOST_ROWS;
+	const uint32_t
+		rows = limits->row_capacity,
+		most_rows =
+			rows == DS41F_TP_LARGE_ROWS &&
+					description->tensor_layout ==
+						DS41F_TP_LAYOUT_QUAD_ALL &&
+					description->split_overlap ==
+						DS41F_SPLIT_PIPELINE &&
+					description->wide_exchange ==
+						DS41F_TP_EXCHANGE_CE_RINGS &&
+					description->compact_scratch &&
+					description->chunk_core &&
+					description->exl3_wide_entry &&
+					description->queries_piece &&
+					description->trunk_mma &&
+					!description->exact_output_shards ?
+				DS41F_TP_LARGE_ROWS :
+			description->split_overlap != 0 ?
+				DS41F_TP_SPLIT_MOST_ROWS :
+				LINEAR_WIDE_MOST_ROWS;
 	const struct {
 		const char *what;
 		uint32_t value, least, most;
@@ -425,6 +442,8 @@ MUST_CHECK static result_status stages_create(const struct pack_record *pack,
 			return status;
 		if (model->description.decode_lane)
 			status = ds41f_tp2_stage_lane_room(model->stages[card]);
+		if (status == STATUS_OK && model->description.sum_card)
+			status = ds41f_tp2_stage_sum_room(model->stages[card]);
 		if (status != STATUS_OK)
 			return status;
 		const struct card_description_record *const reported =
@@ -725,6 +744,7 @@ ds41f_tp2_model_create(const struct pack_record *pack,
 /* One model's plans and memory, its decode lane's apart. */
 static void model_ended(struct ds41f_tp2_model *model)
 {
+	ds41f_sum_close(model->sum);
 	tp_host_arena_release(&model->host_memory);
 	if (model->embedding_memory != NULL)
 		model->embedding_backend->exchange_free(
@@ -756,6 +776,7 @@ result_status ds41f_tp2_model_program_description(
 	    model->canonical == NULL)
 		return STATUS_INVALID_ARGUMENT;
 	struct ds41f_tp2_program_description description = {
+		.sum = model->sum,
 		.canonical = model->canonical,
 		.slice_count = DS41F_TP2_DEFAULT_SLICES
 	};
@@ -930,6 +951,8 @@ peer_tables_attach(const struct ds41f_tp2_model *model,
 	for (uint32_t card = 0; card < model->canonical->card_count; card++) {
 		const struct ds41f_tp2_stage_plan *const local =
 			model->stages[card];
+		if (local == NULL)
+			return STATUS_INVALID_ARGUMENT;
 		const uint32_t ranks = local->description.rank_count;
 		if (ranks == 1u)
 			continue;
@@ -1112,6 +1135,21 @@ static uint32_t routed_inner_of(const struct ds41f_tp2_model *model,
 		       (uint32_t)view
 			       ->layer_tensors[layer][DS41F_TENSOR_SHARED_GATE]
 			       .shape.output_size;
+}
+
+/* The input rotation shared by every routed gate and up, as on rank zero. */
+uint64_t ds41f_tp_gate_signs(const struct ds41f_tp2_model *model,
+			     uint32_t layer)
+{
+	const struct ds41f_plan *const p = model->views[0];
+	const uint64_t once = p->cards[0].layer_scales_offset[layer];
+	return once ? once :
+		      p->expert_tables[layer][0][DS41F_TENSOR_GATE] +
+			       exl3_stored_suh_offset(
+				       EXL3_CODEBOOK_FITQ2, DS41F_HIDDEN,
+				       routed_inner_of(model, 0, layer, 0),
+				       ds41f_exl3_matrix_bits(
+					       p, layer, 0, DS41F_TENSOR_GATE));
 }
 
 static struct exl3_tc_load_site

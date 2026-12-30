@@ -44,7 +44,16 @@ struct step_checkpoint {
 	uint32_t session_slot, boundary;
 };
 
+struct step_auxiliary {
+	const struct execution_program *program;
+	struct device_card *card;
+	uint32_t graph;
+};
+
 struct step_driver {
+	struct step_auxiliary
+		*auxiliary; /* by program, outside the arithmetic groups */
+	struct device_card *auxiliary_running;
 	const struct backend_operations *backend;
 	struct step_pipeline
 		*pipeline; /* NULL: a step at a time on the caller's thread */
@@ -72,6 +81,7 @@ struct step_driver {
 	uint32_t *run_graphs; /* [program][segment]: graph handle + 1, or eager */
 	uint32_t *beside_graphs; /* the same of beside_programs' text forms, a NULL one without segments; NULL: eager */
 	uint32_t graph_full_cards; /* step_graphs_prepare's cards whose graphs filled (BUSY): later segments eager */
+	bool fit_padded_full; /* padded full steps use the smallest whole-granule program that fits */
 	uint32_t spare_program; /* step_spare_rows' program + 1; 0: none */
 	uint32_t left_out_program; /* that one where a card did not hold its graphs: no step takes it; 0: none */
 	uint32_t *companion_segments; /* NULL: ordinary PP; first program's immutable segment-to-peer map */
@@ -182,10 +192,7 @@ MUST_CHECK result_status step_pool_host_queue(
 	struct step_driver *driver, const struct step_row_record *rows,
 	uint32_t row_count, uint32_t card_mask);
 void step_pool_host_free(struct step_driver *driver, bool is_read);
-/* Whether the driver's pool keeps a host copy; then a page of session_slot's token_count tokens goes through it
- * (step_pool_host_page): out, the units the copy lacks are downloaded and waited for; in, every unit of the tokens is
- * uploaded from it and waited for. Its bytes count in step_pool_host_bytes. */
-bool step_pool_host_holds(const struct step_driver *driver);
+/* Page out the missing units of the host copy or upload every unit on return. Wait for all transfers. */
 MUST_CHECK result_status step_pool_host_page(struct step_driver *driver,
 					     uint32_t session_slot,
 					     uint32_t token_count, bool is_out);

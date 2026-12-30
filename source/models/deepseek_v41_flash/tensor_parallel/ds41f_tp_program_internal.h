@@ -51,12 +51,29 @@
 #include "engine/library/prepare_checks.h"
 
 #include "models/deepseek_v41_flash/builder/ds41f_builder.h"
+#include "ds41f_sum_card.h"
 
 #define DS41F_TP2_PROGRAM_ROTATION_PAIRS 2u
 #define DS41F_TP2_PROGRAM_FRONT_PAIRS 1u
 #define DS41F_TP2_PROGRAM_PAIRS                            \
 	(DS41F_LAYERS + DS41F_TP2_PROGRAM_ROTATION_PAIRS + \
 	 DS41F_TP2_PROGRAM_FRONT_PAIRS)
+
+#define DS41F_TP_CHUNK_STATE_LEAST_ROWS 512u
+static inline bool ds41f_tp_chunk_state(const struct ds41f_builder *b)
+{
+	return b->plan->chunk_state &&
+	       b->arithmetic_class == ARITHMETIC_CLASS_SM_80 &&
+	       (b->made->program.kind == PROGRAM_WIDE ||
+		(b->made->program.kind == PROGRAM_FULL &&
+		 b->tp_description->solo_full) ||
+		(b->made->program.padded_full && b->sum != NULL &&
+		 (b->plan->prefill_fast_math & DS41F_FAST_FITTED) ==
+			 DS41F_FAST_FITTED)) &&
+	       b->chunk_rows >= DS41F_TP_CHUNK_STATE_LEAST_ROWS &&
+	       b->chunk_rows <= DS41F_RING_SLOTS;
+}
+
 uint32_t ds41f_tp2_program_layer_card(
 	const struct ds41f_tp2_program_description *description,
 	uint32_t layer);

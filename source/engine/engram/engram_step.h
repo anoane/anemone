@@ -5,7 +5,7 @@
  * Contract:
  *   - engram_steps_open starts a storage flight (storage_flight.h) over the store's copies: threads_per_copy I/O
  *     threads per copy, each pinned where cpus says, and steps × slots_per_step block slots. engram_step_create takes
- *     one step's records (at load: one per pipeline slot, or one for a driver without a pipeline).
+ *     one step's records (at load: one a driver and one per slot of its pipeline); all taken: STATUS_BUSY_VALUE.
  *   - engram_step_issue plans every table's rows of row_count rows (row_ids: [row][table][rows per token], as
  *     step_row_ids writes them): blocks are deduplicated; rows from the RAM prefix and from the cache are copied at
  *     once, by the caller's thread; every other block becomes one read, on the copy with the fewest reads in flight

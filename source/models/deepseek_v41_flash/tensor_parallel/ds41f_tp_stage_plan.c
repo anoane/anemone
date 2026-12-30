@@ -8,6 +8,7 @@
 #include "models/deepseek_v41_flash/official/ds41f_official_reference.h"
 #include "ds41f_tp_layer.h"
 #include "ds41f_tp_stage.h"
+#include "ds41f_sum_card.h"
 #include "models/deepseek_v41_flash/moe/ds41f_exl3_tc_geometry.h"
 #include "engine/library/rings/exact_ring_records.h"
 #include "engine/library/exl3/exl3.h"
@@ -285,6 +286,13 @@ stage_areas_end(struct ds41f_tp2_stage_plan *stage, uint64_t next,
 	return STATUS_OK;
 }
 
+result_status ds41f_tp2_stage_sum_room(struct ds41f_tp2_stage_plan *stage)
+{
+	const uint64_t end =
+		stage->model->cards[stage->description.card].arena_byte_count;
+	return stage_areas_end(stage, size_add(end, DS41F_SUM_LINE), true);
+}
+
 MUST_CHECK static result_status
 tp2_stage_channels(struct ds41f_tp2_stage_plan *stage)
 {
@@ -293,7 +301,8 @@ tp2_stage_channels(struct ds41f_tp2_stage_plan *stage)
 	struct ds41f_card *const card = &stage->model->cards[description->card];
 	if (description->rank_count == 1u)
 		return STATUS_OK;
-	stage->channel_rows = description->limits.row_capacity;
+	stage->channel_rows =
+		ds41f_tp_channel_rows(description->limits.row_capacity);
 	/* draft_layers: the draft's stages' channels behind the 40 layers' */
 	const uint32_t channel_layers =
 		description->target_layer_count +
@@ -317,8 +326,7 @@ tp2_stage_channels(struct ds41f_tp2_stage_plan *stage)
 	}
 	const uint32_t ranks = description->rank_count;
 	const uint64_t compact_bytes =
-		(uint64_t)description->limits.row_capacity *
-		DS41F_HEADS_ROW_BYTES / ranks;
+		(uint64_t)stage->channel_rows * DS41F_HEADS_ROW_BYTES / ranks;
 	stage->compact =
 		(struct linear_range){ ds41f_take(&next, compact_bytes),
 				       compact_bytes };
@@ -881,7 +889,7 @@ tp2_stage_fitq2_ranges(struct ds41f_tp2_stage_plan *stage)
 	const struct ds41f_card *const card =
 		&stage->model->cards[stage->description.card];
 	uint64_t next = card->arena_byte_count;
-	const uint64_t rows = stage->description.limits.row_capacity;
+	const uint64_t rows = stage->channel_rows;
 	const uint64_t bytes = ds41f_fitq2_workspace_bytes(
 			       rows, DS41F_TP4_LARGE_INNER),
 		       step_bytes = ds41f_fitq2_workspace_bytes(
@@ -1406,19 +1414,25 @@ result_status ds41f_tp2_stage_plan_create(
 			(ds41f_tp_chunk_kernels & DS41F_TP_CHUNK_PRODUCTS) != 0;
 		model->slice_kernels =
 			(ds41f_tp_chunk_kernels & DS41F_TP_CHUNK_SLICES) != 0;
+		model->chunk_state =
+			(ds41f_tp_chunk_kernels & DS41F_TP_CHUNK_STATE) != 0;
 		model->core_rank_joined =
 			(ds41f_tp_chunk_kernels & DS41F_TP_CHUNK_RANK) != 0 &&
 			ds41f_core_row_blocks != 0 && model->core_softmax_once;
 		/* the conditions of tp2_stage_exl3_tc_workspace and of the builder's tensor-core calls: a thin step
 		 * takes the first workspace, every wider one the second */
-		model->exl3_tc_only = description->exl3_tc_moe &&
-				      description->exl3_all_targets &&
-				      !description->exact_output_shards &&
-				      description->limits.row_capacity <=
-					      EXL3_TCP_CHUNK_ROWS;
+		model->exl3_tc_only =
+			description->exl3_tc_moe &&
+			description->exl3_all_targets &&
+			!description->exact_output_shards &&
+			ds41f_tp_channel_rows(
+				description->limits.row_capacity) <=
+				EXL3_TCP_CHUNK_ROWS;
 		model->index_scan_segments = ds41f_index_scan_segments;
 		model->index_span_kernels = ds41f_index_span_kernels;
 		model->expert_tile_rows = ds41f_expert_tile_rows;
+		model->prompt_products = ds41f_prompt_products;
+		model->prefill_fast_math = ds41f_prefill_fast_math;
 		model->fitq2_fast = ds41f_fitq2_fast;
 		model->routed_first = ds41f_routed_first;
 		model->step_shell_kernels = ds41f_step_shell_kernels;
@@ -1844,6 +1858,19 @@ result_status ds41f_tp2_stage_plan_create(
 		model->heads_narrow = model->pairs_narrow &&
 				      description->queries_piece &&
 				      !description->launches_untrimmed;
+		model->half_scratch = description->limits.row_capacity ==
+				      DS41F_TP_LARGE_ROWS;
+		model->math_overlay =
+			model->half_scratch && description->compact_scratch &&
+			description->core_compact_halves &&
+			description->split_least_rows <=
+				DS41F_FAST_LEAST_ROWS &&
+			(model->prefill_fast_math & DS41F_FAST_DENSE) != 0;
+		if (model->half_scratch &&
+		    (!model->heads_narrow || !is_fitq2_map(model))) {
+			ds41f_tp2_stage_plan_destroy(stage);
+			return STATUS_INVALID_ARGUMENT;
+		}
 		status = ds41f_card_lay_out_attention(model, card,
 						      attention_layers) ?
 				 STATUS_OK :

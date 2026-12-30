@@ -241,7 +241,7 @@ counts_are_valid(const char *what,
 	      description->step_row_first != 0)) ||
 	    description->row_count == 0 ||
 	    description->row_count >
-		    (is_block ? BLOCK_MOST_ROWS : LINEAR_WIDE_MOST_ROWS) ||
+		    (is_block ? BLOCK_MOST_ROWS : STEP_HALF_MOST_ROWS) ||
 	    description->session_capacity == 0 || limit == 0 ||
 	    limit % DS41F_CONTEXT_GRANULE != 0 || limit > DS41F_CONTEXT_MOST ||
 	    (ratio != 0 && ratio != DS41F_DIRECT_RATIO &&

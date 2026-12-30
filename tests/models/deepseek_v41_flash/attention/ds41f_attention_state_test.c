@@ -689,17 +689,17 @@ static void test_layer_refusals(void)
 static void test_rotation(void)
 {
 	struct ds41f_attention_rotation_description description = {
-		{ 0, STEP_BLOCK + STEP_ROW * ROWS_OF_A_FULL_STEP },
-		{ STEP_BLOCK + STEP_ROW * ROWS_OF_A_FULL_STEP,
+		{ 0, STEP_BLOCK + STEP_ROW * STEP_WIDE_MOST_ROWS },
+		{ STEP_BLOCK + STEP_ROW * STEP_WIDE_MOST_ROWS,
 		  FREQUENCIES_BYTES },
 		{ 0, 0 },
-		ROWS_OF_A_FULL_STEP,
+		STEP_WIDE_MOST_ROWS,
 		0
 	};
 	description.rotation = (struct linear_range){
 		description.frequencies.byte_offset +
 			description.frequencies.byte_count,
-		ROTATION_ROW * ROWS_OF_A_FULL_STEP
+		ROTATION_ROW * STEP_WIDE_MOST_ROWS
 	};
 	const uint64_t arena = description.rotation.byte_offset +
 			       description.rotation.byte_count;
@@ -714,7 +714,7 @@ static void test_rotation(void)
 	expect(ds41f_attention_rotation_prepare(&description, arena, &made_up_kernels,
 					  &launch) == STATUS_OK,
 	       "accepted");
-	expect_launch(&launch, made_up_kernels.rotation, ROWS_OF_A_FULL_STEP, 1,
+	expect_launch(&launch, made_up_kernels.rotation, STEP_WIDE_MOST_ROWS, 1,
 		      DS41F_ATTENTION_ROTATION_THREADS, &record, sizeof(record),
 		      "the rotation step's launch");
 	enum {
@@ -737,7 +737,7 @@ static void test_rotation(void)
 		"step: a missing argument",
 		"step: the kernel attention_rotation is not prepared",
 		"step: 0 rows: a launch takes 1 to",
-		"step: 9 rows: a launch takes 1 to",
+		"step: 4097 rows: a launch takes 1 to",
 		"step: a reserved field",
 		"the range of the step area holds",
 		"the range of the frequencies holds",
@@ -751,7 +751,7 @@ static void test_rotation(void)
 		refused[refusal] = description;
 	}
     refused[NO_ROWS].row_count = 0;
-    refused[MORE_ROWS].row_count = ROWS_OF_A_FULL_STEP + 1u;
+    refused[MORE_ROWS].row_count = STEP_WIDE_MOST_ROWS + 1u;
     refused[RESERVED].reserved_zero = 1;
     refused[SHORT_STEP].step.byte_count -= 1u;
     refused[SHORT_FREQUENCIES].frequencies.byte_count -= 1u;

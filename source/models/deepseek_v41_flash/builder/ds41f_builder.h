@@ -24,6 +24,7 @@
 #include "models/deepseek_v41_flash/attention/ds41f_attention_output.h"
 #include "models/deepseek_v41_flash/attention/ds41f_attention_state.h"
 #include "engine/backend/fill_records.h"
+#include "models/deepseek_v41_flash/linear/ds41f_prefill_math_records.h"
 #include "engine/library/bf16_linear/dense_linear.h"
 #include "models/deepseek_v41_flash/official/ds41f_official_hc.h"
 #include "models/deepseek_v41_flash/official/ds41f_official_reference.h"
@@ -131,8 +132,6 @@
 #define DS41F_SESSION_KINDS \
 	4u /* a layer's session ranges: ring, compressor slots, pool, key tiles */
 #define DS41F_SESSION_KEYS 3u
-/* split_overlap's chunk: halves A (0) and B (1); a half of CHUNK_HALVES is the whole chunk, none selected */
-#define DS41F_CHUNK_HALVES 2u
 /* what an image program adds to a layer at most: its router apart from the FFN front */
 #define DS41F_VISION_LAYER_LAUNCHES 2u
 #define DS41F_MOST_SESSION_RANGES \
@@ -148,6 +147,7 @@
 
 /* A program and all it points at in one allocation, the program first: its address is the allocation's; its launches
  * last, as many as its cards' parts hold (program_prepare). */
+#define DS41F_VIEW_PAIRS 2u /* whole chunk and optional decoder suffix */
 struct ds41f_made_program {
 	struct execution_program program;
 	struct program_card_record cards[BACKEND_MAXIMUM_CARDS];
@@ -157,9 +157,9 @@ struct ds41f_made_program {
 	uint64_t host_expert_offsets[DS41F_MOST_HOST_EXPERTS];
 	struct session_range session_ranges[DS41F_MOST_SESSION_RANGES];
 	struct window_checkpoint checkpoints[DS41F_WALK_LAYERS];
-	struct step_view views[BACKEND_MAXIMUM_CARDS]
-			      [DS41F_MOST_SLABS + DS41F_HALF_VIEWS]; /* its slabs,
-                                                                     then split_overlap's halves */
+	struct step_view
+		views[BACKEND_MAXIMUM_CARDS]
+		     [DS41F_MOST_SLABS + DS41F_VIEW_PAIRS * DS41F_HALF_VIEWS];
 	struct visit_lease leases[DS41F_MOST_LEASES];
 	struct kernel_launch launches[];
 };
@@ -206,6 +206,7 @@ enum ds41f_step_shell_kernel {
  * (rows from first_row on, read through view: 0 the step area, 1 + s slab s's view). A thin program's launches take
  * its rows; a wide program's its chunk_rows or a slab of them (slab_count slabs of at most 8). */
 struct ds41f_builder {
+	struct ds41f_sum_card *sum;
 	const struct ds41f_tp2_layer_plan *tensor_layer;
 	/* head_shards (ds41f_tp_stage.h): the card's stage. */
 	const struct ds41f_tp2_stage_plan *head_stage;
@@ -285,6 +286,7 @@ struct ds41f_builder {
 		[TP_EXCHANGE_WIDE_LAUNCHES]; /* its owner sums' */
 	uint32_t tensor_ring_kernels
 		[TP_EXCHANGE_WIDE_LAUNCHES]; /* its owner ring sums' (the FFN site's) */
+	uint32_t upper_pack, upper_fold, upper_expand;
 	uint32_t tensor_ce_kernels
 		[TP_EXCHANGE_WIDE_LAUNCHES]; /* its copy-engine owner sums' */
 	uint32_t tensor_ce_ring_kernels
@@ -296,6 +298,16 @@ struct ds41f_builder {
 	struct ds41f_hyper_kernels_record hyper;
 	struct dense_linear_kernels dense;
 	uint32_t staged_router_kernel;
+	uint32_t math_tall, math_small, math_reduce;
+	uint32_t math_weights, math_values, math_project;
+	uint32_t math_expand, math_mix, math_finish;
+	uint64_t expanded_from
+		[BACKEND_MAXIMUM_CARDS]
+		[DS41F_PROJECT_MATRICES]; /* source offset plus one across layer selections */
+	uint32_t mix_kernel, pair_product_kernel, rank_query_kernel,
+		rank_output_kernel;
+	uint32_t groups_half_kernel, groups_product_kernel,
+		query_product_kernel;
 	struct ds41f_official_hc_kernels official_hc;
 	struct ds41f_router_kernels_record router;
 	struct ds41f_attention_state_kernels state;

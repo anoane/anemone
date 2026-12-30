@@ -90,6 +90,11 @@ struct model_tensor_load_request {
  * loaded), the arena's bytes, the identity of its recipe (a snapshot's salt) and its TP groups' members. image_card is
  * the card of the split whose plan without images leaves the most free, image_card_free_bytes what this plan leaves
  * there before the step graphs, and takes_images whether this plan holds the images' encoder on it. */
+#define MODEL_AUXILIARY_WIDTHS 4u
+struct model_auxiliary_programs {
+	const struct execution_program *front, *merged;
+	uint32_t graph;
+};
 struct model_tensor_facts {
 	const void *host_arena;
 	const uint64_t *host_offsets;
@@ -99,6 +104,11 @@ struct model_tensor_facts {
 	bool takes_images;
 	uint32_t image_card;
 	uint64_t image_card_free_bytes;
+	/* The padded full program may reuse the same auxiliary front. */
+	struct device_card *auxiliary_card;
+	struct model_auxiliary_programs auxiliary[MODEL_AUXILIARY_WIDTHS];
+	bool fitted_auxiliary;
+	bool packed_upper;
 };
 
 #define MODEL_TENSOR_PROGRAMS_MOST_BYTES \
@@ -139,13 +149,15 @@ struct model_tensor_operations {
 		uint32_t *most_beside_out);
 	/* A program of kind and row_count on the split's cards, THIN by the TP2 composition and any other kind by the
 	 * TP form, a BATCH one with verifiers (its draft walks; 0: rows / (draft positions + 1)), and the companions
-	 * its steps take */
+	 * its steps take. padded_full selects a FULL program for one padded prompt (program_records.h).
+	 * solo_full marks a regular FULL width excluded by the limit beside a decoder. */
 	MUST_CHECK result_status (*program_prepare)(
 		const struct model_tensor_programs *programs,
 		const struct backend_operations *backend,
 		struct device_card *const *cards,
 		const struct card_description_record *descriptions,
 		enum program_kind kind, uint32_t row_count, uint32_t verifiers,
+		bool padded_full, bool solo_full,
 		struct execution_program **program_out,
 		struct step_companion_program *companions_out);
 	/* The image variant of program_prepare's program of kind and row_count, for a split planned with images: the

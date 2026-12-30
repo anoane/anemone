@@ -10,8 +10,9 @@
 
 #define NOWHERE PROGRAM_NOWHERE
 #define TAG_BYTES EXPERT_TAG_BYTES
-/* a program's views tile its rows twice at most: by slabs, then again by halves */
+/* Slabs and halves cover all rows. A fitted large step adds two halves over its suffix. */
 #define VIEW_TILINGS 2u
+#define SUFFIX_HALVES 2u
 #define CARD_AREA_BYTES                                       \
 	(offsetof(struct program_card_record, launch_count) - \
 	 offsetof(struct program_card_record, arena_byte_count))
@@ -202,7 +203,7 @@ static bool head_segments_only(const struct execution_program *first,
 /* What breaks create's rules in a program's views (model_program.h), or NULL. A thin program has none. Each card of a
  * wide program that runs launches has the same views as every other: slabs one after another from row 0 that hold its
  * rows, each of 1 to 8 rows and beginning on one, their blocks one behind the other inside the card's arena; a wide
- * or full program may hold its rows again behind them, in views of up to LINEAR_WIDE_MOST_ROWS rows (a chunk's
+ * or full program may hold its rows again behind them, in views of up to STEP_HALF_MOST_ROWS rows (a chunk's
  * halves, the model's split_overlap). A full program's cards are a wide one's. */
 static const char *views_problem(const struct execution_program *program)
 {
@@ -218,7 +219,11 @@ static const char *views_problem(const struct execution_program *program)
 		uint64_t block = card->view_count != 0 && card->views != NULL ?
 					 card->views[0].block_offset :
 					 0;
-		uint32_t first_row = 0, tiling = 0; /* 0: the slabs; 1: the rows again (halves) */
+		const bool suffix = program->padded_full &&
+				    program->row_count > STEP_HALF_MOST_ROWS;
+		uint32_t first_row = 0,
+			 tiling =
+				 0; /* 0: the slabs; 1: the rows again (halves) */
 		bool is_valid =
 			card->view_count == 0 ?
 				!is_wide || card->launch_count == 0 :
@@ -230,6 +235,19 @@ static const char *views_problem(const struct execution_program *program)
 		for (uint32_t view = 0;
 		     view < card->view_count && is_valid; view++) {
 			const struct step_view *const own = &card->views[view];
+			/* A fitted large step adds two equal views ending at the last
+			 * physical row. They address a suffix of the lower pass. */
+			if (suffix && tiling == VIEW_TILINGS &&
+			    first_row == 0) {
+				if (view + SUFFIX_HALVES != card->view_count ||
+				    own->row_limit !=
+					    card->views[view + 1u].row_limit ||
+				    own->row_limit >
+					    program->row_count / SUFFIX_HALVES)
+					return "invalid upper views";
+				first_row = program->row_count -
+					    SUFFIX_HALVES * own->row_limit;
+			}
 			const uint64_t bytes =
 				STEP_BLOCK_BYTES_VALUE +
 				(uint64_t)own->row_limit * STEP_ROW_BYTES_VALUE;
@@ -246,11 +264,11 @@ static const char *views_problem(const struct execution_program *program)
 				own->block_offset == block &&
 				own->first_row == first_row &&
 				own->first_row < program->row_count &&
-				tiling < VIEW_TILINGS &&
+				tiling < VIEW_TILINGS + (suffix ? 1u : 0u) &&
 				(tiling == 0 || !step_slab_results(program)) &&
 				own->row_limit - 1u <
 					(tiling == 0 ? LINEAR_MAXIMUM_ROWS :
-						       LINEAR_WIDE_MOST_ROWS) &&
+						       STEP_HALF_MOST_ROWS) &&
 				step_range_fits(own->block_offset, 1, bytes,
 						card->arena_byte_count) &&
 				(same == NULL || (same->views[view].first_row ==
@@ -264,8 +282,9 @@ static const char *views_problem(const struct execution_program *program)
 				tiling++;
 			}
 		}
-		if (!is_valid ||
-		    (card->view_count != 0 && (tiling == 0 || first_row != 0))) {
+		if (!is_valid || (suffix && tiling != VIEW_TILINGS + 1u) ||
+		    (card->view_count != 0 &&
+		     (tiling == 0 || first_row != 0))) {
 			return "a thin program gives a card views, or a wide program's card that runs launches has "
 			       "none, or other views than another's, or views that are no slabs of its rows one "
 			       "behind the other in its arena";
@@ -316,7 +335,9 @@ const char *step_program_problem(const struct execution_program *program,
 	const bool is_batch = program->kind == PROGRAM_BATCH;
 	const bool has_draft = program->draft_segment_first <
 			       program->segment_count;
-	if ((program->kind != PROGRAM_THIN && !is_batch && !is_chunked) ||
+	if ((program->padded_full &&
+	     (!is_full || program->row_count % STEP_FULL_GRANULE_ROWS != 0)) ||
+	    (program->kind != PROGRAM_THIN && !is_batch && !is_chunked) ||
 	    (!is_chunked && is_batch != (first->kind == PROGRAM_BATCH)) ||
 	    (is_batch && (program->row_count > STEP_BATCH_MAXIMUM_ROWS ||
 			  limits->session_capacity > STEP_BATCH_MOST_SLOTS)) ||

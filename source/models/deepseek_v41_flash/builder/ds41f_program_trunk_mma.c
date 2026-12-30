@@ -355,7 +355,10 @@ static bool ordered_pair_merge(struct ds41f_builder *b,
 	if (!b->plan->chunk_products ||
 	    !ordered_pair_fits(b, first, second, records))
 		return false;
-	uint32_t *const kernel = &b->ordered_pair_kernel;
+	const bool whole = b->pair_product_kernel != BACKEND_NO_KERNEL &&
+			   records[0].row_count == DS41F_PROMPT_ROWS;
+	uint32_t *const kernel = whole ? &b->pair_product_kernel :
+					 &b->ordered_pair_kernel;
 	if (*kernel == BACKEND_NO_KERNEL &&
 	    b->backend->kernel_prepare(
 		    b->cards[b->card], DS41F_MODULE_TRUNK_RELAXED,

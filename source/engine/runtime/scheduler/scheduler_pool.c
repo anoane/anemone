@@ -190,10 +190,12 @@ MUST_CHECK static result_status pages_moved(struct inference_engine *engine,
 			 step_pool_grow(engine->driver,
 					cursor->command.session_slot,
 					checkpoint);
+	const bool by_host = step_pool_host_holds(engine->driver);
 	struct session_transfer *const transfer =
-		held != OK ? NULL :
-			     engine_transfer_made(cursor->pool_descriptor,
-						  is_out, false);
+		held != OK || by_host ?
+			NULL :
+			engine_transfer_made(cursor->pool_descriptor, is_out,
+					     false);
 	const struct step_move_request request = {
 		.move = engine_transfer_piece,
 		.context = transfer,
@@ -207,11 +209,12 @@ MUST_CHECK static result_status pages_moved(struct inference_engine *engine,
 		       host_before = step_pool_host_bytes(engine->driver);
 	uint64_t moved_bytes = 0;
 	const result_status status =
-		held != OK	 ? held :
-		transfer == NULL ? STATUS_OUT_OF_MEMORY :
-				   step_session_page(engine->driver, &request,
-						     &cursor->pool_paged_tokens,
-						     &moved_bytes);
+		held != OK ? held :
+		!by_host && transfer == NULL ?
+			     STATUS_OUT_OF_MEMORY :
+			     step_session_page(engine->driver, &request,
+					       &cursor->pool_paged_tokens,
+					       &moved_bytes);
 	const uint64_t ended = engine_now_ns();
 	(void)pthread_mutex_lock(&engine->lock);
 	/* --session_host_copy: the page's bytes go through the host copy */
@@ -277,7 +280,7 @@ static void taken_out(struct inference_engine *engine,
 	const uint32_t session_slot = cursor->command.session_slot;
 	(void)pthread_mutex_unlock(&engine->lock);
 	cursor->pool_descriptor =
-		FAULT_POINT(pool_page) ?
+		step_pool_host_holds(engine->driver) || FAULT_POINT(pool_page) ?
 			-1 :
 		FAULT_POINT(pool_page_room) ?
 			open("/dev/full", O_RDWR | O_CLOEXEC) :

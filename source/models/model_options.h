@@ -207,7 +207,7 @@ enum model_written_place {
 	MODEL_WRITTEN_REFERENCE,
 	MODEL_WRITTEN_PLACES
 };
-#define MODEL_NUMBER_OPTIONS_MOST 128u /* a model's rows of the scan at most */
+#define MODEL_NUMBER_OPTIONS_MOST 160u /* a model's rows of the scan at most */
 
 /* The bounded BATCH scheduling's values, where a model's recipe takes it (scheduling_defaults) */
 #define PREFILL_DECODE_DEFAULT_ROWS 1024u
@@ -268,9 +268,10 @@ struct model_split_support {
 	bool parallel_launch_front;
 	/* a tensor split whose kept prefixes with images are measured: --image_prefix is 1 there unless given */
 	bool image_prefixes;
+	bool batch_shared_chunks; /* BATCH may combine runs of the same form on the exact plan */
 	/* under the reference CMP order a row's bits follow neither its launch's row count nor the rows beside it:
 	 * chunks may hold several prompts' rows (--prefill_shared_chunks, 1 there unless given) */
-	uint32_t mixed_chunks_default; /* 0 without shared chunks, else --prefill_mixed_chunks there */
+	uint32_t mixed_chunks_default; /* --prefill_mixed_chunks on those pipelines */
 	uint32_t decode_share_several; /* with focus_shares: the decode share where none of them applies */
 	/* the least context (tokens) at which --session_slots=max weighs the rung its ladder gives (fit_rungs, below)
 	 * also where the run's settings hold sessions, and takes it where it holds more than they do and than the
@@ -300,6 +301,13 @@ struct model_split_support {
 	 * below it a start is refused (0: no floor), the line under which the split's first request was measured to
 	 * fault */
 	uint32_t card_free_mib_least;
+	/* An optional WIDE-only rung above twice the model ladder top. At that width,
+     * retain the old FULL ladder and check every card after preparing graphs. */
+	uint32_t front_rows, front_sessions, front_free_mib;
+	/* On borrowed rows: the fast math option's two values, without and with a separate card; front_upper is the bit
+	 * that needs the full width. Then the option for that card and the fast math option; NULL: no such defaults. */
+	uint32_t front_fast, front_card_fast, front_upper;
+	const char *front_card_key, *front_math_key;
 	/* the fit ladder: settings measured to keep the split's outputs (same bits; a rung of fit_rung_order_key's
 	 * another TP sum order), in their order, each its words one per line, NULL-ended. Where the run's settings hold
 	 * not even one session of the context (or fewer than --session_slots asks for), the first rung whose keys the

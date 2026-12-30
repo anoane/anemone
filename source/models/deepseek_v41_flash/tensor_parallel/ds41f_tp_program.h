@@ -66,12 +66,15 @@
 #define DS41F_TP4_EXL3_ORDER_SHIFT 53u
 
 struct ds41f_tp2_program_description {
+	struct ds41f_sum_card *sum;
 	const struct ds41f_plan *canonical;
 	const struct ds41f_plan *views[DS41F_TP2_PROGRAM_CARDS];
 	const struct ds41f_tp2_stage_plan *stages[DS41F_TP2_PROGRAM_CARDS];
 	uint32_t slice_count;
 	uint32_t batch_verifiers; /* the next BATCH program's verifiers (draft walks); 0: rows / (draft positions +
 				     1) */
+	bool padded_full; /* one cold prompt, program_full_padding inactive rows at most */
+	bool solo_full; /* regular FULL outside the decoder cap */
 	bool images; /* the next program an image variant: of a split with images (ds41f_tp_vision.h), no BATCH one */
 };
 

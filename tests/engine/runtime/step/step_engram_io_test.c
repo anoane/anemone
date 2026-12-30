@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* step_engram_io_test: a step driver whose n-gram rows come through step I/O (a disk store over three real copies of
  * the test pack, engram_step.h) destroys every step record before it frees or retires any staging, without a pipeline
- * and with one: step I/O's threads write rows into that staging. The backend's staging release counts the step records
+ * and with one: step I/O's threads write rows into that staging. One store holds the records of a serve's two drivers,
+ * the second the decode lane's, each at the deepest pipeline. The backend's staging release counts the step records
  * still alive. With checking hooks: a pipeline step whose n-gram read never returns lands within
  * the driver's wait limit, its read deadline sized from that limit; and a driver torn down while a read of
  * its record never returned keeps that staging, neither freed nor retired, until the close joins the I/O threads:
@@ -25,10 +26,11 @@
 #define COPIES 3u
 #define DIRECTORY_BYTES 256u
 #define PATH_BYTES 512u
-#define STEP_RECORDS 8u
+#define STEP_RECORDS STEP_SERVE_ENGRAM_RECORDS
 #define STEP_ROWS 8u
 #define STEP_SLOTS 4u
 #define PIPELINE_DEPTH 3u
+#define SERVE_DRIVERS 2u /* the main driver and the decode lane's */
 #define LONG_BACKOFF_NANOSECONDS \
 	60000000000ull /* no retired copy comes back while the test runs */
 #define KEPT_READ_LIMIT_NANOSECONDS \
@@ -244,6 +246,34 @@ static void teardown_case(struct disk_fixture *disk, uint32_t depth,
 	expect(releases != 0, "the staging is released");
 	expect(releases_with_live_steps == 0,
 	       "no staging is released while a step record lives");
+	expect(engram_steps_live(disk->steps) == 0,
+	       "every step record is destroyed");
+	cards_close();
+}
+
+/* A serve's driver and its decode lane's, both with the deepest pipeline, over one store (before v0.0.24-beta the
+ * second pipeline of five steps found no record left: STATUS_BUSY_VALUE). */
+static void two_pipelines_case(struct disk_fixture *disk)
+{
+	context_text = "two drivers at the deepest pipeline over one store";
+	struct fixture fixture;
+	struct step_driver *drivers[SERVE_DRIVERS] = { NULL };
+	fixture_build(&fixture, cards_open());
+	for (uint32_t index = 0; index < SERVE_DRIVERS; index++) {
+		expect_status(step_driver_create(&test_host_memory_backend,
+						 cards, fixture.pointers,
+						 PROGRAMS, disk->engram,
+						 &test_step_model_numbers,
+						 WAIT_LIMIT, &drivers[index]),
+			      STATUS_OK, "a driver with step I/O is made");
+		expect_status(step_pipeline_start(drivers[index],
+						  STEP_PIPELINE_MOST),
+			      STATUS_OK, "its deepest pipeline starts");
+	}
+	expect(engram_steps_live(disk->steps) == STEP_SERVE_ENGRAM_RECORDS,
+	       "the two take every record of a serve");
+	for (uint32_t index = 0; index < SERVE_DRIVERS; index++)
+		step_driver_destroy(drivers[index]);
 	expect(engram_steps_live(disk->steps) == 0,
 	       "every step record is destroyed");
 	cards_close();
@@ -513,6 +543,7 @@ int main(void)
 		teardown_case(&disk, 0, "a driver without a pipeline");
 		teardown_case(&disk, PIPELINE_DEPTH,
 			      "a driver with a pipeline");
+		two_pipelines_case(&disk);
 #if CHECKING_HOOKS_ENABLED
 		pipeline_hold_case(&disk);
 #endif

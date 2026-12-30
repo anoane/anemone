@@ -66,6 +66,7 @@
 
 #include <stdint.h>
 
+#include "engine/library/peer_wait.h"
 #include "sampler_records.h"
 
 #define KERNEL_FILE_SAMPLER_SHARD "kernel_sampler_shard"
@@ -137,8 +138,7 @@ enum sampler_shard_count {
 #define SAMPLER_SHARD_CALLS \
 	64u /* a step's launches at most: a BATCH step's slabs, then each verifier's
                                            draft positions (a thin step: the target's, then one a position) */
-#define SAMPLER_SHARD_DEADLINE_CYCLES \
-	20000000000ull /* about 13 s of a CMP's clock: a whole step is ms */
+#define SAMPLER_SHARD_DEADLINE_CYCLES PEER_WAIT_CYCLES
 
 /* Host-visible protocol helpers keep the CPU stale-record regression on the device's exact policy. */
 #define SAMPLER_SHARD_TAG_USE_STRIDE 2u

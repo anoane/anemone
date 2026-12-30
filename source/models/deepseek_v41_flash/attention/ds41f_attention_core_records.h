@@ -108,6 +108,9 @@
  *                     DS41F_ATTENTION_CORE_THREADS threads, DS41F_ATTENTION_CORE_RANK_SCORES_SHARED_BYTES; then grid
  *                     (rows, 1, 1), blocks of DS41F_ATTENTION_CORE_ROW_VALUE_THREADS threads,
  *                     DS41F_ATTENTION_CORE_RANK_VALUES_SHARED_BYTES; heads_per_block DS41F_STEP_CORE_HEADS.
+ *       rank online   in place of both rank launches, grid (rows, 1, 1), DS41F_ATTENTION_CORE_ONLINE_THREADS,
+ *                     DS41F_ATTENTION_CORE_ONLINE_SHARED_BYTES. Each 32 keys set a new maximum before rounding
+ *                     their weights. Earlier values rescale in FP32, so the results can differ.
  *     On a card of class 120 (a PRO that emulates class 80: cli_options.c --pro_emulation=1) the reference order
  *     computes class 80's sums without its tensor cores, its blocks of other shapes:
  *       scores        grid (rows, head_count / DS41F_ATTENTION_CORE_EXACT_SCORE_HEADS, 640 /
@@ -149,6 +152,8 @@
 	"attention_core_span_scores_entry"
 #define DS41F_KERNEL_ATTENTION_CORE_RANK_SCORES \
 	"attention_core_rank_scores_entry"
+#define DS41F_KERNEL_ATTENTION_CORE_RANK_ONLINE \
+	"attention_core_rank_online_entry"
 #define DS41F_KERNEL_ATTENTION_CORE_RANK_VALUES \
 	"attention_core_rank_values_entry"
 #define DS41F_KERNEL_ATTENTION_CORE_BLOCK "attention_core_block_entry"
@@ -247,6 +252,8 @@
 	152832u /* the same with the longer rings */
 #define DS41F_ATTENTION_CORE_RANK_SCORES_SHARED_BYTES \
 	44032u /* a rank's row form: the stages, slice sums and key pointers */
+#define DS41F_ATTENTION_CORE_ONLINE_THREADS 256u
+#define DS41F_ATTENTION_CORE_ONLINE_SHARED_BYTES 80000u
 #define DS41F_ATTENTION_CORE_RANK_VALUES_SHARED_BYTES \
 	74816u /* its weights, keys' rows, denominators, rings */
 #define DS41F_ATTENTION_CORE_EXACT_TILE_KEYS \

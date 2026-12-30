@@ -116,6 +116,11 @@ static bool kernel_is_long(const struct ds41f_builder *b, uint32_t kernel)
 	/* 0 is a family this card has not prepared, and as a kernel the load's own */
 	return kernel != 0 &&
 	       (kernel == b->staged_router_kernel ||
+		kernel == b->math_project ||
+		kernel == b->groups_product_kernel ||
+		kernel == b->rank_query_kernel ||
+		kernel == b->rank_output_kernel ||
+		kernel == b->query_product_kernel ||
 		kernel_among(kernel, b->fitq2_products,
 			     b->fitq2_product_count) ||
 		kernel_among(kernel, experts,

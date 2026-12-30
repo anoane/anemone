@@ -578,7 +578,7 @@ static void expect_refusal(const char *folder, const char *which,
 	struct fitq2_container container = { .record_count = UNTOUCHED };
 	char problem[FITQ2_PROBLEM_BYTES] = "";
 	const result_status found =
-		fitq2_container_open(folder, &container, problem);
+		fitq2_container_open(folder, NULL, &container, problem);
 	if (!expect(found == status, "its status", which) ||
 	    !expect(strstr(problem, line) != NULL, "its line", which))
 		(void)fprintf(stderr, "\t%s, \"%s\"\n\twanted %s, \"%s\"\n",
@@ -589,6 +589,69 @@ static void expect_refusal(const char *folder, const char *which,
 	       "the container is untouched", which);
 	if (found == STATUS_OK)
 		fitq2_container_close(&container);
+}
+
+#define SMALL_WIDTH 32u
+/* One layer of one expert, down and gate_up sharing the input signs. The same signed manifest must fail
+ * when the model expects another layer or another expert. */
+static void check_experts(const char *folder)
+{
+	static const char header[] =
+		"{\"d\":{\"data_offsets\":[256,768],\"dtype\":\"U32\",\"shape\":[2,2,32]},\"ds\":{\"data_offsets"
+		"\":[768,896],\"dtype\":\"F32\",\"shape\":[32]},\"g\":{\"data_offsets\":[1024,2048],\"dtype\":\"U"
+		"32\",\"shape\":[2,4,32]},\"gs\":{\"data_offsets\":[2048,2304],\"dtype\":\"F32\",\"shape\":[64]}"
+		",\"sg\":{\"data_offsets\":[0,4],\"dtype\":\"U32\",\"shape\":[1]}}";
+	char manifest[TEXT_BYTES] =
+		"{\"format\":\"FITQ\",\"meta\":{\"names\":{\"embedding\":\"embed\",\"experts\":\"mlp.experts\",\"hea"
+		"d\":\"head\",\"layers\":\"layers.\"},\"partial\":{\"layers\":[0]},\"shards\":[{\"bytes\":16384,\"d"
+		"ata_offset\":768,\"file\":\"model-00001-of-00002.safetensors\",\"sha256\":\"00000000000000"
+		"00000000000000000000000000000000000000000000000000\"}],\"signature\":\"000000000000000"
+		"0000000000000000000000000000000000000000000000000\",\"snapshot\":\"2.0\",\"tensor_sha256"
+		"\":{\"L0.in\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"lay"
+		"ers.0.mlp.experts.0.down\":\"0000000000000000000000000000000000000000000000000000000"
+		"000000000\",\"layers.0.mlp.experts.0.gate_up\":\"0000000000000000000000000000000000000"
+		"000000000000000000000000000\"},\"weights_sha256\":\"727847acd9703dc578fe5d8ccf6ddc4ae6"
+		"32d8d642fcd2deede520de97157261\"},\"tensors\":{\"L0.in\":{\"block\":32,\"kind\":\"signs\",\"la"
+		"yer\":0,\"n\":32,\"parts\":{\"bits\":\"sg\"},\"role\":\"signs\",\"shape\":[32],\"shard\":0},\"layers"
+		".0.mlp.experts.0.down\":{\"code\":\"fq4\",\"effort\":\"1x\",\"kind\":\"packed\",\"layer\":0,\"part"
+		"s\":{\"s_row\":\"ds\",\"streams\":\"d\"},\"role\":\"experts\",\"rot_in\":32,\"rot_out\":1,\"shape\":["
+		"32,32],\"shard\":0,\"sign_in\":\"L0.in\",\"tile_order\":\"input_major\",\"unit\":0.25},\"layers"
+		".0.mlp.experts.0.gate_up\":{\"code\":\"fq4\",\"effort\":\"1x\",\"kind\":\"packed\",\"layer\":0,\"p"
+		"arts\":{\"s_row\":\"gs\",\"streams\":\"g\"},\"role\":\"experts\",\"rot_in\":32,\"rot_out\":1,\"shape"
+		"\":[64,32],\"shard\":0,\"sign_in\":\"L0.in\",\"tile_order\":\"input_major\",\"unit\":0.25}},\"ti"
+		"le_order\":\"input_major\",\"version\":2}";
+	struct fitq2_expert_shape shape = { .module = "mlp.experts",
+					    .layers = 1,
+					    .per_layer = 1,
+					    .hidden = SMALL_WIDTH,
+					    .inner = SMALL_WIDTH };
+	struct fitq2_container container = { 0 };
+	char problem[FITQ2_PROBLEM_BYTES] = "";
+	expect(sign(manifest) && folder_write(folder, manifest, header),
+	       "signed files", "experts");
+	expect_refusal(folder, "without a model", STATUS_UNSUPPORTED,
+		       "meta.partial");
+	if (expect(fitq2_container_open(folder, &shape, &container, problem) ==
+			   STATUS_OK,
+		   "complete experts", problem))
+		fitq2_container_close(&container);
+	shape.layers++;
+	expect(fitq2_container_open(folder, &shape, &container, problem) ==
+			       STATUS_UNSUPPORTED &&
+		       strstr(problem, "expected layer 1") != NULL,
+	       "missing layer", problem);
+	shape.layers--;
+	shape.per_layer++;
+	expect(fitq2_container_open(folder, &shape, &container, problem) ==
+			       STATUS_CORRUPT_PACK &&
+		       strstr(problem, "layers.0.mlp.experts.1.down") != NULL,
+	       "missing tensor", problem);
+	shape.per_layer--;
+	shape.inner++;
+	expect(fitq2_container_open(folder, &shape, &container, problem) ==
+			       STATUS_CORRUPT_PACK &&
+		       strstr(problem, "layers.0.mlp.experts.0.down") != NULL,
+	       "wrong shape", problem);
 }
 
 static bool same_text(const char *first, const char *second)
@@ -641,7 +704,7 @@ static void check_folder(const char *folder)
 	static const char *const none[] = { "", "L0.in", "head.q", "table.c" };
 	struct fitq2_container container = { 0 };
 	char problem[FITQ2_PROBLEM_BYTES] = "";
-	if (!expect(fitq2_container_open(folder, &container, problem) ==
+	if (!expect(fitq2_container_open(folder, NULL, &container, problem) ==
 			    STATUS_OK,
 		    problem, "the folder"))
 		return;
@@ -707,7 +770,7 @@ static void check_change(const char *folder, const struct change_case *change)
 	}
 	struct fitq2_container container = { 0 };
 	char problem[FITQ2_PROBLEM_BYTES] = "";
-	if (expect(fitq2_container_open(folder, &container, problem) ==
+	if (expect(fitq2_container_open(folder, NULL, &container, problem) ==
 			   STATUS_OK,
 		   problem, change->to))
 		expect(container.a8_block_size == change->a8_block_size,
@@ -727,7 +790,7 @@ static void check_faults(const char *folder, const char *point,
 		char problem[FITQ2_PROBLEM_BYTES] = "";
 		expect(fault_arm(point, call), "a fault is armed", point);
 		const result_status found =
-			fitq2_container_open(folder, &container, problem);
+			fitq2_container_open(folder, NULL, &container, problem);
 		if (fault_disarm() < call) {
 			expect(found == STATUS_OK, "an open without the fault",
 			       point);
@@ -750,11 +813,11 @@ static void check_files(const char *folder)
 	char path[PATH_BYTES], manifest[TEXT_BYTES],
 		problem[FITQ2_PROBLEM_BYTES];
 	struct fitq2_container container = { 0 };
-	expect(fitq2_container_open(NULL, &container, problem) ==
+	expect(fitq2_container_open(NULL, NULL, &container, problem) ==
 			       STATUS_INVALID_ARGUMENT &&
-		       fitq2_container_open(folder, NULL, problem) ==
+		       fitq2_container_open(folder, NULL, NULL, problem) ==
 			       STATUS_INVALID_ARGUMENT &&
-		       fitq2_container_open(folder, &container, NULL) ==
+		       fitq2_container_open(folder, NULL, &container, NULL) ==
 			       STATUS_INVALID_ARGUMENT,
 	       "no argument may be absent", "open");
 	(void)snprintf(manifest, sizeof(manifest), "%s", manifest_text);
@@ -793,6 +856,7 @@ int main(void)
 	}
 	for (uint32_t index = 0; index < COUNT_OF(changes); index++)
 		check_change(folder, &changes[index]);
+	check_experts(folder);
 	check_files(folder);
 	(void)snprintf(path, sizeof(path), "%s/" FIRST_SHARD, folder);
 	(void)unlink(path);

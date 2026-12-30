@@ -4,6 +4,7 @@
  */
 #include "ds41f_splits.h"
 #include "ds41f_options.h"
+#include "models/deepseek_v41_flash/plan/ds41f_plan.h"
 
 /* TP4_FITQ's fit ladder: one session of 512K or 1M fits not the default 2,048-row wide steps (V-S0, 12 Dec 2026: at
  * 1M ranks 1 and 3 821 MiB short even with the embedding not replicated). Half the rows hold 512K, a quarter 1M (E0,
@@ -309,9 +310,16 @@ const struct model_split_support ds41f_splits[GPU_SPLITS] = {
 	/* the same on a FITQ map (R&D): lossy, relaxed without --numerics */
 	[GPU_SPLIT_TP4_FITQ] = { TP4_FITQ_SUPPORT },
 	[GPU_SPLIT_TP4_FITQ2] = { TP4_FITQ_SUPPORT, .batch_every_session = true,
+				  .front_rows = STEP_WIDE_MOST_ROWS,
+				  .front_sessions = 4u, .front_free_mib = 256u,
+				  .front_card_key = "--tp_sum_card=",
+				  .front_math_key = "--prefill_fast_math=",
+				  .front_fast = 49u, .front_card_fast = 61u,
+				  .front_upper = DS41F_FAST_UPPER,
 				  .axis_words = tp4_fitq2_words,
 				  .focus_shares = tp4_fitq2_shares,
 				  .batch_words = tp4_fitq2_batch_words,
+				  .batch_shared_chunks = true,
 				  .decode_share_several =
 					  DS41F_FITQ2_FOCUS_SHARE,
 				  FITQ2_AXIS_TEXTS("TP4_FITQ2", "TP4_FITQ") },

@@ -66,6 +66,7 @@
 #include "engine/library/bf16_linear/trunk_mma_records.h"
 #include "ds41f_builder.h"
 #include "ds41f_program_internal.h"
+#include "models/deepseek_v41_flash/tensor_parallel/ds41f_sum_card.h"
 
 /* the model's EXL3 tensor-core MoE modules (ds41f_exl3_tc_geometry.h) */
 static const struct exl3_moe_geometry exl3_moe_geometry =
@@ -1054,6 +1055,9 @@ fitq2_routed_launches(struct ds41f_builder *b, uint32_t layer,
 				      ds41f_no_range,
 		.row_count = b->rows,
 		.slice_kernels = b->plan->slice_kernels,
+		.short_tiles = (b->plan->fitq2_fast &
+				DS41F_FITQ2_FAST_SHORT_TILES) != 0 &&
+			       (tensor == NULL || b->plan->slice_kernels),
 		.intermediate = inner,
 		.arithmetic_class = b->arithmetic_class,
 		.gate_up_codes =
@@ -1093,6 +1097,24 @@ fitq2_routed_launches(struct ds41f_builder *b, uint32_t layer,
 					   b->backend, b->cards[b->card],
 					   launches, &count);
 	}
+	if (status == STATUS_OK && b->sum != NULL && b->sum->shared &&
+	    b->sum->packed) {
+		/* The first launch only assembles these rows. The products still
+         * read precisely the ordinary workspace and route tables. */
+		if (!is_wide || count == 0 ||
+		    b->rows != b->sum->rows / DS41F_SUM_BANKS ||
+		    launches[0].argument_byte_count !=
+			    sizeof(struct fitq2_moe_record) ||
+		    launches[0].grid[0] !=
+			    b->rows + (description.is_plain ? 1u : 0u))
+			return STATUS_INVALID_ARGUMENT;
+		launches[0].kernel = b->sum->unpack[b->card];
+	}
+	/* The routed experts can write over the compact core's unused full
+	 * output. The next projection must expand its weights again. */
+	if (b->plan->math_overlay)
+		memset(b->expanded_from[b->card], 0,
+		       sizeof(b->expanded_from[b->card]));
 	b->shared_sum_fused = is_joined && !is_alone;
 	if (is_wide && b->plan->lane_hold != 0)
 		status = DS41F_THEN(fitq2_products_note(b, launches, count));
@@ -2488,7 +2510,8 @@ MUST_CHECK result_status ds41f_router_scores(struct ds41f_builder *b,
 	/* router_mma_wide: more than 64 rows by the 64-row form over blocks of 64 rows (grid y) */
 	const bool wide = b->rows > HEAD_MMA_MOST_ROWS &&
 			  b->router_mma_wide_kernel != BACKEND_NO_KERNEL;
-	if (b->router_mma_kernel == BACKEND_NO_KERNEL ||
+	if (b->math_small != BACKEND_NO_KERNEL ||
+	    b->router_mma_kernel == BACKEND_NO_KERNEL ||
 	    b->rows <= LINEAR_MAXIMUM_ROWS ||
 	    (b->rows > HEAD_MMA_MOST_ROWS && !wide) ||
 	    shape->output_size % HEAD_MMA_TILE_OUTPUTS != 0 ||
@@ -2623,8 +2646,9 @@ wide_router_launches(struct ds41f_builder *b, uint32_t layer,
 				launches) :
 			router_wide_prepare(select, b->arena,
 					    &b->router.dispatch, launches);
-	const uint32_t first = is_front ? (uint32_t)ROUTER_WIDE_SELECT_LAUNCH :
-					  (uint32_t)ROUTER_WIDE_COUNT_LAUNCH,
+	const uint32_t first = is_front && b->sum == NULL ?
+				       (uint32_t)ROUTER_WIDE_SELECT_LAUNCH :
+				       (uint32_t)ROUTER_WIDE_COUNT_LAUNCH,
 		       end = picks_only ? (uint32_t)ROUTER_WIDE_COUNT_LAUNCH :
 			     small	? ROUTER_WIDE_SMALL_LAUNCH_COUNT :
 			     is_tiled	? (uint32_t)ROUTER_WIDE_JOBS_LAUNCH :
@@ -2648,7 +2672,7 @@ MUST_CHECK result_status ds41f_exl3_wide_ffn_phases(struct ds41f_builder *b,
 	b->ffn_cone_layer = cone_layer_of(b, layer);
 	for (uint32_t piece = 0;
 	     piece < ds41f_piece_count_of(b) && status == DS41F_OK &&
-	     (phases & DS41F_FFN_FRONT) != 0;
+	     b->sum == NULL && (phases & DS41F_FFN_FRONT) != 0;
 	     piece++) {
 		ds41f_piece_select(b, piece);
 		status = ds41f_site_begin(b, weights, true, site);
@@ -2660,6 +2684,7 @@ MUST_CHECK result_status ds41f_exl3_wide_ffn_phases(struct ds41f_builder *b,
 				->description.router_first_whole &&
 			ds41f_selected_half(b) == 0;
 		const bool gathered =
+			b->math_small == BACKEND_NO_KERNEL &&
 			ds41f_gathers_apply(b) && b->tp_description != NULL &&
 			b->rows >= router_gather_least_rows(b) &&
 			!ds41f_half_dead(b, layer, ds41f_selected_half(b)) &&
@@ -2678,8 +2703,10 @@ MUST_CHECK result_status ds41f_exl3_wide_ffn_phases(struct ds41f_builder *b,
 	/* (a hybrid map's original layer: its routed experts' pair arrays are the shared expert's, so it stays behind
 	 * them) */
 	const bool exl3 = ds41f_exl3_layer(b->plan, layer);
+	const bool local_shared = b->sum == NULL || !b->sum->shared;
 	const bool shared_ahead =
-		phases == FFN_PHASES && !b->tensor_layer->exact_output_shards &&
+		local_shared && phases == FFN_PHASES &&
+		!b->tensor_layer->exact_output_shards &&
 		b->tensor_layer->exl3_tc_moe && exl3 &&
 		b->rows <= EXL3_TC_MOST_ROWS && ds41f_piece_count_of(b) == 1u &&
 		status == DS41F_OK && shared_wide_mma(b, layer);
@@ -2809,7 +2836,8 @@ MUST_CHECK result_status ds41f_exl3_wide_ffn_phases(struct ds41f_builder *b,
      * shared output and the routed sums a slab (its bank geometry), between them */
 	for (uint32_t piece = 0;
 	     piece < ds41f_piece_count_of(b) && status == DS41F_OK &&
-	     !side_shared && !chain_shared && (phases & DS41F_FFN_SHARED) != 0;
+	     local_shared && !side_shared && !chain_shared &&
+	     (phases & DS41F_FFN_SHARED) != 0;
 	     piece++) {
 		ds41f_piece_select(b, piece);
 		status = shared_launches(b, layer, true);
@@ -2871,6 +2899,10 @@ MUST_CHECK result_status ds41f_exl3_wide_ffn_phases(struct ds41f_builder *b,
 		status = side_branch_mark(
 			b, layer, first_side, first_routed,
 			shared_sum ? first_join - 1u : first_join, first_join);
+	if (b->sum != NULL && (phases & DS41F_FFN_POST) != 0) {
+		ds41f_chunk_select(b);
+		return DS41F_THEN(ds41f_sum_join(b, true));
+	}
 	const uint64_t sums_row_bytes = (uint64_t)DS41F_HIDDEN * sizeof(float);
 	for (uint32_t piece = 0;
 	     piece < ds41f_piece_count_of(b) && status == DS41F_OK &&

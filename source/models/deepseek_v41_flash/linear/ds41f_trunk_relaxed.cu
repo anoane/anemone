@@ -6,16 +6,107 @@
 #include "engine/library/block_scaled_linear/kernel_trunk_relaxed.cuh"
 #include "engine/library/block_scaled_linear/kernel_ordered_tile.cuh"
 
-/* DS41F_KERNEL_ORDERED_PAIR: grid y the blocks of 128 outputs of the first product, then those of the second, each
- * block that of its own launch; the results in whole words */
+/* Last reader of the attention rows. Convert once in place for all blocks of outputs. The grid covers the
+ * entire input, each group of blocks taking its product's cone of 64 rows. */
+extern "C" __global__ void
+trunk_groups_half(struct trunk_relaxed_bfloat16_arguments a,
+		  unsigned char *arena)
+{
+	const uint32_t per_tile =
+		gridDim.x / (DS41F_PROMPT_ROWS / RELAXED_WIDE_ROWS_SMALL);
+	if (relaxed_cone_skips<WARPS_ALONG_ROWS_SMALL>(
+		    a.step_offset, a.cone_layer, arena, blockIdx.x / per_tile,
+		    a.row_count))
+		return;
+	uint4 *const at = (uint4 *)(arena + a.values_offset) +
+			  blockIdx.x * DS41F_HALF_THREADS + threadIdx.x;
+	const uint4 v = *at;
+	*at = make_uint4(relaxed_place_pair(v.x), relaxed_place_pair(v.y),
+			 relaxed_place_pair(v.z), relaxed_place_pair(v.w));
+}
+
+template <uint32_t inputs, uint32_t outputs>
+__device__ static __forceinline__ void
+half_product(struct trunk_relaxed_bfloat16_arguments a, unsigned char *arena)
+{
+	if (relaxed_cone_skips<WARPS_ALONG_ROWS_SMALL>(a.step_offset,
+						       a.cone_layer, arena,
+						       blockIdx.x, a.row_count))
+		return;
+	constexpr bool grouped = inputs == DS41F_GROUP_INPUTS;
+	if constexpr (!grouped) {
+		a.input_size = inputs;
+		a.output_size = outputs;
+		a.segment_count = 1;
+	}
+	struct relaxed_wide_plan plan =
+		relaxed_bfloat16_plan(&a, arena, blockIdx.y * WIDE_TILES);
+	plan.input_size = inputs;
+	plan.k_split_count = 1;
+	plan.row_count = DS41F_PROMPT_ROWS;
+	relaxed_wide_block<WARPS_ALONG_ROWS_SMALL, WARP_ROW_GROUPS,
+			   REFERENCE_ORDER, BFLOAT16_ROWS, true, false, true,
+			   false, !grouped>(&plan, blockIdx.x);
+}
+
 extern "C" __global__ void __launch_bounds__(WIDE_THREADS_SMALL,
 					     WIDE_BLOCKS_ORDERED_SMALL)
-	trunk_ordered_wide_bfloat16_64_pair(
-		struct trunk_ordered_pair_arguments pair, unsigned char *arena)
+	trunk_groups_product(struct trunk_relaxed_bfloat16_arguments a,
+			     unsigned char *arena)
+{
+	half_product<DS41F_GROUP_INPUTS, DS41F_WIDEST_ROW>(a, arena);
+}
+
+extern "C" __global__ void __launch_bounds__(WIDE_THREADS_SMALL,
+					     WIDE_BLOCKS_ORDERED_SMALL)
+	trunk_rank_query(struct trunk_relaxed_bfloat16_arguments a,
+			 unsigned char *arena)
+{
+	half_product<DS41F_QUERY_RANK, DS41F_RANK_HEAD_VALUES>(a, arena);
+}
+
+extern "C" __global__ void __launch_bounds__(WIDE_THREADS_SMALL,
+					     WIDE_BLOCKS_ORDERED_SMALL)
+	trunk_rank_output(struct trunk_relaxed_bfloat16_arguments a,
+			  unsigned char *arena)
+{
+	half_product<DS41F_RANK_GROUP_VALUES, DS41F_HIDDEN>(a, arena);
+}
+
+/* The full query projection takes the carried operands, each warp reading its own two tiles of weights. */
+extern "C" __global__ void __launch_bounds__(WIDE_THREADS_SMALL,
+					     WIDE_BLOCKS_ORDERED_SMALL)
+	trunk_query_product(struct trunk_relaxed_quantized_arguments a,
+			    unsigned char *arena)
+{
+	if (relaxed_cone_skips<WARPS_ALONG_ROWS_SMALL>(a.step_offset,
+						       a.cone_layer, arena,
+						       blockIdx.x, a.row_count))
+		return;
+	struct relaxed_wide_plan plan =
+		relaxed_quantized_plan(&a, arena, blockIdx.y * WIDE_TILES);
+	plan.k_split_count = 1;
+	plan.row_count = DS41F_PROMPT_ROWS;
+	relaxed_wide_block<WARPS_ALONG_ROWS_SMALL, WARP_ROW_GROUPS,
+			   REFERENCE_ORDER, QUANTIZED_ROWS, true, false, false,
+			   true>(&plan, blockIdx.x);
+}
+
+/* DS41F_KERNEL_ORDERED_PAIR: grid y the blocks of 128 outputs of the first product, then those of the second, each
+ * block that of its own launch; the results in whole words */
+template <bool whole>
+__device__ static __forceinline__ void
+ordered_pair(struct trunk_ordered_pair_arguments pair, unsigned char *arena)
 {
 	struct trunk_relaxed_bfloat16_arguments own = pair.first;
 	const uint32_t first_blocks = own.output_size / RELAXED_WIDE_OUTPUTS;
 	struct relaxed_block_place place = relaxed_block_place_of();
+	if constexpr (whole) {
+		place.row_tile = blockIdx.x;
+		place.output_block = blockIdx.y;
+		own.row_count = DS41F_PROMPT_ROWS;
+		own.k_split_count = 1;
+	}
 	if (place.output_block >= first_blocks) {
 		place.output_block -= first_blocks;
 		own.weights_offset = pair.second_weights_offset;
@@ -30,8 +121,24 @@ extern "C" __global__ void __launch_bounds__(WIDE_THREADS_SMALL,
 	const struct relaxed_wide_plan plan = relaxed_bfloat16_plan(
 		&own, arena, place.output_block * WIDE_TILES);
 	relaxed_wide_block<WARPS_ALONG_ROWS_SMALL, WARP_ROW_GROUPS,
-			   REFERENCE_ORDER, BFLOAT16_ROWS, true, true>(
-		&plan, place.row_tile);
+			   REFERENCE_ORDER, BFLOAT16_ROWS, true, true, false,
+			   false, whole>(&plan, place.row_tile);
+}
+
+extern "C" __global__ void __launch_bounds__(WIDE_THREADS_SMALL,
+					     WIDE_BLOCKS_ORDERED_SMALL)
+	trunk_ordered_wide_bfloat16_64_pair(
+		struct trunk_ordered_pair_arguments pair, unsigned char *arena)
+{
+	ordered_pair<false>(pair, arena);
+}
+
+extern "C" __global__ void __launch_bounds__(WIDE_THREADS_SMALL,
+					     WIDE_BLOCKS_ORDERED_SMALL)
+	trunk_pair_product(struct trunk_ordered_pair_arguments pair,
+			   unsigned char *arena)
+{
+	ordered_pair<true>(pair, arena);
 }
 
 /* The ordered instance's products of a draft step's few rows (--step_shell_kernels), on class 80 alone: grid (tiles

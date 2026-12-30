@@ -10,9 +10,10 @@
  *     launches touch, a norm's weight exactly its bytes, no two of a description sharing a byte.
  *   - Refused: a NULL argument, a kernel not prepared, a pool_records other than 0 or 1, or 1 on a layer without a
  *     pool or without compressor_records prepared; a key_records other than 0 or 1, or 1 on a layer without an
- *     indexer or without its kernels prepared; a row_count of 0 or above LINEAR_MAXIMUM_ROWS (qr alone and the
- *     queries alone: STEP_WIDE_MOST_ROWS); a session_capacity of 0; a context_token_limit of 0 or no multiple of
- *     DS41F_CONTEXT_GRANULE; a head_count of 0, or a head first_head + head_count - 1 past the model's; a
+ *     indexer or without its kernels prepared; a row_count of 0 or above LINEAR_MAXIMUM_ROWS (STEP_WIDE_MOST_ROWS for
+ *     rotations, qr or queries alone and ratio-one state without queries on consecutive positions of one session
+ *     with distinct ring slots); a session_capacity of 0; a context_token_limit of 0 or no multiple of
+ *     DS41F_CONTEXT_GRANULE; a head first_head + head_count - 1 past the model's; a
  *     theta or has_index other than 0 or 1; a pool_ratio other than 0, 1 or 2, or a pool on a layer without an
  *     indexer (the index keys' owner) or of theta 0; an indexer of theta 0.
  *   - A state array of sessions keeps session s at its offset plus s times one session's bytes, nothing between

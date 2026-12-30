@@ -42,6 +42,8 @@
 #include "common/record_layout.h"
 
 #define STEP_WIDE_MOST_ROWS 4096u /* ours: a chunk (wide_prefill.md 2.2) */
+#define STEP_HALF_MOST_ROWS \
+	(STEP_WIDE_MOST_ROWS / 2u) /* the second tiling's longest view */
 #define STEP_WIDE_LEAST_ROWS \
 	64u /* ours: a step of fewer rows is thin (wide_prefill.md 3) */
 /* scheduler.c's exact plan: a full chunk of at least so many rows lies before a tail of at least as many */
@@ -116,7 +118,9 @@
 #define STEP_DRAFT_RESULT_BYTES \
 	32u /* a one-row result area, its 16-byte alignment kept */
 #define STEP_BATCH_MAXIMUM_ROWS 64u
-#define STEP_BATCH_MAXIMUM_SESSIONS 8u /* the sessions in one BATCH step */
+#define STEP_BATCH_MAXIMUM_SESSIONS 8u /* the ordinary BATCH menus */
+#define STEP_BATCH_EXTENDED_SESSIONS \
+	16u /* explicit verifier counts, two groups in one target step */
 #define STEP_BATCH_MOST_SLOTS \
 	32u /* the sessions a BATCH serve keeps open: its round tables and masks are indexed by session slot */
 #define STEP_BATCH_SLAB_ROWS 8u
@@ -211,7 +215,7 @@ RECORD_HAS(step_round, STEP_ROUND_BYTES);
 	8u /* rows of one thin trunk launch (a group of a wide one); columns of
                                                      one job */
 #define LINEAR_WIDE_MOST_ROWS \
-	1024u /* rows of one wide trunk launch: a wide step's chunk */
+	1024u /* ordinary piece size, a large split half may take STEP_HALF_MOST_ROWS */
 #define EXPERT_JOB_BYTES 96u
 
 /* One routed expert with every row of the batch that is routed to it: an entry of the job table of the two expert

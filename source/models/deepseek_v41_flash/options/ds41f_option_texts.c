@@ -10,9 +10,9 @@
 #define USAGE_NUMBER(value) #value
 #define USAGE_OF_BIT(bit, where, is_default, words) \
 	" " USAGE_NUMBER(bit) " (" where ") " words ";"
-#define FITQ2_FAST_USAGE                                                         \
-	" [--fitq2_fast=0..111 (default 111; a FITQ 2.0 folder's experts, a sum" \
-	" of bits:" DS41F_FITQ2_FAST_BITS(                                       \
+#define FITQ2_FAST_USAGE                                                             \
+	" [--fitq2_fast=0..239 (default 111, tp4_fitq2 239; FITQ 2.0 experts, a sum" \
+	" of bits:" DS41F_FITQ2_FAST_BITS(                                           \
 		USAGE_OF_BIT) " 0 the plain launches; the same bits)]"
 
 const char ds41f_knob_help_preface[] =
@@ -50,7 +50,8 @@ const char *const ds41f_usage_lines[MODEL_USAGE_PLACES] = {
 		" arithmetic (FP16 tensor-core products on a hi/lo split of the activations, FP64 transforms);"
 		" the exact recipe ignores it)] [--exl3_expert_rotation=0|1|2|3|4 (default 3 on tp4_exl3 outside"
 		" the exact recipe, with the BF16 wire, --exl3_tc_moe=1 and 4 expert parts; 4 in tp4_fitq2's"
-		" set for several users; else 0; with --exl3_tc_moe=1: 1 rank r of layer L holds chunk"
+		" set for several users and with a sum card in capture; else 0;"
+		" with --exl3_tc_moe=1: 1 rank r of layer L holds chunk"
 		" (r + L + e) % 4 of expert e (Morrow's); 2 rank 0 chunk 0, ranks 1-3 three ways; 3 three ways by"
 		" layer, each layer one width a rank; 4 four ways by layer, the ranks level with --tp_draft_layers=1:"
 		" other TP sum order)] [--tp_head_mma=0|1 (default 0; tp4_exl3 BF16"
@@ -83,23 +84,23 @@ const char *const ds41f_usage_lines[MODEL_USAGE_PLACES] = {
 		" [--tp_router_first_whole=0|1 (default 0; tp4_exl3 split pipeline: the first half's router"
 		" over its rows on every rank, no gather beside the second half's attention sums; the same"
 		" bits)]"
-		" [--tp_router_gather_rows=N (default 1024; tp4 split pipeline: a half of at least N rows scores"
-		" its router a quarter of its rows a rank, gathered; 32..2048; the same bits)]"
+		" [--tp_router_gather_rows=N (32..2048, default 1024. TP4_FITQ2 32..4096,"
+		" default 2048 or 4096 with a sum card. Score locally below N rows per half)]"
 		" [--prefill_dead_halves=0|1|2 (default 2; 1 with the exact plan and the cone: a full program"
 		" of 256 rows or more leaves the TP sums and gathers of a decoder layer's half whose outputs"
 		" there the cone never reads (its last row at least 256 less the margin rows before the cone"
 		" end); 2: and each sum's copies the rows before a half's first such row; the same bits)]"
 		" [--tp_router_mma=0|1|2 (default 0; 2: prefill steps' routers too; tp4_exl3 BF16 recipe: a"
 		" BATCH step's router (9-64 rows) by split-K"
-		" BF16 tensor-core MMAs and a fixed-order reduce, GNmac's router class; another order than the"
-		" dense one)]"
+		" BF16 tensor-core MMAs and a fixed-order reduce, GNmac's router class; not the dense one's"
+		" order)]"
 		" [--fitq_prefill_form=0|1 (default 1 on tp4_fitq where decode takes the lane stream and shared"
 		" operand rows, an explicit 1 refused elsewhere; 0 with DIAG_MOE_STATS: the prefill TC MoE's"
 		" operands and products in I8X2, two INT8 planes a value as the decode's; 0 FP16; changes bits)]"
 		" [--fitq2_original_from=1..40 (tp4_fitq2 and pp5_fitq2 only; default 40, none; on pp5_fitq2"
 		" 32, or 40 at 3 bits a weight or more: first layer whose experts keep original weights)]"
 		" [--fitq2_dense=0..3 (pp5_fitq2, tp4_fitq2; default 0; 1: attention, shared experts, n-gram"
-		" projections, index keys, embedding and head from the FITQ 2.0 folder too; 2: every shared expert,"
+		" projections, index keys, embedding and head from the folder too; 2: every shared expert,"
 		" and of the others those it has in fewer bits than the original; 3: only the latter)]"
 		" [--fitq2_tables=0|1 (pp5_fitq2, tp4_fitq2; default 0, the original weights' n-gram tables; 1: the"
 		" folder's own, in its code, from host memory alone)]" FITQ2_FAST_USAGE
@@ -247,6 +248,11 @@ const char *const ds41f_usage_lines[MODEL_USAGE_PLACES] = {
 		" [--tp_ring_live_rows=0|1 (the TP splits; default 1 on tp4_fitq2's BATCH, else 0; the BF16 ring"
 		" sums of one user's step carry its live rows alone; same bits)]",
 	[MODEL_USAGE_AFTER_PLAN_TIES] =
+		" [--tp_sum_card=N (off when omitted, TP4_FITQ2 only. A separate SM120 card by visible"
+		" ordinal. Sets --tp_engram_split=1, --tp_router_gather_rows=4096, --tp_sum_1024=1,"
+		" --wide_rows=4096 and, outside capture, --concurrency=multiple unless given)]"
+		" [--tp_sum_1024=0|1 (default 1 with a sum card, else 0. 0 disables only the 1024-row WIDE"
+		" front. Merged widths follow --prefill_join_tail)]"
 		" [--exl3_tc_product_blocks=0..592 (default 0: decode TC products use 148 blocks; same bits)]"
 		" [--tp_decode_round_once=0|1 (default 0; BF16 decode partials summed in FP32 and rounded once;"
 		" higher precision, new references)]"
@@ -293,8 +299,8 @@ const char *const ds41f_usage_lines[MODEL_USAGE_PLACES] = {
 		" routed experts in 4 bits on the cards, 202.5 MiB less a layer; the same bits)]"
 		" [--core_softmax_once=0|1 (default 1; a CMP card's attention core of a chunk: a row's softmax once,"
 		" not once a block of dims; the same bits)]"
-		" [--tp_chunk_kernels=0..7 (TP4_FITQ2, default 7, the sum of 1 rank cores, 2 expert slices,"
-		" 4 products and dispatch)]"
+		" [--tp_chunk_kernels=0..15 (TP4_FITQ2, default 15, the sum of 1 rank cores, 2 expert slices,"
+		" 4 products and dispatch, 8 wide rotations and layer 20 state)]"
 		" [--core_row_blocks=0|1|2|3|4 (default 2, pp5_fitq2 3; on a pipeline: 1 a block a row in chunks,"
 		" 2 only with fewer decoders than readers or none, 3 joins softmax and values and stores words,"
 		" 4 also joins pooled spans beside decoders; 0 general, same bits)]"
@@ -337,7 +343,8 @@ const char *const ds41f_usage_lines[MODEL_USAGE_PLACES] = {
 		" rows a TP rank, the selections gathered, the same bits; 2 a BATCH step's too, 8 rows at a time; 3"
 		" of them the steps of 8 rows for four sessions or more; 4 all BATCH steps with at least four"
 		" verifiers; 0 every rank scans every row)]"
-		" [--tp_engram_split=0|1 (default 0; a TP4 split of a map: the n-gram layers' key projection a stream"
+		" [--tp_engram_split=0|1 (default 1 on tp4_fitq2, else 0. A TP4 split of a map:"
+		" the n-gram layers' key projection a stream"
 		" a card, the four gates exchanged, the same bits; 210 MiB less a card at 1,024 rows)]"
 		" [--tp_embedding_in_host=0|1|2 (default 2; a TP4 split of a map: one copy of the token embedding in"
 		" page-locked host memory in place of 1,262.5 MiB on every card, the same bits; 2 only where a given"
@@ -351,6 +358,18 @@ const char *const ds41f_usage_lines[MODEL_USAGE_PLACES] = {
 		" (default 1: a tail program's trunk products one launch over its 64-row groups, each group's"
 		" bits; 0 a launch a group)]",
 	[MODEL_USAGE_AFTER_THIN_TAIL] =
+		" [--prefill_fast_math=0..63 (default 0, TP4_FITQ2, PP4_FITQ2, PP5_FITQ2 and PP5, changes answers."
+		" With --exactness=fast on TP4_FITQ2 take 61 with a sum card, 49 without."
+		" Subtract 32 below 4096 rows."
+		" Add 1 for the CMP router, HC mix and TP4 attention projections in wide and full prompt chunks"
+		" of at least 512 rows."
+		" Add 16 for online attention on TP4_FITQ2 wide chunks with the rank core."
+		" Add 32 for packed upper exchanges in TP4_FITQ2 merged passes with --wide_rows=4096."
+		" Bits 4 and 8 require --tp_sum_card. Unavailable bits are refused)]"
+		" [--prompt_products=0..31 (default 0, tp4_fitq2 25, add 1 for the site mix, 2 for wo_a and 4 for wq_b"
+		" on the pipelines, 8 for wq_a with wkv and 16 for wq_b without the index and wo_b"
+		" on TP4_FITQ2. Same bits on the CMP cards of TP4_FITQ2,"
+		" PP4_FITQ2, PP5_FITQ2 and PP5 for 1024-row prompt products)]"
 		" [--dense_staged=0|8|16|32|64 (default 64: a wide dense product's 8-row group"
 		" staged once in shared memory for up to so many outputs, each output's sums as"
 		" before: the same bits; 0 the wide forms)]"

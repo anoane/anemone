@@ -32,6 +32,7 @@
 #include <stdint.h>
 
 #include "engine/library/block_scaled_linear/linear_records.h"
+#include "engine/library/peer_wait.h"
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
 #include "engine/program/step_records.h"
 
@@ -55,8 +56,7 @@
 	56u /* batch_rows: a batched draft's most rows (ds41f_tp_stage.h's DS41F_BATCH_DRAFT_ROWS) */
 #define DS41F_DRAFT_SHARE_BATCH_AT \
 	DS41F_DRAFT_SHARE_AREA_BYTES /* batch_rows: the rows' place, behind the area (the thin draft's cut logits) */
-#define DS41F_DRAFT_SHARE_DEADLINE_CYCLES \
-	20000000000ull /* about 13 s of a CMP's clock: a draft is ms */
+#define DS41F_DRAFT_SHARE_DEADLINE_CYCLES PEER_WAIT_CYCLES
 #define DS41F_DRAFT_SHARE_ARGUMENT_BYTES 64u
 #define DS41F_DRAFT_SHARE_WAIT_ARGUMENT_BYTES 32u
 #define DS41F_DRAFT_SHARE_VERIFIERS \

@@ -135,6 +135,59 @@ result_status step_groups_attach(struct step_driver *driver,
 	return OK;
 }
 
+result_status step_auxiliary_attach(struct step_driver *driver,
+				    const struct execution_program *program,
+				    struct device_card *card, uint32_t graph)
+{
+	if (driver != NULL && driver->failure != OK)
+		return driver->failure;
+	if (driver == NULL || program == NULL || card == NULL ||
+	    graph >= BACKEND_MAXIMUM_GRAPHS || driver->sequence != 0 ||
+	    driver->pipeline != NULL || driver->run_graphs == NULL ||
+	    driver->companion_segments == NULL ||
+	    driver->flight_bank_count != 0 || driver->beside_programs != NULL ||
+	    driver->image_programs != NULL ||
+	    program->card_count != COMPANION_QUAD_MEMBERS ||
+	    program->front_segment_count != COMPANION_QUAD_MEMBERS ||
+	    driver->companion_segments[0] != COMPANION_QUAD_MEMBERS - 1u)
+		return STATUS_INVALID_ARGUMENT;
+	uint32_t index = 0;
+	const uint32_t *graphs = driver->run_graphs;
+	while (index < driver->program_count &&
+	       driver->programs[index] != program)
+		graphs += driver->programs[index++]->segment_count;
+	if (index == driver->program_count)
+		return STATUS_INVALID_ARGUMENT;
+	for (uint32_t i = 0; i < COMPANION_QUAD_MEMBERS; i++) {
+		if (driver->cards[i] == card || graphs[i] == 0)
+			return STATUS_INVALID_ARGUMENT;
+	}
+	if (driver->auxiliary == NULL) {
+		driver->auxiliary = calloc(driver->program_count,
+					   sizeof(*driver->auxiliary));
+		if (driver->auxiliary == NULL)
+			return STATUS_OUT_OF_MEMORY;
+	}
+	if (driver->auxiliary[index].program != NULL)
+		return STATUS_INVALID_ARGUMENT;
+	driver->auxiliary[index] =
+		(struct step_auxiliary){ program, card, graph };
+	return OK;
+}
+
+/* A partial graph submission may still have queued work. Keep the first
+ * error, submit every group member and wait on the auxiliary stream too. */
+MUST_CHECK static result_status auxiliary_wait(struct step_driver *driver,
+					       result_status status)
+{
+	if (driver->auxiliary_running == NULL)
+		return status;
+	const result_status waited = driver->backend->launch_wait(
+		driver->auxiliary_running, driver->wait_limit_nanoseconds);
+	driver->auxiliary_running = NULL;
+	return status == OK ? waited : status;
+}
+
 result_status
 step_companions_attach(struct step_driver *driver,
 		       const struct step_companion_program *programs,
@@ -377,6 +430,27 @@ MUST_CHECK static result_status segments_enqueue(
 		hand_off++;
 	result_status status = OK;
 	const bool is_front = step_is_front(rows, row_count);
+	result_status auxiliary = OK;
+	if (first_segment == 0 && driver->auxiliary != NULL) {
+		for (uint32_t i = 0; i < driver->program_count; i++) {
+			const struct step_auxiliary *const extra =
+				&driver->auxiliary[i];
+			if (extra->program != program)
+				continue;
+			/* The program is fixed at submit. The caller may already be
+			 * selecting the next chunk's form when this one runs. */
+			const bool merged = program->padded_full &&
+					    program->kind == PROGRAM_FULL;
+			if ((!is_front && !merged) ||
+			    segment_count < program->front_segment_count ||
+			    driver->auxiliary_running != NULL)
+				return STATUS_INVALID_ARGUMENT;
+			driver->auxiliary_running = extra->card;
+			auxiliary = driver->backend->graph_run(extra->card,
+							       extra->graph);
+			break;
+		}
+	}
 	for (uint32_t segment = first_segment, last = 0;
 	     segment < segment_count && status == OK; segment = last + 1u) {
 		const uint32_t companion = driver->companion_segments[segment];
@@ -402,6 +476,8 @@ MUST_CHECK static result_status segments_enqueue(
 				driver, program, run_graphs, member, member);
 			status = status == OK ? peer_status : status;
 		}
+		if (auxiliary != OK)
+			return auxiliary;
 		/* Both local graphs are submitted before either member's outgoing download or completion wait. */
 		for (uint32_t boundary = paired ? segment : last;
 		     boundary <= last && status == OK; boundary++)
@@ -440,7 +516,8 @@ result_status step_companions_enqueue(struct step_driver *driver,
 	const result_status status = segments_enqueue(
 		driver, program, run_graphs, rows, row_count, block, 0,
 		step_segment_count(program, rows, row_count), false);
-	return result_enqueue(driver, program, rows, row_count, block, status);
+	return auxiliary_wait(driver, result_enqueue(driver, program, rows,
+						     row_count, block, status));
 }
 
 result_status step_companions_prefix_enqueue(
@@ -449,10 +526,11 @@ result_status step_companions_prefix_enqueue(
 	uint32_t row_count, unsigned char *block, uint32_t split_segment)
 {
 	const uint32_t count = step_segment_count(program, rows, row_count);
-	return segments_enqueue(driver, program, run_graphs, rows, row_count,
-				block, 0,
-				count < split_segment ? count : split_segment,
-				true);
+	return auxiliary_wait(
+		driver,
+		segments_enqueue(
+			driver, program, run_graphs, rows, row_count, block, 0,
+			count < split_segment ? count : split_segment, true));
 }
 
 result_status step_companions_tail_enqueue(
@@ -492,6 +570,7 @@ result_status step_companions_run(struct step_driver *driver,
 		0, step_segment_count(program, rows, row_count), false);
 	if (status == OK)
 		status = step_ahead_gather(driver, rows, row_count);
+	status = auxiliary_wait(driver, status);
 	status = result_enqueue(driver, program, rows, row_count,
 				driver->staging, status);
 	if (status != OK)

@@ -71,6 +71,7 @@
 	0x434D505F4F524445ull /* separates relaxed CMP placement from the native PRO's salt */
 #define LADDER_HALVES_SALT_TAG \
 	0x48414C5645530000ull /* HALVES: --prefill_ladder_halves' programs */
+#define JOIN_TAIL_SALT_TAG 0x4A4F494E5441494Cull /* JOINTAIL */
 #define HOST_EXPERT_SALT_TAG \
 	0x484F53545F455850ull /* HOST_EXP: host-expert layers keep reference expert order */
 static double step_started_seconds; /* when the step that runs now began */
@@ -156,6 +157,12 @@ uint64_t step_forms_salt(uint64_t salt)
 	for (uint32_t index = 0; index < PROGRAM_BATCH_COSTS; index++)
 		salt = (salt ^ batch_rows[index]) * SALT_PRIME;
 	/* on its own, so that every folder saved before keeps its name */
+	if (prefill_join_tail != 0)
+		salt = (salt ^ (JOIN_TAIL_SALT_TAG +
+				(prefill_join_tail >= PREFILL_JOIN_PADDED ?
+					 prefill_join_tail :
+					 0u))) *
+		       SALT_PRIME;
 	if (prefill_ladder_halves != 0)
 		salt = (salt ^ LADDER_HALVES_SALT_TAG) * SALT_PRIME;
 	return salt;
@@ -360,7 +367,7 @@ const struct storage_autotune_stage cli_autotune_stages[CLI_AUTOTUNE_STAGES] = {
 	  AUTOTUNE_ENGRAM_SECONDS_MOST, true }
 };
 const struct storage_autotune_context cli_autotune_context = {
-	CARD_WAIT_LIMIT_NANOSECONDS, 1u + STEP_PIPELINE_MOST
+	CARD_WAIT_LIMIT_NANOSECONDS, STEP_DRIVER_ENGRAM_RECORDS
 };
 
 /* The engine's own device memory between the fit's read and the arenas, with margin: 11-12 MiB a card measured on
@@ -904,7 +911,8 @@ static void savings_rerun(const struct axis_arguments_record *axis_arguments,
 /* Whether the command gives --wide_rows itself: every BATCH fit oracle, and its rerun, then runs those rows */
 static bool rows_given(const struct axis_arguments_record *axis_arguments)
 {
-	return explicit_key("--wide_rows=", axis_arguments->explicit_count,
+	return axis_arguments->front_count != 0 ||
+	       explicit_key("--wide_rows=", axis_arguments->explicit_count,
 			    axis_arguments->explicit_values);
 }
 
@@ -1891,6 +1899,8 @@ int run_program(int argument_count, char **arguments,
 					     limits.session_capacity,
 					     limits.context_token_limit,
 					     rung_rerun);
+		if (!failed && is_serving && large_front())
+			failed = front_sessions_refused();
 		if (!failed) /* behind every rerun above */
 			second_rows_report(limits.session_capacity);
 		oracle_stop(); /* an oracle no thin fit consulted: killed and reaped */
@@ -2146,6 +2156,8 @@ int run_program(int argument_count, char **arguments,
 			.chunks_in_flight = chunks_in_flight,
 			.prefill_margin = prefill_margin,
 			.prefill_fast_plan = prefill_fast_plan,
+			.prefill_join_tail = prefill_join_tail,
+			.prefill_taper = prefill_taper_applied(),
 			.prefill_prefix_stable = prefill_prefix_stable,
 			.prefill_order = prefill_order,
 			.prefill_order_wait =

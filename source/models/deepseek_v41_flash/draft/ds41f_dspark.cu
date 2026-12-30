@@ -107,14 +107,24 @@ extern "C" __global__ void __launch_bounds__(DS41F_VERIFY_MATCHES_THREADS, 1)
 				     anchor_row;
 		drafts_rows += drafts ? 1u : 0u;
 	}
+	const uint32_t slot = DS41F_DRAFT_SLOT(arguments.verifier);
+	const uint32_t group_first = arguments.verifier - slot;
+	const uint32_t remaining =
+		drafts_rows > group_first ? drafts_rows - group_first : 0u;
+	const uint32_t active = remaining < DS41F_DRAFT_BATCH_SLOTS ?
+					remaining :
+					DS41F_DRAFT_BATCH_SLOTS;
 	LINEAR_DEVICE_CHECK(
 		blockDim.x == DS41F_VERIFY_MATCHES_THREADS &&
-		arguments.row_count <=
-			(table ? DS41F_DRAFT_BATCH_MOST_ROWS : LINEAR_MAXIMUM_ROWS) &&
+		arguments.row_count <= (table ? DS41F_DRAFT_BATCH_MOST_ROWS :
+						LINEAR_MAXIMUM_ROWS) &&
 		block.row_count <= arguments.row_count &&
 		(table || drafts_rows == 1u) &&
-		(!batched || (drafts_rows <= DS41F_DRAFT_BATCH_SLOTS &&
-			      arguments.verifier < DS41F_DRAFT_BATCH_SLOTS)) &&
+		(!batched ||
+		 (drafts_rows <= STEP_BATCH_EXTENDED_SESSIONS &&
+		  arguments.verifier < STEP_BATCH_EXTENDED_SESSIONS &&
+		  active * arguments.draft_positions <=
+			  arguments.draft_slabs * DS41F_DRAFT_SLAB_ROWS)) &&
 		arguments.draft_positions >= 1u &&
 		arguments.draft_positions <= STEP_DRAFT_MOST);
 	struct step_round *const round =
@@ -130,9 +140,9 @@ extern "C" __global__ void __launch_bounds__(DS41F_VERIFY_MATCHES_THREADS, 1)
 	/* BATCHED: verifier 0 heads every slab block (the DRAFTS rows' count x R rows in all) and every position's view
 	 * (the DRAFTS rows' count D); verifier v's rows from v R on, its row j slot v of view j
 	 * (ds41f_dspark_records.h) */
-	const uint32_t base = batched ? arguments.verifier * arguments.draft_positions : 0u;
-	if (batched && arguments.verifier == 0 && lane < arguments.draft_slabs) {
-		const uint32_t total = drafts_rows * arguments.draft_positions,
+	const uint32_t base = batched ? slot * arguments.draft_positions : 0u;
+	if (batched && slot == 0 && lane < arguments.draft_slabs) {
+		const uint32_t total = active * arguments.draft_positions,
 			       first = lane * DS41F_DRAFT_SLAB_ROWS;
 		const struct step_block header = {
 			block.sequence,
@@ -150,16 +160,14 @@ extern "C" __global__ void __launch_bounds__(DS41F_VERIFY_MATCHES_THREADS, 1)
 	unsigned char *const wide_block =
 		arena + arguments.draft_step_offset +
 		(size_t)arguments.draft_slabs * DS41F_DRAFT_SLAB_STEP_BYTES;
-	if (wide_step && arguments.verifier == 0 && lane == 0) {
+	if (wide_step && slot == 0 && lane == 0) {
 		const struct step_block header = {
-			block.sequence, drafts_rows * arguments.draft_positions,
-			0
+			block.sequence, active * arguments.draft_positions, 0
 		};
 		*(struct step_block *)wide_block = header;
 	}
-	if (batched && arguments.verifier == 0 && lane < arguments.draft_positions) {
-		const struct step_block header = { block.sequence, drafts_rows,
-						   0 };
+	if (batched && slot == 0 && lane < arguments.draft_positions) {
+		const struct step_block header = { block.sequence, active, 0 };
 		*(struct step_block *)(arena + arguments.draft_views_offset +
 				       (size_t)lane * DS41F_DRAFT_SLAB_STEP_BYTES) =
 			header;
@@ -269,9 +277,9 @@ extern "C" __global__ void __launch_bounds__(DS41F_VERIFY_MATCHES_THREADS, 1)
 		if (batched) {
 			((struct step_row_record
 				  *)(views +
-				     (size_t)lane * DS41F_DRAFT_SLAB_STEP_BYTES +
-				     STEP_BLOCK_BYTES_VALUE))[arguments.verifier] =
-				row;
+				     (size_t)lane *
+					     DS41F_DRAFT_SLAB_STEP_BYTES +
+				     STEP_BLOCK_BYTES_VALUE))[slot] = row;
 		} else {
 			const struct step_block view = {
 				block.sequence, lane < positions ? 1u : 0u, 0

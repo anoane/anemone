@@ -75,6 +75,14 @@
 #define DS41F_SPLIT_FFN_ONLY 4u /* only the FFN's */
 #define DS41F_TP_SPLIT_MOST_ROWS \
 	(2u * LINEAR_WIDE_MOST_ROWS) /* split_overlap: two wide launches */
+/* The 4,096-row TP4_FITQ2 front always runs as two 2,048-row halves. No collective,
+ * attention core or expert call sees both. Smaller programs keep their ordinary ranges. */
+#define DS41F_TP_LARGE_ROWS (2u * DS41F_TP_SPLIT_MOST_ROWS)
+static inline uint32_t ds41f_tp_channel_rows(uint32_t capacity)
+{
+	return capacity == DS41F_TP_LARGE_ROWS ? DS41F_TP_SPLIT_MOST_ROWS :
+						 capacity;
+}
 #define DS41F_SPLIT_PIPELINE \
 	5u /* 1, the attention in halves too, the last sums beside the next layer's */
 #define DS41F_SPLIT_JOINT \
@@ -123,7 +131,15 @@
 static inline uint64_t ds41f_tp_batch_graph_bytes(uint64_t row_capacity,
 						  uint32_t tail_rows)
 {
-	return row_capacity * DS41F_TP_BATCH_GRAPH_BYTES_PER_ROW +
+	/* The 4,096-row front adds only one WIDE graph above the 2,048 ladder.
+	 * TP4_FITQ2 at 1M on 29 Dec took 432-434 MiB at 2,048 and 464-468
+	 * at 4,096. Keep the 512 MiB allowance and check actual free memory
+	 * after graph preparation in front_room. */
+	const uint64_t graph_rows =
+		row_capacity == (uint64_t)DS41F_TP_LARGE_ROWS ?
+			(uint64_t)DS41F_TP_SPLIT_MOST_ROWS :
+			row_capacity;
+	return graph_rows * DS41F_TP_BATCH_GRAPH_BYTES_PER_ROW +
 	       (tail_rows > DS41F_TAIL_PROGRAM_ROWS &&
 				row_capacity <=
 					DS41F_TP_BATCH_LONG_TAIL_MOST_ROWS ?

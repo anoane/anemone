@@ -53,7 +53,18 @@
 #include "engine/library/collectives/ordered_push_parallel.h"
 #include "engine/library/prepare_checks.h"
 
+#include "models/deepseek_v41_flash/linear/ds41f_prefill_math_records.h"
 #include "ds41f_builder.h"
+
+/* A split half or a piece is selected by its whole prompt, never by its local row count. */
+static inline bool ds41f_prefill_math(const struct ds41f_builder *b,
+				      uint32_t bit)
+{
+	return (b->plan->prefill_fast_math & bit) != 0 &&
+	       b->program_rows >= DS41F_FAST_LEAST_ROWS &&
+	       (b->made->program.kind == PROGRAM_WIDE ||
+		b->made->program.kind == PROGRAM_FULL);
+}
 
 #define DS41F_ARRAY(name) \
 	(b->arrays[DS41F_ARRAY_##name]) /* of the card, for the next launches' rows */
@@ -185,7 +196,7 @@ MUST_CHECK result_status ds41f_trunk(struct ds41f_builder *b,
 				     struct linear_range second_output);
 MUST_CHECK result_status ds41f_exl3_trunk_bfloat16(
 	struct ds41f_builder *b, const struct ds41f_tensor *matrix,
-	struct linear_range values, struct linear_range output);
+	struct linear_range values, struct linear_range output, bool last_read);
 /* The array, one of DS41F_ROWS_CHUNK, as scratch of the next launches: with every row it has where they take all rows
  * of the program, so that no row of it is another launch's; else with theirs */
 struct linear_range ds41f_scratch_range(const struct ds41f_builder *b,

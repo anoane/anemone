@@ -294,6 +294,9 @@ uint32_t chunks_in_flight = DEFAULT_CHUNKS_IN_FLIGHT;
 uint32_t prefill_margin =
 	DEFAULT_PREFILL_MARGIN; /* full rows beyond a prompt's cone (scheduler.c) */
 uint32_t prefill_fast_plan; /* chunks_in_flight 1: the largest program that fits (other bits than exact) */
+#define JOIN_GRANULES 8u /* the 2,048-row ladder */
+uint32_t prefill_join_tail;
+uint32_t prefill_taper = PREFILL_TAPER_AUTO; /* prefill_taper_applied */
 uint32_t prefill_prefix_stable; /* fixed-capacity prefill; default off */
 /* The measured bounded BATCH recipe selects shortest first; other recipes retain turns. */
 #define PREFILL_ORDER_AUTO UINT32_MAX
@@ -1287,6 +1290,11 @@ uint32_t draft_lone_fixed_applied(void)
 /* False for a command line the usage does not describe. */
 bool parse_arguments(int argument_count, char **arguments)
 {
+	return parse_arguments_table(argument_count, arguments, NULL);
+}
+
+bool parse_arguments_table(int argument_count, char **arguments, FILE *table)
+{
 	/* make no_models: no model to read the options of */
 	if (model_registry_default() == NULL)
 		return parse_refused("--model", "this build carries no model");
@@ -1370,8 +1378,8 @@ bool parse_arguments(int argument_count, char **arguments)
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--session_pool_growth=", &session_pool_growth, 0,
 		  descriptor->context_most, 1, TAKEN_BY_SERVE },
-		{ "--session_host_copy=", &session_host_copy, 0, 1, 1,
-		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
+		{ "--session_host_copy=", &session_host_copy, 0,
+		  SESSION_HOST_PRIMED, 1, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--session_pool_tokens=", &session_pool_tokens, 0, UINT32_MAX,
 		  1, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--tp_pipeline_timer_slack=", &tp_pipeline_timer_slack, 0, 1,
@@ -1381,7 +1389,7 @@ bool parse_arguments(int argument_count, char **arguments)
 		{ "--batch_step_us=", batch_step_us, 0, DRAFT_MOST_COST_US,
 		  SERVING_BATCH_COSTS, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--batch_verifiers=", batch_verifiers, 1,
-		  STEP_BATCH_MAXIMUM_SESSIONS, PROGRAM_BATCH_COSTS,
+		  STEP_BATCH_EXTENDED_SESSIONS, PROGRAM_BATCH_COSTS,
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--full_steps=", &full_steps, 0, 1, 1,
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
@@ -1409,6 +1417,10 @@ bool parse_arguments(int argument_count, char **arguments)
 		  descriptor->kept_lag - 1u, 1,
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--prefill_fast_plan=", &prefill_fast_plan, 0, 1, 1,
+		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
+		{ "--prefill_join_tail=", &prefill_join_tail, 0,
+		  PREFILL_JOIN_UPPER, 1, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
+		{ "--prefill_taper=", &prefill_taper, 0, 1, 1,
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--prefill_prefix_stable=", &prefill_prefix_stable, 0, 1, 1,
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
@@ -2157,11 +2169,26 @@ bool parse_arguments(int argument_count, char **arguments)
 		  "--live_stats_format", "takes text, json or table" },
 		{ session_slots != 1 && !is_serving, "--session_slots",
 		  "serve's alone" },
+		{ session_host_copy == SESSION_HOST_PRIMED &&
+			  (execution_placement != GPU_SPLIT_TP4_FITQ2 ||
+			   session_pool == 0 || session_pool_ahead == 0 ||
+			   session_pool_tokens != 0),
+		  "--session_host_copy",
+		  "2 needs TP4_FITQ2, an elastic pool with reach ahead and no --session_pool_tokens cap" },
 		/* the digests read every session's whole ranges, most of which an elastic pool leaves unbacked */
 		{ is_generating && session_pool != 0 &&
 			  getenv(STATE_DIGESTS_ENVIRONMENT) != NULL,
 		  STATE_DIGESTS_ENVIRONMENT,
 		  "not with --session_pool=elastic, whose sessions hold memory for the tokens they have alone" },
+		{ wide_rows != 0 &&
+			  wide_rows == model_options()
+					       ->splits[execution_placement]
+					       .front_rows &&
+			  is_serving && batch_rows[0] != 0 &&
+			  (prefill_decode_rows == 0 ||
+			   prefill_decode_rows > PREFILL_DECODE_DEFAULT_ROWS),
+		  "--prefill_decode_rows",
+		  "the largest front keeps the decoder cap of 1024 rows or fewer" },
 		{ wide_rows != 0 && (wide_rows < STEP_WIDE_LEAST_ROWS ||
 				     prefill_cone == 0),
 		  "--wide_rows",
@@ -2248,17 +2275,61 @@ bool parse_arguments(int argument_count, char **arguments)
 		return false;
 	numerics = policy.numerics;
 	cmp_order = policy.cmp_order;
+	if (prefill_join_tail >= PREFILL_JOIN_PADDED &&
+	    (prefill_cone_skip == 0 || prefill_cone == 0))
+		return parse_refused("--prefill_join_tail",
+				     "a padded step requires the prefill cone");
+	if (prefill_join_tail != 0 &&
+	    (execution_placement != GPU_SPLIT_TP4_FITQ2 ||
+	     wide_rows != (prefill_join_tail == PREFILL_JOIN_UPPER ?
+				   PREFILL_UPPER_LONG_ROWS :
+				   STEP_FULL_GRANULE_ROWS * JOIN_GRANULES) ||
+	     chunks_in_flight != 1u || full_steps == 0 ||
+	     prefill_chunk_rows != 0 || prefill_fast_plan != 0 ||
+	     prefill_prefix_stable != 0))
+		return parse_refused(
+			"--prefill_join_tail",
+			"TP4_FITQ2 with --wide_rows=2048 (4096 for mode 3), full steps and the uncapped exact plan");
+	if (prefill_taper == 1u &&
+	    ((execution_placement != GPU_SPLIT_PP5 &&
+	      execution_placement != GPU_SPLIT_PP5_FITQ2) ||
+	     prefill_shared_chunks_applied() == 0 || full_steps == 0 ||
+	     wide_rows != model_options()->prefill_schedule->ladder_top))
+		return parse_refused(
+			"--prefill_taper",
+			"PP5 or PP5_FITQ2 with shared chunks, full steps and --wide_rows=1024");
 	if (prefill_chat_turns_given &&
 	    model_options()->splits[execution_placement].mixed_chunks_default ==
 		    0)
 		return parse_refused("--prefill_chat_turns",
 				     "only on splits with mixed chunks");
-	if (prefill_shared_chunks == 1u && !shared_chunks_are_possible())
+	/* Balanced serve first plans THIN, then parses the command again for BATCH. A request to
+	 * share on a BATCH split applies only to the latter, including when THIN wins the fit. */
+	const bool batch_sharing =
+		is_serving &&
+		model_options()->splits[execution_placement].batch_shared_chunks;
+	if (prefill_shared_chunks == 1u && batch_sharing) {
+		if (batch_rows[0] == 0)
+			prefill_shared_chunks = 0;
+		else if (!bounded_batch || cmp_order != CMP_ORDER_REFERENCE ||
+			 prefill_order < PREFILL_ORDER_SHORTEST ||
+			 prefill_prefix_stable != 0 || prefill_thin_tail != 0 ||
+			 prefill_ladder_halves != 0 ||
+			 prefill_mixed_chunks_applied() != 0)
+			return parse_refused(
+				"--prefill_shared_chunks",
+				"on BATCH only with TP4_FITQ2's shortest-first serve recipe, reference CMP order, "
+				"exact plan, separate front and full rows and the BATCH ladder");
+	} else if (prefill_shared_chunks == 1u && !shared_chunks_are_possible())
 		return parse_refused(
 			"--prefill_shared_chunks",
-			"PP5's, PP5_FITQ2's and PP4_FITQ2's alone, with the reference CMP order (--cmp_order=relaxed "
-			"sums by a step's rows: another prompt would change an answer), in turns (--prefill_order=0, "
-			"--prefill_prompt_chunks=1), with the exact plan and no cap on its chunks");
+			"TP4_FITQ2 BATCH serve or PP5, PP5_FITQ2 and PP4_FITQ2 with reference CMP order, "
+			"in turns (--prefill_order=0, --prefill_prompt_chunks=1), with the exact plan and no cap");
+	if (prefill_join_tail >= PREFILL_JOIN_PADDED &&
+	    prefill_shared_chunks_applied() != 0)
+		return parse_refused(
+			"--prefill_join_tail",
+			"modes 2 and 3 cannot use --prefill_shared_chunks=1");
 	if (prefill_mixed_chunks_applied() != 0 &&
 	    prefill_shared_chunks_applied() == 0)
 		return parse_refused(
@@ -2360,7 +2431,50 @@ bool parse_arguments(int argument_count, char **arguments)
 		return parse_refused(
 			"--draft_calibration",
 			"the file does not read as the calibration's probabilities");
-	return draft_policy_valid(&draft_policy) ||
-	       parse_refused("--draft_policy",
-			     "outside the draft policy's ranges");
+	if (!draft_policy_valid(&draft_policy))
+		return parse_refused("--draft_policy",
+				     "outside the draft policy's ranges");
+	if (table == NULL)
+		return true;
+	/* Use the scan's own tables, including the model rows and every element of list options. */
+	for (uint32_t index = 0; index < option_count; index++) {
+		const struct number_option *const row = scanned[index];
+		(void)fputs(row->name, table);
+		for (uint32_t at = 0; at < row->most_numbers; at++)
+			(void)fprintf(table, "%u%c", row->numbers[at],
+				      at + 1u == row->most_numbers ? '\n' :
+								     ',');
+	}
+	for (size_t index = 0; index < WORD_OPTIONS; index++)
+		(void)fprintf(table, "%s%u\n", word_options[index].name,
+			      *word_options[index].value);
+	for (size_t index = 0; index < TEXT_OPTIONS; index++)
+		(void)fprintf(table, "%s%s\n", texts[index].name,
+			      *texts[index].text != NULL ? *texts[index].text :
+							   "");
+	(void)fprintf(table, "policy %u %u %u %u max %u sampling %a %a\n",
+		      (unsigned)execution_placement, (unsigned)weights_family,
+		      (unsigned)numerics, (unsigned)cmp_order,
+		      (unsigned)session_slots_max, (double)temperature,
+		      (double)top_p);
+	const struct golden_capture_options *const capture =
+		&golden_capture_options;
+	const char *const paths[] = {
+		live_stats_format,	prompt_token_ids_path,
+		draft_calibration_path, model_dir,
+		safetensors_dir,	exl3_map_name,
+		capture->golden,	capture->cases,
+		capture->out,		capture->reference
+	};
+	for (size_t at = 0; at < sizeof(paths) / sizeof(paths[0]); at++)
+		(void)fprintf(table, "%s\n",
+			      paths[at] != NULL ? paths[at] : "");
+	for (int at = ARGUMENTS_BEFORE_THE_OPTIONS; at < argument_count; at++)
+		if (strncmp(arguments[at],
+			    "--fitq2_dir=", strlen("--fitq2_dir=")) == 0)
+			(void)fprintf(table, "%s\n", arguments[at]);
+	(void)fprintf(table, "draft %u capture %u %u %u %u\n",
+		      (unsigned)draft_kind, capture->rows, capture->positions,
+		      capture->free_run, capture->store);
+	return !ferror(table);
 }

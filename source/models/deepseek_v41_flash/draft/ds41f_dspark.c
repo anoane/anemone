@@ -131,17 +131,20 @@ ds41f_verify_matches_prepare(const struct ds41f_verify_matches_description *desc
 	const bool slabs = (description->flags & DS41F_DRAFT_SLAB_RESULTS) != 0;
 	const bool batched = (description->flags & DS41F_DRAFT_BATCHED) != 0;
 	const bool wide_step = (description->flags & DS41F_DRAFT_WIDE_STEP) != 0;
-	const uint64_t batched_rows = ((uint64_t)description->verifier + 1u) *
-				      description->draft_positions;
-	if ((description->flags & ~(DS41F_DRAFT_ROUND_TABLE | DS41F_DRAFT_SLAB_RESULTS |
-				    DS41F_DRAFT_BATCHED | DS41F_DRAFT_WIDE_STEP)) != 0 ||
+	const uint64_t batched_rows =
+		((uint64_t)DS41F_DRAFT_SLOT(description->verifier) + 1u) *
+		description->draft_positions;
+	if ((description->flags &
+	     ~(DS41F_DRAFT_ROUND_TABLE | DS41F_DRAFT_SLAB_RESULTS |
+	       DS41F_DRAFT_BATCHED | DS41F_DRAFT_WIDE_STEP)) != 0 ||
 	    (wide_step && !batched) || (description->flags != 0 && !table) ||
 	    (table ? description->round_capacity == 0 :
 		     description->round_capacity != 0 ||
 			     description->verifier != 0) ||
 	    (batched ? batched_rows > (uint64_t)description->draft_slabs *
 					       DS41F_DRAFT_SLAB_ROWS ||
-			       description->verifier >= DS41F_DRAFT_BATCH_SLOTS :
+			       description->verifier >=
+				       STEP_BATCH_EXTENDED_SESSIONS :
 		       description->draft_slabs != 0)) {
 		LOG_ERROR("%s: flags 0x%" PRIx32 ", verifier %" PRIu32
 			  ", %" PRIu32

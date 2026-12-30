@@ -164,13 +164,18 @@ enum fitq2_chunk_form {
 	      FITQ2_CHUNK_GROUPS, FITQ2_SHORT_RUN_OF_PAIRS, FITQ2_TWO_BLOCKS)  \
 	SLICE(fq0p5_fq1, FITQ2_THREE_CODES(FITQ2_FQ0P5), FITQ2_CHUNK_GROUPS,   \
 	      FITQ2_SHORT_RUN_OF_PAIRS, FITQ2_TWO_BLOCKS)
-/* The narrow codes' downs in a half of 1,024 rows: SLICE(name, set, blocks a multiprocessor) */
+/* The narrow codes' tall gates and the downs in a half of 1,024 rows: SLICE(name, set, blocks a multiprocessor) */
 #define FITQ2_TALL_SLICE_ROWS (2u * FITQ2_SLICE_ROWS)
 #define FITQ2_TALL_SLICE_SETS(SLICE)                                       \
 	SLICE(fq1p5_fq2, FITQ2_THREE_CODES(FITQ2_FQ1P5), FITQ2_TWO_BLOCKS) \
 	SLICE(fq1p25_fq1p75, FITQ2_THREE_CODES(FITQ2_FQ1P25),              \
 	      FITQ2_TWO_BLOCKS)                                            \
 	SLICE(fq0p5_fq1, FITQ2_THREE_CODES(FITQ2_FQ0P5), FITQ2_TWO_BLOCKS)
+
+/* At 1,024 rows these codes take the slice's short tiles. A whole matrix streams down's cells. */
+#define FITQ2_PROMPT_SETS(SET)                     \
+	SET(fq2_fq3, FITQ2_THREE_CODES(FITQ2_FQ2)) \
+	SET(fq2p5_fq3p5, FITQ2_THREE_CODES(FITQ2_FQ2P5))
 
 /* A wide step: a decode step of more rows than FITQ2_MOE_FEW_ROWS over a tensor split's slices, on class 80
  * (kernel_fitq2_wide_step.cuh). A chunk's tiles, record and combine; most of so few rows' tiles have one pair. The

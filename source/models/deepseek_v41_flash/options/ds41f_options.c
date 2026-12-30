@@ -75,6 +75,9 @@ uint32_t ds41f_tp_pool_gather =
 	1; /* tp4_exl3: a pooled source layer's compressor products a quarter of a half's
 				       rows a rank, gathered (the same bits; ri01); 0: every row on every rank */
 uint32_t ds41f_tp_router_first_whole; /* tp4_exl3: the first half's router over its rows on every rank, no gather */
+/* Visible ordinal of the fifth card for front sums. Omitted means four ranks alone. */
+uint32_t ds41f_tp_sum_card = UINT32_MAX;
+uint32_t ds41f_tp_sum_1024;
 /* tp4 split pipeline: a half's router scores a quarter of its rows a rank, gathered, from halves of so many rows */
 uint32_t ds41f_tp_router_gather_rows = DS41F_ROUTER_GATHER_ROWS_DEFAULT;
 uint32_t ds41f_exl3_tcp_two_blocks =
@@ -166,6 +169,8 @@ uint32_t ds41f_dense_skinny_bf16; /* tp4_exl3 class 80: BF16 skinny dense produc
 uint32_t ds41f_dense_skinny_f32; /* tp4_exl3 class 80: float32-weight skinny products' outputs a block above 48 rows */
 /* class 80, tp4_exl3 and PP5: the wide dense products of 64 rows or more staged, up to 64 outputs a block (the same
  * bits; one CMP, 1,024 rows: a router's 921 -> 543 us, a compressor's 1,231 -> 708) */
+uint32_t ds41f_prompt_products;
+uint32_t ds41f_prefill_fast_math;
 uint32_t ds41f_dense_staged = DENSE_STAGED_MOST_OUTPUTS;
 /* Original TP4 CMP prefill: opt in to the existing guarded BF16 staged dense form. */
 uint32_t ds41f_original_dense_staged;
@@ -398,8 +403,13 @@ const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS] = {
 	{ "--tp_pool_gather=", &ds41f_tp_pool_gather, 0, 1, 1, TAKEN_BY_ALL },
 	{ "--tp_router_first_whole=", &ds41f_tp_router_first_whole, 0, 1, 1,
 	  TAKEN_BY_ALL },
+	/* the same bits alone, others with bits 4 and 8 of --prefill_fast_math, which then reach these chunks too */
+	{ "--tp_sum_1024=", &ds41f_tp_sum_1024, 0, 1, 1,
+	  TAKEN_BY_ALL | CHANGES_BITS },
+	{ "--tp_sum_card=", &ds41f_tp_sum_card, 0, BACKEND_MAXIMUM_CARDS - 1u,
+	  1, TAKEN_BY_ALL },
 	{ "--tp_router_gather_rows=", &ds41f_tp_router_gather_rows, 32,
-	  DS41F_PREFILL_SCHEDULING_WIDE_ROWS_MOST, 1, TAKEN_BY_ALL },
+	  DS41F_TP_LARGE_ROWS, 1, TAKEN_BY_ALL },
 	{ "--exl3_tcp_two_blocks=", &ds41f_exl3_tcp_two_blocks, 0, 1, 1,
 	  TAKEN_BY_ALL },
 	{ "--exl3_tc_form=", &ds41f_exl3_tc_form, 0, EXL3_TC_FORMS - 1u, 1,
@@ -443,6 +453,10 @@ const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS] = {
 	  DS41F_DENSE_SKINNY_MOST_OUTPUTS, 1, TAKEN_BY_ALL },
 	{ "--dense_skinny_f32=", &ds41f_dense_skinny_f32, 0,
 	  DS41F_DENSE_SKINNY_MOST_OUTPUTS, 1, TAKEN_BY_ALL },
+	{ "--prompt_products=", &ds41f_prompt_products, 0, DS41F_PROMPT_ALL, 1,
+	  TAKEN_BY_ALL },
+	{ "--prefill_fast_math=", &ds41f_prefill_fast_math, 0, DS41F_FAST_ALL,
+	  1, TAKEN_BY_ALL | CHANGES_BITS },
 	{ "--dense_staged=", &ds41f_dense_staged, 0, DENSE_STAGED_MOST_OUTPUTS,
 	  1, TAKEN_BY_ALL },
 	{ "--original_dense_staged=", &ds41f_original_dense_staged, 0,
@@ -625,6 +639,19 @@ static bool serves_tp_fitq2(const struct engine_option_values *values)
 {
 	return serves_map(values, WEIGHT_FORMAT_FITQ2) &&
 	       gpu_splits[values->split].shape != GPU_SPLIT_PIPELINE;
+}
+/* TP4_FITQ2's own defaults, the same bits as without them (2.60 bpw map, 1M, four sessions, 29 Dec 2026): a cold 60K
+ * 10,277 -> 9,840 ms, one to four users each as fast or faster */
+static void tp_fitq2_default_set(const uint32_t *number)
+{
+	if (number == &ds41f_prompt_products)
+		ds41f_prompt_products = DS41F_PROMPT_TP4;
+	else if (number == &ds41f_fitq2_fast)
+		ds41f_fitq2_fast = DS41F_FITQ2_FAST_ALL;
+	else if (number == &ds41f_tp_chunk_kernels)
+		ds41f_tp_chunk_kernels = DS41F_TP_CHUNK_ALL;
+	else if (number == &ds41f_tp_engram_split)
+		ds41f_tp_engram_split = 1u;
 }
 /* the split's map holds a codebook whose kernels have the lane orders (exl3_codebooks.h) */
 static bool map_has_lane_orders(const struct engine_option_values *values)
@@ -1113,7 +1140,91 @@ uint32_t ds41f_tile_refusals(const struct engine_option_values *values,
 {
 	if (values == NULL)
 		return 0;
+	bool extended = false;
+	for (uint32_t index = 0; index < PROGRAM_BATCH_COSTS; index++)
+		extended = extended || values->batch_verifiers[index] >
+					       STEP_BATCH_MAXIMUM_SESSIONS;
 	const struct parse_refusal refusals[] = {
+		{ ds41f_prefill_fast_math != 0 &&
+			  values->split != GPU_SPLIT_TP4_FITQ2 &&
+			  values->split != GPU_SPLIT_PP5 &&
+			  !is_pipeline_of_fitq2(values),
+		  "--prefill_fast_math",
+		  "only on TP4_FITQ2, PP4_FITQ2, PP5_FITQ2 and PP5" },
+		{ (ds41f_prefill_fast_math &
+		   (DS41F_FAST_EXPERTS | DS41F_FAST_SUMS)) != 0 &&
+			  (values->split != GPU_SPLIT_TP4_FITQ2 ||
+			   ds41f_tp_sum_card == UINT32_MAX),
+		  "--prefill_fast_math",
+		  "4 and 8 require TP4_FITQ2 with --tp_sum_card" },
+		{ (ds41f_prefill_fast_math & DS41F_FAST_UPPER) != 0 &&
+			  (values->split != GPU_SPLIT_TP4_FITQ2 ||
+			   values->wide_rows != DS41F_TP_LARGE_ROWS),
+		  "--prefill_fast_math",
+		  "32 requires TP4_FITQ2 with --wide_rows=4096" },
+		{ (ds41f_prefill_fast_math & DS41F_FAST_ATTENTION) != 0 &&
+			  values->split == GPU_SPLIT_TP4_FITQ2 &&
+			  ((ds41f_tp_chunk_kernels & DS41F_TP_CHUNK_RANK) == 0 ||
+			   ds41f_core_softmax_once == 0 ||
+			   ds41f_core_row_blocks == 0),
+		  "--prefill_fast_math",
+		  "16 needs bit 1 of --tp_chunk_kernels, --core_softmax_once=1 and --core_row_blocks above 0" },
+		{ (ds41f_prefill_fast_math & ~DS41F_FAST_ENABLED) != 0,
+		  "--prefill_fast_math",
+		  "this build does not implement every requested bit" },
+		{ ds41f_prompt_products != 0 &&
+			  values->split != GPU_SPLIT_TP4_FITQ2 &&
+			  values->split != GPU_SPLIT_PP5 &&
+			  !is_pipeline_of_fitq2(values),
+		  "--prompt_products",
+		  "only on TP4_FITQ2, PP4_FITQ2, PP5_FITQ2 and PP5" },
+		{ values->split == GPU_SPLIT_TP4_FITQ2 &&
+			  values->wide_rows == DS41F_TP_LARGE_ROWS &&
+			  (values->chunks_in_flight != 1u ||
+			   values->prefill_fast_plan != 0 ||
+			   ds41f_tp_split_overlap != DS41F_SPLIT_PIPELINE ||
+			   ds41f_tp_wide_exchange !=
+				   DS41F_TP_EXCHANGE_CE_RINGS ||
+			   !ds41f_tp_compact_scratch ||
+			   !ds41f_tp_queries_piece),
+		  "--wide_rows",
+		  "4096 needs split 5, compact scratch, piece queries, CE rings and one chunk in flight" },
+		{ ds41f_tp_sum_1024 != 0 &&
+			  (ds41f_tp_sum_card == UINT32_MAX ||
+			   ds41f_tp_split_least_rows >
+				   DS41F_PREFILL_SCHEDULING_DEFAULT_WIDE_ROWS),
+		  "--tp_sum_1024",
+		  "needs --tp_sum_card and split halves at 1024 rows" },
+		{ ds41f_tp_sum_card != UINT32_MAX &&
+			  (values->split != GPU_SPLIT_TP4_FITQ2 ||
+			   ds41f_tp_engram_split == 0 ||
+			   (values->wide_rows != DS41F_TP_SPLIT_MOST_ROWS &&
+			    values->wide_rows != DS41F_TP_LARGE_ROWS) ||
+			   values->chunks_in_flight != 1u ||
+			   values->prefill_fast_plan != 0 ||
+			   ds41f_tp_graph_parts != 1u ||
+			   ds41f_tp_split_overlap != DS41F_SPLIT_PIPELINE ||
+			   ds41f_tp_wide_exchange !=
+				   DS41F_TP_EXCHANGE_CE_RINGS ||
+			   ds41f_tp_split_least_rows > values->wide_rows ||
+			   (values->is_serving &&
+			    (values->session_slots_max ||
+			     values->session_slots > 1u) &&
+			    (!values->prefill_decode_rows ||
+			     values->prefill_decode_rows >
+				     LINEAR_WIDE_MOST_ROWS))),
+		  "--tp_sum_card",
+		  "needs TP4_FITQ2, --tp_engram_split=1, 2048 or 4096 rows, one chunk, split 5,"
+		  " one graph, CE rings and at most 1024 rows beside decoders" },
+		{ ds41f_tp_router_gather_rows >
+				  DS41F_PREFILL_SCHEDULING_WIDE_ROWS_MOST &&
+			  values->split != GPU_SPLIT_TP4_FITQ2,
+		  "--tp_router_gather_rows", "above 2048 requires TP4_FITQ2" },
+		{ extended && (values->split != GPU_SPLIT_TP4_FITQ2 ||
+			       ds41f_batch_draft_rows == 0 ||
+			       ds41f_tp_draft_layers == 0),
+		  "--batch_verifiers",
+		  "over eight needs TP4_FITQ2 with --batch_draft_rows=1 and --tp_draft_layers=1" },
 		{ tp_chunk_kernels_given &&
 			  values->split != GPU_SPLIT_TP4_FITQ2,
 		  "--tp_chunk_kernels", "only on TP4_FITQ2" },
@@ -1223,7 +1334,7 @@ uint32_t ds41f_tensor_refusals(const struct engine_option_values *values,
 		  "--placement",
 		  "tp4_fitq2 needs --tp_wire_bf16=1 and --exl3_tc_moe=1: a FITQ 2.0 layer has no other experts" },
 		{ (ds41f_fitq2_fast & ~(uint32_t)DS41F_FITQ2_FAST_ALL) != 0,
-		  "--fitq2_fast", "a sum of 1, 2, 4, 8, 32 and 64" },
+		  "--fitq2_fast", "a sum of 1, 2, 4, 8, 32, 64 and 128" },
 		{ serves_tp_fitq2(values) && ds41f_exl3_expert_rotation != 0 &&
 			  !ds41f_exl3_tc_is_by_layer(ds41f_exl3_expert_rotation),
 		  "--exl3_expert_rotation",
@@ -1689,8 +1800,9 @@ static void scheduling_defaults(const struct engine_option_values *values,
 		scheduling->tail_applies && values->prefill_first != 0 &&
 		(values->wide_rows ==
 			 DS41F_PREFILL_SCHEDULING_DEFAULT_WIDE_ROWS ||
-		 values->wide_rows ==
-			 DS41F_PREFILL_SCHEDULING_WIDE_ROWS_MOST) &&
+		 values->wide_rows == DS41F_PREFILL_SCHEDULING_WIDE_ROWS_MOST ||
+		 (values->split == GPU_SPLIT_TP4_FITQ2 &&
+		  values->wide_rows == DS41F_TP_LARGE_ROWS)) &&
 		bounded_batch_recipe(values);
 	if (scheduling->prefill_decode_rows == MODEL_DEFAULT_AUTO)
 		scheduling->prefill_decode_rows =
@@ -1784,12 +1896,28 @@ static void knob_defaults(const struct engine_option_values *values,
 	const bool is_drawing_by_codes = draws_by_codes(values) &&
 					 values->is_generating &&
 					 !values->is_capturing;
+	const bool sum_card = values->split == GPU_SPLIT_TP4_FITQ2 &&
+			      ds41f_tp_sum_card != UINT32_MAX;
 	bool is_screen_given = false, is_rotation_given = false;
 	for (uint32_t row = 0; row < DS41F_NUMBER_OPTIONS; row++) {
 		if (ds41f_number_options[row].numbers ==
 			    &ds41f_original_wide_experts &&
 		    given_counts[row] == 0 && wide_experts_recipe(values))
 			ds41f_original_wide_experts = 1;
+		/* At 1,024 rows the gather waits behind the other half's three sends.
+         * Local scoring keeps the scores and the copy order of split 5. */
+		if (ds41f_number_options[row].numbers ==
+			    &ds41f_tp_router_gather_rows &&
+		    given_counts[row] == 0 &&
+		    values->split == GPU_SPLIT_TP4_FITQ2)
+			ds41f_tp_router_gather_rows =
+				sum_card ? DS41F_TP_LARGE_ROWS :
+					   DS41F_TP_SPLIT_MOST_ROWS;
+		if (sum_card && given_counts[row] == 0 &&
+		    ds41f_number_options[row].numbers == &ds41f_tp_sum_1024)
+			ds41f_tp_sum_1024 = 1u;
+		if (given_counts[row] == 0 && serves_tp_fitq2(values))
+			tp_fitq2_default_set(ds41f_number_options[row].numbers);
 		if (given_counts[row] == 0)
 			map_format_default_set(
 				ds41f_number_options[row].numbers,
@@ -1841,10 +1969,6 @@ static void knob_defaults(const struct engine_option_values *values,
 		if (ds41f_number_options[row].numbers ==
 		    &ds41f_tp_chunk_kernels) {
 			tp_chunk_kernels_given = given_counts[row] != 0;
-			/* a cold 60K alone 5,149 -> 5,274 tok/s, beside three users 3,844 -> 4,024, the users as fast
-			 * (2.60 bpw map, 28 Dec 2026) */
-			if (!tp_chunk_kernels_given && serves_tp_fitq2(values))
-				ds41f_tp_chunk_kernels = DS41F_TP_CHUNK_ALL;
 		}
 		/* behind --decode_lane's row */
 		if (ds41f_number_options[row].numbers ==
@@ -1912,6 +2036,10 @@ static void knob_defaults(const struct engine_option_values *values,
 		    &ds41f_exl3_expert_rotation)
 			is_rotation_given = given_counts[row] != 0;
 	}
+	/* Capture takes no BATCH row to supply the fifth card's rotation. */
+	if (!is_rotation_given && sum_card && values->is_capturing)
+		ds41f_exl3_expert_rotation =
+			DS41F_EXL3_TC_ROTATION_LAYERS_FOUR_WAY;
 	if (!is_rotation_given && rotation_by_layer_applies(values))
 		ds41f_exl3_expert_rotation = DS41F_EXL3_TC_ROTATION_LAYERS;
 	/* TP4_FITQ's prefill operand: the same I8X2 where its products can run (every other knob's default is set by

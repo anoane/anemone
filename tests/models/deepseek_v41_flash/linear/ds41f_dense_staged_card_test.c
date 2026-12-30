@@ -39,7 +39,7 @@
 #define FLOAT_WEIGHT_EXPONENT 0x3C000000u /* a float32 weight of magnitude 2^-7 to 2^-6, either sign */
 #define FLOAT_SIGN 0x80000000u
 #define WARM_RUNS 3u
-#define TIME_SAMPLES 9u
+#define TIME_SAMPLES 11u
 #define FIRST_STREAM 17u /* the cases' streams from here on */
 #define SIGN_SHIFT 32 /* the hash bit that signs a value */
 enum { WIDE_FORM, STAGED_FORM, FORMS };
@@ -67,9 +67,10 @@ static const struct dense_case cases[] = {
 static bool case_run(struct test_linear_card *card,
 		     const struct dense_linear_kernels kernels[FORMS],
 		     const struct dense_case *dense, uint64_t stream,
-		     uint32_t staged_outputs, uint32_t router_kernel)
+		     uint32_t staged_outputs, uint32_t fixed_kernel)
 {
-	const bool is_router = router_kernel != BACKEND_NO_KERNEL;
+	const bool mix = dense->weight_type == DENSE_FLOAT32;
+	const bool is_router = !mix && fixed_kernel != BACKEND_NO_KERNEL;
 	if (is_router && (dense->outputs != DS41F_EXPERTS ||
 			  dense->rows % LINEAR_MAXIMUM_ROWS != 0))
 		return true;
@@ -120,7 +121,7 @@ static bool case_run(struct test_linear_card *card,
 			       (size_t)dense->inputs * BFLOAT16_BYTES);
 		}
 	}
-	static uint16_t rows[MOST_ROWS * MOST_INPUTS];
+	static uint16_t rows[DS41F_PROMPT_ROWS * DS41F_HIDDEN * DS41F_STREAMS];
 	for (uint32_t row = 0; row < dense->rows; row++)
 		test_linear_values(rows + (size_t)row * dense->inputs,
 				   dense->inputs,
@@ -146,9 +147,9 @@ static bool case_run(struct test_linear_card *card,
 			.row_count = dense->rows,
 			.weight_type = dense->weight_type,
 			.output_type = dense->output_type,
-			.flags = 0,
+			.flags = mix ? DENSE_ROW_SCALE : 0u,
 			.output_scale = 1.0f,
-			.epsilon = 0.0f,
+			.epsilon = mix ? DS41F_NORM_EPSILON : 0.0f,
 			.cone_layer = 0
 		};
 		passed = test_linear_expect_status(
@@ -156,10 +157,14 @@ static bool case_run(struct test_linear_card *card,
 					     card->arena_byte_count,
 					     &kernels[form], &launches[form]),
 			STATUS_OK, "the product prepares");
-		if (passed && is_router && form == STAGED_FORM) {
-			launches[form].kernel = router_kernel;
+		if (passed && fixed_kernel != BACKEND_NO_KERNEL &&
+		    form == STAGED_FORM) {
+			launches[form].kernel = fixed_kernel;
 			launches[form].grid[0] =
-				DS41F_EXPERTS / DS41F_DENSE_ROUTER_OUTPUTS;
+				dense->outputs / staged_outputs;
+			if (mix)
+				launches[form].grid[1] =
+					dense->rows / DS41F_MIX_BLOCK_ROWS;
 		}
 		passed = passed &&
 			 test_linear_card_run(card, &launches[form], 1);
@@ -173,7 +178,8 @@ static bool case_run(struct test_linear_card *card,
 			launches[STAGED_FORM].grid[0] ==
 					dense->outputs / taken &&
 				launches[STAGED_FORM].block[0] ==
-					DENSE_STAGED_THREADS_VALUE,
+					(mix ? DENSE_THREADS_VALUE :
+					       DENSE_STAGED_THREADS_VALUE),
 			"the widest staged form whose blocks the outputs fill takes the product") &&
 		test_linear_card_fetch(card) &&
 		test_linear_card_expect_same(
@@ -253,6 +259,23 @@ int main(void)
 		    (void)case_run(&card, kernels, &cases[index],
 				   FIRST_STREAM + index, outputs,
 				   router_kernel);
+    }
+    if (ready && card.arithmetic_class == ARITHMETIC_CLASS_SM_80) {
+	    const struct dense_case mix = { "mix",
+					    DS41F_MIXES,
+					    DS41F_STREAMS * DS41F_HIDDEN,
+					    DS41F_PROMPT_ROWS,
+					    DENSE_FLOAT32,
+					    DENSE_FLOAT32 };
+	    uint32_t kernel;
+	    if (test_linear_expect_status(
+			backend_cuda_value.kernel_prepare(
+				card.card, DS41F_MODULE_DENSE_LINEAR,
+				DS41F_KERNEL_DENSE_MIX, DENSE_ARGUMENT_BYTES,
+				&kernel),
+			STATUS_OK, "the site's mix prepares"))
+		    (void)case_run(&card, kernels, &mix, FIRST_STREAM,
+				   DS41F_MIX_BLOCK_OUTPUTS, kernel);
     }
     test_linear_card_close(&card);
     (void)printf("ds41f_dense_staged_card_test: %d failures\n",

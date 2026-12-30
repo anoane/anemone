@@ -109,14 +109,15 @@ step_image_programs_attach(struct step_driver *driver,
 	    driver->image_programs != NULL || driver->beside_programs != NULL)
 		return STATUS_INVALID_ARGUMENT;
 	result_status status = driver->failure;
-	/* no row of a step in which several sessions draft is an image's */
-	for (uint32_t index = 0; index < program_count; index++)
-		status = programs[index] == NULL &&
-					 driver->programs[index]
-							 ->draft_sessions > 1u ?
-				 status :
-				 THEN(variant_checked(driver, programs[index],
-						      driver->programs[index]));
+	/* Neither multi-session drafting nor a padded FULL admits image rows. */
+	for (uint32_t index = 0; index < program_count; index++) {
+		const struct execution_program *const text =
+			driver->programs[index];
+		if (programs[index] == NULL &&
+		    (text->draft_sessions > 1u || text->padded_full))
+			continue;
+		status = THEN(variant_checked(driver, programs[index], text));
+	}
 	if (status != STATUS_OK)
 		return status;
 	const struct execution_program **const prepared =
@@ -227,6 +228,47 @@ drafting_program_of(const struct step_driver *driver, uint32_t row_count,
 	return program;
 }
 
+/* These FULL programs may omit transfers that an ordinary chunk at the same capacity needs.
+ * Missing rungs must fail startup: rounding up further would invalidate the builder's bound. */
+static const struct execution_program *
+padded_program(const struct step_driver *driver, uint32_t rows,
+	       const uint32_t **graphs)
+{
+	size_t base = 0;
+	*graphs = NULL;
+	for (uint32_t i = 0; i < driver->program_count; i++) {
+		const struct execution_program *const p = driver->programs[i];
+		if (p->padded_full && p->kind == PROGRAM_FULL &&
+		    i + 1u != driver->left_out_program &&
+		    p->row_count >= rows &&
+		    p->row_count - rows <=
+			    program_full_padding(p->row_count,
+						 p->fitted_padding)) {
+			if (driver->run_graphs != NULL)
+				*graphs = driver->run_graphs + base;
+			return p;
+		}
+		base += p->segment_count;
+	}
+	return NULL;
+}
+
+bool step_padded_full_fits(const struct step_driver *driver, uint32_t rows)
+{
+	const uint32_t *graphs;
+	return padded_program(driver, rows, &graphs) != NULL;
+}
+
+bool step_padded_full_ready(const struct step_driver *driver, uint32_t capacity)
+{
+	while (capacity >= STEP_FULL_GRANULE_ROWS) {
+		if (!step_padded_full_fits(driver, capacity))
+			return false;
+		capacity -= STEP_FULL_GRANULE_ROWS;
+	}
+	return capacity == 0;
+}
+
 const struct execution_program *
 step_program_for_rows(const struct step_driver *driver,
 		      const struct step_row_record *rows, uint32_t row_count,
@@ -238,6 +280,17 @@ step_program_for_rows(const struct step_driver *driver,
 	}
 	const bool front = step_is_front(rows, row_count);
 	const bool padded = (rows[0].flags & STEP_ROW_PADDED) != 0;
+	if (padded && driver->fit_padded_full) {
+		if (!front)
+			return padded_program(driver, row_count,
+					      run_graphs_out);
+		/* A short first front uses its own rounded WIDE, never a BATCH
+		 * bucket or the largest fixed-capacity prefix program. */
+		const uint32_t rounded =
+			((row_count - 1u) / STEP_FULL_GRANULE_ROWS + 1u) *
+			STEP_FULL_GRANULE_ROWS;
+		return step_program_of(driver, rounded, true, run_graphs_out);
+	}
 	const uint32_t capacity =
 		padded ? step_chunk_rows(driver,
 					 front ? PROGRAM_WIDE : PROGRAM_FULL,
@@ -294,14 +347,14 @@ step_program_for_rows(const struct step_driver *driver,
 					   run_graphs_out);
 	}
 	/* A headless exact-size FULL chunk avoids preparing unused BATCH heads. */
-	if (!draws && !step_is_front(rows, row_count) &&
-	    step_rounds_is_batch(driver)) {
+	if (!draws && !front && step_rounds_is_batch(driver)) {
 		size_t graph_base = 0;
 		for (uint32_t index = 0; index < driver->program_count;
 		     index++) {
 			const struct execution_program *const candidate =
 				driver->programs[index];
 			if (candidate->kind == PROGRAM_FULL &&
+			    !candidate->padded_full &&
 			    candidate->row_count == row_count) {
 				base = candidate;
 				*run_graphs_out = driver->run_graphs != NULL ?
@@ -341,6 +394,7 @@ result_status step_batch_verifiers_attach(struct step_driver *driver,
 			driver->programs[index];
 		if ((program->kind == PROGRAM_BATCH) !=
 			    (verifiers[index] != 0) ||
+		    verifiers[index] > STEP_BATCH_EXTENDED_SESSIONS ||
 		    verifiers[index] > program->limits.session_capacity)
 			return STATUS_INVALID_ARGUMENT;
 		/* BATCH programs of one row count: other verifiers */
@@ -421,7 +475,12 @@ uint32_t step_batch_sessions(const struct step_driver *driver)
 		if (program->kind != PROGRAM_BATCH ||
 		    program->row_count < most_rows)
 			continue;
-		const uint32_t own = verifiers_of(driver, index);
+		const uint32_t count = verifiers_of(driver, index);
+		const uint32_t own =
+			driver->batch_verifiers == NULL &&
+					count > STEP_BATCH_MAXIMUM_SESSIONS ?
+				STEP_BATCH_MAXIMUM_SESSIONS :
+				count;
 		sessions = program->row_count > most_rows || own > sessions ?
 				   own :
 				   sessions;

@@ -67,6 +67,282 @@ static struct tail_plan tail_of(struct inference_engine *engine,
 	return tail;
 }
 
+#define COLD_SLOTS 2u
+#define COLD_ROWS 1999u
+#define COLD_LARGER 2699u
+#define COLD_DRAW 15u
+#define COLD_EXTRA 650u
+#define COLD_WIDE 2048u
+#define COLD_QUARTER (COLD_WIDE / 2u)
+#define COLD_PIPELINE 1024u
+#define COLD_FIRST 281u
+#define COLD_ORDINARY 321u
+#define COLD_RESUME 327u
+
+/* A FULL tail or BATCH bucket of the live size must not override a padded program. */
+static void padded_steps(struct inference_engine *engine,
+			 struct command_cursor *cursor)
+{
+	struct step_row_record *const input = calloc(COLD_WIDE, sizeof(*input));
+	REQUIRE(input != NULL);
+	struct step_driver *const driver = engine->driver;
+	engine->description.prefill_join_tail = PREFILL_JOIN_PADDED;
+	driver->fit_padded_full = true;
+	REQUIRE(step_padded_full_ready(driver, COLD_WIDE));
+	driver->largest_row_count = COLD_WIDE;
+	for (uint32_t rows = 1; rows < COLD_WIDE; rows++) {
+		input[rows - 1u].flags = STEP_ROW_PADDED;
+		cursor->command.new_token_count = rows + 1u;
+		REQUIRE(engine_cold_chunk_rows(engine, cursor, rows) ==
+			(rows > STEP_WIDE_LEAST_ROWS ? rows : 0u));
+		const uint32_t *graphs = NULL;
+		const struct execution_program *const selected =
+			step_program_for_rows(driver, input, rows, &graphs);
+		REQUIRE(selected != NULL && selected->kind == PROGRAM_FULL &&
+			selected->padded_full &&
+			selected->row_count ==
+				((rows - 1u) / GRANULE + 1u) * GRANULE);
+	}
+	const uint32_t rows = COLD_ROWS - 1u;
+	cursor->command.new_token_count = COLD_ROWS;
+	cursor->command.kept_token_count = 1u;
+	REQUIRE(engine_cold_chunk_rows(engine, cursor, rows) == 0);
+	cursor->command.kept_token_count = 0;
+	cursor->command.generated_token_limit = 0;
+	REQUIRE(engine_cold_chunk_rows(engine, cursor, rows) == 0);
+	cursor->command.generated_token_limit = 1u;
+	cursor->front_end = 1u;
+	REQUIRE(engine_cold_chunk_rows(engine, cursor, rows) == 0);
+	cursor->front_end = 0;
+	engine->prefill_chunk_limit = GRANULE;
+	REQUIRE(engine_cold_chunk_rows(engine, cursor, rows) == 0);
+	engine->prefill_chunk_limit = 0;
+	cursor[1].is_ready = true;
+	REQUIRE(engine_cold_chunk_rows(engine, cursor, rows) == 0);
+	cursor[1].is_ready = false;
+	driver->program_count--;
+	REQUIRE(!step_padded_full_ready(driver, COLD_WIDE));
+	const uint32_t *graphs = NULL;
+	REQUIRE(step_program_for_rows(driver, input, COLD_ROWS, &graphs) ==
+		NULL);
+	const struct execution_program *const ordinary =
+		step_program_of(driver, COLD_WIDE, false, &graphs);
+	REQUIRE(ordinary != NULL && !ordinary->padded_full);
+	driver->program_count++;
+	engine->description.prefill_join_tail = PREFILL_JOIN_UPPER;
+	engine->wide_rows = PREFILL_UPPER_LONG_ROWS;
+	static const struct execution_program short_step = {
+		.kind = PROGRAM_FULL,
+		.padded_full = true,
+		.row_count = PREFILL_UPPER_SHORT_ROWS
+	};
+	static const struct execution_program long_step = {
+		.kind = PROGRAM_FULL,
+		.padded_full = true,
+		.row_count = PREFILL_UPPER_LONG_ROWS
+	};
+	static const struct execution_program wide = {
+		.kind = PROGRAM_WIDE, .row_count = PREFILL_UPPER_LONG_ROWS
+	};
+	static const struct execution_program granule = {
+		.kind = PROGRAM_WIDE, .row_count = GRANULE
+	};
+	static const struct execution_program small = {
+		.kind = PROGRAM_FULL,
+		.padded_full = true,
+		.row_count = PROGRAM_EIGHTH_ROWS
+	};
+	static const struct execution_program *upper[] = { &small, &short_step,
+							   &long_step, &granule,
+							   &wide };
+	/* The engine keeps the address while the steps are checked. */
+	static struct step_driver fitted = {
+		.programs = upper,
+		.program_count = sizeof(upper) / sizeof(upper[0]),
+		.largest_row_count = PREFILL_UPPER_LONG_ROWS,
+		.fit_padded_full = true
+	};
+	engine->driver = &fitted;
+	engine->cone_rows = TEST_CONE_ROWS;
+	for (uint32_t n = 1; n <= MOST_ROWS; n++) {
+		cursor->command.new_token_count = n;
+		cursor[1].is_ready = true;
+		engine_upper_plan(engine, cursor);
+		REQUIRE(!cursor->upper_tail &&
+			engine_cold_chunk_rows(engine, cursor, n - 1u) == 0);
+		cursor[1].is_ready = false;
+		const bool fit = n > short_step.row_count - GRANULE + 1u ||
+				 (n >= COLD_FIRST &&
+				  (n < COLD_ORDINARY || n >= COLD_RESUME) &&
+				  n <= small.row_count + 1u);
+		engine_upper_plan(engine, cursor);
+		REQUIRE(cursor->upper_tail == fit);
+		if (!fit)
+			continue;
+		const uint32_t front = cursor->front_end;
+		const uint32_t last = n - front - 1u;
+		REQUIRE(front == 0 || last == short_step.row_count ||
+			last == long_step.row_count);
+		if (front != 0) {
+			REQUIRE(engine_cold_chunk_rows(engine, cursor,
+						       n - 1u) == 0);
+			/* Depth two can submit the last step while the front is outstanding. */
+			cursor->in_flight = front;
+			REQUIRE(engine_cold_chunk_rows(engine, cursor, last) ==
+				last);
+			cursor[1].is_ready = true;
+			engine_upper_plan(engine, cursor);
+			REQUIRE(!cursor->upper_tail &&
+				engine_cold_chunk_rows(engine, cursor, last) ==
+					0);
+			cursor[1].is_ready = false;
+			cursor->in_flight = 0;
+			engine_upper_plan(engine, cursor);
+		}
+		cursor->position = front;
+		REQUIRE(engine_cold_chunk_rows(engine, cursor, last) == last);
+		/* An arrival after submission cannot undo the merged step. */
+		cursor->in_flight = last;
+		cursor[1].is_ready = true;
+		engine_upper_plan(engine, cursor);
+		REQUIRE(cursor->upper_tail);
+		cursor->in_flight = 0;
+		engine_upper_plan(engine, cursor);
+		REQUIRE(!cursor->upper_tail &&
+			engine_cold_chunk_rows(engine, cursor, last) == 0);
+		cursor[1].is_ready = false;
+		cursor->position = 0;
+	}
+	/* Without the 512-row ending the original gap stays ordinary. */
+	fitted.left_out_program = 1u;
+	cursor->command.new_token_count = PROGRAM_THREE_QUARTER_ROWS;
+	engine_upper_plan(engine, cursor);
+	REQUIRE(!cursor->upper_tail);
+	fitted.left_out_program = 0;
+	/* All three auxiliary forms keep every upper row. */
+	static const struct execution_program quarter = {
+		.kind = PROGRAM_FULL,
+		.padded_full = true,
+		.fitted_padding = true,
+		.row_count = COLD_QUARTER
+	};
+	static const struct execution_program half = { .kind = PROGRAM_FULL,
+						       .padded_full = true,
+						       .fitted_padding = true,
+						       .row_count = COLD_WIDE };
+	static const struct execution_program three = {
+		.kind = PROGRAM_FULL,
+		.padded_full = true,
+		.fitted_padding = true,
+		.row_count = PROGRAM_THREE_QUARTER_ROWS
+	};
+	static const struct execution_program front_quarter = {
+		.kind = PROGRAM_WIDE, .row_count = COLD_QUARTER
+	};
+	static const struct execution_program *forms[] = {
+		&front_quarter, &small,	    &quarter, &half,
+		&three,		&long_step, &granule, &wide
+	};
+	fitted.programs = forms;
+	fitted.program_count = sizeof(forms) / sizeof(forms[0]);
+	for (uint32_t n = 1; n <= MOST_ROWS; n++) {
+		const uint32_t live = n - 1u;
+		cursor->command.new_token_count = n;
+		cursor->upper_tail = false;
+		cursor->front_end = 0;
+		cursor[1].is_ready = true;
+		engine_upper_plan(engine, cursor);
+		REQUIRE(!cursor->upper_tail && cursor->front_end == 0 &&
+			engine_cold_chunk_rows(engine, cursor, live) == 0);
+		cursor[1].is_ready = false;
+		engine_upper_plan(engine, cursor);
+		const bool fit = n >= COLD_FIRST &&
+				 (n < COLD_ORDINARY || n >= COLD_RESUME);
+		REQUIRE(cursor->upper_tail == fit);
+		if (!fit)
+			continue;
+		const uint32_t last = live - cursor->front_end;
+		cursor->in_flight = cursor->front_end;
+		REQUIRE(engine_cold_chunk_rows(engine, cursor, last) == last);
+		REQUIRE(step_padded_full_fits(&fitted, last));
+		REQUIRE(cursor->front_end == 0 || last + 1u >= TEST_CONE_ROWS);
+		REQUIRE(cursor->front_end == 0 || last == three.row_count ||
+			last == long_step.row_count);
+		REQUIRE(live > three.row_count || cursor->front_end == 0);
+		if (n == MOST_ROWS)
+			REQUIRE(last == long_step.row_count);
+		cursor->in_flight = 0;
+	}
+	cursor->upper_tail = false;
+	input[0].flags = STEP_ROW_PADDED | STEP_ROW_FRONT;
+	for (uint32_t i = 1; i <= GRANULE; i++)
+		REQUIRE(step_program_for_rows(&fitted, input, i, &graphs) ==
+			&granule);
+	cursor->front_end = 0;
+	cursor->front_tail_end = 0;
+	engine->driver = driver;
+	engine->wide_rows = COLD_WIDE;
+	cursor->command.new_token_count = COLD_ROWS;
+	driver->fit_padded_full = false;
+	free(input);
+}
+
+static void cold_steps(struct inference_engine *engine)
+{
+	static const uint32_t taper[] = { 320u, 320u, 320u, 320u,
+					  256u, 256u, 192u };
+	static struct command_cursor cursors[COLD_SLOTS] = {
+		{ .is_ready = true,
+		  .command = { .new_token_count = COLD_ROWS,
+			       .generated_token_limit = 1u } }
+	};
+	engine->cursors = cursors;
+	engine->description =
+		(struct engine_description_record){ .session_slot_count =
+							    COLD_SLOTS };
+	engine->wide_rows = COLD_WIDE;
+	engine->prefill_chunk_limit = 0;
+	uint32_t rows = COLD_ROWS - 1u;
+	REQUIRE(engine_cold_chunk_rows(engine, cursors, rows) == 0);
+	padded_steps(engine, cursors);
+	engine->description.prefill_join_tail = 1;
+	REQUIRE(engine_cold_chunk_rows(engine, cursors, rows) ==
+		PREFILL_JOIN_ROWS);
+	REQUIRE(engine_cold_chunk_rows(engine, cursors,
+				       PREFILL_JOIN_ROWS - 1u) == 0);
+	REQUIRE(engine_cold_chunk_rows(engine, cursors, COLD_WIDE + GRANULE) ==
+		0);
+	engine->prefill_chunk_limit = COLD_PIPELINE;
+	REQUIRE(engine_cold_chunk_rows(engine, cursors, rows) == 0);
+	engine->prefill_chunk_limit = 0;
+	cursors[1].is_ready = true;
+	REQUIRE(engine_cold_chunk_rows(engine, cursors, rows) == 0);
+	cursors[1].is_ready = false;
+	cursors->command.new_token_count = COLD_LARGER;
+	REQUIRE(engine_cold_chunk_rows(engine, cursors, COLD_EXTRA) ==
+		PREFILL_JOIN_LAST);
+	engine->description.prefill_join_tail = 0;
+	engine->description.prefill_taper = 1;
+	engine->wide_rows = COLD_PIPELINE;
+	REQUIRE(engine_cold_chunk_rows(engine, cursors, rows) == 0);
+	cursors->command.new_token_count = COLD_ROWS;
+	cursors->command.kept_token_count = 1;
+	REQUIRE(engine_cold_chunk_rows(engine, cursors, rows) == 0);
+	cursors->command.kept_token_count = 0;
+	cursors[1].is_ready = true;
+	REQUIRE(engine_cold_chunk_rows(engine, cursors, rows) == 0);
+	cursors[1].is_ready = false;
+	for (uint32_t index = 0; index < sizeof(taper) / sizeof(taper[0]);
+	     index++) {
+		REQUIRE(engine_cold_chunk_rows(engine, cursors, rows) ==
+			taper[index]);
+		rows -= taper[index];
+	}
+	REQUIRE(rows + 1u == COLD_DRAW &&
+		engine_cold_chunk_rows(engine, cursors, rows) == 0);
+	engine->cursors = NULL;
+}
+
 int main(void)
 {
 	static const uint32_t sizes[] = { 2048u, 1792u, 1536u, 1280u, 1024u,
@@ -133,6 +409,31 @@ int main(void)
 					front.count == 0);
 			}
 	}
+	static const uint32_t extra[] = { PREFILL_JOIN_ROWS, PREFILL_JOIN_LAST,
+					  PREFILL_TAPER_LAST };
+	for (uint32_t index = 0; index < sizeof(extra) / sizeof(extra[0]);
+	     index++) {
+		const uint32_t at = driver.program_count++;
+		programs[at].kind = PROGRAM_FULL;
+		programs[at].row_count = extra[index];
+		pointers[at] = &programs[at];
+	}
+	/* Put a BATCH program first, as in a serve. The full programs include 128, 320 and 448. */
+	const struct execution_program batch = {
+		.kind = PROGRAM_BATCH, .row_count = STEP_BATCH_MAXIMUM_ROWS
+	};
+	pointers[driver.program_count++] = pointers[0];
+	pointers[0] = &batch;
+	for (uint32_t rows = GRANULE; rows <= COLD_WIDE; rows += GRANULE) {
+		const uint32_t at = driver.program_count++;
+		REQUIRE(at < MOST_PROGRAMS);
+		programs[at] =
+			(struct execution_program){ .kind = PROGRAM_FULL,
+						    .row_count = rows,
+						    .padded_full = true };
+		pointers[at] = &programs[at];
+	}
+	cold_steps(&engine);
 	puts("prefill_chunks_test: preserved tails for 8193 sizes, 3 tails, 4 caps and both chunk kinds;"
 	     " front granules and both static/dynamic limit sources too");
 	return 0;

@@ -120,7 +120,7 @@ def generate():
 
 def check_bit_options(rows):
     """The rows of the options that are sums of bits against the model's tables of those bits (a header's lines
-    BIT(name, where, is_default, words) and its names' values): the range, the default, each bit's value and words."""
+    BIT(name, where, is_default, words) and its names' values): the range, the default (a split's own may follow behind a comma), each bit's value and words."""
     catalog = {row[1]: row for row in rows}
     for option, header in MODEL_FACTS["bit_options"].items():
         text = (ROOT / "source/models" / MODEL / header).read_text().replace("\\\n", " ")
@@ -130,7 +130,7 @@ def check_bit_options(rows):
         values, default, meaning = catalog[option][2:5]
         wanted = (f"0..{sum(value for value, _, _ in bits)}", str(sum(value * used for value, used, _ in bits)))
         lacking = [f"{value} {words}" for value, _, words in bits if f"{value} {words}" not in meaning]
-        if not bits or (values, default) != wanted or lacking:
+        if not bits or (values, default.split(",")[0]) != wanted or lacking:
             raise ValueError(f"{option}: the catalog's row has {values}, default {default}; {header} has {wanted}; "
                              f"not in its meaning: {lacking}")
 

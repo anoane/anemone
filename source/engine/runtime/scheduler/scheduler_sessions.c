@@ -674,7 +674,9 @@ result_status engine_session_clone(struct inference_engine *engine,
 							 command->token_count >
 						 engine->model.kept_lag :
 					 donor->checkpoint_count !=
-						 command->token_count) ?
+							 command->token_count ||
+						 command->token_count <
+							 donor->decoder_from) ?
 					STATUS_INVALID_ARGUMENT :
 		engine->slot_generations[destination] == UINT64_MAX ?
 					STATUS_UNSUPPORTED :

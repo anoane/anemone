@@ -328,13 +328,14 @@ static bool tp2_program_view_is_valid(
 		    tp2_program_layer_mask(first, count) ||
 	    stage->model->cards[card].arena_byte_count !=
 		    canonical->cards[card].arena_byte_count ||
-	    (tensor &&
-	     (stage->channels == NULL ||
-	      stage->channel_count != (count + (stage->description.draft_layers ?
-							DS41F_DRAFT_STAGES :
-							0u)) *
-					      DS41F_TP2_SITES ||
-	      stage->channel_rows < rows || stage->compact.byte_count == 0)) ||
+	    (tensor && (stage->channels == NULL ||
+			stage->channel_count !=
+				(count + (stage->description.draft_layers ?
+						  DS41F_DRAFT_STAGES :
+						  0u)) *
+					DS41F_TP2_SITES ||
+			stage->channel_rows < ds41f_tp_channel_rows(rows) ||
+			stage->compact.byte_count == 0)) ||
 	    (!tensor && stage->channel_count != 0))
 		return false;
 	for (uint32_t other = 0; other < canonical->card_count; other++) {
@@ -549,12 +550,31 @@ bool ds41f_tp2_program_is_valid(
 	const struct ds41f_plan *const canonical = description->canonical;
 	const struct program_limits *const limits = &canonical->limits;
 	const bool batch = kind == PROGRAM_BATCH;
+	const bool upper =
+		kind == PROGRAM_FULL && description->padded_full &&
+		rows >= DS41F_UPPER_ROWS &&
+		rows % STEP_FULL_GRANULE_ROWS == 0 &&
+		description->stages[0] != NULL && !description->images &&
+		description->stages[0]->fitq2_workspace.byte_count != 0 &&
+		description->stages[0]->description.split_overlap ==
+			DS41F_SPLIT_PIPELINE &&
+		(description->stages[0]->description.full_split_overlap == 0 ||
+		 description->stages[0]->description.full_split_overlap ==
+			 DS41F_SPLIT_PIPELINE);
 	const bool chunked = kind == PROGRAM_WIDE || kind == PROGRAM_FULL ||
 			     batch;
 	const bool exl3_all = ds41f_tp2_program_exl3_all(description);
 	const bool ds41f_original_batch =
 		description->stages[0] != NULL &&
 		description->stages[0]->description.original_batch;
+	if (batch &&
+	    description->batch_verifiers > STEP_BATCH_MAXIMUM_SESSIONS &&
+	    (!exl3_all || description->stages[0] == NULL ||
+	     description->stages[0]->fitq2_workspace.byte_count == 0 ||
+	     !description->stages[0]->description.draft_layers ||
+	     !description->stages[0]->description.batch_draft_rows ||
+	     description->batch_verifiers > STEP_BATCH_EXTENDED_SESSIONS))
+		return false;
 	if ((batch && ((!exl3_all && !ds41f_original_batch) ||
 		       !description->stages[0]->description.batch)) ||
 	    (ds41f_original_batch &&
@@ -579,7 +599,7 @@ bool ds41f_tp2_program_is_valid(
 	}
 	/* thin_tail (ds41f_tp_stage.h): full and wide programs of 9 to 63 rows too */
 	const uint32_t least_chunk =
-		!batch && chunked &&
+		!batch && chunked && description->stages[0] != NULL &&
 				description->stages[0]->description.thin_tail ?
 			LINEAR_MAXIMUM_ROWS + 1u :
 			STEP_WIDE_LEAST_ROWS;
@@ -594,9 +614,14 @@ bool ds41f_tp2_program_is_valid(
 	     (!exl3_all || batch ||
 	      !ds41f_tp2_program_replicated(description))) ||
 	    (description->images && !canonical->vision.enabled) || rows == 0 ||
-	    rows > limits->row_capacity || rows > DS41F_TP_SPLIT_MOST_ROWS ||
+	    rows > limits->row_capacity ||
+	    (rows > DS41F_TP_SPLIT_MOST_ROWS &&
+	     (!canonical->half_scratch ||
+	      (!upper &&
+	       (rows != DS41F_TP_LARGE_ROWS || kind != PROGRAM_WIDE)))) ||
 	    limits->row_capacity == 0 ||
-	    limits->row_capacity > DS41F_TP_SPLIT_MOST_ROWS ||
+	    ds41f_tp_channel_rows(limits->row_capacity) >
+		    DS41F_TP_SPLIT_MOST_ROWS ||
 	    limits->session_capacity == 0 ||
 	    limits->context_token_limit < DS41F_CONTEXT_WITHOUT_CANDIDATES ||
 	    limits->context_token_limit > DS41F_CONTEXT_MOST ||
@@ -637,7 +662,9 @@ bool ds41f_tp2_program_is_valid(
 			     arithmetic != ARITHMETIC_CLASS_SM_120 &&
 				     arithmetic !=
 					     ARITHMETIC_CLASS_SM_120_NATIVE) ||
-		    !tp2_program_view_is_valid(description, card, rows)) {
+		    !tp2_program_view_is_valid(
+			    description, card,
+			    upper ? rows / DS41F_CHUNK_HALVES : rows)) {
 			LOG_ERROR(
 				"tensor program: invalid card metadata at card %u",
 				card);

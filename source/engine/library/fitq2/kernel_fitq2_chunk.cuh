@@ -1092,7 +1092,7 @@ fitq2_chunk_routes(const struct fitq2_moe_record &record,
 				      pair.route_weight, place };
 }
 
-/* is_slice: a tensor split's slice in a chunk's half (FITQ2_SLICE_SETS) */
+/* is_slice selects short tiles and the narrow codes' division of work on class 80. */
 template <uint32_t set, uint32_t groups, enum fitq2_chunk_form form,
 	  bool is_slice = false>
 __device__ __forceinline__ void
@@ -1260,6 +1260,10 @@ FITQ2_ONCE_CODES(FITQ2_ONCE_GATE_UP)
 	FITQ2_SLICE_KERNEL(fitq2_slice_gate_up_##name, set, gate_groups,   \
 			   resident, FITQ2_CHUNK_GATE_UP)
 FITQ2_SLICE_SETS(FITQ2_SLICE_GATE_UP)
+#define FITQ2_PROMPT_GATE_UP(name, set, resident)                  \
+	FITQ2_SLICE_KERNEL(fitq2_chunk_gate_up_beside_##name, set, \
+			   FITQ2_TALL_RUN, resident, FITQ2_CHUNK_GATE_UP)
+FITQ2_TALL_SLICE_SETS(FITQ2_PROMPT_GATE_UP)
 #endif
 
 #ifdef FITQ2_CHUNK_DOWN_KERNELS
@@ -1296,6 +1300,11 @@ FITQ2_SLICE_SETS(FITQ2_SLICE_DOWN)
 			   FITQ2_CHUNK_GROUPS, resident,      \
 			   FITQ2_CHUNK_DOWN_HELD)
 FITQ2_TALL_SLICE_SETS(FITQ2_TALL_SLICE_DOWN)
+#define FITQ2_PROMPT_DOWN(name, set)                               \
+	FITQ2_SLICE_KERNEL(fitq2_chunk_down_short_##name, set,     \
+			   FITQ2_CHUNK_GROUPS, FITQ2_THREE_BLOCKS, \
+			   FITQ2_CHUNK_DOWN)
+FITQ2_PROMPT_SETS(FITQ2_PROMPT_DOWN)
 
 /* ---- the rows' operands and their sums ---- */
 

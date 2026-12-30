@@ -259,7 +259,7 @@
     "name": "session_host_copy",
     "variable": "&session_host_copy",
     "least": "0",
-    "most": "1",
+    "most": "SESSION_HOST_PRIMED",
     "count": "1",
     "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
   },
@@ -299,7 +299,7 @@
     "name": "batch_verifiers",
     "variable": "batch_verifiers",
     "least": "1",
-    "most": "ANEMONE_STEP_BATCH_MAXIMUM_SESSIONS",
+    "most": "STEP_BATCH_EXTENDED_SESSIONS",
     "count": "PROGRAM_BATCH_COSTS",
     "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
   },
@@ -402,6 +402,22 @@
   {
     "name": "prefill_fast_plan",
     "variable": "&prefill_fast_plan",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
+  },
+  {
+    "name": "prefill_join_tail",
+    "variable": "&prefill_join_tail",
+    "least": "0",
+    "most": "PREFILL_JOIN_UPPER",
+    "count": "1",
+    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
+  },
+  {
+    "name": "prefill_taper",
+    "variable": "&prefill_taper",
     "least": "0",
     "most": "1",
     "count": "1",

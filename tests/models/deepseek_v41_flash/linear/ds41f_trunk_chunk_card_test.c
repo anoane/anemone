@@ -342,6 +342,55 @@ static double median_microseconds(struct test_linear_card *card,
 			  0.0;
 }
 
+/* --prompt_products on a full pipeline chunk, starting with the untouched input again. */
+static void prompt_run(struct test_linear_card *card, struct shape_case *made,
+		       const struct kernel_launch *quantize)
+{
+	const bool groups = made->shape == &shapes[SHAPE_OUTPUT_A];
+	if (!groups && made->shape != &shapes[SHAPE_QUERY_B])
+		return;
+	struct kernel_launch base, product;
+	if (!launch_prepare(card, made, MOST_ROWS, BASE, &base) ||
+	    !launch_prepare(card, made, MOST_ROWS, ORDERED, &product) ||
+	    !test_linear_card_load(card) ||
+	    (!groups && !test_linear_card_run(card, quantize, 1)) ||
+	    !test_linear_card_run(card, &base, 1))
+		return;
+	if (groups) {
+		struct kernel_launch convert = product;
+		if (!test_linear_expect_status(
+			    backend_cuda_value.kernel_prepare(
+				    card->card, DS41F_MODULE_TRUNK_RELAXED,
+				    DS41F_KERNEL_GROUPS_HALF,
+				    product.argument_byte_count,
+				    &convert.kernel),
+			    STATUS_OK, "the grouped input conversion prepares"))
+			return;
+		convert.grid[0] = MOST_ROWS * MOST_INPUTS /
+				  (DS41F_HALF_THREADS * DS41F_HALF_VALUES);
+		convert.grid[1] = 1;
+		convert.block[0] = DS41F_HALF_THREADS;
+		convert.dynamic_shared_byte_count = 0;
+		if (!test_linear_card_run(card, &convert, 1))
+			return;
+	}
+	const char *const name = groups ? DS41F_KERNEL_GROUPS_PRODUCT :
+					  DS41F_KERNEL_QUERY_PRODUCT;
+	if (test_linear_expect_status(
+		    backend_cuda_value.kernel_prepare(
+			    card->card, DS41F_MODULE_TRUNK_RELAXED, name,
+			    product.argument_byte_count, &product.kernel),
+		    STATUS_OK, "the prompt product prepares") &&
+	    test_linear_card_run(card, &product, 1) &&
+	    test_linear_card_fetch(card))
+		(void)test_linear_card_expect_same(
+			card, made->outputs[BASE][0], 0,
+			made->outputs[ORDERED][0], 0,
+			(uint64_t)MOST_ROWS * made->shape->outputs[0] *
+				VALUE_BYTES,
+			"the full prompt product agrees with base");
+}
+
 static void shape_run(struct test_linear_card *card, struct shape_case *made,
 		      bool is_timed)
 {
@@ -424,6 +473,7 @@ static void shape_run(struct test_linear_card *card, struct shape_case *made,
 			card, made->values,
 			"the layer's input values are only read");
 		(void)test_linear_card_expect_weights_untouched(card);
+		prompt_run(card, made, &quantize);
 	}
 }
 
@@ -847,6 +897,20 @@ static void pair_run(struct test_linear_card *card)
 			   test_linear_card_run(card, &joined, 1) &&
 			   test_linear_card_fetch(card) &&
 			   joined_outputs_compare(card, &made, rows);
+		if (is_ready && rows == DS41F_PROMPT_ROWS)
+			is_ready =
+				test_linear_expect_status(
+					backend_cuda_value.kernel_prepare(
+						card->card,
+						DS41F_MODULE_TRUNK_RELAXED,
+						DS41F_KERNEL_PAIR_PRODUCT,
+						sizeof(pair), &joined.kernel),
+					STATUS_OK, "the full pair prepares") &&
+				test_linear_card_load(card) &&
+				test_linear_card_run(card, base, MATRICES) &&
+				test_linear_card_run(card, &joined, 1) &&
+				test_linear_card_fetch(card) &&
+				joined_outputs_compare(card, &made, rows);
 		if (is_ready)
 			(void)printf("PAIR rows=%" PRIu32
 				     ": every output byte equals base\n",

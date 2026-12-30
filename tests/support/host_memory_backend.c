@@ -907,9 +907,10 @@ MUST_CHECK static result_status kernel_prepare(struct device_card *card,
 		      " bytes, not of %" PRIu32,
 		      function_name, prepared_byte_count, argument_byte_count);
     } else if (refusal == PREPARE_TABLE_FULL) {
-	    LOG_ERROR("kernel_prepare: the card has prepared %" PRIu32
-		      " kernels and takes no more",
-		      kernel_count);
+	    LOG_ERROR(
+		    "kernel_prepare: the card has prepared %" PRIu32
+		    " kernels and takes no more. Reduce the number of fixed-shape kernels or step sizes",
+		    kernel_count);
     }
     return status;
 }

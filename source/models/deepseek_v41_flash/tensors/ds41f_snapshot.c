@@ -185,5 +185,10 @@ const struct model_snapshot ds41f_snapshot = {
 		    .pad_token = "engram_pad_token_id",
 		    .compressed_size = "engram_compressed_vocab_size" },
 	.fitq2 = { .model_type = DS41F_CONFIG_MODEL_TYPE,
+		   .experts = { .module = "ffn.experts",
+				.layers = DS41F_LAYERS,
+				.per_layer = DS41F_EXPERTS,
+				.hidden = DS41F_HIDDEN,
+				.inner = DS41F_EXPERT_INNER },
 		   .place = ds41f_fitq2_place }
 };

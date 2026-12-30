@@ -6,7 +6,7 @@
  * It extends ds41f_program_dump_test (the PP thin, wide and full programs of a fixed placement) to every split, TP
  * layout, BATCH program, image program and head bank.
  *
- *     ds41f_split_program_dump_test [--dump] [--raw] [--case=NAME]
+ *     ds41f_split_program_dump_test [--dump] [--raw] [--counts] [--case=NAME]
  *
  * - The cases: one for each distinct setting of the axis rows (cli_axes.inc: a row's GPU split, inserted settings
  *   and slot rule; a held row inserts none and is counted), named by its first row and run at --session_slots=8 where
@@ -99,7 +99,7 @@
 #define DUMP_SMOKE_CHUNK_ROWS 1024u
 #define DUMP_CASE_MOST_WORDS 12u /* a case's options */
 #define DUMP_FITQ2_FIXED_WORDS 2u /* a FITQ 2.0 case's split and folder */
-#define DUMP_FITQ2_MOST_WORDS 4u /* and its own */
+#define DUMP_FITQ2_MOST_WORDS (DUMP_CASE_MOST_WORDS - DUMP_FITQ2_FIXED_WORDS)
 #define DUMP_WORD_BYTES 192u /* a layout's word fits */
 /* PP5's base layout, given by the user */
 #define DUMP_R5_LAYOUT_WORD                                                        \
@@ -215,6 +215,15 @@ static const struct dump_case knob_cases[] = {
 	  DUMP_FOLDS_REFUSED,
 	  false,
 	  true,
+	  false,
+	  false,
+	  0 },
+	{ "pp5_taper",
+	  { "--placement=pp5", "--prefill_taper=1" },
+	  DS41F_TEST_MODEL_V41_CHANGE_NONE,
+	  DUMP_FOLDS_REFUSED,
+	  false,
+	  false,
 	  false,
 	  false,
 	  0 },
@@ -592,6 +601,15 @@ static const struct fitq2_map {
 	  0u,
 	  false,
 	  DUMP_FOLDS_REFUSED },
+	{ "tp4_fitq2_large_split",
+	  "--placement=tp4_fitq2",
+	  { "--concurrency=multiple", "--tp_engram_split=1", "--wide_rows=4096",
+	    "--tp_router_gather_rows=4096", "--exl3_expert_rotation=4",
+	    "--prompt_products=25", "--fitq2_fast=239",
+	    "--tp_split_overlap=5" },
+	  DS41F_TEST_FITQ2_EVERY_PAIR,
+	  false,
+	  DUMP_FOLDS_REFUSED },
 	{ "tp4_fitq2_engram_split",
 	  "--placement=tp4_fitq2",
 	  { "--concurrency=multiple", "--tp_engram_split=1" },
@@ -602,6 +620,47 @@ static const struct fitq2_map {
 	  "--placement=tp4_fitq2",
 	  { "--concurrency=multiple", "--tp_embedding_in_host=1" },
 	  0u,
+	  false,
+	  DUMP_FOLDS_REFUSED },
+	{ "tp4_fitq2_join",
+	  "--placement=tp4_fitq2",
+	  { "--concurrency=multiple", "--wide_rows=2048",
+	    "--prefill_join_tail=1" },
+	  0u,
+	  false,
+	  DUMP_FOLDS_REFUSED },
+	{ "tp4_fitq2_padded",
+	  "--placement=tp4_fitq2",
+	  { "--concurrency=multiple", "--wide_rows=2048",
+	    "--prefill_join_tail=2" },
+	  0u,
+	  false,
+	  DUMP_FOLDS_REFUSED },
+	{ "tp4_fitq2_upper",
+	  "--placement=tp4_fitq2",
+	  { "--concurrency=multiple", "--wide_rows=4096",
+	    "--tp_router_gather_rows=4096", "--tp_engram_split=1",
+	    "--prompt_products=25", "--tp_chunk_kernels=15",
+	    "--tp_split_overlap=5", "--exl3_expert_rotation=4",
+	    "--fitq2_fast=239", "--prefill_join_tail=3" },
+	  DS41F_TEST_FITQ2_EVERY_PAIR,
+	  false,
+	  DUMP_FOLDS_REFUSED },
+	{ "tp4_fitq2_upper_images",
+	  "--placement=tp4_fitq2",
+	  { "--concurrency=single", "--wide_rows=4096", "--prefill_join_tail=3",
+	    "--tp_images=1", "--tp_full_split_overlap=5" },
+	  DS41F_TEST_FITQ2_EVERY_PAIR,
+	  false,
+	  DUMP_FOLDS_REFUSED },
+	{ "tp4_fitq2_upper_single",
+	  "--placement=tp4_fitq2",
+	  { "--wide_rows=4096", "--tp_router_gather_rows=4096",
+	    "--tp_engram_split=1", "--prompt_products=25",
+	    "--tp_chunk_kernels=15", "--tp_split_overlap=5",
+	    "--exl3_expert_rotation=4", "--fitq2_fast=239",
+	    "--prefill_join_tail=3" },
+	  DS41F_TEST_FITQ2_EVERY_PAIR,
 	  false,
 	  DUMP_FOLDS_REFUSED },
 	{ "tp4_fitq2_key_shares",
@@ -633,6 +692,12 @@ static const struct fitq2_map {
 	  { NULL },
 	  DS41F_TEST_FITQ2_ORIGINAL_FROM(DUMP_PP5_FITQ2_ORIGINAL_FIRST),
 	  true,
+	  DUMP_FOLDS_REFUSED },
+	{ "pp5_fitq2_taper",
+	  "--placement=pp5_fitq2",
+	  { "--prefill_taper=1" },
+	  DS41F_TEST_FITQ2_ORIGINAL_FROM(DUMP_PP5_FITQ2_ORIGINAL_FIRST),
+	  false,
 	  DUMP_FOLDS_REFUSED },
 	{ "pp5_fitq2_every_layer",
 	  "--placement=pp5_fitq2",
@@ -727,7 +792,7 @@ static const uint32_t chunk_rows[] = { 16,   24,   32,	 40,   48,  56,	 64,
 				       1280, 1536, 1792, 2048, 4096 };
 
 static int failures;
-static bool is_dumped, is_raw;
+static bool is_dumped, is_raw, counts;
 static struct backend_operations
 	machine; /* the workstation's cards as the CUDA backend numbers them */
 
@@ -1082,20 +1147,36 @@ static void program_dump(const char *label, enum program_kind kind,
 		(size_t)companions->pair_count * sizeof(*companions->pairs));
 }
 
-static void kernels_dump(struct device_card *const *stand_in_cards)
+/* The loader may already have registered kernels before any of these
+ * programs. Check the cumulative occupancy, even without --dump. */
+#define DUMP_KERNEL_RESERVE 32u
+static void kernels_dump(const char *name,
+			 struct device_card *const *stand_in_cards)
 {
-	for (uint32_t card = 0; is_dumped && card < card_count; card++) {
+	if (counts)
+		(void)fprintf(stderr, "kernels %s", name);
+	for (uint32_t card = 0; card < card_count; card++) {
 		struct test_host_memory_backend_kernel kernel;
-		for (uint32_t handle = 0;
-		     stand_in_cards[card] != NULL &&
-		     test_host_memory_backend_kernel_of(card, handle, &kernel);
-		     handle++)
-			(void)printf("kernel %" PRIu32 " %" PRIu32
-				     " %s %s %" PRIu32 "\n",
-				     card, handle, kernel.kernel_file_name,
-				     kernel.function_name,
-				     kernel.argument_byte_count);
+		uint32_t handle = 0;
+		while (stand_in_cards[card] != NULL &&
+		       test_host_memory_backend_kernel_of(card, handle,
+							  &kernel)) {
+			if (is_dumped)
+				(void)printf("kernel %" PRIu32 " %" PRIu32
+					     " %s %s %" PRIu32 "\n",
+					     card, handle,
+					     kernel.kernel_file_name,
+					     kernel.function_name,
+					     kernel.argument_byte_count);
+			handle++;
+		}
+		if (counts)
+			(void)fprintf(stderr, " %" PRIu32, handle);
+		if (handle > BACKEND_MAXIMUM_KERNELS - DUMP_KERNEL_RESERVE)
+			failed("kernel table reserve", STATUS_UNSUPPORTED);
 	}
+	if (counts)
+		(void)fputc('\n', stderr);
 }
 
 /* The workstation as the CUDA backend sees it: five cards, the PRO at DUMP_MACHINE_PRO, roomy memory */
@@ -1923,7 +2004,11 @@ static bool case_run(const struct dump_case *own_case)
 			     registered, made.images[index], NULL);
 		if (registered != STATUS_OK)
 			failed("an image program", registered);
-		else if (tensor && !segments_equal(made.images[index], text))
+		else if (text->padded_full ?
+				 made.images[index] != NULL :
+				 tensor && (made.images[index] == NULL ||
+					    !segments_equal(made.images[index],
+							    text)))
 			failed("a TP image program's segments are its text program's",
 			       STATUS_INVALID_ARGUMENT);
 	}
@@ -1936,7 +2021,7 @@ static bool case_run(const struct dump_case *own_case)
 	}
 	if (status == STATUS_OK)
 		areas_check(&made, tensor, own_case->name);
-	kernels_dump(stand_in_cards);
+	kernels_dump(own_case->name, stand_in_cards);
 	for (uint32_t index = 0; index < made.count; index++) {
 		if (model != NULL) {
 			model->program_destroy(made.images[index]);
@@ -2230,6 +2315,8 @@ int main(int argument_count, char **arguments)
 	for (int argument = 1; argument < argument_count; argument++) {
 		if (strcmp(arguments[argument], "--dump") == 0)
 			is_dumped = true;
+		else if (strcmp(arguments[argument], "--counts") == 0)
+			counts = true;
 		else if (strcmp(arguments[argument], "--raw") == 0)
 			is_raw = true;
 		else if (strncmp(arguments[argument], DUMP_CASE_OPTION,
@@ -2280,7 +2367,7 @@ int main(int argument_count, char **arguments)
 	if (!arguments_valid || run == 0) {
 		(void)fprintf(
 			stderr,
-			"usage: model_v41_split_program_dump_test [--dump] [--raw] [--case=NAME]\n");
+			"usage: model_v41_split_program_dump_test [--dump] [--raw] [--counts] [--case=NAME]\n");
 		return EXIT_FAILURE;
 	}
 	if (is_dumped)

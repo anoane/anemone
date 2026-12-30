@@ -10,6 +10,8 @@
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_layer.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_program.h"
 #include "models/model_registry.h"
+#include "models/deepseek_v41_flash/tensor_parallel/ds41f_sum_fast_records.h"
+#include "models/deepseek_v41_flash/tensor_parallel/ds41f_sum_card.h"
 
 #include <inttypes.h>
 #include <stdio.h>
@@ -257,54 +259,63 @@ ds41f_rows_gather(struct ds41f_builder *b, uint32_t site, uint32_t phase,
 	return DS41F_THEN(ds41f_put(b, &wide[WIDE_EXCHANGE_DONE]));
 }
 
-/* prefill_dead_halves (ds41f_tp_stage.h full_cone_behind): half h (0 or 1) of a full program of
- * STEP_FULL_GRANULE_ROWS rows or more has no row whose output at decoder layer `layer` the cone reads: its
- * last row (A's: B's rows nearer the end) lies at least the bound before its prompt's cone end's last row, so its
- * rows' cone counts are at most that row's (ds41f_geometry.h DS41F_CONE_LAYERS). */
-static uint32_t cone_bound_of(const struct ds41f_builder *b, uint32_t layer)
+/* The first row whose output the decoder layer may need. Ordinary whole granules lie before a
+ * tail (full_cone_behind). A padded program has at most program_full_padding
+ * inactive rows at the right. Its checkpoint can precede the draw by
+ * a partial pool group, even after an odd front. Window preparation stays in place. */
+static uint32_t cone_first_row(const struct ds41f_builder *b, uint32_t layer)
 {
-	const uint32_t behind = b->tp_description == NULL ||
-						b->tensor_layer == NULL ?
-					0u :
-					b->tp_description->stages[b->card]
-						->description.full_cone_behind;
-	/* whole granules of 256 rows: the exact plan's chunks before a tail (a tail program's lie in the tail) */
-	return b->made->program.kind != PROGRAM_FULL ||
-			       layer < DS41F_DECODER_FIRST_LAYER ||
-			       layer >= DS41F_LAYERS ||
-			       b->program_rows < STEP_FULL_GRANULE_ROWS ||
-			       b->program_rows % STEP_FULL_GRANULE_ROWS != 0 ||
-			       b->half_view_first == 0 ?
-		       0u :
-		       behind;
+	if (b->tp_description == NULL || b->tensor_layer == NULL ||
+	    b->made->program.kind != PROGRAM_FULL ||
+	    layer < DS41F_DECODER_FIRST_LAYER || layer >= DS41F_LAYERS ||
+	    b->program_rows < STEP_FULL_GRANULE_ROWS ||
+	    b->program_rows % STEP_FULL_GRANULE_ROWS != 0 ||
+	    b->half_view_first == 0)
+		return 0;
+	const uint32_t behind =
+		b->tp_description->stages[b->card]->description.full_cone_behind;
+	if (behind == 0)
+		return 0;
+	const uint32_t end =
+		b->made->program.padded_full ?
+			b->program_rows -
+				program_full_padding(
+					b->program_rows,
+					b->made->program.fitted_padding) -
+				(DS41F_POOLED_RATIO - 1u) :
+			b->program_rows - 1u + behind;
+	const uint32_t reach =
+		(DS41F_LAYERS - 1u - layer) * DS41F_WINDOW_BEHIND;
+	return end > reach ? end - reach : 0u;
 }
+
 bool ds41f_half_dead(const struct ds41f_builder *b, uint32_t layer,
 		     uint32_t half)
 {
-	const uint32_t behind = cone_bound_of(b, layer);
-	const uint32_t after = half == 0 ? b->program_rows - b->half_rows : 0u;
-	return behind != 0 && half <= 1u &&
-	       DS41F_CONE_LAYERS(behind + after) <=
-		       layer - DS41F_DECODER_FIRST_LAYER;
+	const uint32_t first_end =
+		b->made->program.padded_full &&
+				b->program_rows > STEP_HALF_MOST_ROWS &&
+				layer >= DS41F_DECODER_FIRST_LAYER ?
+			b->program_rows - ds41f_upper_rows(b->program_rows) /
+						  DS41F_HALF_VIEWS :
+			b->half_rows;
+	return half <= 1u && b->half_view_first != 0 &&
+	       cone_first_row(b, layer) >=
+		       (half == 0 ? first_end : b->program_rows);
 }
 
-/* prefill_dead_halves 2 (ds41f_tp_stage.h dead_rows_trimmed): of the selected rows of a split decoder layer's
- * half, the first whose output at the tensor layer the cone may read (half_dead's bound; 0: every row's). */
+/* prefill_dead_halves 2: the first live row relative to this half. */
 static uint32_t live_first_row(const struct ds41f_builder *b)
 {
-	const uint32_t layer =
-		b->tensor_layer == NULL ? 0u : b->tensor_layer->layer_index;
-	const uint32_t behind = cone_bound_of(b, layer);
-	if (behind == 0 ||
+	if (b->tensor_layer == NULL || b->tp_description == NULL ||
 	    !b->tp_description->stages[b->card]->description.dead_rows_trimmed ||
 	    b->chunk_view < b->half_view_first)
 		return 0;
-	uint32_t row = 0;
-	while (row < b->rows && DS41F_CONE_LAYERS(behind + b->program_rows -
-						  1u - (b->first_row + row)) <=
-					layer - DS41F_DECODER_FIRST_LAYER)
-		row++;
-	return row;
+	const uint32_t first = cone_first_row(b, b->tensor_layer->layer_index);
+	if (first <= b->first_row)
+		return 0;
+	const uint32_t count = first - b->first_row;
+	return count < b->rows ? count : b->rows;
 }
 
 /* The selected half of split_overlap's chunk: 0 (A) or 1 (B); CHUNK_HALVES without one selected. */
@@ -408,6 +419,80 @@ quarters_exchange(struct ds41f_builder *b, uint32_t site,
 				     &wide[WIDE_EXCHANGE_DONE]));
 }
 
+/* Bit 32 rounds both trips, only after the merged front. Slot zero is
+ * already sized for BF16. Pack into its output until READY ensures that
+ * every sender has finished reading it. Each owner can then replace its
+ * own quarter. DONE still precedes all reads of completed quarters. */
+static bool packed_upper(const struct ds41f_builder *b)
+{
+	return b->made->program.padded_full &&
+	       b->tensor_layer->layer_index >= DS41F_DECODER_FIRST_LAYER &&
+	       (b->plan->prefill_fast_math & DS41F_FAST_UPPER) != 0;
+}
+
+MUST_CHECK static result_status
+upper_exchange(struct ds41f_builder *b, uint32_t site,
+	       const struct ordered_push_arguments *arguments, uint64_t source,
+	       struct linear_range values,
+	       const uint64_t skipped[DS41F_TP4_RANKS],
+	       struct kernel_launch wide[TP_EXCHANGE_WIDE_LAUNCHES], bool ring)
+{
+	const uint64_t output =
+		arguments->region_offset + arguments->output_offset;
+	const uint32_t rank = b->tensor_layer->rank;
+	const uint32_t quarter = b->rows / DS41F_TP4_RANKS;
+	const uint32_t blocks = DS41F_SUM_ROW_BYTES / DS41F_SUM_VECTOR_BYTES /
+				DS41F_SUM_THREADS;
+	const uint32_t live = live_first_row(b);
+	const uint64_t bytes =
+		(uint64_t)b->rows * (uint64_t)DS41F_SUM_ROW_BYTES;
+	if (b->rows % TP2_JOIN_RING_SLAB_ROWS != 0 || live >= b->rows ||
+	    bytes > b->arena || bytes > values.byte_count ||
+	    output > b->arena - bytes || source > b->arena - bytes ||
+	    values.byte_offset > b->arena - bytes ||
+	    (source < output ? output - source : source - output) < bytes ||
+	    (values.byte_offset < output ? output - values.byte_offset :
+					   values.byte_offset - output) < bytes)
+		return STATUS_INVALID_ARGUMENT;
+	uint64_t offsets[DS41F_TP4_RANKS];
+	for (uint32_t j = 0; j < DS41F_TP4_RANKS; j++)
+		offsets[j] = skipped[j] / (uint64_t)DS41F_SUM_ROW_BYTES *
+			     DS41F_SUM_CODE_BYTES;
+	const uint32_t skip =
+		(uint32_t)(skipped[rank] / (uint64_t)DS41F_SUM_ROW_BYTES);
+	const struct ds41f_sum_pack_arguments pack = { source, output, 1u, 0u };
+	const struct ds41f_upper_arguments fold = {
+		.input = arguments->region_offset + arguments->inbox_offset,
+		.output = output,
+		.stride = arguments->inbox_rank_stride,
+		.first = rank * quarter + skip,
+		.rows = quarter - skip,
+		.rank = rank,
+		.ring = ring
+	};
+	const struct ds41f_upper_arguments expand = {
+		.input = output,
+		.output = values.byte_offset,
+		.first = live,
+		.rows = b->rows,
+		.ring = ring
+	};
+	struct kernel_launch launch;
+	prepare_launch_fill(&launch, b->upper_pack, b->rows * blocks, 1u,
+			    DS41F_SUM_THREADS, 0u, &pack, sizeof(pack));
+	result_status status = ds41f_put(b, &launch);
+	prepare_launch_fill(&wide[WIDE_EXCHANGE_SUM], b->upper_fold,
+			    fold.rows == 0 ? 1u : fold.rows * blocks, 1u,
+			    DS41F_SUM_THREADS, 0u, &fold, sizeof(fold));
+	wide[WIDE_EXCHANGE_SUM].priority = b->tensor_layer->exchange_priority;
+	status = DS41F_THEN(quarters_exchange(b, site, arguments, output,
+					      quarter * DS41F_SUM_CODE_BYTES,
+					      offsets, wide));
+	prepare_launch_fill(&launch, b->upper_expand, (b->rows - live) * blocks,
+			    1u, DS41F_SUM_THREADS, 0u, &expand, sizeof(expand));
+	return DS41F_THEN(ds41f_put(b, &launch));
+}
+
 /* wide_exchange CE_OWNER_SUMS, the attention site (no routed sums: the BF16 values are the push's payload
  * as they
  * are): rank d's quarter of the piece's prepared rows copied into every rank's inbox for it (slot 0, tp_exchange.h),
@@ -424,6 +509,10 @@ MUST_CHECK static result_status tensor_complete_ce(struct ds41f_builder *b,
 	arguments->element_count = b->rows * DS41F_HIDDEN;
 	arguments->step_offset = b->view != 0 ? DS41F_ARRAY(STEP).byte_offset :
 						arguments->step_offset;
+	if (b->sum != NULL)
+		return ds41f_sum_exchange(b, values.byte_offset,
+					  DS41F_ARRAY(HIDDEN).byte_offset,
+					  false);
 	const uint64_t quarter = (uint64_t)b->rows / DS41F_TP4_RANKS *
 				 DS41F_HIDDEN * LINEAR_BFLOAT16_BYTES;
 	struct kernel_launch wide[TP_EXCHANGE_WIDE_LAUNCHES];
@@ -444,6 +533,10 @@ MUST_CHECK static result_status tensor_complete_ce(struct ds41f_builder *b,
 							   quarter_rows) *
 				DS41F_HIDDEN * LINEAR_BFLOAT16_BYTES;
 	}
+	if (packed_upper(b))
+		return DS41F_THEN(upper_exchange(b, site, arguments,
+						 values.byte_offset, values,
+						 skipped, wide, false));
 	status = DS41F_THEN(quarters_exchange(b, site, arguments,
 					      values.byte_offset, quarter,
 					      skipped, wide));
@@ -485,10 +578,20 @@ MUST_CHECK result_status ds41f_tensor_complete_ce_rings(
 	const uint64_t output =
 		arguments->region_offset + arguments->output_offset;
 	struct kernel_launch wide[TP_EXCHANGE_WIDE_LAUNCHES];
-	result_status status = wide_prepare(b, &collective, exchange_phase(b),
-					    b->tensor_ce_ring_kernels,
-					    TP_EXCHANGE_FORM_CE_OWNER_RING_SUMS,
-					    wide);
+	result_status status =
+		b->sum != NULL ?
+			DS41F_OK :
+			wide_prepare(b, &collective, exchange_phase(b),
+				     b->tensor_ce_ring_kernels,
+				     TP_EXCHANGE_FORM_CE_OWNER_RING_SUMS, wide);
+	if (b->sum != NULL && b->sum->shared) {
+		if (routed.byte_count !=
+		    (uint64_t)b->rows * DS41F_HIDDEN * sizeof(float))
+			return STATUS_INVALID_ARGUMENT;
+		return DS41F_THEN(ds41f_sum_exchange(
+			b, routed.byte_offset, DS41F_ARRAY(HIDDEN).byte_offset,
+			true));
+	}
 	const struct tp2_join_description pack = {
 		.source = values,
 		.routed_sums = routed,
@@ -498,10 +601,15 @@ MUST_CHECK result_status ds41f_tensor_complete_ce_rings(
 		.source_row_stride = DS41F_HIDDEN,
 		.routed_row_stride = routed.byte_count == 0 ? 0 : DS41F_HIDDEN,
 		.output_row_stride = DS41F_HIDDEN,
-		.operation = TP2_JOIN_RING_PACK
+		.operation = b->sum != NULL ?
+				     TP2_JOIN_BFLOAT16_SUM_TO_BFLOAT16 :
+				     TP2_JOIN_RING_PACK
 	};
 	status = DS41F_THEN(tp2_join_prepare(
 		&pack, b->arena, b->tensor_join_kernel, ds41f_slots(b, 1)));
+	if (b->sum != NULL)
+		return DS41F_THEN(ds41f_sum_exchange(
+			b, staging, DS41F_ARRAY(HIDDEN).byte_offset, true));
 	/* dead_rows_trimmed: each segment's slabs from the one of the half's first live row on (live_first_row) */
 	const uint64_t dead =
 		(uint64_t)(live_first_row(b) / TP2_JOIN_RING_SLAB_ROWS) *
@@ -510,6 +618,9 @@ MUST_CHECK result_status ds41f_tensor_complete_ce_rings(
 	if (dead >= segment)
 		return STATUS_INVALID_ARGUMENT; /* a half of no live row leaves its sums (half_dead) */
 	const uint64_t skipped[DS41F_TP4_RANKS] = { dead, dead, dead, dead };
+	if (packed_upper(b))
+		return DS41F_THEN(upper_exchange(b, site, arguments, staging,
+						 values, skipped, wide, true));
 	status = DS41F_THEN(quarters_exchange(b, site, arguments, staging,
 					      segment, skipped, wide));
 	const struct tp2_join_description unpack = {
@@ -818,8 +929,9 @@ engram_product(struct ds41f_builder *b, const struct ds41f_tensor *matrix,
 	       struct linear_range output)
 {
 	return ds41f_fitq2_matrix(matrix) ?
-		       ds41f_exl3_trunk_bfloat16(
-			       b, matrix, DS41F_ARRAY(ENGRAM_VALUES), output) :
+		       ds41f_exl3_trunk_bfloat16(b, matrix,
+						 DS41F_ARRAY(ENGRAM_VALUES),
+						 output, false) :
 		       ds41f_trunk(b, matrix, output, NULL, ds41f_no_range);
 }
 
@@ -921,6 +1033,9 @@ engram_split_launches(struct ds41f_builder *b, uint32_t layer, uint32_t steps,
 					   split.rows.projection));
 	status = DS41F_THEN(
 		engram_product(b, DS41F_WEIGHTS(ENGRAM_VALUE), split.addend));
+	if (b->sum != NULL)
+		return DS41F_THEN(
+			ds41f_sum_keys(b, split.rows.projection, split.addend));
 	status = DS41F_THEN(
 		ds41f_put(b, &launches[DS41F_ENGRAM_SPLIT_OWN_LAUNCH]));
 	status = DS41F_THEN(engram_gates_gather(b, split.gates, form));

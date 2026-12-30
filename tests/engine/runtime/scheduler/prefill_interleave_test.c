@@ -62,7 +62,17 @@
 #define CHUNK_SIZES 5u /* with ladder_halves, else three */
 #define LADDER_SIZES 3u
 #define HALVING 2u
-#define PROGRAMS (1u + 2u * CHUNK_SIZES)
+#define BATCH_SIZES 8u
+#define BATCH_ROWS 48u
+#define BATCH_FOUR_ROWS \
+	24u /* batch_menu_kept at four sessions and five draft positions */
+#define BATCH_SLOTS                    \
+	(STEP_BATCH_MAXIMUM_SESSIONS + \
+	 1u) /* eight readers behind the held step */
+#define BATCH_CAP 1024u
+#define BATCH_SHORT 40u
+#define BATCH_LONG 2700u
+#define PROGRAMS (1u + 2u * BATCH_SIZES)
 #define SEGMENTS 4u /* a thin step's, with the draft's (draft_rounds) */
 #define STEP_OFFSET 0u
 #define MOST_ROWS 2048u /* of a chunk: image_windows_run's */
@@ -286,6 +296,8 @@ struct fixture {
 	atomic_bool holds_mixed,
 		is_mixed; /* mixed_chunks_run: its first mixed chunk stays on the card; is there */
 	uint32_t awaited_draws; /* the decoder's draws meanwhile */
+	atomic_bool holds_shared, shared_waiting;
+	uint32_t shared_thin;
 	uint32_t shared_steps; /* the chunks that held rows of several prompts */
 	uint32_t most_prompts; /* and the most prompts of one */
 	uint32_t mixed_steps; /* the chunks that held front rows behind others */
@@ -356,6 +368,10 @@ static const struct chat_images
 	*slot_images; /* for submit: the images of IMAGE_SLOT's prompt */
 static bool chat_turns,
 	chat_cone; /* for the next open: prefill_chat_turns; a cone of CHAT_CONE_ROWS */
+static uint32_t step_rows =
+	THIN_ROWS; /* BATCH_ROWS with the exact tail programs */
+static bool
+	padded_end; /* add the dedicated FULL programs for a cold text prompt */
 static bool shared_chunks; /* for the next open: prefill_shared_chunks */
 static bool
 	ladder_halves; /* for the next open: --prefill_ladder_halves' programs */
@@ -378,6 +394,8 @@ static const uint32_t *
 
 static bool is_long(const struct fixture *fixture, uint32_t slot)
 {
+	if (step_rows != THIN_ROWS)
+		return slot != 0;
 	return slot == fixture->long_slot || slot == fixture->second_slot;
 }
 static const uint32_t amid_decoders[] = { 0u, 1u, 3u };
@@ -386,8 +404,11 @@ static const uint32_t amid_decoders[] = { 0u, 1u, 3u };
  * short chunk's, more a long chunk's. */
 static enum row_form row_form(const struct kernel_launch *launch)
 {
-	return one_form || launch->grid[0] <= THIN_ROWS ? FORM_THIN :
-	       launch->grid[0] <= STEP_WIDE_LEAST_ROWS	? FORM_SHORT_CHUNK :
+	return one_form || launch->grid[0] <= step_rows ? FORM_THIN :
+	       launch->grid[0] == STEP_WIDE_LEAST_ROWS ||
+			       (step_rows != THIN_ROWS &&
+				launch->grid[0] % SLICE_ROWS != 0) ?
+							  FORM_SHORT_CHUNK :
 							  FORM_LONG_CHUNK;
 }
 
@@ -515,7 +536,7 @@ static bool is_turn_point(uint32_t point, const struct kernel_launch *launch,
 			  const unsigned char *arena)
 {
 	if (point == POINT_CHUNK)
-		return value == FRONT && launch->grid[0] > THIN_ROWS;
+		return value == FRONT && launch->grid[0] > step_rows;
 	if (point != POINT_LAST)
 		return point < POINT_CHUNK &&
 		       value + (is_lane ? POINT_LANE_FRONT :
@@ -701,7 +722,7 @@ static bool model_run(const struct kernel_launch *launch, uint32_t card,
 		if (nanosleep(&held, NULL) != 0)
 			return false;
 	}
-	if (!launch_passed(decode_share != 0 && launch->grid[0] > THIN_ROWS ?
+	if (!launch_passed(decode_share != 0 && launch->grid[0] > step_rows ?
 				   CHUNK_DELAY_NS :
 			   fixture->is_awaiting && card == LANE_CARD ?
 				   AWAITED_DELAY_NS :
@@ -727,13 +748,22 @@ static bool model_run(const struct kernel_launch *launch, uint32_t card,
 			if (nanosleep(&held, NULL) != 0)
 				return false;
 	}
-	const struct step_result header = { block.sequence, block.row_count,
-					    0 };
-	if (record.value == HEAD)
-		memcpy(arena + RESULT_OFFSET, &header, sizeof(header));
+	/* The BATCH sampler writes a header even for an empty slab. */
+	for (uint32_t first = 0; record.value == HEAD && first < step_rows;
+	     first += THIN_ROWS) {
+		const uint32_t left =
+			first < block.row_count ? block.row_count - first : 0u;
+		const struct step_result header = {
+			block.sequence, left < THIN_ROWS ? left : THIN_ROWS, 0
+		};
+		memcpy(arena + RESULT_OFFSET +
+			       (size_t)first / THIN_ROWS *
+				       STEP_BATCH_SLAB_RESULT_BYTES,
+		       &header, sizeof(header));
+	}
 	bool draws_short = false;
 	fixture->front_steps += record.value == FRONT ? 1u : 0u;
-	if (record.value == FRONT && launch->grid[0] > THIN_ROWS) {
+	if (record.value == FRONT && launch->grid[0] > step_rows) {
 		const uint32_t prompts = chunk_prompts(
 			arena + STEP_OFFSET + STEP_BLOCK_BYTES_VALUE,
 			block.row_count);
@@ -766,6 +796,11 @@ static bool model_run(const struct kernel_launch *launch, uint32_t card,
 			if (nanosleep(&held, NULL) != 0)
 				return false;
 		}
+		while (prompts > 1u && atomic_load(&fixture->holds_shared)) {
+			atomic_store(&fixture->shared_waiting, true);
+			if (nanosleep(&held, NULL) != 0)
+				return false;
+		}
 		fixture->shared_steps += prompts > 1u ? 1u : 0u;
 		fixture->most_prompts = prompts > fixture->most_prompts ?
 						prompts :
@@ -774,6 +809,8 @@ static bool model_run(const struct kernel_launch *launch, uint32_t card,
 					     block.row_count :
 					     fixture->most_rows;
 	}
+	uint32_t first_slot = NO_SLOT;
+	bool shared_thin = false;
 	uint32_t image_rows = 0;
 	bool holds_long = false;
 	for (uint32_t row = 0; row < block.row_count; row++) {
@@ -787,6 +824,14 @@ static bool model_run(const struct kernel_launch *launch, uint32_t card,
 		    (uint32_t)own.position >= CONTEXT)
 			return false;
 		if (record.value == FRONT) {
+			if (row == 0)
+				first_slot = own.session_slot;
+			if (step_rows != THIN_ROWS &&
+			    block.row_count == step_rows &&
+			    first_slot != own.session_slot && !shared_thin) {
+				fixture->shared_thin++;
+				shared_thin = true;
+			}
 			image_rows += own.session_slot == IMAGE_SLOT ? 1u : 0u;
 			holds_long = holds_long ||
 				     own.session_slot == fixture->long_slot;
@@ -846,7 +891,7 @@ static bool model_run(const struct kernel_launch *launch, uint32_t card,
 			if (!is_long(fixture, own.session_slot) &&
 			    (own.flags & STEP_ROW_LOGITS) != 0) {
 				/* Decode rows must use their own prepared program. */
-				if (launch->grid[0] != THIN_ROWS)
+				if (launch->grid[0] != step_rows)
 					return false;
 				fixture->short_draws[own.session_slot]++;
 				if (own.position >= (int32_t)SHORT_PROMPT)
@@ -894,7 +939,9 @@ static bool model_run(const struct kernel_launch *launch, uint32_t card,
 			if (draws)
 				memcpy(&result.logit, &bits, sizeof(bits));
 			memcpy(arena + RESULT_OFFSET + STEP_RESULT_BYTES +
-				       row * sizeof(result),
+				       row * sizeof(result) +
+				       (size_t)row / THIN_ROWS *
+					       STEP_RESULT_BYTES,
 			       &result, sizeof(result));
 		}
 	}
@@ -916,7 +963,7 @@ static bool model_run(const struct kernel_launch *launch, uint32_t card,
 				  fixture->short_draws[slot] < SHORT_LIMIT);
 	if (draws_short && fixture->long_started && !fixture->long_drawn)
 		fixture->rounds_since_chunk++;
-	if (record.value == FRONT && launch->grid[0] > THIN_ROWS &&
+	if (record.value == FRONT && launch->grid[0] > step_rows &&
 	    fixture->long_started && active_decoder) {
 		for (uint32_t slot = 0;
 		     slot < session_count && !fixture->long_drawn; slot++) {
@@ -1126,12 +1173,29 @@ static void open_fixture(struct fixture *fixture, bool batch, uint32_t order,
 	const uint32_t slice = chunk_rows < SLICE_ROWS ? chunk_rows :
 							 SLICE_ROWS,
 		       least = STEP_WIDE_LEAST_ROWS,
-		       size_count = ladder_halves ? CHUNK_SIZES : LADDER_SIZES,
-		       program_count = 1u + size_count + size_count;
+		       size_count = step_rows != THIN_ROWS ? BATCH_SIZES :
+				    ladder_halves	   ? CHUNK_SIZES :
+							     LADDER_SIZES,
+		       ordinary = 1u + size_count + size_count,
+		       program_count =
+			       ordinary +
+			       (padded_end ? CHUNK_ROWS / SLICE_ROWS : 0u);
 	const uint32_t ladder[LADDER_SIZES] = { chunk_rows, slice, least },
 		       halves[CHUNK_SIZES] = { chunk_rows, chunk_rows / HALVING,
 					       slice, least * HALVING, least };
-	const uint32_t *const sizes = ladder_halves ? halves : ladder;
+	static const uint32_t batch_sizes[BATCH_SIZES] = {
+		MOST_ROWS,
+		BATCH_CAP,
+		CHUNK_ROWS,
+		TEST_EXACT_TAIL_MOST_ROWS,
+		TEST_EXACT_TAIL_LONG_ROWS,
+		SLICE_ROWS,
+		TEST_EXACT_TAIL_ROWS,
+		STEP_WIDE_LEAST_ROWS
+	};
+	const uint32_t *const sizes = step_rows != THIN_ROWS ? batch_sizes :
+				      ladder_halves	     ? halves :
+							       ladder;
 	static const struct session_range states = { STATE_OFFSET,
 						     CONTEXT * sizeof(uint32_t),
 						     CONTEXT,
@@ -1153,7 +1217,7 @@ static void open_fixture(struct fixture *fixture, bool batch, uint32_t order,
 			index <= size_count ? PROGRAM_WIDE :
 					      PROGRAM_FULL;
 		const uint32_t rows = index == 0 ?
-					      THIN_ROWS :
+					      step_rows :
 					      sizes[(index - 1u) % size_count];
 		const uint32_t segments = index == 0 && draft_rounds ?
 						  SEGMENTS :
@@ -1188,8 +1252,8 @@ static void open_fixture(struct fixture *fixture, bool batch, uint32_t order,
 						ROUND_OFFSET :
 						PROGRAM_NOWHERE,
 			.launch_count = segments,
-			.views = index == 0 ? NULL : fixture->views,
-			.view_count = index == 0 ? 0u : rows / THIN_ROWS
+			.views = rows <= THIN_ROWS ? NULL : fixture->views,
+			.view_count = rows <= THIN_ROWS ? 0u : rows / THIN_ROWS
 		};
 		fixture->programs[index] = (struct execution_program){
 			.cards = &fixture->cards[index],
@@ -1200,7 +1264,10 @@ static void open_fixture(struct fixture *fixture, bool batch, uint32_t order,
 			.row_count = rows,
 			.kind = kind,
 			.front_segment_count = 1,
-			.cone_rows = chat_cone ? CHAT_CONE_ROWS : 1u,
+			.cone_rows = padded_end ? TEST_CONE_ROWS :
+				     chat_cone	? CHAT_CONE_ROWS :
+						  1u,
+			.padded_full = index >= ordinary,
 			.draft_segment_first = index == 0 ? DRAFT : segments,
 			.session_ranges = keeps_windows ? &states : NULL,
 			.session_range_count = keeps_windows ? 1u : 0u,
@@ -1229,6 +1296,8 @@ static void open_fixture(struct fixture *fixture, bool batch, uint32_t order,
 				   &step_numbers, WAIT_NS,
 				   &fixture->driver) == STATUS_OK);
 	if (takes_images) {
+		for (uint32_t index = ordinary; index < program_count; index++)
+			fixture->pointers[index] = NULL;
 		const struct model_plan *const plan =
 			(const struct model_plan *)fixture;
 		REQUIRE((images_queued ?
@@ -1281,13 +1350,19 @@ static void open_fixture(struct fixture *fixture, bool batch, uint32_t order,
 		.prefill_lead_chunks = lead_chunks,
 		.prefill_shared_chunks = shared_chunks ? 1u : 0u,
 		.prefill_mixed_chunks = mixed_chunks,
-		.prefill_cone_skip = mixed_chunks ? 1u : 0u,
+		.prefill_join_tail = padded_end ? PREFILL_JOIN_PADDED : 0u,
+		.prefill_cone_skip = padded_end || mixed_chunks ||
+						     step_rows != THIN_ROWS ?
+					     1u :
+					     0u,
+		.prefill_tail_rows =
+			step_rows != THIN_ROWS ? TEST_EXACT_TAIL_MOST_ROWS : 0u,
 		.speculative_depth = draft_rounds ? ROUND_DRAFTS : 0u,
 		.draft_policy = draft_rounds ? &round_policy : NULL,
 		.draft_round_steps = draft_rounds ? ROUND_STEPS : 0u
 	};
 	REQUIRE(engine_create(fixture->driver, &fixture->description,
-			      &test_engine_model_numbers, THIN_ROWS,
+			      &test_engine_model_numbers, step_rows,
 			      &fixture->engine) == STATUS_OK);
 }
 
@@ -2871,6 +2946,9 @@ static void lane_turns_run(const struct trace solo[SESSIONS])
  * card's worker moves it beside the engine's thread, and whose step a time falls to is the threads' order; and a build
  * without the checks has the system's clock, on which a busy machine's rounds may last as long as a chunk: in both the
  * rounds are printed, not held to a number. */
+static void batch_shared_run(uint32_t length, uint32_t kept, bool decoder,
+			     bool cancel, uint32_t rows);
+
 static void share_runs(const struct trace solo[SESSIONS])
 {
 	decode_share = TEST_SHARE;
@@ -2895,6 +2973,7 @@ static void share_runs(const struct trace solo[SESSIONS])
 							  depth, order, 1,
 							  SLICE_ROWS, 1u,
 							  owners, 0, false));
+	batch_shared_run(BATCH_LONG, 0, true, false, BATCH_ROWS);
 #if CHECKING_HOOKS_ENABLED
 	engine_clock_seam = NULL;
 	engine_is_timed = false;
@@ -3035,6 +3114,43 @@ static void later_prompts_run(bool is_queued)
 	printf("prompts without images: %u records written for %u prompts of %u slots\n",
 	       image_records, 1u + LATER_ROUNDS * SESSIONS, SESSIONS);
 	REQUIRE(image_records == SESSIONS);
+}
+
+/* An even prompt's last FULL row is G itself. Check its live layers before
+ * allowing that checkpoint to outlive the ring. Exercise both copy paths. */
+static void padded_checkpoint_run(uint32_t depth, uint32_t count)
+{
+	struct fixture fixture;
+	struct trace traces[SESSIONS] = { 0 };
+	const uint32_t boundary = (count - 1u) & ~(TEST_KEPT_GRANULE - 1u);
+	padded_end = keeps_windows = takes_images = true;
+	atomic_store(&chunks_run.count, 0);
+	open_fixture(&fixture, false, 0, 0, 0, depth, 1, 0, false);
+	submit_rows(&fixture, LONG_SLOT, prompt, 0, count, TEST_KEPT_LAG + 1u);
+	while (!take(&fixture, traces))
+		traces[LONG_SLOT].count = 0;
+	REQUIRE(last_kind(&traces[LONG_SLOT]) ==
+		GENERATION_EVENT_FINISHED_AT_LIMIT);
+	REQUIRE(atomic_load(&chunks_run.count) == 1u);
+	const struct chunk_ends *const pass = chunks_run.chunks;
+	REQUIRE(pass->row_count == count - 1u &&
+		(pass->last.flags & STEP_ROW_PADDED) != 0);
+	REQUIRE(STEP_ROW_CONE_LAYERS(pass->last.flags) ==
+		TEST_CONE_LAYER_COUNT - (boundary == count - 1u ? 1u : 0u));
+	struct session_state state;
+	REQUIRE(engine_session_state(fixture.engine, LONG_SLOT, &state) ==
+			STATUS_OK &&
+		state.decoder_from == boundary &&
+		state.checkpoint_count == boundary &&
+		state.reach_count - boundary > TEST_KEPT_LAG);
+	submit_rows(&fixture, LONG_SLOT, prompt, boundary, count, 1u);
+	while (!take(&fixture, traces)) {
+	}
+	REQUIRE(last_kind(&traces[LONG_SLOT]) ==
+			GENERATION_EVENT_FINISHED_AT_LIMIT &&
+		fixture.engine->live.checkpoints_restored == 1u);
+	close_fixture(&fixture);
+	padded_end = keeps_windows = takes_images = false;
 }
 
 /* The checkpoint of slot 0: the rows before its boundary as the ring holds them. */
@@ -3693,6 +3809,169 @@ static void batch_turns_run(const struct trace solo[SESSIONS],
 	session_count = SESSIONS;
 }
 
+/* Exercise the planner above the driver's BATCH admission limit, without starting a flight.
+ * The best donors come last and must displace earlier candidates even when the list is full. */
+static void batch_shared_crowd(const struct fixture *fixture)
+{
+	static struct slot slots[CROWD];
+	static struct command_cursor readers[CROWD];
+	static struct inference_engine plan;
+	struct step_row_record rows[TEST_EXACT_TAIL_MOST_ROWS];
+	struct flight forecast = { .rows = rows };
+	_Static_assert(CROWD > FLIGHT_MOST_OWNERS,
+		       "more candidates than owners");
+	plan.description = fixture->description;
+	plan.description.session_slot_count = CROWD;
+	plan.driver = fixture->driver;
+	plan.model = test_engine_model_numbers;
+	plan.full_rows = MOST_ROWS;
+	plan.slots = slots;
+	plan.cursors = readers;
+	REQUIRE(pthread_mutex_init(&plan.lock, NULL) == 0);
+	for (uint32_t slot = 0; slot < CROWD; slot++) {
+		readers[slot].is_ready = true;
+		readers[slot].admitted = slot == 0 ? 0 : CROWD - slot;
+		readers[slot].command = (struct generation_command_record){
+			.session_slot = slot,
+			.new_token_ids = prompt + slot,
+			.new_token_count = STEP_WIDE_LEAST_ROWS + 1u,
+			.generated_token_limit = 1u
+		};
+	}
+	REQUIRE(engine_batch_shared_chunk(&plan, 0, &forecast, true) ==
+		TEST_EXACT_TAIL_MOST_ROWS);
+	REQUIRE(forecast.owner_count ==
+			TEST_EXACT_TAIL_MOST_ROWS / STEP_WIDE_LEAST_ROWS &&
+		forecast.owners[0] == 0);
+	for (uint32_t turn = 1; turn < forecast.owner_count; turn++)
+		REQUIRE(forecast.owners[turn] == CROWD - turn &&
+			forecast.taken[turn] == STEP_WIDE_LEAST_ROWS);
+	REQUIRE(pthread_mutex_destroy(&plan.lock) == 0);
+}
+
+/* The full and trimmed BATCH ladders. The first launch holds the engine while different prompts arrive.
+ * Compare token and logit events with the same commands and the same kept prefixes on the plain plan.
+ * With a decoder the three other readers are short enough to go before the oldest. */
+static void batch_shared_run(uint32_t length, uint32_t kept, bool decoder,
+			     bool cancel, uint32_t rows)
+{
+	const bool trimmed = rows == BATCH_FOUR_ROWS;
+	const uint32_t order = length == BATCH_SHORT && !trimmed ?
+				       PREFILL_ORDER_SHORTEST :
+				       PREFILL_ORDER_SHORT_ROWS;
+	const struct timespec pause = { 0, DELAY_NS };
+	struct trace plain[BATCH_SLOTS] = { 0 }, joined[BATCH_SLOTS] = { 0 };
+	session_count = trimmed || decoder || cancel || kept != 0 ? SESSIONS :
+								    BATCH_SLOTS;
+	step_rows = rows;
+	chunk_rows = MOST_ROWS;
+	chat_cone = true;
+	uint32_t plain_chunks = 0, plain_steps = 0;
+	for (uint32_t mode = 0; mode < SWITCH_VALUES; mode++) {
+		struct fixture fixture;
+		struct trace *const traces = mode == 0 ? plain : joined;
+		shared_chunks = mode != 0;
+		open_fixture(&fixture, true, order, 1u, BATCH_CAP, 1u, 1u, 0u,
+			     false);
+		fixture.second_slot = SECOND_LONG_SLOT;
+		if (length == BATCH_SHORT && shared_chunks && !trimmed)
+			batch_shared_crowd(&fixture);
+		if (kept != 0) {
+			for (uint32_t slot = 1; slot < session_count; slot++) {
+				submit_rows(&fixture, slot, prompt + slot, 0,
+					    kept, 0);
+				REQUIRE(take(&fixture, traces));
+				traces[slot].count = 0;
+			}
+		}
+		atomic_store(&chunks_run.count, 0);
+#if CHECKING_HOOKS_ENABLED
+		atomic_store(&chunks_named.count, 0);
+		step_expected_seam = chunk_named;
+#endif
+		atomic_store(&fixture.is_held, true);
+		submit_rows(&fixture, 0, prompt, 0, SHORT_PROMPT,
+			    decoder ? SHORT_LIMIT : 1u);
+		while (!atomic_load(&fixture.is_awaiting))
+			REQUIRE(nanosleep(&pause, NULL) == 0);
+		for (uint32_t slot = 1; slot < session_count; slot++)
+			submit_rows(&fixture, slot, prompt + slot, kept,
+				    decoder && slot == SECOND_LONG_SLOT ?
+					    LONG_PROMPT - SESSIONS :
+					    length,
+				    length == BATCH_SHORT ? 1u : LONG_LIMIT);
+		atomic_store(&fixture.holds_shared, cancel && shared_chunks);
+		atomic_store(&fixture.is_held, false);
+		if (cancel && shared_chunks) {
+			for (uint32_t poll = 0;
+			     !atomic_load(&fixture.shared_waiting); poll++)
+				REQUIRE(poll < FOLLOWER_POLLS &&
+					nanosleep(&pause, NULL) == 0);
+			const uint32_t at = atomic_load(&chunks_run.count) - 1u;
+			REQUIRE(chunks_run.chunks[at].last.session_slot ==
+				AMID_LONG_SLOT);
+			REQUIRE(engine_cancel(fixture.engine, AMID_LONG_SLOT) ==
+				STATUS_OK);
+			atomic_store(&fixture.holds_shared, false);
+		}
+		for (uint32_t finals = 0; finals < session_count;)
+			finals += take(&fixture, traces) ? 1u : 0u;
+		close_fixture(&fixture);
+#if CHECKING_HOOKS_ENABLED
+		step_expected_seam = NULL;
+#endif
+		const uint32_t chunks = atomic_load(&chunks_run.count);
+		printf("BATCH readers=%u rows=%u enabled=%u length=%u kept=%u decoder=%d"
+		       " cancelled=%d chunks=%u shared=%u thin=%u launches=%u\n",
+		       session_count - 1u, rows, mode, length, kept, decoder,
+		       cancel, chunks, fixture.shared_steps,
+		       fixture.shared_thin, fixture.front_steps);
+		if (mode == 0) {
+			plain_chunks = chunks;
+			plain_steps = fixture.front_steps;
+			REQUIRE(fixture.shared_steps == 0);
+			continue;
+		}
+		for (uint32_t slot = 0; slot < session_count; slot++)
+			REQUIRE(cancel && slot == AMID_LONG_SLOT ?
+					last_kind(&joined[slot]) ==
+							GENERATION_EVENT_CANCELLED &&
+						joined[slot].count == 1u :
+					same_events(&plain[slot],
+						    &joined[slot]));
+		if (length == BATCH_SHORT) {
+			REQUIRE(chunks == 0 && fixture.shared_thin != 0 &&
+				fixture.front_steps < plain_steps);
+			continue;
+		}
+		REQUIRE(fixture.shared_steps != 0 && fixture.mixed_steps == 0);
+		if (decoder) {
+			REQUIRE(chunks_run.chunks[0].first.session_slot !=
+				SECOND_LONG_SLOT);
+			/* The fake clock can exhaust the decoder before the last prompt. */
+			REQUIRE(fixture.largest_chunk == BATCH_CAP &&
+				fixture.most_chunks == 1u);
+			REQUIRE(!engine_is_timed || fixture.during_prefill[0] >=
+							    SHARE_ROUNDS_LEAST);
+		} else if (!cancel) {
+			REQUIRE(chunks < plain_chunks);
+#if CHECKING_HOOKS_ENABLED
+			REQUIRE(atomic_load(&chunks_named.count) + 1u ==
+				chunks);
+			for (uint32_t at = 1; at < chunks; at++)
+				REQUIRE(memcmp(&chunks_run.chunks[at],
+					       &chunks_named.chunks[at - 1u],
+					       sizeof(struct chunk_ends)) == 0);
+#endif
+		}
+	}
+	shared_chunks = false;
+	session_count = SESSIONS;
+	step_rows = THIN_ROWS;
+	chunk_rows = CHUNK_ROWS;
+	chat_cone = false;
+}
+
 int main(void)
 {
 	test_backend = test_host_memory_backend;
@@ -3701,6 +3980,8 @@ int main(void)
 		prompt[row] = row % END_TOKEN;
 	struct fixture fixture;
 	struct trace solo[SESSIONS] = { 0 };
+	padded_checkpoint_run(1u, CHUNK_ROWS);
+	padded_checkpoint_run(PIPELINE_DEPTH, CHUNK_ROWS - 1u);
 	for (uint32_t slot = 0; slot < SESSIONS; slot++) {
 		open_fixture(&fixture, false, 0, 0, 0, 1, 1, 0, false);
 		submit(&fixture, slot);
@@ -3851,6 +4132,12 @@ int main(void)
 	for (enum follower follower = FOLLOWER_NONE; follower < FOLLOWERS;
 	     follower++)
 		prompt_ends_run(solo, follower);
+	batch_shared_run(BATCH_SHORT, 0, false, false, BATCH_FOUR_ROWS);
+	batch_shared_run(BATCH_SHORT, 0, false, false, BATCH_ROWS);
+	batch_shared_run(BATCH_LONG, 0, false, false, BATCH_ROWS);
+	batch_shared_run(BATCH_LONG, 0, false, true, BATCH_ROWS);
+	batch_shared_run(LONG_PROMPT - SESSIONS, TEST_EXACT_TAIL_ROWS, false,
+			 false, BATCH_ROWS);
 	share_runs(solo);
 #if CHECKING_HOOKS_ENABLED
 	request_before_sleep_run(solo);

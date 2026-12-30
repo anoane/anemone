@@ -208,7 +208,7 @@ relaxed_place_block(uint4 stored, uint32_t power,
 /* One stage of the wide form: the block's 8 tiles' weights of load `load` and its rows' 64 inputs there; a row past
  * row_count is filled with zeros. Every thread copies whole passes of chunks: no bound is tested per chunk. A thread
  * takes the chunk of its index and those threads further: threads / 64 tiles, threads / 8 rows. */
-template <uint32_t row_tile, uint32_t threads>
+template <uint32_t row_tile, uint32_t threads, bool direct, bool full>
 __device__ __forceinline__ void
 relaxed_stage_copy(const struct relaxed_wide_plan *plan, uint32_t first_row,
 		   uint32_t load, unsigned char *stage)
@@ -231,7 +231,7 @@ relaxed_stage_copy(const struct relaxed_wide_plan *plan, uint32_t first_row,
 			GROUP_BYTES +
 		(size_t)part * CHUNK_BYTES;
 #pragma unroll
-	for (uint32_t pass = 0; pass < weight_passes; pass++) {
+	for (uint32_t pass = 0; !direct && pass < weight_passes; pass++) {
 		relaxed_copy_chunk(stage +
 					   (tile + pass * pass_tiles) *
 						   RELAXED_STAGE_TILE_BYTES +
@@ -248,7 +248,8 @@ relaxed_stage_copy(const struct relaxed_wide_plan *plan, uint32_t first_row,
 #pragma unroll
 	for (uint32_t pass = 0; pass < row_passes; pass++) {
 		const uint32_t tile_row = row + pass * pass_rows;
-		const bool is_live = first_row + tile_row < plan->row_count;
+		const bool is_live = full ||
+				     first_row + tile_row < plan->row_count;
 		relaxed_copy_chunk(
 			stage + STAGE_WEIGHT_BYTES +
 				tile_row * RELAXED_STAGE_ROW_PITCH +
@@ -371,10 +372,34 @@ __device__ static __forceinline__ uint16_t relaxed_converted_bits(float value)
 	return isnan(value) ? (uint16_t)BFLOAT16_NOT_A_NUMBER : bits;
 }
 
+/* A warp that reads its weights directly can issue the next read while it still has the stage of rows. */
+template <bool direct>
+__device__ __forceinline__ void
+relaxed_warp_read(uint4 (&next)[BLOCKS_PER_LOAD][WARP_TILES],
+		  const struct relaxed_wide_plan *plan, uint32_t warp_tiles,
+		  uint32_t load, uint32_t lane)
+{
+	if constexpr (direct) {
+		const uint32_t groups = plan->input_size / VALUES_PER_BLOCK;
+#pragma unroll
+		for (uint32_t block = 0; block < BLOCKS_PER_LOAD; block++)
+			for (uint32_t tile = 0; tile < WARP_TILES; tile++) {
+				const uint32_t at =
+					(plan->matrix_tile + warp_tiles +
+					 tile) * groups +
+					load * BLOCKS_PER_LOAD + block;
+				next[block][tile] =
+					((const uint4 *)plan->matrix)
+						[at * THREADS_PER_WARP + lane];
+			}
+	}
+}
+
 /* A block of the wide form: see the top. In words (has_words, the reference order's tiles of 64 rows): the results of
  * both types of rows leave in whole chunks, rounded by the card's conversion. */
 template <uint32_t warps_along_rows, uint32_t warp_row_groups, int order,
-	  int rows, bool has_words = false, bool packed = false>
+	  int rows, bool has_words = false, bool packed = false,
+	  bool half_rows = false, bool direct = false, bool whole = false>
 __device__ __forceinline__ void
 relaxed_wide_block(const struct relaxed_wide_plan *plan,
 		   uint32_t row_tile_index)
@@ -395,7 +420,7 @@ relaxed_wide_block(const struct relaxed_wide_plan *plan,
 	const uint32_t group_count = plan->input_size / VALUES_PER_BLOCK,
 		       load_count = plan->input_size / VALUES_PER_LOAD;
 	const uint32_t first_row = row_tile_index * row_tile,
-		       split = blockIdx.z;
+		       split = whole ? 0u : blockIdx.z;
 	const uint32_t first_load = split * load_count / plan->k_split_count;
 	const uint32_t end_load =
 		(split + 1u) * load_count / plan->k_split_count;
@@ -417,12 +442,16 @@ relaxed_wide_block(const struct relaxed_wide_plan *plan,
 #pragma unroll
 	for (uint32_t ahead = 0; ahead + 1u < RELAXED_WIDE_STAGES; ahead++) {
 		if (first_load + ahead < end_load) {
-			relaxed_stage_copy<row_tile, threads>(
+			relaxed_stage_copy<row_tile, threads, direct,
+					   half_rows || direct || whole>(
 				plan, first_row, first_load + ahead,
 				stages + ahead * stage_bytes);
 		}
 		relaxed_copies_commit();
 	}
+	uint4 coming[BLOCKS_PER_LOAD][WARP_TILES];
+	relaxed_warp_read<direct>(coming, plan, warp_tiles, first_load,
+				  lane_index);
 	float sums[WARP_TILES][warp_row_groups][ELEMENTS_PER_LANE] = {};
 	const unsigned char *const warp_scales =
 		scales +
@@ -435,14 +464,15 @@ relaxed_wide_block(const struct relaxed_wide_plan *plan,
 		__syncthreads(); /* the stage is here for every thread; the one copied next is no longer read */
 		const uint32_t next = load + RELAXED_WIDE_STAGES - 1u;
 		if (next < end_load) {
-			relaxed_stage_copy<row_tile, threads>(
+			relaxed_stage_copy<row_tile, threads, direct,
+					   half_rows || direct || whole>(
 				plan, first_row, next,
 				stages + (next - first_load) %
 						 RELAXED_WIDE_STAGES *
 						 stage_bytes);
 		}
 		relaxed_copies_commit();
-		if (rows == BFLOAT16_ROWS) {
+		if (rows == BFLOAT16_ROWS && !half_rows) {
 			relaxed_stage_to_half<row_tile, threads, packed>(stage);
 			__syncthreads();
 		}
@@ -472,13 +502,17 @@ relaxed_wide_block(const struct relaxed_wide_plan *plan,
 					[REGISTERS_PER_OPERAND_A];
 #pragma unroll
 			for (uint32_t tile = 0; tile < WARP_TILES; tile++) {
-				const uint4 stored = ((
-					const uint4
-						*)(stage +
-						   (size_t)(warp_tiles + tile) *
-							   RELAXED_STAGE_TILE_BYTES +
-						   (size_t)block * GROUP_BYTES))
-					[lane_index];
+				const uint4 stored =
+					direct ?
+						coming[block][tile] :
+						((const uint4
+							  *)(stage +
+							     (size_t)(warp_tiles +
+								      tile) *
+								     RELAXED_STAGE_TILE_BYTES +
+							     (size_t)block *
+								     GROUP_BYTES))
+							[lane_index];
 				relaxed_place_block<rows, order>(stored, power,
 								 weights[tile]);
 			}
@@ -529,6 +563,9 @@ relaxed_wide_block(const struct relaxed_wide_plan *plan,
 				}
 			}
 		}
+		if (load + 1u < end_load)
+			relaxed_warp_read<direct>(coming, plan, warp_tiles,
+						  load + 1u, lane_index);
 	}
 
 #if !defined(__CUDA_ARCH_FEAT_SM120_ALL)
@@ -731,6 +768,7 @@ relaxed_bfloat16_plan(const struct trunk_relaxed_bfloat16_arguments *arguments,
 	return plan;
 }
 
+#ifndef TRUNK_RELAXED_PARTS_ALONE
 /* cone_layer (relaxed_linear_records.h): true where every row of the block's tile of rows skips at that decoder layer
  * (each thread reads one row's flags; the whole block returns together, before any of its barriers) */
 template <uint32_t warps_along_rows>
@@ -1123,3 +1161,4 @@ trunk_relaxed_reduce(struct trunk_relaxed_reduce_arguments arguments,
 	       (is_second ? output - arguments.output_size[0] : output)] =
 		(uint16_t)linear_bfloat16_bits(sum * arguments.output_scale);
 }
+#endif /* TRUNK_RELAXED_PARTS_ALONE */

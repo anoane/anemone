@@ -17,6 +17,9 @@
 struct step_pool {
 	uint64_t granule_bytes[BACKEND_MAXIMUM_CARDS];
 	uint64_t budget_granules[BACKEND_MAXIMUM_CARDS];
+	/* A primed pool charges the first reach once per served slot, including idle slots. */
+	uint64_t first_granules[BACKEND_MAXIMUM_CARDS];
+	uint32_t first_slots;
 	uint32_t ahead_tokens, grow_count;
 	uint32_t *grows; /* the growing ranges' indexes in programs[0]'s session ranges */
 	uint64_t *held_end; /* [slot][growing range]: the granule past its last held; 0: none */
@@ -399,6 +402,15 @@ bool step_pool_need(const struct step_driver *driver, uint32_t token_count,
 		granules_out[range->card] += session_range_granules(
 			range, reach, pool->granule_bytes[range->card]);
 	}
+	/* Admission sums only the growth past the first reach. Charge every slot's first reach
+	 * even for a request that could reclaim the other slots or pause their commands. */
+	for (uint32_t card = 0;
+	     pool->first_slots != 0 && card < program->card_count; card++) {
+		budgets_out[card] -=
+			pool->first_slots * pool->first_granules[card];
+		if (token_count != 0)
+			granules_out[card] -= pool->first_granules[card];
+	}
 	return true;
 }
 
@@ -411,7 +423,9 @@ uint32_t step_pool_sessions_backed(const struct step_driver *driver,
 	if (!step_pool_need(driver, whole_tokens, whole, budgets) ||
 	    !step_pool_need(driver, 1, first, budgets))
 		return 0;
-	uint64_t backed = UINT32_MAX;
+	uint64_t backed = driver->pool->first_slots != 0 ?
+				  driver->pool->first_slots :
+				  UINT32_MAX;
 	for (uint32_t card = 0; card < driver->programs[0]->card_count;
 	     card++) {
 		const uint64_t sessions =
@@ -429,7 +443,8 @@ result_status step_pool_cap(struct step_driver *driver, uint32_t token_count)
 	uint64_t need[BACKEND_MAXIMUM_CARDS] = { 0 },
 		 budgets[BACKEND_MAXIMUM_CARDS] = { 0 };
 	if (token_count == 0 || driver == NULL || driver->sequence != 0 ||
-	    !step_pool_need(driver, token_count, need, budgets))
+	    !step_pool_need(driver, token_count, need, budgets) ||
+	    driver->pool->first_slots != 0)
 		return STATUS_INVALID_ARGUMENT;
 	for (uint32_t card = 0; card < driver->programs[0]->card_count; card++)
 		driver->pool->budget_granules[card] =
@@ -564,6 +579,28 @@ result_status step_pool_grow(struct step_driver *driver, uint32_t session_slot,
 		token_count <= held ? held : pool_reach(driver, token_count));
 }
 
+result_status step_pool_prime(struct step_driver *driver, uint32_t slots)
+{
+	if (driver == NULL || driver->pool == NULL || driver->sequence != 0 ||
+	    driver->pool->first_slots != 0 || !driver->pool->ahead_tokens ||
+	    slots == 0 || slots > driver->programs[0]->limits.session_capacity)
+		return STATUS_INVALID_ARGUMENT;
+	struct step_pool *const pool = driver->pool;
+	uint64_t budgets[BACKEND_MAXIMUM_CARDS] = { 0 };
+	if (step_pool_sessions_backed(
+		    driver, driver->programs[0]->limits.context_token_limit) <
+		    slots ||
+	    !step_pool_need(driver, 1, pool->first_granules, budgets))
+		return STATUS_UNSUPPORTED;
+	for (uint32_t slot = 0; slot < slots; slot++) {
+		const result_status status = step_pool_grow(driver, slot, 1);
+		if (status != OK)
+			return status; /* an open that fails closes the arenas */
+	}
+	pool->first_slots = slots;
+	return OK;
+}
+
 result_status step_pool_trim(struct step_driver *driver, uint32_t session_slot,
 			     uint32_t token_count)
 {
@@ -576,7 +613,9 @@ result_status step_pool_trim(struct step_driver *driver, uint32_t session_slot,
 	if (driver->failure != OK)
 		return driver->failure;
 	const uint32_t reach =
-		token_count == 0 ? 0 : pool_reach(driver, token_count);
+		token_count != 0 ? pool_reach(driver, token_count) :
+		session_slot < pool->first_slots ? pool_reach(driver, 1) :
+						   0;
 	if (reach >= pool->held_tokens[session_slot])
 		return OK;
 	const result_status status = holds_dropped(driver, session_slot, reach);

@@ -9,6 +9,7 @@
 #include "models/deepseek_v41_flash/plan/ds41f_plan.h"
 #include "ds41f_tp_layer.h"
 #include "ds41f_tp_program.h"
+#include "ds41f_sum_card.h"
 #include "models/model_registry.h"
 
 #include <inttypes.h>
@@ -140,6 +141,16 @@ tp2_program_walk(struct ds41f_builder *build,
 						source, group, true));
 			if (layer == DS41F_DECODER_FIRST_LAYER && front_only)
 				return status;
+			/* Both sets of halves refer to the same arena. The lower pass
+			 * has written the entire source window, pool and key rows. */
+			if (layer == DS41F_DECODER_FIRST_LAYER &&
+			    description->padded_full) {
+				build->sum = NULL;
+				if (build->program_rows >
+				    DS41F_TP_SPLIT_MOST_ROWS)
+					build->half_view_first +=
+						DS41F_HALF_VIEWS;
+			}
 			status = DS41F_THEN(ds41f_tp2_program_layer_pair(
 				build, description, tensor, pairs, pair_count,
 				layer, source, group, false));
@@ -595,6 +606,34 @@ result_status ds41f_tp_program_prepare(
 			   slabs :
 			   (row_count + LINEAR_WIDE_MOST_ROWS - 1u) /
 				   LINEAR_WIDE_MOST_ROWS;
+	/* The same width may serve both the WIDE front and the fitted FULL.
+     * Capture a width on first use and check all its counters on replay. */
+	const bool joined = kind == PROGRAM_FULL && description->padded_full;
+	struct ds41f_sum_card replay;
+	struct ds41f_sum_card *sum = description->sum;
+	if (description->images || (kind != PROGRAM_WIDE && !joined) ||
+	    sum == NULL || row_count > sum->rows ||
+	    row_count % DS41F_SUM_GRANULE != 0 ||
+	    (joined && sum->rows != DS41F_TP_LARGE_ROWS)) {
+		sum = NULL;
+	} else if (row_count < sum->rows) {
+		const uint32_t index = row_count / DS41F_SUM_GRANULE - 1u;
+		if (joined && sum->smaller[index] == NULL) {
+			const result_status status =
+				ds41f_sum_smaller(sum, row_count);
+			if (status != DS41F_OK)
+				return status;
+		}
+		sum = sum->smaller[index];
+	}
+	struct ds41f_sum_card *const owner = sum;
+	if (sum != NULL && joined && sum->program != NULL) {
+		if (sum->merged != NULL)
+			return STATUS_INVALID_ARGUMENT;
+		replay = *sum;
+		memset(replay.sums, 0, sizeof(replay.sums));
+		sum = &replay;
+	}
 	uint32_t launch_capacity[DS41F_TP2_PROGRAM_CARDS], launch_total = 0;
 	for (uint32_t card = 0; card < canonical->card_count; card++) {
 		const uint32_t layers = (uint32_t)__builtin_popcountll(
@@ -715,6 +754,8 @@ result_status ds41f_tp_program_prepare(
 						description, &canonical->limits,
 						row_count) +
 				canonical->limits.draft_positions;
+		if (sum != NULL)
+			launch_capacity[card] += sum->capacity;
 		launch_total += launch_capacity[card];
 	}
 	_Static_assert(sizeof(struct kernel_launch) %
@@ -748,14 +789,30 @@ result_status ds41f_tp_program_prepare(
 		(struct step_companion_pair *)(checkpoints +
 					       (size_t)TP2_PROGRAM_CHECKPOINTS);
 	/* split_overlap: two half views behind the slabs' where a chunked program's rows split on slabs */
+	_Static_assert(DS41F_UPPER_ROWS >=
+				       DS41F_CONE_ROWS - 1u +
+					       (STEP_FULL_GRANULE_ROWS - 1u) +
+					       (DS41F_POOLED_RATIO - 1u) &&
+			       DS41F_UPPER_HALF_ROWS % DS41F_SPAN_ROWS == 0,
+		       "the two upper views keep every live row");
+	_Static_assert(PROGRAM_THREE_QUARTER_ROWS +
+				       PROGRAM_THREE_QUARTER_ROWS <=
+			       DS41F_TP_LARGE_ROWS + DS41F_UPPER_ROWS,
+		       "both sets of views fit the reserved range");
+	const bool upper = description->padded_full &&
+			   row_count > DS41F_TP_SPLIT_MOST_ROWS;
 	const uint32_t half_rows = row_count /
 				   (DS41F_CHUNK_HALVES * LINEAR_MAXIMUM_ROWS) *
 				   LINEAR_MAXIMUM_ROWS;
 	const bool halves = (kind == PROGRAM_WIDE || kind == PROGRAM_FULL) &&
 			    description->stages[0]->description.split_overlap &&
 			    half_rows >= DS41F_SPAN_ROWS &&
-			    row_count - half_rows <= LINEAR_WIDE_MOST_ROWS;
+			    row_count - half_rows <=
+				    (canonical->half_scratch ?
+					     DS41F_TP_SPLIT_MOST_ROWS :
+					     LINEAR_WIDE_MOST_ROWS);
 	*build = (struct ds41f_builder){
+		.sum = sum,
 		.plan = canonical,
 		.backend = backend,
 		.cards = cards,
@@ -772,6 +829,10 @@ result_status ds41f_tp_program_prepare(
 		.head_stream_kernel = BACKEND_NO_KERNEL
 	};
 	made->program.kind = kind;
+	made->program.padded_full = description->padded_full;
+	made->program.fitted_padding =
+		joined && sum != NULL &&
+		(canonical->prefill_fast_math & DS41F_FAST_UPPER) != 0;
 	for (uint32_t card = 0, base = 0; card < canonical->card_count;
 	     card++) {
 		const struct ds41f_card *const planned =
@@ -803,6 +864,25 @@ result_status ds41f_tp_program_prepare(
 				half * half_rows,
 				half == 0 ? half_rows : row_count - half_rows
 			};
+		if (upper && has_views) {
+			const uint32_t rows = ds41f_upper_rows(row_count);
+			const uint32_t half = rows / DS41F_HALF_VIEWS;
+			uint64_t offset =
+				arrays[DS41F_ARRAY_VIEWS] +
+				(uint64_t)slabs * DS41F_VIEW_BYTES +
+				(uint64_t)DS41F_HALF_VIEWS *
+					STEP_BLOCK_BYTES_VALUE +
+				(uint64_t)row_count * STEP_ROW_BYTES_VALUE;
+			for (uint32_t h = 0; h < DS41F_HALF_VIEWS; h++) {
+				made->views[card][slabs + DS41F_HALF_VIEWS + h] =
+					(struct step_view){ offset,
+							    row_count - rows +
+								    h * half,
+							    half };
+				offset += STEP_BLOCK_BYTES_VALUE +
+					  half * STEP_ROW_BYTES_VALUE;
+			}
+		}
 		made->cards[card] = (struct program_card_record){
 			build->launches[card], planned->arena_byte_count,
 			arrays[DS41F_ARRAY_STEP], arrays[DS41F_ARRAY_SESSIONS],
@@ -828,7 +908,8 @@ result_status ds41f_tp_program_prepare(
 			arrays[DS41F_ARRAY_CARRIED_PRE],
 			arrays[DS41F_ARRAY_ENGRAM_ROWS], planned->engram_tables,
 			0, has_views ? made->views[card] : NULL,
-			has_views ? slabs + (halves ? DS41F_HALF_VIEWS : 0u) :
+			has_views ? slabs + (halves ? DS41F_HALF_VIEWS : 0u) +
+					    (upper ? DS41F_HALF_VIEWS : 0u) :
 				    0,
 			canonical->engram_row_code,
 			canonical->limits.draft_positions == 0 ||
@@ -933,6 +1014,8 @@ result_status ds41f_tp_program_prepare(
 				.expert_pause_count = 0,
 				.host_expert_count = 0,
 				.kind = kind,
+				.padded_full = description->padded_full,
+				.fitted_padding = made->program.fitted_padding,
 				.lease_count = 0,
 				.session_ranges = made->session_ranges,
 				.session_range_count = ds41f_session_ranges_make(
@@ -959,6 +1042,11 @@ result_status ds41f_tp_program_prepare(
 					made, pairs, &pair_count,
 					description->stages[0]
 						->description.graph_parts);
+			if (status == DS41F_OK && sum != NULL) {
+				status = ds41f_sum_capture(sum, &made->program);
+				if (status == DS41F_OK && joined)
+					owner->merged = &made->program;
+			}
 			if (status != DS41F_OK) {
 				ds41f_program_refused(build, kind, row_count);
 				free(made);

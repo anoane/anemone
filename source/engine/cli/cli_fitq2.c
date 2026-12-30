@@ -450,7 +450,12 @@ MUST_CHECK result_status fitq2_source_open(bool for_fit_only)
 	const double began = monotonic_seconds();
 	result_status status = original_open(&original, problem);
 	if (status == STATUS_OK) {
-		status = fitq2_container_open(folders[0], &container, reason);
+		const struct model_snapshot *const model =
+			model_chosen->snapshot;
+		status = fitq2_container_open(
+			folders[0],
+			model != NULL ? &model->fitq2.experts : NULL,
+			&container, reason);
 		if (status != STATUS_OK)
 			(void)snprintf(problem, sizeof(problem), "%.*s",
 				       (int)sizeof(problem) - 1, reason);
