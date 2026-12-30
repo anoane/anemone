@@ -4,7 +4,7 @@
 Checkpoint 1214 of DeepSeek-V4.1-Flash with a FITQ 2.0 folder of routed experts, on v0.0.24-beta. This page has the ten
 ways to start it, a script for each that starts it at every boot, what fast switches, and the
 measurements of all ten with both maps. Under every table is its setup: the cards and their watts, every server's full command, profile and
-environment. [ENGINES.md](ENGINES.md) compares them with TensorFold on the same cards. The [README](../README.md#pp5-and-the-map-splits-on-checkpoint-1214-v0024-beta)
+environment. [ENGINES.md](ENGINES.md) compares them with TensorFold and MoNaiZi-170HX on the same cards. The [README](../README.md#pp5-and-the-map-splits-on-checkpoint-1214-v0024-beta)
 compares the release with the one before.
 
 - [Which preset](#which-preset)

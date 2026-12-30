@@ -114,6 +114,8 @@ Measured later on 30 December 2026 with the same executable, after the release; 
   [BENCHMARK_COMMANDS.md](BENCHMARK_COMMANDS.md).
 - **TensorFold on the same four cards** at 150 W with the same 2.60 bpw map: first tokens, writing, MIA, Fraser and the
   three quality sets, 18,406 positions. [ENGINES.md](ENGINES.md) has the tables, the commands and the environment.
+- **MoNaiZi-170HX with the original weights on the same five cards**, the PRO at 400 W, with a patch of ours that puts part of the
+  experts on the PRO: the same tests and the same three sets, tables on the same page.
 
 ## v0.0.23-beta
 

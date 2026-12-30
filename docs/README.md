@@ -6,7 +6,7 @@
 | [Build](../BUILD.md) | Linux toolchain, source-only build and native checks. |
 | [Install](../INSTALL.md) | Prepared models, deployment, authentication and HTTP requests. |
 | [FITQ 2.0 presets](PRESETS.md) | The ten ways to start checkpoint 1214 with a FITQ 2.0 folder: a boot script for each, what fast switches, speed at every prompt length and user count, quality. |
-| [Engines](ENGINES.md) | Anemone's FITQ 2.0 presets and TensorFold on the same four cards at 150 W: every prompt length, every number of users, MIA, Fraser, quality and full commands |
+| [Engines](ENGINES.md) | Anemone beside TensorFold on the same four cards and beside MoNaiZi-170HX on the same five, at 150 W: every prompt length, every number of users, MIA, Fraser, quality and full commands |
 | [Benchmark commands](BENCHMARK_COMMANDS.md) | The full command of the server behind every table of v0.0.24-beta, as the runs wrote it down |
 | [Server profiles](models/deepseek_v41_flash/SERVER_PROFILES.md) | Original exact, original balanced and EXL3 balanced; all 169 serve option spellings. |
 | [Prometheus metrics](METRICS.md) | Optional endpoint, authentication policy, metric families and label keys. |

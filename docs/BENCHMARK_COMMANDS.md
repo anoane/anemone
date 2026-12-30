@@ -3,6 +3,7 @@
 
 Every benchmark of v0.0.24-beta, with the full command its server ran with. The commands were written down by the runs themselves, not typed in afterwards.
 Only the paths are examples, everything else is as it ran: `/opt/anemone/data_1214` holds `original.anemone`, `tokenizer.bin` and `model.exl3map` (the EXL3 map), `fitq2` in it is the 2.60 map and `fitq2_325` the 3.25 map.
+The commands and environment of TensorFold and MoNaiZi-170HX, which ran for comparison, are in the setup blocks of [ENGINES.md](ENGINES.md).
 The cards are counted in PCI order (`CUDA_DEVICE_ORDER=PCI_BUS_ID`): 0, 1, 3 and 4 are the CMP 170HX, 2 is the RTX PRO 6000. The port changes from run to run and means nothing.
 
 Program: v0.0.24-beta, SHA-256 `be38aacd00067341c73c6b437d3ef022b76929eef7100783f1c76de3572f066a`.

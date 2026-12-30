@@ -979,7 +979,74 @@ TF_X3_COPY_CAP=5
 
 </details>
 
-[MoNaiZi-170HX](https://github.com/ZackO2o/MoNaiZi-170HX), the engine in Rust, is being measured on the same machine\*.
+### MoNaiZi-170HX on the same five cards
+
+[MoNaiZi-170HX](https://github.com/ZackO2o/MoNaiZi-170HX) by Zack ([@ZackO2o](https://github.com/ZackO2o)), an engine in Rust, measured on 30 December 2026
+on the same four cards at 150 W and the PRO at 400 W with DeepSeek's original weights at 1M. The fair partner is PP5 with the same weights:
+MoNaiZi-170HX reads prompts faster and is faster for one user, Anemone is faster from two users on and keeps writing while a long prompt is read. The FITQ2 starts
+use the smaller 2.60 bpw map, which loses some quality. The original weights do not fit on four of these cards, so a patch of ours puts part of the experts on the PRO, and its figures
+carry the price of that. Anemone's stories are written with thinking on, MoNaiZi-170HX's with thinking off\*. Best figure of a row in bold.
+
+| Four cards at 150 W and the PRO at 400 W | MoNaiZi-170HX | PP5, original weights | TP4_FITQ2 + PRO | TP4_FITQ2 + PRO, fast | PP5_FITQ2 | PP5_FITQ2, long prompts |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A cold prompt of 1,949 tokens alone, ms (tok/s) | 578 (3,373) | 684 (2,851) | 795 (2,450) | **461 (4,229)** | 619 (3,146) | 617 (3,158) |
+| A cold prompt of 8,593 tokens alone, ms (tok/s) | 1,207 (7,120) | 2,128 (4,037) | 2,083 (4,125) | **1,096 (7,841)** | 1,916 (4,486) | 1,740 (4,940) |
+| A cold prompt of 60,526 tokens alone, ms (tok/s) | 6,416 (9,434) | 10,449 (5,792) | 8,710 (6,949) | **6,021 (10,052)** | 10,266 (5,896) | 6,196 (9,769) |
+| One user, a story, tok/s | 124.5 | 117.0 | 151.1 | **151.7** | 106.8 | 114.1 |
+| One user, a C program | 301.5 | 257.8 | 371.0 | **372.1** | 255.7 | 260.8 |
+| One user, prose | 172.5 | 147.0 | 225.8 | **227.2** | 160.5 | 155.7 |
+| 2 users, stories together | 182.8 | 206.1 | **230.2** | 230.1 | 198.3 | 194.2 |
+| 4 users, stories together | 270.3 | 321.4 | 351.2 | **351.7** | **351.7** | 313.4 |
+| 8 users, stories together | 368.0 | not served | not served | not served | **501.4** | 438.3 |
+| 16 users, stories together | 480.8 | not served | not served | not served | **675.9** | not served |
+| Three writers together while a cold 60K is read | 26.1 | 159.1 | 89.7 | 88.9 | **183.5** | 124.2 |
+| That prompt's first token, s (tok/s) | 14.09 (4,346) | 16.62 (3,684) | 15.10 (4,057) | 12.70 (4,821) | 18.18 (3,368) | **8.69 (7,048)** |
+| Longest wait of a writer there, ms | 316 | 62 | 370 | 347 | **51** | 785 |
+| Fraser, one user, tok/s | 212.2 | 209.2 | 306.9 | **312.1** | 199.8 | 214.2 |
+| Fraser, first token, ms (tok/s) | 631 (4,235) | 954 (2,805) | 1,052 (2,542) | **609 (4,394)** | 859 (3,113) | 798 (3,353) |
+| Loss on 54 short prompts (original 0.0859) | **0.0918** | in progress\* | 0.1029 | 0.1031 | 0.1004 | 0.1037 |
+
+<details>
+<summary>Setup: 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W + 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, PCIe Gen5 x16), limited to 400 W. Full commands, profiles, environment</summary>
+
+- **Cards:** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W + 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, PCIe Gen5 x16), limited to 400 W
+- **Host:** AMD EPYC 9J14 (96 cores), 503 GiB RAM, driver 615.71.09, CUDA 13.5.37
+- **Anemone:** v0.0.24-beta, SHA-256 `be38aacd…`, 1,048,576 tokens a session. Environment: `CUDA_DEVICE_ORDER=PCI_BUS_ID`. The engine reads no environment variable for its settings
+- **MoNaiZi-170HX:** `05327f93` with our patches (part of the experts on the PRO), DeepSeek's original weights, 16 sessions of up to 1,048,576 tokens. Its command and environment are below the profiles
+- **Paths:** examples, the rest of a command is as it ran. `/opt/anemone/data_1214` holds `tokenizer.bin` and `original.anemone`, `fitq2` is the 2.60 map. MoNaiZi-170HX ran in a container: `/model` holds DeepSeek's original files there, `/out/state` is an empty folder
+
+| Preset | Full server command | Profile |
+| --- | --- | --- |
+| PP5, original weights | `anemone serve --placement=pp5 --model_alias=anemone --bind_address=127.0.0.1 --port=8437 --metrics=1 --temperature=0 --top_p=1 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone` | 1 |
+| `tp4_fitq2_pro`, 2.60 map | `anemone serve --placement=tp4_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2 --model_alias=anemone --bind_address=127.0.0.1 --port=8477 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --tp_sum_card=2 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone` | 2 |
+| `tp4_fitq2_pro_fast`, 2.60 map | `anemone serve --placement=tp4_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2 --model_alias=anemone --bind_address=127.0.0.1 --port=8477 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --tp_sum_card=2 --exactness=fast /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone` | 3 |
+| `pp5_fitq2`, 2.60 map | `anemone serve --placement=pp5_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2 --model_alias=anemone --bind_address=127.0.0.1 --port=8477 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone` | 4 |
+| `pp5_fitq2_long`, 2.60 map | `anemone serve --placement=pp5_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2 --model_alias=anemone --bind_address=127.0.0.1 --port=8477 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --wide_rows=2048 --prefill_fast_math=1 "--layout=vision: card 2; embedding: card 0; layers 0..4: card 0; layers 5..9: card 1; layers 10..14: card 2; layers 15..19: card 3; layers 20..21: card 0; layers 22..23: card 1; layers 24..25: card 2; layers 26..27: card 3; layers 28..39: card 4; head: card 4; draft head: card 4" --fitq2_original_from=40 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone` | 5 |
+
+What each profile sets. A word of the command wins over its profile:
+
+1. `pp5`, category/exactness/concurrency/focus = balanced/balanced/balanced/balanced; it sets `--card_order=0,1,3,4,2`, `--rows=8`, `--wide_rows=1024`, `--prefill_cone=1`, `--step_graphs=1`, `--speculative=2`, `--draft_positions=7`, `"--layout=vision: card 0; embedding: card 0; layers 0..7: card 0; layers 8..13, 21: card 1; layers 14..20: card 2; layers 22..28: card 3; layers 29..39: card 4; head: card 4; draft head: card 4"`, `--draft_block=7`, `--draft_sampled_block=5`, `--draft_policy=2`, `--draft_base_us=14430`, `--draft_tail_us=1600`, `--draft_row_us=1450`, `--draft_round_steps=2`, `--pipeline_order=diagonal`, `--pipeline_arrival=front`, `--prefill_prompt_chunks=1`, `--decode_lane=5`, `--prefix_reuse_tokens=0`
+2. `tp4_fitq2`, category/exactness/concurrency/focus = balanced/balanced/multiple/balanced; it sets `--wide_rows=4096`, `--numerics=relaxed`, `--cmp_order=reference`, `--tp_wire_bf16=1`, `--rows=8`, `--full_steps=1`, `--prefill_cone=1`, `--chunks_in_flight=1`, `--pipeline_steps=1`, `--step_graphs=1`, `--exl3_tc_moe=1`, `--tp_head_mma=1`, `--tp_trunk_mma=1`, `--tp_ordered_wide=1`, `--tp_head_shards=1`, `--tp_head_stream=1`, `--tp_draft_shards=1`, `--exl3_expert_rotation=4`, `--speculative=2`, `--draft_block=5`, `--draft_positions=5`, `--draft_learned_acceptance=1`, `--draft_base_us=13000`, `--draft_tail_us=0`, `--draft_row_us=1200`, `--tp_split_least_rows=512`, `--card_memory_kept_free_mib=0`, `--batch_rows=8,8,8,12,16,24,32,48`, `--batch_verifiers=1,2,4,4,4,4,8,8`, `--batch_wide_head=1`, `--batch_draft_rows=1`, `--draft_session_acceptance=0`, `--batch_plan_ties=0`, `--exl3_tc_product_blocks=0`, `--tp_decode_round_once=0`, `--official_hc_rows=0`, `--tp_draft_layers=1`, `--tp_parallel_launch=2`, `--prefill_first=1`, `--prefill_decode_rows=1024`, `--prefill_decode_rounds=1`, `--prefill_decode_waiters=0`, `--prefill_order=3`
+3. `tp4_fitq2`, category/exactness/concurrency/focus = balanced/fast/multiple/balanced; it sets `--wide_rows=4096`, `--prefill_fast_math=61`, `--prefill_join_tail=3`, `--numerics=relaxed`, `--cmp_order=reference`, `--tp_wire_bf16=1`, `--rows=8`, `--full_steps=1`, `--prefill_cone=1`, `--chunks_in_flight=1`, `--pipeline_steps=1`, `--step_graphs=1`, `--exl3_tc_moe=1`, `--tp_head_mma=1`, `--tp_trunk_mma=1`, `--tp_ordered_wide=1`, `--tp_head_shards=1`, `--tp_head_stream=1`, `--tp_draft_shards=1`, `--exl3_expert_rotation=4`, `--speculative=2`, `--draft_block=5`, `--draft_positions=5`, `--draft_learned_acceptance=1`, `--draft_base_us=13000`, `--draft_tail_us=0`, `--draft_row_us=1200`, `--tp_split_least_rows=512`, `--card_memory_kept_free_mib=0`, `--batch_rows=8,8,8,12,16,24,32,48`, `--batch_verifiers=1,2,4,4,4,4,8,8`, `--batch_wide_head=1`, `--batch_draft_rows=1`, `--draft_session_acceptance=0`, `--batch_plan_ties=0`, `--exl3_tc_product_blocks=0`, `--tp_decode_round_once=0`, `--official_hc_rows=0`, `--tp_draft_layers=1`, `--tp_parallel_launch=2`, `--prefill_first=1`, `--prefill_decode_rows=1024`, `--prefill_decode_rounds=1`, `--prefill_decode_waiters=0`, `--prefill_order=3`
+4. `pp5_fitq2`, category/exactness/concurrency/focus = balanced/balanced/balanced/balanced; it sets `--card_order=0,1,3,4,2`, `--rows=8`, `--wide_rows=1024`, `--prefill_cone=1`, `--step_graphs=1`, `--speculative=2`, `--draft_positions=5`, `"--layout=vision: card 0; embedding: card 0; layers 0..7: card 0; layers 8..13, 21: card 1; layers 14..20: card 2; layers 22..28: card 3; layers 29..39: card 4; head: card 4; draft head: card 4"`, `--draft_session_acceptance=6`, `--pipeline_order=diagonal`, `--pipeline_arrival=front`, `--prefill_prompt_chunks=1`, `--prefix_reuse_tokens=0`, `--draft_probe_rounds=3`
+5. `pp5_fitq2`, category/exactness/concurrency/focus = balanced/balanced/balanced/balanced; it sets `--card_order=0,1,3,4,2`, `--rows=8`, `--prefill_cone=1`, `--step_graphs=1`, `--speculative=2`, `--draft_positions=5`, `--draft_session_acceptance=6`, `--pipeline_order=diagonal`, `--pipeline_arrival=front`, `--prefill_prompt_chunks=1`, `--prefix_reuse_tokens=0`, `--draft_probe_rounds=3`
+
+MoNaiZi-170HX, one process for all cards:
+
+```sh
+server serve --no-cuda-graph --model-dir /model --host 127.0.0.1 --port 8100 --model-name anemone --max-chunk 10496 --max-slots 16 --max-comp-len 1048576 --preload-engram
+```
+
+Its environment:
+
+```sh
+CUDA_DEVICE_ORDER=PCI_BUS_ID
+CUDA_VISIBLE_DEVICES=0,1,3,4,2
+MONAIZI_SNAPSHOT_DIR=/out/state
+RAYON_NUM_THREADS=16
+```
+
+</details>
 
 ### Earlier engines
 
@@ -1095,7 +1162,7 @@ that is needed, every linter clean, long testing on all four builds, and evidenc
 - [Documentation index](docs/README.md): public guides and results.
 - [Measurement history](docs/HISTORY.md) groups the older results by release and checkpoint.
 - [FITQ 2.0 presets](docs/PRESETS.md): boot scripts, fast against usual, every table.
-- [Engines](docs/ENGINES.md): Anemone and TensorFold on the same cards.
+- [Engines](docs/ENGINES.md): Anemone, TensorFold and MoNaiZi-170HX on the same cards.
 - [Benchmark commands](docs/BENCHMARK_COMMANDS.md): the full server command behind every table.
 - [Development](docs/DEVELOPMENT.md): checks, generators and source layout.
 - [Tools](tools/README.md): source programs, dependencies and examples.
