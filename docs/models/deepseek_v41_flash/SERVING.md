@@ -167,8 +167,8 @@ anemone serve --placement=pp5 --model_dir=/opt/anemone/data_1214
 
 ### 5.3a TP4_FITQ2 on four cards or with the PRO
 
-`$DATA` holds `tokenizer.bin` and `original.anemone` for checkpoint 1214.
-`$MAP_260` and `$MAP_325` name [Morrowmake's 2.60 bpw](https://huggingface.co/Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw)
+The paths are examples. `/opt/anemone/data_1214` holds `tokenizer.bin` and `original.anemone` for checkpoint 1214.
+`/opt/anemone/data_1214/fitq2` and `/opt/anemone/data_1214/fitq2_325` are [Morrowmake's 2.60 bpw](https://huggingface.co/Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw)
 and [AdrienBrault's 3.25 bpw](https://huggingface.co/AdrienBrault/DeepSeek-V4.1-Flash-1214-FITQ2-3.25bpw) folders.
 The RTX PRO 6000 is visible as card 2 in these commands. Check your card numbers before starting.
 
@@ -177,10 +177,10 @@ FITQ 2.0 folder. No EXL3 map is needed.
 
 ```sh
 export CUDA_DEVICE_ORDER=PCI_BUS_ID
-anemone serve --placement=tp4_fitq2 --fitq2_dir="$MAP_260" --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 "$DATA/tokenizer.bin" "$DATA/original.anemone"
-anemone serve --placement=tp4_fitq2 --fitq2_dir="$MAP_260" --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --exactness=fast "$DATA/tokenizer.bin" "$DATA/original.anemone"
-anemone serve --placement=tp4_fitq2 --concurrency=multiple --wide_rows=2048 --fitq2_dir="$MAP_325" --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 "$DATA/tokenizer.bin" "$DATA/original.anemone"
-anemone serve --placement=tp4_fitq2 --concurrency=multiple --exactness=fast --wide_rows=2048 --prefill_join_tail=0 --prefill_fast_math=17 --fitq2_dir="$MAP_325" --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 "$DATA/tokenizer.bin" "$DATA/original.anemone"
+anemone serve --placement=tp4_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone
+anemone serve --placement=tp4_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --exactness=fast /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone
+anemone serve --placement=tp4_fitq2 --concurrency=multiple --wide_rows=2048 --fitq2_dir=/opt/anemone/data_1214/fitq2_325 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone
+anemone serve --placement=tp4_fitq2 --concurrency=multiple --exactness=fast --wide_rows=2048 --prefill_join_tail=0 --prefill_fast_math=17 --fitq2_dir=/opt/anemone/data_1214/fitq2_325 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone
 ```
 
 With the idle PRO, `--tp_sum_card=2` moves sums and some of the first 20 layers' work to that card.
@@ -190,10 +190,10 @@ The joined end of the prompt and the fast arithmetic follow ideas from
 [Zack (@ZackO2o)](https://github.com/ZackO2o)'s [MoNaiZi-170HX](https://github.com/ZackO2o/MoNaiZi-170HX).
 
 ```sh
-anemone serve --placement=tp4_fitq2 --fitq2_dir="$MAP_260" --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --tp_sum_card=2 "$DATA/tokenizer.bin" "$DATA/original.anemone"
-anemone serve --placement=tp4_fitq2 --fitq2_dir="$MAP_260" --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --tp_sum_card=2 --exactness=fast "$DATA/tokenizer.bin" "$DATA/original.anemone"
-anemone serve --placement=tp4_fitq2 --tp_sum_card=2 --wide_rows=2048 --fitq2_dir="$MAP_325" --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 "$DATA/tokenizer.bin" "$DATA/original.anemone"
-anemone serve --placement=tp4_fitq2 --tp_sum_card=2 --exactness=fast --wide_rows=2048 --fitq2_dir="$MAP_325" --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 "$DATA/tokenizer.bin" "$DATA/original.anemone"
+anemone serve --placement=tp4_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --tp_sum_card=2 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone
+anemone serve --placement=tp4_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --tp_sum_card=2 --exactness=fast /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone
+anemone serve --placement=tp4_fitq2 --tp_sum_card=2 --wide_rows=2048 --fitq2_dir=/opt/anemone/data_1214/fitq2_325 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone
+anemone serve --placement=tp4_fitq2 --tp_sum_card=2 --exactness=fast --wide_rows=2048 --fitq2_dir=/opt/anemone/data_1214/fitq2_325 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone
 ```
 
 <a id="53b-tp4_fitq-a-fitq-map-rd"></a>
@@ -211,14 +211,14 @@ Add `--exactness=fast` for fast. Fast can change answers.
 
 ```sh
 export CUDA_DEVICE_ORDER=PCI_BUS_ID
-anemone serve --placement=pp4_fitq2 --fitq2_dir="$MAP_260" --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 "$DATA/tokenizer.bin" "$DATA/original.anemone"
-anemone serve --placement=pp4_fitq2 --fitq2_dir="$MAP_260" --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --wide_rows=2048 --prefill_fast_math=1 "$DATA/tokenizer.bin" "$DATA/original.anemone"
-anemone serve --placement=pp4_fitq2 --fitq2_dir="$MAP_325" --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --concurrency=single --wide_rows=2048 "$DATA/tokenizer.bin" "$DATA/original.anemone"
-anemone serve --placement=pp4_fitq2 --fitq2_dir="$MAP_325" --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --concurrency=single --wide_rows=2048 --prefill_fast_math=1 "$DATA/tokenizer.bin" "$DATA/original.anemone"
-anemone serve --placement=pp5_fitq2 --fitq2_dir="$MAP_260" --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 "$DATA/tokenizer.bin" "$DATA/original.anemone"
-anemone serve --placement=pp5_fitq2 --fitq2_dir="$MAP_260" --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --wide_rows=2048 --prefill_fast_math=1 "$DATA/tokenizer.bin" "$DATA/original.anemone"
-anemone serve --placement=pp5_fitq2 --fitq2_dir="$MAP_325" --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --concurrency=balanced "$DATA/tokenizer.bin" "$DATA/original.anemone"
-anemone serve --placement=pp5_fitq2 --fitq2_dir="$MAP_325" --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --concurrency=balanced --wide_rows=2048 --prefill_fast_math=1 "$DATA/tokenizer.bin" "$DATA/original.anemone"
+anemone serve --placement=pp4_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone
+anemone serve --placement=pp4_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --wide_rows=2048 --prefill_fast_math=1 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone
+anemone serve --placement=pp4_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2_325 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --concurrency=single --wide_rows=2048 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone
+anemone serve --placement=pp4_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2_325 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --concurrency=single --wide_rows=2048 --prefill_fast_math=1 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone
+anemone serve --placement=pp5_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone
+anemone serve --placement=pp5_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --wide_rows=2048 --prefill_fast_math=1 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone
+anemone serve --placement=pp5_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2_325 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --concurrency=balanced /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone
+anemone serve --placement=pp5_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2_325 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --concurrency=balanced --wide_rows=2048 --prefill_fast_math=1 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone
 ```
 
 For long prompts the `_long` presets use the fast settings and an explicit layout. PP5_FITQ2 also
@@ -250,7 +250,7 @@ DeepSeek-V4.1-Flash's per-split values of the four axes, each part under the num
 The v0.0.24-beta writing runs on 30 December 2026 used these starts for checkpoint 1214.
 For each `_long` layout and the options inserted by its profile see [SERVER_PROFILES.md](SERVER_PROFILES.md#choose-a-recipe).
 
-`$DATA_EXL3` holds `tokenizer.bin` and `model.exl3map` for checkpoint 1214.
+`/opt/anemone/data_1214` holds `tokenizer.bin` and `model.exl3map` for checkpoint 1214.
 
 | Preset | Sessions of 1,048,576 tokens | Rows per prompt chunk |
 | --- | --- | --- |
@@ -274,14 +274,14 @@ For each `_long` layout and the options inserted by its profile see [SERVER_PROF
 
 | Preset | Full server command | Profile |
 | --- | --- | --- |
-| PP5, original weights | `anemone serve --placement=pp5 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 $DATA/tokenizer.bin $DATA/original.anemone` | 1 |
-| `tp4_fitq2`, 2.60 map | `anemone serve --placement=tp4_fitq2 --fitq2_dir=$MAP_260 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 $DATA/tokenizer.bin $DATA/original.anemone` | 2 |
-| `tp4_fitq2`, 3.25 map | `anemone serve --placement=tp4_fitq2 --concurrency=multiple --wide_rows=2048 --fitq2_dir=$MAP_325 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 $DATA/tokenizer.bin $DATA/original.anemone` | 3 |
-| `pp4_fitq2`, 2.60 map | `anemone serve --placement=pp4_fitq2 --fitq2_dir=$MAP_260 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 $DATA/tokenizer.bin $DATA/original.anemone` | 4 |
-| `pp4_fitq2`, 3.25 map | `anemone serve --placement=pp4_fitq2 --fitq2_dir=$MAP_325 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --concurrency=single --wide_rows=2048 $DATA/tokenizer.bin $DATA/original.anemone` | 5 |
-| `pp5_fitq2`, 2.60 map | `anemone serve --placement=pp5_fitq2 --fitq2_dir=$MAP_260 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 $DATA/tokenizer.bin $DATA/original.anemone` | 6 |
-| `pp5_fitq2`, 3.25 map | `anemone serve --placement=pp5_fitq2 --fitq2_dir=$MAP_325 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --concurrency=balanced $DATA/tokenizer.bin $DATA/original.anemone` | 6 |
-| TP4_EXL3, 2.9 bpw | `anemone serve --placement=tp4_exl3 --exl3_unrated_map=1 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 $DATA_EXL3/tokenizer.bin $DATA_EXL3/model.exl3map` | 7 |
+| PP5, original weights | `anemone serve --placement=pp5 --model_alias=anemone --bind_address=127.0.0.1 --port=8437 --metrics=1 --temperature=0 --top_p=1 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone` | 1 |
+| `tp4_fitq2`, 2.60 map | `anemone serve --placement=tp4_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2 --model_alias=anemone --bind_address=127.0.0.1 --port=8477 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone` | 2 |
+| `tp4_fitq2`, 3.25 map | `anemone serve --placement=tp4_fitq2 --concurrency=multiple --wide_rows=2048 --fitq2_dir=/opt/anemone/data_1214/fitq2_325 --model_alias=anemone --bind_address=127.0.0.1 --port=8437 --metrics=1 --temperature=0 --top_p=1 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone` | 3 |
+| `pp4_fitq2`, 2.60 map | `anemone serve --placement=pp4_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2 --model_alias=anemone --bind_address=127.0.0.1 --port=8477 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone` | 4 |
+| `pp4_fitq2`, 3.25 map | `anemone serve --placement=pp4_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2_325 --model_alias=anemone --bind_address=127.0.0.1 --port=8477 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --concurrency=single --wide_rows=2048 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone` | 5 |
+| `pp5_fitq2`, 2.60 map | `anemone serve --placement=pp5_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2 --model_alias=anemone --bind_address=127.0.0.1 --port=8477 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone` | 6 |
+| `pp5_fitq2`, 3.25 map | `anemone serve --placement=pp5_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2_325 --model_alias=anemone --bind_address=127.0.0.1 --port=8477 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --concurrency=balanced /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone` | 6 |
+| TP4_EXL3, 2.9 bpw | `anemone serve --placement=tp4_exl3 --exl3_unrated_map=1 --model_alias=anemone --bind_address=127.0.0.1 --port=8437 --metrics=1 --temperature=0 --top_p=1 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/model.exl3map` | 7 |
 
 What each profile sets. A word of the command wins over its profile:
 

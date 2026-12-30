@@ -6,8 +6,8 @@ DeepSeek-V4.1-Flash-1214 runs on TP4_FITQ2, PP4_FITQ2 and PP5_FITQ2 with either 
 routed experts from the folder. By default the other weights come from the original pack
 or official safetensors. No `.exl3map` is needed.
 
-`$DATA` holds `tokenizer.bin` and `original.anemone` for checkpoint 1214.
-`$MAP_260` and `$MAP_325` name [Morrowmake's 2.60 bpw](https://huggingface.co/Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw)
+The paths are examples. `/opt/anemone/data_1214` holds `tokenizer.bin` and `original.anemone` for checkpoint 1214.
+`/opt/anemone/data_1214/fitq2` and `/opt/anemone/data_1214/fitq2_325` are [Morrowmake's 2.60 bpw](https://huggingface.co/Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw)
 and [AdrienBrault's 3.25 bpw](https://huggingface.co/AdrienBrault/DeepSeek-V4.1-Flash-1214-FITQ2-3.25bpw) folders.
 The RTX PRO 6000 is visible as card 2 in these commands. Check your card numbers before starting.
 
@@ -56,12 +56,12 @@ starts per map, including the long-prompt layouts.
 
 | Preset | Full server command | Profile |
 | --- | --- | --- |
-| `tp4_fitq2`, 2.60 map | `anemone serve --placement=tp4_fitq2 --fitq2_dir=$MAP_260 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 $DATA/tokenizer.bin $DATA/original.anemone` | 1 |
-| `tp4_fitq2`, 3.25 map | `anemone serve --placement=tp4_fitq2 --concurrency=multiple --wide_rows=2048 --fitq2_dir=$MAP_325 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 $DATA/tokenizer.bin $DATA/original.anemone` | 2 |
-| `pp4_fitq2`, 2.60 map | `anemone serve --placement=pp4_fitq2 --fitq2_dir=$MAP_260 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 $DATA/tokenizer.bin $DATA/original.anemone` | 3 |
-| `pp4_fitq2`, 3.25 map | `anemone serve --placement=pp4_fitq2 --fitq2_dir=$MAP_325 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --concurrency=single --wide_rows=2048 $DATA/tokenizer.bin $DATA/original.anemone` | 4 |
-| `pp5_fitq2`, 2.60 map | `anemone serve --placement=pp5_fitq2 --fitq2_dir=$MAP_260 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 $DATA/tokenizer.bin $DATA/original.anemone` | 5 |
-| `pp5_fitq2`, 3.25 map | `anemone serve --placement=pp5_fitq2 --fitq2_dir=$MAP_325 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --concurrency=balanced $DATA/tokenizer.bin $DATA/original.anemone` | 5 |
+| `tp4_fitq2`, 2.60 map | `anemone serve --placement=tp4_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2 --model_alias=anemone --bind_address=127.0.0.1 --port=8477 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone` | 1 |
+| `tp4_fitq2`, 3.25 map | `anemone serve --placement=tp4_fitq2 --concurrency=multiple --wide_rows=2048 --fitq2_dir=/opt/anemone/data_1214/fitq2_325 --model_alias=anemone --bind_address=127.0.0.1 --port=8437 --metrics=1 --temperature=0 --top_p=1 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone` | 2 |
+| `pp4_fitq2`, 2.60 map | `anemone serve --placement=pp4_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2 --model_alias=anemone --bind_address=127.0.0.1 --port=8477 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone` | 3 |
+| `pp4_fitq2`, 3.25 map | `anemone serve --placement=pp4_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2_325 --model_alias=anemone --bind_address=127.0.0.1 --port=8477 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --concurrency=single --wide_rows=2048 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone` | 4 |
+| `pp5_fitq2`, 2.60 map | `anemone serve --placement=pp5_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2 --model_alias=anemone --bind_address=127.0.0.1 --port=8477 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone` | 5 |
+| `pp5_fitq2`, 3.25 map | `anemone serve --placement=pp5_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2_325 --model_alias=anemone --bind_address=127.0.0.1 --port=8477 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --concurrency=balanced /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone` | 5 |
 
 What each profile sets. A word of the command wins over its profile:
 
@@ -75,8 +75,8 @@ What each profile sets. A word of the command wins over its profile:
 
 ### Measured quality
 
-`$REFERENCE` is the golden dataset root, `$CASES` the file of case keys (one `set/id` per line)
-and `$OUT` a separate output directory for each capture.
+`/opt/anemone/golden_1214` is the golden dataset root, `/opt/anemone/cases.txt` the file of case keys (one `set/id` per line)
+and `/opt/anemone/capture_out` a separate output directory for each capture.
 
 30 December 2026, checkpoint 1214. Each cell gives mean KL in nats per position and
 top-1 agreement with the original weights for the same prompts. The reference differs
@@ -102,12 +102,12 @@ used checkpoint 1017 and a different map.
 
 | Preset | Full server command | Profile |
 | --- | --- | --- |
-| `tp4_fitq2`, 2.60 map | `anemone capture --exl3_expert_rotation=4 --tp_split_overlap=5 --routed_first=1 --pipeline_steps=1 --placement=tp4_fitq2 --fitq2_dir=$MAP_260 --capture_golden=$REFERENCE --capture_cases=$CASES --capture_out=$OUT --context_tokens=32768 $DATA/tokenizer.bin $DATA/original.anemone` | 1 |
-| `tp4_fitq2`, 3.25 map | `anemone capture --exl3_expert_rotation=4 --tp_split_overlap=5 --routed_first=1 --wide_rows=2048 --pipeline_steps=1 --rows=8 --card_memory_kept_free_mib=0 --tp_draft_layers=1 --placement=tp4_fitq2 --fitq2_dir=$MAP_325 --capture_golden=$REFERENCE --capture_cases=$CASES --capture_out=$OUT --context_tokens=32768 $DATA/tokenizer.bin $DATA/original.anemone` | 2 |
-| `pp4_fitq2`, 2.60 map | `anemone capture --placement=pp4_fitq2 --fitq2_dir=$MAP_260 --capture_golden=$REFERENCE --capture_cases=$CASES --capture_out=$OUT --context_tokens=32768 $DATA/tokenizer.bin $DATA/original.anemone` | 3 |
-| `pp4_fitq2`, 3.25 map | `anemone capture --wide_rows=2048 --placement=pp4_fitq2 --fitq2_dir=$MAP_325 --capture_golden=$REFERENCE --capture_cases=$CASES --capture_out=$OUT --context_tokens=32768 $DATA/tokenizer.bin $DATA/original.anemone` | 4 |
-| `pp5_fitq2`, 2.60 map | `anemone capture --placement=pp5_fitq2 --fitq2_dir=$MAP_260 --capture_golden=$REFERENCE --capture_cases=$CASES --capture_out=$OUT --context_tokens=32768 $DATA/tokenizer.bin $DATA/original.anemone` | 5 |
-| `pp5_fitq2`, 3.25 map | `anemone capture --placement=pp5_fitq2 --fitq2_dir=$MAP_325 --capture_golden=$REFERENCE --capture_cases=$CASES --capture_out=$OUT --context_tokens=32768 $DATA/tokenizer.bin $DATA/original.anemone` | 5 |
+| `tp4_fitq2`, 2.60 map | `anemone capture --exl3_expert_rotation=4 --tp_split_overlap=5 --routed_first=1 --pipeline_steps=1 --placement=tp4_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2 --capture_golden=/opt/anemone/golden_1214 --capture_cases=/opt/anemone/cases.txt --capture_out=/opt/anemone/capture_out --context_tokens=32768 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone` | 1 |
+| `tp4_fitq2`, 3.25 map | `anemone capture --exl3_expert_rotation=4 --tp_split_overlap=5 --routed_first=1 --wide_rows=2048 --pipeline_steps=1 --rows=8 --card_memory_kept_free_mib=0 --tp_draft_layers=1 --placement=tp4_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2_325 --capture_golden=/opt/anemone/golden_1214 --capture_cases=/opt/anemone/cases.txt --capture_out=/opt/anemone/capture_out --context_tokens=32768 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone` | 2 |
+| `pp4_fitq2`, 2.60 map | `anemone capture --placement=pp4_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2 --capture_golden=/opt/anemone/golden_1214 --capture_cases=/opt/anemone/cases.txt --capture_out=/opt/anemone/capture_out --context_tokens=32768 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone` | 3 |
+| `pp4_fitq2`, 3.25 map | `anemone capture --wide_rows=2048 --placement=pp4_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2_325 --capture_golden=/opt/anemone/golden_1214 --capture_cases=/opt/anemone/cases.txt --capture_out=/opt/anemone/capture_out --context_tokens=32768 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone` | 4 |
+| `pp5_fitq2`, 2.60 map | `anemone capture --placement=pp5_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2 --capture_golden=/opt/anemone/golden_1214 --capture_cases=/opt/anemone/cases.txt --capture_out=/opt/anemone/capture_out --context_tokens=32768 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone` | 5 |
+| `pp5_fitq2`, 3.25 map | `anemone capture --placement=pp5_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2_325 --capture_golden=/opt/anemone/golden_1214 --capture_cases=/opt/anemone/cases.txt --capture_out=/opt/anemone/capture_out --context_tokens=32768 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone` | 5 |
 
 What each profile sets. A word of the command wins over its profile:
 

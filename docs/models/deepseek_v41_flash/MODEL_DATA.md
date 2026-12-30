@@ -173,7 +173,11 @@ The full wrapper was not executed end to end on the reference workstation:
 available NVMe space permitted the original-pack slice instead of a second full pack.
 
 ```sh
-# All paths below are absolute, stable paths on your data volume.
+# Examples: put your own absolute, stable paths in their place. DATA must exist, its named outputs must not.
+PYTHON=/mnt/fastdisk/model-data-venv/bin/python
+OFFICIAL=/opt/anemone/official_1017
+EXL3=/opt/anemone/exl3_1017
+DATA=/opt/anemone/data
 export CUDA_VISIBLE_DEVICES= PYTHONDONTWRITEBYTECODE=1 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
 "$PYTHON" tools/convert/front_end_tables.py write "$OFFICIAL/tokenizer.json" "$DATA/tokenizer.bin"
 "$PYTHON" tools/convert/make_pack.py convert "$OFFICIAL" "$DATA/original.anemone" --reference "$OFFICIAL" --jobs 2
@@ -182,8 +186,8 @@ export CUDA_VISIBLE_DEVICES= PYTHONDONTWRITEBYTECODE=1 HF_HUB_OFFLINE=1 TRANSFOR
 "$PYTHON" tools/models/deepseek_v41_flash/convert/make_virtual_pack.py --native "$DATA/original.anemone" --hybrid "$DATA/hybrid" --exl3-config "$EXL3/quantization_config.json" --quality-established "LibertAIDAI/DeepSeek-V4.1-Flash-1017-EXL3-2.9bpw @ 0be63c33, TP4_EXL3's default map: qualified by the release gates' TP4_EXL3 identity checks (RELEASE_NOTES.md) and its golden metrics (docs/results/GOLDEN_METRICS.md)" --output "$DATA/model.exl3map"
 ```
 
-For these individual commands, set `OFFICIAL`, `EXL3` and `DATA` to your selected
-source and output directories. `DATA` must exist and its named outputs must not.
+`OFFICIAL` is the folder of the official weights, `EXL3` the folder of the EXL3 weights, `DATA` the output folder and
+`PYTHON` the [model-data environment's](#cpu-environment-and-storage-budget) Python.
 `make_pack.py` imports `kernel_layouts.py`, `front_end_tables.py` and
 `engram_tables.py` from its own directory. It reads every safetensors file in
 sorted filename order, derives tokenizer and Engram constants, lays out native
@@ -366,6 +370,8 @@ disk below. Nothing is downloaded.
 3.4 GB at K2)
 
 ```sh
+ROWS=/opt/anemone/rows  # an example
+OWN=/opt/anemone/own_exl3  # an example
 make encoders
 OPENBLAS_NUM_THREADS=8 "$PYTHON" tools/models/deepseek_v41_flash/convert/exl3_ldlq.py --pack "$DATA/original.anemone" \
     --rows-dir "$ROWS" --out "$OWN" --library build/encoders/libexl3_encode.so --widths 0-39:3,18-22:2 \
@@ -585,6 +591,7 @@ into scratch and compared their outputs with the checked-in headers (the command
 below require an existing `SCRATCH` directory):
 
 ```sh
+SCRATCH=/tmp/anemone_vision  # an example
 python3 tools/models/deepseek_v41_flash/vision/embed_vision_gemm_policy.py tools/models/deepseek_v41_flash/vision/fixtures/gemm_policy.json "$SCRATCH/vision_gemm_policy.h"
 python3 tools/models/deepseek_v41_flash/vision/embed_vision_rope_corrections.py tools/models/deepseek_v41_flash/vision/fixtures/rope_correction.hex "$SCRATCH/vision_rope_corrections.h"
 cmp generated/models/deepseek_v41_flash/vision/ds41f_vision_gemm_splits.inc "$SCRATCH/vision_gemm_policy.h"

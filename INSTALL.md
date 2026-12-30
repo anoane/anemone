@@ -125,15 +125,15 @@ general drop-in TP flag. TP5 remains refused in this main snapshot.
 
 ## Serving commands
 
-For checkpoint 1214, set `$DATA` to the directory containing `tokenizer.bin` and `original.anemone`.
-Set `$MAP_260` to Morrowmake's 2.60 bpw folder or `$MAP_325` to AdrienBrault's 3.25 bpw
-folder. Start one of the following servers, with the card numbers above.
+The paths are examples: put your own in their place. For checkpoint 1214, `/opt/anemone/data_1214` holds `tokenizer.bin`
+and `original.anemone`, `/opt/anemone/data_1214/fitq2` is Morrowmake's 2.60 bpw folder and
+`/opt/anemone/data_1214/fitq2_325` AdrienBrault's 3.25 bpw folder. Start one of the following servers, with the card numbers above.
 
 ```sh
-CUDA_DEVICE_ORDER=PCI_BUS_ID anemone serve --placement=tp4_fitq2 --fitq2_dir="$MAP_260" --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 "$DATA/tokenizer.bin" "$DATA/original.anemone"
-CUDA_DEVICE_ORDER=PCI_BUS_ID anemone serve --placement=tp4_fitq2 --concurrency=multiple --exactness=fast --wide_rows=2048 --prefill_join_tail=0 --prefill_fast_math=17 --fitq2_dir="$MAP_325" --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 "$DATA/tokenizer.bin" "$DATA/original.anemone"
-CUDA_DEVICE_ORDER=PCI_BUS_ID anemone serve --placement=pp4_fitq2 --fitq2_dir="$MAP_260" --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --wide_rows=2048 --prefill_fast_math=1 "$DATA/tokenizer.bin" "$DATA/original.anemone"
-CUDA_DEVICE_ORDER=PCI_BUS_ID anemone serve --placement=pp5_fitq2 --fitq2_dir="$MAP_325" --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --concurrency=balanced --wide_rows=2048 --prefill_fast_math=1 "$DATA/tokenizer.bin" "$DATA/original.anemone"
+CUDA_DEVICE_ORDER=PCI_BUS_ID anemone serve --placement=tp4_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone
+CUDA_DEVICE_ORDER=PCI_BUS_ID anemone serve --placement=tp4_fitq2 --concurrency=multiple --exactness=fast --wide_rows=2048 --prefill_join_tail=0 --prefill_fast_math=17 --fitq2_dir=/opt/anemone/data_1214/fitq2_325 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone
+CUDA_DEVICE_ORDER=PCI_BUS_ID anemone serve --placement=pp4_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --wide_rows=2048 --prefill_fast_math=1 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone
+CUDA_DEVICE_ORDER=PCI_BUS_ID anemone serve --placement=pp5_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2_325 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --concurrency=balanced --wide_rows=2048 --prefill_fast_math=1 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone
 ```
 
 On PP4_FITQ2 and PP5_FITQ2 the fast preset gives `--wide_rows=2048 --prefill_fast_math=1`.

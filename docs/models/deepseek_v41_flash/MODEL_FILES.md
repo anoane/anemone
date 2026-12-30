@@ -28,14 +28,14 @@ storage and Engram profiles, session snapshots ([USAGE.md](../../USAGE.md)).
 
 ## Serving without a pack
 
-Set `$DATA` to the directory holding `tokenizer.bin` and `$OFFICIAL` to the 1214 snapshot.
-For the FITQ 2.0 starts, `$FITQ2` names Morrowmake's 2.60 bpw or AdrienBrault's 3.25 bpw folder.
+The paths are examples: `/opt/anemone/data_1214` holds `tokenizer.bin`, `/opt/anemone/data_1214/official` is the 1214 snapshot.
+For the FITQ 2.0 starts, `/opt/anemone/data_1214/fitq2` is Morrowmake's 2.60 bpw or AdrienBrault's 3.25 bpw folder.
 
 ```sh
-anemone serve --placement=pp5 --model_dir="$DATA" --safetensors_dir="$OFFICIAL"
-anemone serve --placement=pp5_fitq2 --model_dir="$DATA" --safetensors_dir="$OFFICIAL" --fitq2_dir="$FITQ2"
-anemone serve --placement=pp4_fitq2 --model_dir="$DATA" --safetensors_dir="$OFFICIAL" --fitq2_dir="$FITQ2"
-anemone serve --placement=tp4_fitq2 --model_dir="$DATA" --safetensors_dir="$OFFICIAL" --fitq2_dir="$FITQ2"
+anemone serve --placement=pp5 --model_dir=/opt/anemone/data_1214 --safetensors_dir=/opt/anemone/data_1214/official
+anemone serve --placement=pp5_fitq2 --model_dir=/opt/anemone/data_1214 --safetensors_dir=/opt/anemone/data_1214/official --fitq2_dir=/opt/anemone/data_1214/fitq2
+anemone serve --placement=pp4_fitq2 --model_dir=/opt/anemone/data_1214 --safetensors_dir=/opt/anemone/data_1214/official --fitq2_dir=/opt/anemone/data_1214/fitq2
+anemone serve --placement=tp4_fitq2 --model_dir=/opt/anemone/data_1214 --safetensors_dir=/opt/anemone/data_1214/official --fitq2_dir=/opt/anemone/data_1214/fitq2
 ```
 
 The folder is read, never written. At startup the engine reads the 48 files' headers, checks `config.json`, every
