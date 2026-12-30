@@ -63,9 +63,10 @@ static uint32_t head_refusal(const char *bytes, struct server_head *head,
 	static const char *const paths[] = {
 		"/health",	     "/v1/models",    "/v1/chat/completions",
 		"/v1/anemone/stats", "/v1/responses", "/metrics",
-		"/v1/messages"
+		"/v1/messages",	     "/load",	      "/v1/chat/completions/render"
 	}; /* by route */
-	static const char *const methods[] = { "GET",  "GET", "POST", "GET",
+	static const char *const methods[] = { "GET",  "GET", "POST",
+					       "GET",  "POST", "GET",
 					       "POST", "GET", "POST" };
 	const char *const fields_end =
 		bytes + head->head_byte_count - LINE_END_BYTES;
@@ -244,12 +245,13 @@ static uint32_t head_refusal(const char *bytes, struct server_head *head,
 	   !is_named(bytes, (size_t)(method_end - bytes), methods[route]) ?
 						       HTTP_METHOD_NOT_ALLOWED :
 	   (route == CHAT_ROUTE_COMPLETIONS || route == CHAT_ROUTE_RESPONSES ||
-	    route == CHAT_ROUTE_MESSAGES) &&
+	    route == CHAT_ROUTE_MESSAGES || route == CHAT_ROUTE_RENDER) &&
 			   !has_length && !head->is_chunked ?
 						       HTTP_LENGTH_REQUIRED :
 	   route == CHAT_ROUTE_MESSAGES && !has_version ? HTTP_BAD_REQUEST :
 	   route != CHAT_ROUTE_COMPLETIONS && route != CHAT_ROUTE_RESPONSES &&
 			   route != CHAT_ROUTE_MESSAGES &&
+			   route != CHAT_ROUTE_RENDER &&
 			   (head->body_byte_count != 0 || head->is_chunked) ?
 							  HTTP_BAD_REQUEST :
 							  0;

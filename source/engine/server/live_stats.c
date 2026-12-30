@@ -42,9 +42,9 @@
 /* v0.0.5-alpha's 74760, its records' prompt formats and schemas and the elastic pool's counters, its growing reserve's
  * five with them, the constrained answers' three, the shared beginnings' two, the lost prefixes' two, the failed saves'
  * one, the request preparations' two, each card's two of the pool, the BATCH menu's ninth and tenth form, the steps of
- * two to four sessions, those of two slabs and their omitted proposals, and the rounds in several steps and their void
- * steps: each snapshot is copied whole */
-#define SNAPSHOT_MOST_BYTES 75512u
+ * two to four sessions, those of two slabs and their omitted proposals, the rounds in several steps and their void
+ * steps, and the render requests' two: each snapshot is copied whole */
+#define SNAPSHOT_MOST_BYTES 75528u
 
 _Static_assert(sizeof(struct live_request_record) <=
 			       REQUEST_RECORD_MOST_BYTES &&
@@ -963,6 +963,9 @@ result_status live_stats_json_entry(const struct live_snapshot *snapshot,
 	real(&global, "request_prepare_longest_ms",
 	     snapshot->request_prepare_longest_seconds *
 		     MILLISECONDS_PER_SECOND);
+	integer(&global, "render_requests", snapshot->render_requests);
+	real(&global, "render_ms",
+	     snapshot->render_seconds * MILLISECONDS_PER_SECOND);
 	integer(&global, "pool_reserve_steps", engine->pool_extensions);
 	integer(&global, "pool_sessions_paused", engine->pool_pauses);
 	integer(&global, "pool_sessions_resumed", engine->pool_resumes);

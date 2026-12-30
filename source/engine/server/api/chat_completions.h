@@ -123,7 +123,9 @@ enum chat_route {
 	CHAT_ROUTE_STATS,
 	CHAT_ROUTE_RESPONSES,
 	CHAT_ROUTE_METRICS,
-	CHAT_ROUTE_MESSAGES
+	CHAT_ROUTE_MESSAGES,
+	CHAT_ROUTE_LOAD,
+	CHAT_ROUTE_RENDER
 };
 
 enum http_status {
@@ -274,6 +276,11 @@ void chat_refusal_write(struct byte_buffer *output,
 void chat_listing_write(struct byte_buffer *output, uint32_t route,
 			const char *model_name, const char *model_alias,
 			int64_t created_seconds, uint32_t context_token_limit);
+/* The response of GET /load, {"server_load": requests}, in output, which it empties first. */
+void chat_load_write(struct byte_buffer *output, uint32_t requests);
+/* The response of POST /v1/chat/completions/render, {"token_ids":[...]}, in output, which it empties first. */
+void chat_render_write(struct byte_buffer *output, const uint32_t *token_ids,
+		       uint32_t token_count);
 /* An answer: begin (a stream's head and first chunk), the bytes of each generated token (none for the end token; true
  * when a stop string ended the answer), finish with "stop" or "length", or fail (alone, or with the engine). */
 void chat_answer_begin(struct chat_answer *answer,

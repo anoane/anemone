@@ -67,7 +67,7 @@ struct live_request_record {
 };
 
 /* Lifetime completed totals plus current requests at snapshot time. Removed usernames retain their totals.
- * Served counts successful generation commands, refused counts HTTP refusals with a known identity.
+ * Served counts successful generation commands, refused counts HTTP refusals with a known identity, renders excluded.
  * Unknown credentials are counted only in the existing global refused_auth counter. */
 struct live_user {
 	char user[SERVER_USER_BYTES];
@@ -112,8 +112,11 @@ struct live_snapshot {
 	double pool_held_seconds;
 	uint64_t snapshot_saves_failed; /* the session store's (server_sessions.c), each with its line on stderr */
 	/* Reading, rendering and encoding of chat requests on the server's thread, which sends no stream meanwhile: in
-	 * all, and the longest of them. */
+	 * all, and the longest of them or of the renders below. */
 	double request_prepare_seconds, request_prepare_longest_seconds;
+	/* The same work for POST /v1/chat/completions/render, which request_prepare_seconds leaves out */
+	uint64_t render_requests;
+	double render_seconds;
 	/* server_prefix.c's: beginnings run once for several prompts, and requests that waited for one */
 	uint64_t shared_prefixes, shared_prefix_waits;
 	/* prompts that began cold though an idle slot had run more of their first tokens than kept_lag, and those

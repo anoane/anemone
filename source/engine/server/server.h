@@ -6,7 +6,7 @@
  * Contract:
  *   - HTTP/1.1 (1.0 taken too) on one listening socket of a numeric IPv4 or IPv6 address, one request a connection.
  *     GET /health (503 once the engine failed), GET /v1/models, GET /v1/anemone/stats, optional GET /metrics
- * (docs/METRICS.md),     POST /v1/chat/completions; another path is 404,
+ * (docs/METRICS.md),     GET /load, POST /v1/chat/completions and its /render; another path is 404,
  *     another method 405.
  *   - A head is CRLF lines of printable ASCII (a tab inside a value), at most SERVER_MOST_HEAD_BYTES (431) and
  *     SERVER_MOST_HEAD_FIELDS fields; HTTP/1.1 names its Host once; a POST has one Content-Length, at most
@@ -61,6 +61,11 @@
  *   - session_save_tokens (zero/default 1024), session_load_tokens (zero/default 256), and
  *     session_idle_save_seconds (zero/default 120) control the snapshot policy. A continuing prefix preserves its
  *     already-saved count. Snapshot files (v5) keep the complete namespace; files of older versions stay untouched.
+ *   - GET /load is {"server_load": N}, the requests in flight (server_requests_in_flight), whatever --metrics says.
+ *   - POST /v1/chat/completions/render takes a chat request's body and answers {"token_ids":[...]}, the ids that
+ *     request's prompt has when served: one function reads, renders and encodes for both. It never waits, starts no
+ *     engine work and takes no slot, so a full queue does not refuse it; it does not use the tokenizer
+ *     entries. A request with images is 400: its ids are known only once the images are prepared.
  *   - POST /v1/responses is stateless: full plaintext input, instructions and function tools map to the same
  *     Chat renderer and native decoder; store:false is the only storage mode. previous_response_id and
  *     conversation restoration are refused. SSE uses Responses item/text/function events and a terminal

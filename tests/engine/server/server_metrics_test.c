@@ -543,7 +543,8 @@ static void test_parity_review(void)
 	       "review 11: method mismatch has instrumentator handler none");
 	static const char *const excluded[] = { "/metrics", "/health",
 						"/load",    "/ping",
-						"/version", "/server_info" };
+						"/version", "/server_info",
+						"/v1/chat/completions/render" };
 	const uint64_t count_before =
 		server->metrics.http_count[METRICS_HTTP_HANDLERS - 1u];
 	for (uint32_t index = 0; index < sizeof(excluded) / sizeof(excluded[0]);

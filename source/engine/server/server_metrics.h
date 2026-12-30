@@ -108,6 +108,9 @@ void server_metrics_calls(struct http_server *server,
 MUST_CHECK result_status server_metrics_process(struct byte_buffer *output);
 MUST_CHECK result_status server_metrics_text(struct http_server *server,
 					     struct byte_buffer *output);
+/* The requests in flight, GET /load's number, with metrics or without: those that wait, those a slot runs and those
+ * whose images are being prepared. Poll thread. */
+uint32_t server_requests_in_flight(const struct http_server *server);
 /* Pure renderer for private immutable snapshots; production caller is the single HTTP poller. */
 MUST_CHECK result_status server_metrics_render(const struct http_server *server,
 					       const struct engine_stats *engine,

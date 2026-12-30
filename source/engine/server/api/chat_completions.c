@@ -1062,7 +1062,8 @@ void chat_refusal_write(struct byte_buffer *output,
 					   "\r\n" :
 	     status != HTTP_METHOD_NOT_ALLOWED ? "" :
 	     (route == CHAT_ROUTE_COMPLETIONS ||
-	      route == CHAT_ROUTE_RESPONSES) ?
+	      route == CHAT_ROUTE_RESPONSES ||
+	      route == CHAT_ROUTE_RENDER) ?
 						 "Allow: POST\r\n" :
 						 "Allow: GET\r\n");
 }
@@ -1102,6 +1103,28 @@ void chat_listing_write(struct byte_buffer *output, uint32_t route,
 	    byte_buffer_text(output, "]}\n");
     }
     head_put(output, HTTP_OK, "");
+}
+
+void chat_load_write(struct byte_buffer *output, uint32_t requests)
+{
+	body_begin(output);
+	byte_buffer_text(output, "{\"server_load\": ");
+	byte_buffer_number(output, requests);
+	byte_buffer_text(output, "}");
+	head_put(output, HTTP_OK, "");
+}
+
+void chat_render_write(struct byte_buffer *output, const uint32_t *token_ids,
+		       uint32_t token_count)
+{
+	body_begin(output);
+	byte_buffer_text(output, "{\"token_ids\":[");
+	for (uint32_t index = 0; index < token_count; index++) {
+		byte_buffer_text(output, index == 0 ? "" : ",");
+		byte_buffer_number(output, token_ids[index]);
+	}
+	byte_buffer_text(output, "]}");
+	head_put(output, HTTP_OK, "");
 }
 
 /* ---- the answer -------------------------------------------------------------------------------------------- */
