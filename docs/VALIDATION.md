@@ -99,6 +99,20 @@ the first eight digits of its SHA-256.
 - **A lone writer whom others visit** on plain PP5: 140 visits beside four answers of 2,048 tokens, 170 of 170 texts the
   same as alone, 773 void steps met.
 
+Measured later on 30 December 2026 with the same executable, after the release; no program changed:
+
+- **The ten boot scripts** of [PRESETS.md](PRESETS.md), each with both maps: every start was up after 34 to 62 s with the
+  sessions of 1M that page lists, answered a question and stopped cleanly. `systemd-analyze verify` took every unit.
+- **First tokens** at ten prompt lengths from 40 to 60,000 tokens for all twenty starts: two starts of the server, three
+  prompts a length in each, none read before, temperature 0. No request reported a reused token, and the second start gave
+  the texts of the first.
+- **Writing** with one to 18 users, the MIA benchmark with one to eight and Fraser's prompt, on the same twenty starts.
+- **The logits of all twenty starts** on golden 54, the 28 long prompts and 54 other long prompts, against the original
+  weights: the tables are in [PRESETS.md](PRESETS.md#quality-against-the-original-weights). `--tp_sum_card` alone gives the
+  scores of the four cards alone, and on PP4_FITQ2 the long-prompt layout those of the fast setting.
+- **The commands** the servers of all these runs ran with, as the runs wrote them down:
+  [BENCHMARK_COMMANDS.md](BENCHMARK_COMMANDS.md).
+
 ## v0.0.23-beta
 
 The v0.0.23-beta release executable, built from source `9a10547ec45fc77592afa43a30ec61b3f21db827`, has SHA256:

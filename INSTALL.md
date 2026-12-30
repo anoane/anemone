@@ -148,6 +148,9 @@ serve does not take generate's messages file.
 
 ## systemd example
 
+For checkpoint 1214 with a FITQ 2.0 folder [tools/serving/boot/](tools/serving/boot) writes and enables the unit for you, one
+script a preset: see [PRESETS.md](docs/PRESETS.md#start-one-now-and-at-every-boot). The example below is for the original pack.
+
 This unit is **not run in the snapshot test**. It assumes you installed the
 binary and original pack into the layout above and chose the bounded reference
 profile deliberately. Adapt capacity and the admitted recipe for actual use.

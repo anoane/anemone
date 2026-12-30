@@ -430,6 +430,12 @@ Settings notes:
 
 ### PP5 and the map splits on checkpoint 1214 (v0.0.24-beta)
 
+**All tables of the FITQ 2.0 presets, and a boot script for each, are in [docs/PRESETS.md](docs/PRESETS.md):** TP4_FITQ2 on four
+cards, with the fast setting, with the RTX PRO 6000 and with both, PP4_FITQ2 and PP5_FITQ2, on both maps. It has prompts from 40 to
+60,000 tokens, one to 18 users, the MIA and Fraser benchmarks, the quality against the original weights and every option
+that fast sets. [docs/BENCHMARK_COMMANDS.md](docs/BENCHMARK_COMMANDS.md) has the full server command behind every table. This page
+compares the release with v0.0.23-beta.
+
 **Prompts on TP4_FITQ2 gain most** (tok/s, v0.0.23-beta in brackets). A cold prompt of 60K tokens with the 2.60 map is
 read at 6,169 (5,310) on the four CMP cards, at 6,949 with an RTX PRO 6000 beside them and the same answers, and at
 10,052 with `--exactness=fast` as well, which changes answers a little
@@ -755,6 +761,8 @@ that is needed, every linter clean, long testing on all four builds, and evidenc
 ## Repository guide
 
 - [Documentation index](docs/README.md): public guides and results.
+- [FITQ 2.0 presets](docs/PRESETS.md): boot scripts, fast against usual, every table.
+- [Benchmark commands](docs/BENCHMARK_COMMANDS.md): the full server command behind every table.
 - [Development](docs/DEVELOPMENT.md): checks, generators and source layout.
 - [Tools](tools/README.md): source programs, dependencies and examples.
 - [Release notes](RELEASE_NOTES.md): version scope and known limits.

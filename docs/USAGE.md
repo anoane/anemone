@@ -419,6 +419,9 @@ anemone generate --model_dir=/mnt/fastdisk/anemone-model-data-v1/data messages.j
 
 ### Four CMP 170HX and an RTX PRO 6000: the fastest start
 
+[PRESETS.md](PRESETS.md) has a boot script for these starts and the newest measurements of all ten FITQ 2.0 presets, on both
+maps. The figures here are from the days before the release.
+
 Use the 2.60 bpw map. Here the RTX PRO 6000 is visible as card 2. Give its number on your machine.
 Leave it free for the server.
 
