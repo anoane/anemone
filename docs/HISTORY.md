@@ -68,8 +68,8 @@ the FITQ 2.0 folders is in the release notes ([2.60](../RELEASE_NOTES.md#new-in-
 [3.25](../RELEASE_NOTES.md#new-in-v0022-beta)).
 
 The prompts are pieces of C source that no server had read before. A prompt's tok/s is its tokens over the time to its
-first token. Decode counts behind the first token: a story of 256 tokens with thinking on, a C program of 256 and an
-explanation of 400 with it off. The draft helps least in stories, so compare a row with the same text only.
+first token. Decode counts behind the first token: a story of 256 tokens, a C program of 256 and an
+explanation of 400, all with thinking off. The draft helps least in stories, so compare a row with the same text only.
 
 Several users are counted in two ways. **The whole answers:** 256 tokens each, from the first token of any user to the
 last of all, so it holds the start and the end, where some wait or have finished. This is the count of v0.0.21-beta's

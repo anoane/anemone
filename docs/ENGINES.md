@@ -14,7 +14,6 @@ an RTX PRO 6000 limited to 400 W. It stands beside [Anemone's five-card starts](
 
 - \* Anemone on the original weights (PP5): the ten prompt lengths, quality and some numbers of users are in progress.
 - \* The same four-card tests with 250 W a card are in progress.
-- \* The stories: Anemone's figures are with thinking on, the other two engines' with thinking off. Anemone's will be repeated with thinking off.
 
 On this page:
 
@@ -210,7 +209,7 @@ TF_X3_COPY_CAP=5
 
 ### Writing, alone and together
 
-"All writing" is five seconds in the middle, while everybody writes. The other rows count whole answers, from the first token of any user to the last of all. "Not served": more users than sessions, the others wait in line. Anemone's stories are written with thinking on, TensorFold's with thinking off\*; programs and explanations with thinking off on both.
+"All writing" is five seconds in the middle, while everybody writes. The other rows count whole answers, from the first token of any user to the last of all. "Not served": more users than sessions, the others wait in line. Every engine writes with thinking off.
 
 | Tokens a second, together | TP4_FITQ2 | TP4_FITQ2, fast | PP4_FITQ2 | PP4_FITQ2, fast | PP4_FITQ2, long prompts | TensorFold |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -748,7 +747,7 @@ RAYON_NUM_THREADS=16
 
 ### Writing, alone and together
 
-"All writing" is five seconds in the middle, while everybody writes. The other rows count whole answers, from the first token of any user to the last of all. "Not served": more users than sessions, the others wait in line. Anemone's stories are written with thinking on, MoNaiZi-170HX's with thinking off\*; programs and explanations with thinking off on both.
+"All writing" is five seconds in the middle, while everybody writes. The other rows count whole answers, from the first token of any user to the last of all. "Not served": more users than sessions, the others wait in line. Every engine writes with thinking off.
 
 | Tokens a second, together | MoNaiZi-170HX | PP5, original weights | TP4_FITQ2 + PRO | TP4_FITQ2 + PRO, fast | PP5_FITQ2 | PP5_FITQ2, fast | PP5_FITQ2, long prompts |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -996,8 +995,10 @@ RAYON_NUM_THREADS=16
 
 - One engine at a time, nothing else on the cards. Before every start of TensorFold the kit checked that the four cards were limited to 150 W and
   could reach each other.
-- The clients and the texts are the same for all three, at temperature 0 with thinking off, except one user's story and the stories of several
-  users on Anemone, which are written with thinking on.
+- The clients and the texts are the same for all three, at temperature 0 with thinking off. An earlier version of this page said
+  that Anemone's stories were written with thinking on. That was wrong: their texts have no thinking, and a second run that asks for thinking off in
+  every request gave the same texts at the same speed. Its figures are within 2 % of those above, except four programs at once on PP4_FITQ2,
+  520.1 tokens a second in the first run and 500.1 in the second.
 - First tokens: three prompts a length in each of two starts, no reuse of earlier prompts (Anemone `--prefix_reuse=0`, TensorFold
   `TF_DSV41_SESSIONS=0`; MoNaiZi-170HX reported none). A figure is the mean of the two starts' medians.
 - In brackets, the prompt's tokens a second are its own tokens divided by the wait for its first token. The "60K" prompt beside writers has 60,298 tokens in the first round and 62,167 in the second; its rate uses their mean.

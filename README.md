@@ -490,8 +490,8 @@ What each profile sets. A word of the command wins over its profile:
 
 ### Writing for one or several users
 
-Rates are in **tok/s** after the first token. One user writes a story with thinking on, or a C program or a
-prose explanation with thinking off. The limits are 256 tokens for stories and programs and 400 for explanations. Each column
+Rates are in **tok/s** after the first token. One user writes a story, a C program or a
+prose explanation, all with thinking off. The limits are 256 tokens for stories and programs and 400 for explanations. Each column
 with several users counts all their stories from the first token of any user to the last of all.
 The [full writing tables](docs/PRESETS.md#writing-alone-and-with-several-users) also measure five seconds
 while everyone is writing. Draft acceptance varies with the text, so compare like tasks.
@@ -856,7 +856,7 @@ The four-card results above use a limit of 150 W per CMP. The same tests at 250 
 [Morrowmake's recipe](https://github.com/Morrowmake/DeepSeek-V4.1-Flash-1214-4x170HX-FITQ2-TensorFold), measured on 30 December 2026 on
 the same four cards at 150 W with the same 2.60 bpw map at 1M. Best figure of a row in bold. TensorFold reads prompts faster and takes more users.
 Anemone writes stories and programs faster for one to four users and keeps writing while a long prompt is read.
-Anemone's stories are written with thinking on, TensorFold's with thinking off\*.
+Both write with thinking off.
 [ENGINES.md](docs/ENGINES.md) has every length, every number of users, MIA, quality, the five-card starts and what differs between the two.
 
 | Four cards at 150 W, 2.60 map | TP4_FITQ2 | TP4_FITQ2, fast | PP4_FITQ2 | PP4_FITQ2, fast | PP4_FITQ2, long prompts | TensorFold |
@@ -985,7 +985,7 @@ TF_X3_COPY_CAP=5
 on the same four cards at 150 W and the PRO at 400 W with DeepSeek's original weights at 1M. The fair partner is PP5 with the same weights:
 MoNaiZi-170HX reads prompts faster and is faster for one user, Anemone is faster from two users on and keeps writing while a long prompt is read. The FITQ2 starts
 use the smaller 2.60 bpw map, which loses some quality. The original weights do not fit on four of these cards, so a patch of ours puts part of the experts on the PRO, and its figures
-carry the price of that. Anemone's stories are written with thinking on, MoNaiZi-170HX's with thinking off\*. Best figure of a row in bold.
+carry the price of that. Both write with thinking off. Best figure of a row in bold.
 
 | Four cards at 150 W and the PRO at 400 W | MoNaiZi-170HX | PP5, original weights | TP4_FITQ2 + PRO | TP4_FITQ2 + PRO, fast | PP5_FITQ2 | PP5_FITQ2, long prompts |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
