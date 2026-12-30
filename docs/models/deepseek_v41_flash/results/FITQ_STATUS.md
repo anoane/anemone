@@ -119,8 +119,8 @@ What each profile sets. A word of the command wins over its profile:
 
 </details>
 
-\* outdated or in progress on 30 December 2026. Four CMP cards at 250 W are being measured. The current TP4_EXL3 map is
-LibertAIDAI's 2.9 bpw map. Another public map is being chosen.
+\* outdated or in progress on 31 December 2026: the current TP4_EXL3 map is LibertAIDAI's 2.9 bpw map, and another public
+map is being chosen. [POWER.md](../../../POWER.md) has the four CMP cards at 250 W beside 150 W.
 
 `TP4_A4NX`, `PP5_A4NX` and `TP4_FITQ` still exist in this release and will be removed. See [HISTORY.md](../../../HISTORY.md).
 

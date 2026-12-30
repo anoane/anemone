@@ -470,9 +470,8 @@ What each profile sets. A word of the command wins over its profile:
 
 </details>
 
-\* outdated or in progress on 30 December 2026. New runs cover original PP5 at the ten prompt
-lengths and in quality, both usual and fast, and four CMP cards at 250 W. The current TP4_EXL3 map is
-LibertAIDAI's 2.9 bpw map. Another public map is being chosen.
+\* outdated or in progress on 31 December 2026: the current TP4_EXL3 map is LibertAIDAI's 2.9 bpw map, and another public
+map is being chosen. [POWER.md](../../POWER.md) has the four CMP cards at 250 W beside 150 W.
 Use `--exl3_unrated_map=1` for that 1214 EXL3 map. The EXL3 commands above and the guard below use 1017.
 
 ### Separate EXL3 prompt-chunk guard

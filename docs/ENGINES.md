@@ -10,9 +10,7 @@ the same four CMP 170HX at 150 W, with the same model (DeepSeek-V4.1-Flash-1214)
 [MoNaiZi-170HX](https://github.com/ZackO2o/MoNaiZi-170HX), Zack's engine in Rust, ran on the same day with the original weights, on the same four cards and
 an RTX PRO 6000 limited to 400 W. It stands beside [Anemone's five-card starts](#five-cards-with-the-rtx-pro-6000).
 
-`*` marks what is still in progress or out of date:
-
-- \* The same four-card tests with 250 W a card are in progress.
+Anemone's four-card presets at 250 W a card are in [POWER.md](POWER.md).
 
 On this page:
 

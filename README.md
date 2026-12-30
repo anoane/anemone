@@ -282,7 +282,6 @@ In the tables, **TP4**, **TP4 + PRO**, **PP4** and **PP5** beside a map name mea
 `*` on this page:
 
 - **EXL3\***: another map is being chosen for it, so these rows will be replaced.
-- **250 W per CMP card** is in progress\*.
 - **Curtis\*, Morrow\*, GNmac\*** in the engine comparison are out of date: November 2026, checkpoint 1017.
 
 A dash means no measurement is available. “Full” means the requested users would exceed the available sessions.
@@ -893,7 +892,62 @@ loss in parentheses.
 
 ### Four CMP cards at 150 W and 250 W
 
-The four-card results above use a limit of 150 W per CMP. The same tests at 250 W per card are in progress*.
+The limit is per CMP 170HX. The PRO does no work in either run. The two waits are for the first token of a cold prompt. The writing columns give tok/s for one story, four stories together, one structured MIA answer and one Fraser answer. [POWER.md](docs/POWER.md) has every prompt length, every number of users and the full command, profile and environment of every server.
+
+| Preset | W | 2,000 tokens, ms (tok/s) | 60,000 tokens, ms (tok/s) | Story | Four | MIA | Fraser |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| TP4 2.60 | 150 | 794 (2,519) | 9,724 (6,170) | 151.1 | 351.2 | 418.1 | 311.8 |
+| TP4 2.60 | 250 | 761 (2,627) | 8,803 (6,816) | 156.9 | 371.6 | 431.8 | 324.8 |
+| TP4 2.60 fast | 150 | 767 (2,607) | 8,041 (7,462) | 151.2 | 351.3 | 412.9 | 307.2 |
+| TP4 2.60 fast | 250 | 747 (2,677) | 7,731 (7,761) | 157.8 | 371.8 | 426.3 | 327.4 |
+| PP4 2.60 | 150 | 780 (2,565) | 13,501 (4,444) | 94.1 | 206.1 | 251.4 | 191.7 |
+| PP4 2.60 | 250 | 667 (2,999) | 11,282 (5,318) | 94.1 | 243.3 | 251.4 | 195.2 |
+| PP4 2.60 fast | 150 | 783 (2,554) | 11,467 (5,233) | 94.2 | 205.4 | 251.7 | 188.5 |
+| PP4 2.60 fast | 250 | 666 (3,004) | 9,605 (6,247) | 94.3 | 243.7 | 251.8 | 192.7 |
+| PP4 2.60 long prompts | 150 | 737 (2,713) | 5,917 (10,140) | 92.3 | 204.1 | 246.7 | 187.0 |
+| PP4 2.60 long prompts | 250 | 673 (2,972) | 5,175 (11,593) | 92.3 | 238.1 | 245.7 | 187.9 |
+| TP4 3.25 | 150 | 812 (2,464) | 10,024 (5,986) | 140.5 | Full | 400.5 | 295.4 |
+| TP4 3.25 | 250 | 772 (2,591) | 9,007 (6,662) | 147.2 | Full | 418.3 | 319.2 |
+| TP4 3.25 fast | 150 | 783 (2,555) | 9,062 (6,621) | 140.7 | Full | 402.1 | 290.9 |
+| TP4 3.25 fast | 250 | 758 (2,640) | 8,343 (7,192) | 147.1 | Full | 424.4 | 311.1 |
+| PP4 3.25 | 150 | 779 (2,568) | 11,588 (5,178) | 98.2 | Full | 230.9 | 199.8 |
+| PP4 3.25 | 250 | 649 (3,080) | 9,700 (6,186) | 102.1 | Full | 231.9 | 203.3 |
+
+\* in progress at 250 W: EXL3*, PP4 3.25 fast, PP4 3.25 long prompts.
+
+At 250 W per card, reading covers cold 60,000-token prompts through the first token. Writing covers each Fraser reply from its first piece to its last. The clock is the median across the four CMP cards. Power is the median of their combined draw. Temperature is the highest GPU reading during the test.
+
+| Preset | Work | Clock, MHz | Total, W | Peak, °C |
+| --- | ---: | ---: | ---: | ---: |
+| TP4 2.60 | Reading | 1,455 | 946 | 68 |
+| TP4 2.60 | Writing | 1,470 | 754 | 64 |
+| TP4 2.60 fast | Reading | 1,470 | 860 | 67 |
+| TP4 2.60 fast | Writing | 1,470 | 749 | 64 |
+| PP4 2.60 | Reading | 1,455 | 509 | 64 |
+| PP4 2.60 | Writing | 1,470 | 497 | 56 |
+| PP4 2.60 fast | Reading | 1,455 | 604 | 63 |
+| PP4 2.60 fast | Writing | 1,470 | 490 | 58 |
+| PP4 2.60 long prompts | Reading | 1,425 | 814 | 61 |
+| PP4 2.60 long prompts | Writing | 1,470 | 472 | 56 |
+| TP4 3.25 | Reading | 1,455 | 947 | 68 |
+| TP4 3.25 | Writing | 1,470 | 751 | 62 |
+| TP4 3.25 fast | Reading | 1,455 | 931 | 67 |
+| TP4 3.25 fast | Writing | 1,470 | 746 | 62 |
+| PP4 3.25 | Reading | 1,455 | 479 | 64 |
+| PP4 3.25 | Writing | 1,470 | 613 | 57 |
+
+The same 54 short prompts at each power limit, with mean KL and changed first choices.
+
+| Preset | 150 W | 250 W |
+| --- | ---: | ---: |
+| TP4 2.60 | 0.0157 / 208 of 7,969 | 0.0157 / 208 of 7,969 |
+| TP4 2.60 fast | 0.0157 / 207 of 7,969 | 0.0157 / 207 of 7,969 |
+| PP4 2.60 | 0.0162 / 211 of 7,969 | 0.0162 / 211 of 7,969 |
+| PP4 2.60 fast | 0.0162 / 211 of 7,969 | 0.0162 / 211 of 7,969 |
+| PP4 2.60 long prompts | 0.0162 / 211 of 7,969 | 0.0162 / 211 of 7,969 |
+| TP4 3.25 | 0.0090 / 170 of 7,969 | 0.0090 / 170 of 7,969 |
+| TP4 3.25 fast | 0.0090 / 170 of 7,969 | 0.0090 / 170 of 7,969 |
+| PP4 3.25 | 0.0099 / 181 of 7,969 | 0.0099 / 181 of 7,969 |
 
 ## Engine comparison
 
