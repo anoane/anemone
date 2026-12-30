@@ -1112,13 +1112,26 @@ outside the public repository. Generated build outputs belong in `build/`.
 Anemone exists because many people publish their work: weight formats, kernels, serving recipes, quantized models,
 measurements and what they found out about the cards. Thank you to all of them.
 
+### Special thanks
+
+- **Morrowmake** ([X](https://x.com/Morrowmake), [GitHub](https://github.com/Morrowmake), [Hugging Face](https://huggingface.co/Morrowmake)) —
+  the author of [FITQ and FITQ 2.0](https://github.com/Morrowmake/fitq), the weight format, its specification, its encoder and its test
+  vectors. Every FITQ2 preset of Anemone reads this format. Morrowmake also made the
+  [2.60 bpw map](https://huggingface.co/Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw) with which this model serves up to ten sessions of 1M
+  on four 64 GB cards, the [recipe](https://github.com/Morrowmake/DeepSeek-V4.1-Flash-1214-4x170HX-FITQ2-TensorFold) that runs it on TensorFold, and
+  [open inference kernels for the CMP 170HX](https://github.com/Morrowmake/vllm-cmp170hx).
+- **Ash Hart** ([X](https://x.com/ashxhart), [GitHub](https://github.com/ashhart)) — the author of
+  [TensorFold](https://github.com/ashhart/TensorFold), the engine we measure ourselves against. Anemone's FITQ decode kernels and
+  the bound of its one-pass sampler are designs after TensorFold and Morrowmake's version of it, and we learned from its prompt kernels and
+  from the way it runs two prompt chunks half a layer apart. No code was copied. On the same four cards at 150 W TensorFold reads a cold prompt of 60,000 tokens in 5,599 ms (10,715 tok/s), faster than any
+  start of Anemone there. That is our goal for prompts. See [the comparison](docs/ENGINES.md).
+- **Zack** ([@ZackO2o](https://github.com/ZackO2o)) — [MoNaiZi-170HX](https://github.com/ZackO2o/MoNaiZi-170HX), an engine in Rust for the same cards and model. Its fast reading of prompts set the goal for v0.0.24-beta, and the joined last step, the faster prompt arithmetic and the larger chunks follow its ideas ([thanks](RELEASE_NOTES.md#thanks-to-zack-and-monaizi-170hx)).
+
 ### People and groups
 
 - **Curtis** ([@BBacktesting](https://x.com/BBacktesting)) — [CurtisAccelerate](https://github.com/CurtisAccelerate).
-- **Morrow** ([@Morrowmake](https://x.com/Morrowmake)) — [FITQ](https://github.com/Morrowmake/fitq) and [CMP 170HX inference work](https://github.com/Morrowmake/vllm-cmp170hx).
 - **GNmac** ([@GNmac](https://x.com/GNmac)) — [CMP 170HX project](https://github.com/GNmac-lab/deepseek-v41-flash-1017-cmp170hx).
 - **Sean Phan** ([@seanphan](https://x.com/seanphan)) — [PixelML/club-170hx](https://github.com/PixelML/club-170hx).
-- **Zack** ([@ZackO2o](https://github.com/ZackO2o)) — [MoNaiZi-170HX](https://github.com/ZackO2o/MoNaiZi-170HX), an engine in Rust for the same cards and model. Its fast reading of prompts set the goal for v0.0.24-beta, and the joined last step, the faster prompt arithmetic and the larger chunks follow its ideas ([thanks](RELEASE_NOTES.md#thanks-to-zack-and-monaizi-170hx)).
 - **Turboderp** ([@turboderp_](https://x.com/turboderp_)) — [ExLlamaV3](https://github.com/turboderp-org/exllamav3).
 - **Petri Krohn** ([@PetriKrohn](https://github.com/PetriKrohn)) — [CMP 170HX unlock research](https://github.com/dartraiden/NVIDIA-patcher/issues/73) and the [FACEB13D talk](https://talks.mrmcd.net/2026/talk/ZDRJLV/), with Jon Pry, Cab, Humvee55, BlackSun, duggasco, Amogh Munikote and the others named in the [full credits](docs/CREDITS.md).
 - The members of the **CMP 170HX Owners** group on X.

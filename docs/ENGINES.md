@@ -894,8 +894,10 @@ What each profile sets. A word of the command wins over its profile:
 
 ## Credits
 
-[TensorFold](https://github.com/ashhart/TensorFold) is by ashhart; the recipe, its patches and the 2.60 map are by
-[Morrowmake](https://github.com/Morrowmake). [MoNaiZi-170HX](https://github.com/ZackO2o/MoNaiZi-170HX) is by Zack
+Special thanks to **Ash Hart** ([X](https://x.com/ashxhart), [GitHub](https://github.com/ashhart)), the author of
+[TensorFold](https://github.com/ashhart/TensorFold), and to **Morrowmake** ([X](https://x.com/Morrowmake), [GitHub](https://github.com/Morrowmake)),
+who made the FITQ 2.0 format, the 2.60 map and the recipe and patches that run it on TensorFold. This comparison exists because both
+publish their work, and Anemone's own FITQ kernels follow designs of theirs. [MoNaiZi-170HX](https://github.com/ZackO2o/MoNaiZi-170HX) is by Zack
 ([@ZackO2o](https://github.com/ZackO2o)); the ideas behind Anemone's fast come from there. MIA's benchmark is by
 [MiaAI-Lab](https://github.com/MiaAI-Lab). The model is by [DeepSeek](https://huggingface.co/deepseek-ai).
 Everybody else is in [CREDITS.md](CREDITS.md).

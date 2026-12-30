@@ -8,15 +8,22 @@ listed here, and to the people who published model weights, quantizations, bench
 ## Special thanks
 
 - **Curtis [@BBacktesting](https://x.com/BBacktesting)**, for the [DeepSeek EXL3 serving and optimization work](https://github.com/CurtisAccelerate/DeepSeekv41-Flash-1017-EXL3-CMP170HX), component experiments and public benchmark methods.
-- **Morrow [@Morrowmake](https://x.com/Morrowmake)**, for [CMP 170HX inference kernels and serving work](https://github.com/Morrowmake/vllm-cmp170hx), [reproducible recipes](https://github.com/Morrowmake/dsv41-flash-cmp170hx-recipe) and community references.
+- **Morrowmake** ([X](https://x.com/Morrowmake), [GitHub](https://github.com/Morrowmake), [Hugging Face](https://huggingface.co/Morrowmake)) —
+  the author of [FITQ and FITQ 2.0](https://github.com/Morrowmake/fitq), the weight format, its specification, its encoder and its test
+  vectors. Every FITQ2 preset of Anemone reads this format. Morrowmake also made the
+  [2.60 bpw map](https://huggingface.co/Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw) with which this model serves up to ten sessions of 1M
+  on four 64 GB cards, the [recipe](https://github.com/Morrowmake/DeepSeek-V4.1-Flash-1214-4x170HX-FITQ2-TensorFold) that runs it on TensorFold, and
+  [open inference kernels for the CMP 170HX](https://github.com/Morrowmake/vllm-cmp170hx) and [reproducible serving recipes](https://github.com/Morrowmake/dsv41-flash-cmp170hx-recipe).
+- **Ash Hart** ([X](https://x.com/ashxhart), [GitHub](https://github.com/ashhart)) — the author of
+  [TensorFold](https://github.com/ashhart/TensorFold), the engine we measure ourselves against. Anemone's FITQ decode kernels and
+  the bound of its one-pass sampler are designs after TensorFold and Morrowmake's version of it, and we learned from its prompt kernels and
+  from the way it runs two prompt chunks half a layer apart. No code was copied. On the same four cards at 150 W TensorFold reads a cold prompt of 60,000 tokens in 5,599 ms (10,715 tok/s), faster than any
+  start of Anemone there. That is our goal for prompts. The arithmetic of
+  the experts' down projection follows it too. See [the comparison](ENGINES.md).
 - **GNmac [@GNmac](https://x.com/GNmac)**, for [DeepSeek CMP 170HX serving](https://github.com/GNmac-lab/deepseek-v41-flash-1017-cmp170hx), communication and deployment research.
 - **Sean Phan [@seanphan](https://x.com/seanphan)**, and the [PixelML](https://github.com/PixelML) community, for [PixelML/club-170hx](https://github.com/PixelML/club-170hx), shared inference experiments, SM80 work and practical findings.
 - **Zack [@ZackO2o](https://github.com/ZackO2o)**, author of [MoNaiZi-170HX](https://github.com/ZackO2o/MoNaiZi-170HX), an inference engine written in Rust for modified CMP 170HX cards and DeepSeek-V4.1-Flash. We read its source and measured an adapted build of it on our cards. Its fast reading of prompts set the goal for Anemone v0.0.24-beta. Three parts of that release follow its ideas: the joined last step of a prompt (`--prefill_join_tail`), prompt arithmetic without a fixed order (`--prefill_fast_math`) and larger prompt chunks (`--wide_rows=4096`). No code was copied.
-- **Morrowmake** and **AdrienBrault** published the FITQ 2.0 folders used for checkpoint 1214,
-  [2.60 bpw](https://huggingface.co/Morrowmake/DeepSeek-V4.1-Flash-1214-FITQ2-2.60bpw)
-  and [3.25 bpw](https://huggingface.co/AdrienBrault/DeepSeek-V4.1-Flash-1214-FITQ2-3.25bpw) respectively.
-- **ashhart** ([TensorFold](https://github.com/ashhart/TensorFold)), for the down projection's
-  arithmetic and for the comparison implementation.
+- **AdrienBrault**, for the [3.25 bpw FITQ 2.0 map](https://huggingface.co/AdrienBrault/DeepSeek-V4.1-Flash-1214-FITQ2-3.25bpw) of checkpoint 1214.
 - **Turboderp** ([@turboderp_](https://x.com/turboderp_)) — [ExLlamaV3](https://github.com/turboderp-org/exllamav3).
 - **Petri Krohn [@PetriKrohn](https://github.com/PetriKrohn)**, for his CMP 170HX unlock research and its public record: the VBIOS, strap and memory analysis in [NVIDIA-patcher #73](https://github.com/dartraiden/NVIDIA-patcher/issues/73), the VBIOS cryptanalysis credited to him in the [GA100 VBIOS Comparison Table](https://gist.github.com/JRex286/84cd3921788d2ffbc1e9bf8b6f2c9396), the MRMCD 2026 talk [FACEB13D exploit: Liberating the A100 beast inside Nvidia's CMP 170HX e-waste](https://talks.mrmcd.net/2026/talk/ZDRJLV/), his [unlock timeline](https://github.com/dartraiden/NVIDIA-patcher/issues/73#issuecomment-5046459058) and [list of unlockers and tools](https://github.com/dartraiden/NVIDIA-patcher/issues/73#issuecomment-5186301278), and the facts [cmp.wiki credits](https://cmp.wiki/credits/) to him. By [his own account](https://github.com/dartraiden/NVIDIA-patcher/issues/73#issuecomment-4990010900) he were a member of the original team behind the proof of concept in Jon Pry's paper. With thanks to those who helped him:
   - [Jon Pry (@jonpry)](https://github.com/jonpry), author of [A Canary in the Crypto Mine](https://doi.org/10.5281/zenodo.20916112);
