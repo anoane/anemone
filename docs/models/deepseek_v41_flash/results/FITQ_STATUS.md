@@ -119,8 +119,7 @@ What each profile sets. A word of the command wins over its profile:
 
 </details>
 
-\* outdated or in progress on 30 December 2026. New runs cover original PP5 at the ten prompt
-lengths and in quality, both usual and fast, and four CMP cards at 250 W. The current TP4_EXL3 map is
+\* outdated or in progress on 30 December 2026. Four CMP cards at 250 W are being measured. The current TP4_EXL3 map is
 LibertAIDAI's 2.9 bpw map. Another public map is being chosen.
 
 `TP4_A4NX`, `PP5_A4NX` and `TP4_FITQ` still exist in this release and will be removed. See [HISTORY.md](../../../HISTORY.md).

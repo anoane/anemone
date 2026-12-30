@@ -110,6 +110,8 @@ Measured later on 30 December 2026 with the same executable, after the release; 
 - **The logits of all twenty starts** on golden 54, the 28 long prompts and 54 other long prompts, against the original
   weights: the tables are in [PRESETS.md](PRESETS.md#quality-against-the-original-weights). `--tp_sum_card` alone gives the
   scores of the four cards alone, and on PP4_FITQ2 the long-prompt layout those of the fast setting.
+- **PP5 on the original weights,** usual and with `--wide_rows=2048 --prefill_fast_math=1`: first tokens at the ten lengths and writing in two
+  starts each, MIA, Fraser and the three quality sets. [README](../README.md#first-token-and-prompt-speed) and [ENGINES.md](ENGINES.md) have the tables.
 - **The commands** the servers of all these runs ran with, as the runs wrote them down:
   [BENCHMARK_COMMANDS.md](BENCHMARK_COMMANDS.md).
 - **TensorFold on the same four cards** at 150 W with the same 2.60 bpw map: first tokens, writing, MIA, Fraser and the

@@ -370,8 +370,7 @@ On the elastic pool at `--session_slots=max` the ladder is also weighed where th
 TP4_EXL3: one to three as thin steps, or fewer than 8 where the command asks BATCH itself. A rung that holds
 more is taken then, and a start line names both counts.
 
-\* outdated or in progress on 30 December 2026. New runs cover original PP5 at the ten prompt
-lengths and in quality, both usual and fast, and four CMP cards at 250 W. The current TP4_EXL3 map is
+\* outdated or in progress on 30 December 2026. Four CMP cards at 250 W are being measured. The current TP4_EXL3 map is
 LibertAIDAI's 2.9 bpw map. Another public map is being chosen.
 
 <a id="axes-original-single-user-decode"></a>

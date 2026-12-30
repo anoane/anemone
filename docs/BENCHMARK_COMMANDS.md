@@ -134,6 +134,42 @@ anemone serve \
     /opt/anemone/data_1214/original.anemone
 ```
 
+### PP5, fast
+
+```bash
+anemone serve \
+    --placement=pp5 \
+    --wide_rows=2048 \
+    --prefill_fast_math=1 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=8479 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --context_tokens=1048576 \
+    --prefix_reuse=0 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### PP5, usual
+
+```bash
+anemone serve \
+    --placement=pp5 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=8479 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --context_tokens=1048576 \
+    --prefix_reuse=0 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
 ### PP5_FITQ2, 2.60-bit map, fast
 
 ```bash
@@ -568,6 +604,24 @@ anemone serve \
     /opt/anemone/data_1214/original.anemone
 ```
 
+### PP5, fast
+
+```bash
+anemone serve \
+    --placement=pp5 \
+    --wide_rows=2048 \
+    --prefill_fast_math=1 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=8479 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --context_tokens=1048576 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
 ### PP5, usual
 
 ```bash
@@ -579,6 +633,20 @@ anemone serve \
     --metrics=1 \
     --temperature=0 \
     --top_p=1 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+```bash
+anemone serve \
+    --placement=pp5 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=8479 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --context_tokens=1048576 \
     /opt/anemone/data_1214/tokenizer.bin \
     /opt/anemone/data_1214/original.anemone
 ```
@@ -1065,6 +1133,24 @@ anemone serve \
     /opt/anemone/data_1214/original.anemone
 ```
 
+### PP5, fast
+
+```bash
+anemone serve \
+    --placement=pp5 \
+    --wide_rows=2048 \
+    --prefill_fast_math=1 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=8479 \
+    --metrics=1 \
+    --temperature=1 \
+    --top_p=1 \
+    --context_tokens=1048576 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
 ### PP5, usual
 
 ```bash
@@ -1076,6 +1162,20 @@ anemone serve \
     --metrics=1 \
     --temperature=1 \
     --top_p=1 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+```bash
+anemone serve \
+    --placement=pp5 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=8479 \
+    --metrics=1 \
+    --temperature=1 \
+    --top_p=1 \
+    --context_tokens=1048576 \
     /opt/anemone/data_1214/tokenizer.bin \
     /opt/anemone/data_1214/original.anemone
 ```
@@ -1427,6 +1527,36 @@ anemone capture \
     --wide_rows=2048 \
     --placement=pp4_fitq2 \
     --fitq2_dir=/opt/anemone/data_1214/fitq2_325 \
+    --capture_golden=/opt/anemone/golden_1214 \
+    --capture_cases=/opt/anemone/cases.txt \
+    --capture_out=/opt/anemone/capture_out \
+    --context_tokens=32768 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### PP5, fast
+
+```bash
+anemone capture \
+    --placement=pp5 \
+    --capture_rows=6 \
+    --wide_rows=2048 \
+    --prefill_fast_math=1 \
+    --capture_golden=/opt/anemone/golden_1214 \
+    --capture_cases=/opt/anemone/cases.txt \
+    --capture_out=/opt/anemone/capture_out \
+    --context_tokens=32768 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### PP5, usual
+
+```bash
+anemone capture \
+    --placement=pp5 \
+    --capture_rows=6 \
     --capture_golden=/opt/anemone/golden_1214 \
     --capture_cases=/opt/anemone/cases.txt \
     --capture_out=/opt/anemone/capture_out \
