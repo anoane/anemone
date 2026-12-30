@@ -2374,6 +2374,8 @@ static bool scoped_help_case(const struct axis_choice *choices, size_t count)
 		       "  exactness=fast gives --prefill_fast_math=49 (61 with --tp_sum_card=N)"
 		       " and --prefill_join_tail=3\n"
 		       "  fewer rows omit bit 32 and the join\n"
+		       "  on the 3.25 bpw map, fast serve fits 4096 then 2048 rows to keep sessions\n"
+		       "  a tie at one at 2048 rows takes BATCH unless --concurrency is given\n"
 		       "  --exl3_expert_rotation=4 in place of "
 		       "--exl3_expert_rotation=3\n") != NULL;
 	size_t distinct = 0;
@@ -2412,6 +2414,22 @@ static bool scoped_help_case(const struct axis_choice *choices, size_t count)
 	}
 	passed = distinct > 1u && passed;
 	free(text);
+	static const char *const keys[] = { "engram_step_io", "fitq2_dense",
+					    "fitq2_tables" };
+	for (size_t index = 0; index < sizeof(keys) / sizeof(keys[0]);
+	     index++) {
+		text = NULL;
+		stream = open_memstream(&text, &bytes);
+		if (stream == NULL)
+			return false;
+		const int status = help_knobs(keys[index], stream);
+		passed = fclose(stream) == 0 && status == 0 && text != NULL &&
+			 strstr(text, index == 0 ? "PP5_FITQ2, PP4_FITQ2" :
+						   "pp4_fitq2 and pp5_fitq2") !=
+				 NULL &&
+			 passed;
+		free(text);
+	}
 	return passed;
 }
 

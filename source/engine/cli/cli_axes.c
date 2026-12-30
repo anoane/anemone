@@ -867,7 +867,8 @@ static bool batch_rerun_take(struct batch_rerun *rerun)
 	if (valid && batch) {
 		valid = rerun_number(text, STEP_BATCH_MOST_SLOTS, &floor,
 				     &text) &&
-			floor >= AXIS_BATCH_AUTO_LEAST_SESSIONS;
+			(floor >= AXIS_BATCH_AUTO_LEAST_SESSIONS ||
+			 (floor == 1u && wide && !fallback));
 		if (valid && wide && text[0] == AXIS_BATCH_AUTO_BACK)
 			valid = rerun_number(text + 1, floor, &back, &text) &&
 				back >= AXIS_BATCH_AUTO_LEAST_SESSIONS;
@@ -1240,8 +1241,14 @@ bool axis_expand(int count, char **values, struct axis_arguments_record *result)
 				final_value("--pipeline_steps=", result->choice,
 					    serving, count, values, &by_user) :
 				NULL;
+		const bool one = rerun.kind == BATCH_RERUN_BATCH &&
+				 rerun.floor == 1u;
 		const bool eligible =
 			batch != NULL &&
+			(!one || (share_split != NULL &&
+				  share_split->wide_map != NULL &&
+				  result->selected[AXIS_CONCURRENCY] == NULL &&
+				  slots == AXIS_SLOTS_FIT)) &&
 			!explicit_key("--batch_rows=", count, values) &&
 			!(by_user && depth != NULL &&
 			  strcmp(depth, "1") != 0) &&
@@ -1490,10 +1497,11 @@ void axis_log(const struct axis_arguments_record *arguments, FILE *stream)
 	if (arguments->batch_floor != 0u)
 		(void)fprintf(
 			stream,
-			"axes concurrency=balanced: the %s row's BATCH set, rerun for %s%u sessions%s%s\n",
+			"axes concurrency=balanced: the %s row's BATCH set, rerun for %s%u session%s%s%s\n",
 			choice->value[AXIS_CONCURRENCY],
 			arguments->batch_count_asked ? "the " : "at least ",
 			arguments->batch_floor,
+			arguments->batch_floor == 1u ? "" : "s",
 			arguments->batch_count_asked ?
 				" --session_slots asks for" :
 			arguments->batch_over_rung ?
@@ -1502,12 +1510,20 @@ void axis_log(const struct axis_arguments_record *arguments, FILE *stream)
 			arguments->batch_fallback ?
 				", with its fallback knobs as given ones (the set alone holds fewer)" :
 				"");
-	else if (arguments->batch_auto != NULL)
+	else if (arguments->batch_auto != NULL) {
+		const struct model_split_support *const split =
+			borrowed_rows_support(arguments->gpu_split);
 		(void)fprintf(
 			stream,
 			"axes concurrency=balanced: thin steps; 2 to %u sessions take the multiple row's BATCH set "
-			"(the command reruns once its fit resolves them)\n",
-			arguments->batch_auto->serve_slots_most);
+			"(the command reruns once its fit resolves them)%s\n",
+			arguments->batch_auto->serve_slots_most,
+			arguments->selected[AXIS_CONCURRENCY] == NULL &&
+					split != NULL &&
+					split->wide_map != NULL ?
+				"; also a tie at one at 2048 rows on the wide map" :
+				"");
+	}
 	if (arguments->batch_refused)
 		(void)fputs(
 			"axes concurrency=multiple: BATCH was asked for, but its set was refused beside this "
@@ -1644,6 +1660,11 @@ static void borrowed_rows_help(FILE *stream)
 				support->front_card_key,
 				(unsigned)PREFILL_JOIN_UPPER,
 				support->front_upper);
+		if (support != NULL && support->wide_map != NULL)
+			(void)fputs(
+				"  on the 3.25 bpw map, fast serve fits 4096 then 2048 rows to keep sessions\n"
+				"  a tie at one at 2048 rows takes BATCH unless --concurrency is given\n",
+				stream);
 		for (const struct axis_split_word *own =
 			     split_words(gpu_splits[split].name);
 		     own != NULL && own->here != NULL; own++)

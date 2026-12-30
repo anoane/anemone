@@ -41,7 +41,8 @@ struct axis_domain {
 #define AXIS_BATCH_AUTO_SEPARATOR ':'
 #define AXIS_BATCH_AUTO_OVER_RUNG '+'
 #define AXIS_BATCH_AUTO_BACK '-'
-#define AXIS_BATCH_AUTO_LEAST_SESSIONS 2u /* one session keeps thin steps */
+#define AXIS_BATCH_AUTO_LEAST_SESSIONS \
+	2u /* except for the wide set's one-session tie */
 
 struct axis_arguments_record {
 	int count;

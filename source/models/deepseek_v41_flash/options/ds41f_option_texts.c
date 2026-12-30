@@ -99,11 +99,11 @@ const char *const ds41f_usage_lines[MODEL_USAGE_PLACES] = {
 		" operands and products in I8X2, two INT8 planes a value as the decode's; 0 FP16; changes bits)]"
 		" [--fitq2_original_from=1..40 (tp4_fitq2 and pp5_fitq2 only; default 40, none; on pp5_fitq2"
 		" 32, or 40 at 3 bits a weight or more: first layer whose experts keep original weights)]"
-		" [--fitq2_dense=0..3 (pp5_fitq2, tp4_fitq2; default 0; 1: attention, shared experts, n-gram"
-		" projections, index keys, embedding and head from the folder too; 2: every shared expert,"
-		" and of the others those it has in fewer bits than the original; 3: only the latter)]"
-		" [--fitq2_tables=0|1 (pp5_fitq2, tp4_fitq2; default 0, the original weights' n-gram tables; 1: the"
-		" folder's own, in its code, from host memory alone)]" FITQ2_FAST_USAGE
+		" [--fitq2_dense=0..3 (pp5_fitq2, pp4_fitq2, tp4_fitq2; default 0; 1: attention, shared experts, n-gram"
+		" projections, index keys, embedding and head from the folder; 2: all shared experts plus"
+		" other tensors stored in fewer bits than the original; 3: only the latter)]"
+		" [--fitq2_tables=0|1 (pp5_fitq2, pp4_fitq2, tp4_fitq2; default 0, original n-gram tables;"
+		" 1: the folder's coded tables from host memory only)]" FITQ2_FAST_USAGE
 		" [--routed_first=0|1 (default 1 on pp5_fitq2 and on tp4_fitq2's BATCH, else 0; where a step's"
 		" shared expert runs beside the routed ones, these take the card first; the same bits)]"
 		" [--step_shell_kernels=0..127 (default 1 on tp4_fitq2's BATCH, 32 on pp5, pp5_fitq2 and"

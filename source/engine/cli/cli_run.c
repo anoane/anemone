@@ -713,18 +713,19 @@ static void oracle_cards_write(void)
 	}
 }
 
+static int64_t oracle_answers[ORACLES] = { -1, -1, -1, -1 };
+
 /* Parent: each oracle's answer (-1: none) when wanted, within the bound of the parent's own time from the fork to its
  * thin fit and BATCH_ORACLE_SLACK_SECONDS; every child reaped (killed first when late or not wanted). A later call
  * gives the answers read before. */
 static void oracle_answers_read(bool wanted, int64_t answers_out[ORACLES])
 {
-	static int64_t answers[ORACLES] = { -1, -1, -1, -1 };
 	const double now = monotonic_seconds();
 	const double deadline =
 		now + (now - oracle_started) + BATCH_ORACLE_SLACK_SECONDS;
 	for (uint32_t kind = 0; kind < ORACLES; kind++) {
 		struct batch_oracle *const own = &oracles[kind];
-		answers_out[kind] = answers[kind];
+		answers_out[kind] = oracle_answers[kind];
 		if (own->pid <= 0)
 			continue;
 		const double left = deadline - monotonic_seconds();
@@ -744,8 +745,8 @@ static void oracle_answers_read(bool wanted, int64_t answers_out[ORACLES])
 		if (own->cards_fd >= 0)
 			(void)close(own->cards_fd);
 		*own = (struct batch_oracle){ 0, -1, -1 };
-		answers[kind] = answered ? (int64_t)sessions : -1;
-		answers_out[kind] = answers[kind];
+		oracle_answers[kind] = answered ? (int64_t)sessions : -1;
+		answers_out[kind] = oracle_answers[kind];
 	}
 }
 
@@ -813,14 +814,11 @@ static bool fit_rung_leads(const struct axis_arguments_record *axis_arguments)
  * nonzero: the sessions the command's settings hold, which its spare word raises or holds alone, or of which the rung
  * holds more, cli_fit.c fit_rung_over): the command's own words with the rung's after the command word, as the
  * user's, in this process as batch_auto_rerun's. A rung whose keys the command gives is never taken, so a rerun's
- * refusal ends the ladder. Returns only when no rerun took place. */
-static void fit_rung_rerun(const struct axis_arguments_record *axis_arguments,
-			   const char *rung, uint32_t sessions,
-			   uint32_t spared_from,
-			   const struct program_limits *limits)
+ * refusal ends the ladder. A smaller front is a new fit, without a rung marker. Returns only on exec failure. */
+static void fit_rerun(const struct axis_arguments_record *axis_arguments,
+		      const char *rung, uint32_t sessions, uint32_t spared_from,
+		      const struct program_limits *limits, bool front)
 {
-	if (rung == NULL)
-		return;
 	const int count = axis_arguments->explicit_count;
 	char *const words = strdup(rung);
 	char **const values = (char **)calloc(
@@ -842,8 +840,9 @@ static void fit_rung_rerun(const struct axis_arguments_record *axis_arguments,
 		if (word != NULL)
 			*word++ = '\0';
 	}
-	fit_rung_report(stdout, rung, sessions, spared_from,
-			limits->context_token_limit);
+	if (!front)
+		fit_rung_report(stdout, rung, sessions, spared_from,
+				limits->context_token_limit);
 	/* a rung word in place of an axis set's own (focus=decode's draft layers, say), said plainly */
 	const char *const focus = axis_arguments->selected[AXIS_FOCUS_VALUE];
 	const bool spared_alone = spared_from == 1u && sessions == 1u;
@@ -868,9 +867,11 @@ static void fit_rung_rerun(const struct axis_arguments_record *axis_arguments,
 		}
 	for (int index = ARGUMENTS_BEFORE_THE_OPTIONS; index < count; index++)
 		values[taken++] = axis_arguments->explicit_values[index];
-	char word[BATCH_AUTO_WORD_BYTES];
-	fit_rung_word(word);
-	(void)setenv(FIT_RUNG_ENVIRONMENT, word, 1);
+	if (!front) {
+		char word[BATCH_AUTO_WORD_BYTES];
+		fit_rung_word(word);
+		(void)setenv(FIT_RUNG_ENVIRONMENT, word, 1);
+	}
 	oracle_stop();
 	(void)fflush(stdout);
 	(void)fflush(stderr);
@@ -880,6 +881,52 @@ static void fit_rung_rerun(const struct axis_arguments_record *axis_arguments,
 		      strerror(errno));
 	free(words);
 	free((void *)values);
+}
+
+static void fit_rung_rerun(const struct axis_arguments_record *axis_arguments,
+			   const char *rung, uint32_t sessions,
+			   uint32_t spared_from,
+			   const struct program_limits *limits)
+{
+	if (rung != NULL)
+		fit_rerun(axis_arguments, rung, sessions, spared_from, limits,
+			  false);
+}
+
+/* The automatic large front would give both oracles the same rows. Use the wide one for the smaller
+ * front instead. The set's oracle keeps the large rows. If the smaller front wins, start its own
+ * fit from the original words, including its ladder. front_settings then supplies its math and join. */
+static void front_fit_rerun(const struct axis_arguments_record *arguments,
+			    const struct program_limits *limits, uint32_t large,
+			    uint32_t smaller)
+{
+	if (arguments->batch_auto != NULL) {
+		int64_t held[ORACLES];
+		oracle_answers_read(true, held);
+		if (session_slots_max) {
+			if (held[ORACLE_WIDE] > (int64_t)smaller)
+				smaller = (uint32_t)held[ORACLE_WIDE];
+			if (held[ORACLE_FALLBACK_WIDE] > (int64_t)smaller)
+				smaller = (uint32_t)held[ORACLE_FALLBACK_WIDE];
+			/* The rest of this run prices only the large front, at both names for its rows. */
+			oracle_answers[ORACLE_WIDE] = held[ORACLE_SET];
+			oracle_answers[ORACLE_FALLBACK_WIDE] =
+				held[ORACLE_FALLBACK];
+		}
+		uint32_t kind;
+		large = (uint32_t)batch_oracle_best(oracle_answers, large,
+						    &kind);
+	}
+	const uint32_t least =
+		model_options()->splits[execution_placement].front_sessions;
+	if (large >= least && large >= smaller)
+		return;
+	(void)printf(
+		"exactness=fast: --wide_rows=%u holds %u session(s) and needs at least %u, "
+		"fitting " AXIS_BATCH_WIDE_SETTING " (%u before the ladder)\n",
+		wide_rows, large, least, smaller);
+	fit_rerun(arguments, AXIS_BATCH_WIDE_SETTING, smaller, large, limits,
+		  true);
 }
 
 /* A given count of sessions that neither thin steps, BATCH nor the fit ladder holds: the command once more, from its
@@ -971,15 +1018,17 @@ batch_route_after_fit(const struct axis_arguments_record *axis_arguments,
 	*floor_out = 0;
 	if (batch == NULL || batch_serving() || sessions == 0u)
 		return ORACLES;
-	const uint32_t floor = batch_least_over_thin(
-		axis_arguments, context_most, rung_rerun, sessions);
+	uint32_t floor = batch_least_over_thin(axis_arguments, context_most,
+					       rung_rerun, sessions);
 	if (floor > batch->serve_slots_most)
 		return ORACLES;
-	*floor_out = floor;
 	/* the BATCH fit oracles' answers: the first that holds the floor (batch_most_sessions: and a full step, or the
 	 * most any of them holds), the wide rows before the set's and the set alone before its fallback knobs; the
 	 * set's rows where its oracle gave no answer; none: thin steps here and no rerun */
 	oracle_answers_read(true, held);
+	if (batch_one_wide(axis_arguments, sessions, held))
+		floor = 1u;
+	*floor_out = floor;
 	const uint32_t search_end = batch_search_end(batch);
 	return search_end != 0u ?
 		       batch_oracle_most(held, floor, search_end, false) :
@@ -1060,11 +1109,10 @@ static void batch_over_rung(const struct axis_arguments_record *axis_arguments,
 	int64_t held[ORACLES];
 	oracle_answers_read(true, held);
 	const uint32_t most = batch->serve_slots_most;
-	const uint32_t taken = batch_oracle_over_rung(held, rung_sessions,
-						      fit_rung_yields_tie(rung),
-						      batch_full_step(batch),
-						      batch_weighs_more(),
-						      batch_search_end(batch));
+	const uint32_t taken = batch_oracle_over_rung(
+		axis_arguments, held, rung_sessions, fit_rung_yields_tie(rung),
+		batch_full_step(batch), batch_weighs_more(),
+		batch_search_end(batch));
 	if (taken == ORACLES && rung_sessions == 0u)
 		return;
 	uint32_t floor = rung_sessions < AXIS_BATCH_AUTO_LEAST_SESSIONS ?
@@ -1084,8 +1132,9 @@ static void batch_over_rung(const struct axis_arguments_record *axis_arguments,
 		"concurrency=balanced: thin steps hold %" PRIu32
 		" session(s) at this command's settings, the split's fit ladder %" PRIu32
 		" (one at a time); BATCH's fit oracle: %s; the route of the most sessions (a tie the rung's, but "
-		"BATCH's over a rung of narrower rows or at the wide rows; BATCH at least 2): %s%s\n",
+		"BATCH's over a rung of narrower rows or at the wide rows; BATCH at least %u): %s%s\n",
 		thin, rung_sessions, answers,
+		floor == 1u ? 1u : AXIS_BATCH_AUTO_LEAST_SESSIONS,
 		taken == ORACLES ? "the fit ladder's" :
 				   oracle_route(axis_arguments, taken),
 		taken == ORACLES ? "" : ", which the command runs again with");
@@ -1191,7 +1240,7 @@ batch_best_report(const struct axis_arguments_record *axis_arguments,
 /* The BATCH rerun (batch_floor: batch_least_over_thin's, the least taken over the fit ladder's rung, or the count
  * --session_slots asks for; at the wide rows what they were chosen for), once its own fit planned (planned) sessions:
  * fewer, or a refused plan, run the command again at the set's own rows (batch_back), else with thin steps (the first
- * run's), so that the default never serves fewer on BATCH than that floor, one session on it, or a refusal; else a line
+ * run's), so that the default never serves fewer on BATCH than that floor; else a line
  * says so. Returns only when that exec failed (the plan's outcome then stands). */
 static void batch_auto_floor(const struct axis_arguments_record *axis_arguments,
 			     result_status planned, uint32_t sessions)
@@ -1205,8 +1254,10 @@ static void batch_auto_floor(const struct axis_arguments_record *axis_arguments,
 	if (next == BATCH_NEXT_SERVES) {
 		(void)printf(
 			"concurrency=balanced: BATCH serves %" PRIu32
-			" sessions (its floor %u: %s)\n",
-			sessions, floor,
+			" session%s (its floor %u: %s)\n",
+			sessions, sessions == 1u ? "" : "s", floor,
+			floor == 1u ?
+				"the fit at --wide_rows=2048" :
 			axis_arguments->batch_count_asked ?
 				"the count --session_slots asks for" :
 			axis_arguments->batch_back != 0u ?
@@ -1734,6 +1785,21 @@ int run_program(int argument_count, char **arguments,
 		if (tensor_placement_selected()) {
 			if (!failed && is_serving)
 				second_rows_keep(axis_arguments);
+			const bool front = !failed && is_serving &&
+					   large_front();
+			const bool automatic = front &&
+					       front_may_narrow(axis_arguments);
+			const bool prices_smaller = oracle_is_child &&
+						    automatic &&
+						    axis_arguments->batch_wide;
+			const uint32_t smaller =
+				front && session_slots_max &&
+						(!oracle_is_child ||
+						 prices_smaller) ?
+					front_sessions(&fit, &limits) :
+					0u;
+			if (prices_smaller && session_slots_max)
+				oracle_answer(smaller);
 			result_status planned =
 				failed ? STATUS_OK :
 					 tensor_plan_fit(&limits,
@@ -1752,6 +1818,19 @@ int run_program(int argument_count, char **arguments,
 							fitted_most < fitting ?
 							       fitted_most :
 							       0u);
+			if (automatic && (planned == STATUS_OK ||
+					  planned == STATUS_OUT_OF_MEMORY))
+				front_fit_rerun(axis_arguments, &limits,
+						planned == STATUS_OK ? fitting :
+								       0u,
+						smaller);
+			if (planned == STATUS_OK && smaller > fitting) {
+				(void)printf(
+					"session slots: max holds %u sessions at --wide_rows=%u, %u at %u rows\n",
+					fitting, wide_rows, smaller,
+					AXIS_BATCH_WIDE_ROWS);
+				narrower_front_hint(stdout);
+			}
 			if (!failed && is_serving)
 				batch_auto_floor(axis_arguments, planned,
 						 fitting);
@@ -1901,6 +1980,8 @@ int run_program(int argument_count, char **arguments,
 					     rung_rerun);
 		if (!failed && is_serving && large_front())
 			failed = front_sessions_refused();
+		if (!failed && is_serving)
+			front_report(axis_arguments);
 		if (!failed) /* behind every rerun above */
 			second_rows_report(limits.session_capacity);
 		oracle_stop(); /* an oracle no thin fit consulted: killed and reaped */

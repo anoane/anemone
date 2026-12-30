@@ -145,6 +145,13 @@ static const char *const tp4_exl3_memory_keys[] = {
 	"--tp_wire_bf16=", NULL
 };
 
+/* On the wide map at 1M both the first rung and the wide BATCH set hold one session. The latter keeps
+ * the four-way rotation and the draft on every card (story, 104.4 to 140.5 tokens/s). */
+static bool wide_map(const struct pack_record *pack)
+{
+	return ds41f_map_expert_millibits(pack) >= DS41F_FITQ2_WIDE_MILLIBITS;
+}
+
 /* TP4_FITQ's row, and TP4_FITQ2's on the same engine but for what stands beside it there */
 #define TP4_FITQ_SUPPORT                                               \
 	.admitted_at_reference = true, .relaxed_default = true,        \
@@ -310,6 +317,7 @@ const struct model_split_support ds41f_splits[GPU_SPLITS] = {
 	/* the same on a FITQ map (R&D): lossy, relaxed without --numerics */
 	[GPU_SPLIT_TP4_FITQ] = { TP4_FITQ_SUPPORT },
 	[GPU_SPLIT_TP4_FITQ2] = { TP4_FITQ_SUPPORT, .batch_every_session = true,
+				  .wide_map = wide_map,
 				  .front_rows = STEP_WIDE_MOST_ROWS,
 				  .front_sessions = 4u, .front_free_mib = 256u,
 				  .front_card_key = "--tp_sum_card=",

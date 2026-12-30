@@ -37,7 +37,8 @@
  *     static pool, which fall as it grows only where BATCH then fills its step at the wide rows (sweep_cases); a start
  *     that runs again with its rung (TP4_EXL3's and TP4_FITQ's), followed through that rerun: its line, its sessions
  *     and its session folder (rerun_cases); TP4_FITQ2's rerun with BATCH on cards with less room than its first run
- *     found, which narrows a prompt's chunks before a session goes (floor_starts); a count tried after the run's plan
+ *     found, which narrows a prompt's chunks before a session goes (floor_starts), and its fast and plain
+ *     one-session ties on both sides of the map threshold (tie_cases); a count tried after the run's plan
  *     is made, which releases that plan
  *     (plan_released_case); and --rows' second program, which costs no session where the command does not give it
  *     (second_cases); and the sessions with the token embedding in host memory or the pooled layers' keys shared
@@ -658,9 +659,9 @@ static bool free_memory_parse(const char *text)
 
 /* A split's serve on the model's tables at production's free memory, parsed and opened as the cli does; knobs (NULL
  * ends them) beside the serve. One call a process: the cli's state is the process's. */
-static bool tables_open(const char *placement, const char *const *knobs,
-			uint32_t split_cards, bool pro,
-			enum ds41f_test_model_v41_change_kind kind)
+static bool tables_open_change(const char *placement, const char *const *knobs,
+			       uint32_t split_cards, bool pro,
+			       struct ds41f_test_model_v41_change change)
 {
 	static char words[FIT_FIXED_WORDS + FIT_MOST_KNOBS][FIT_OPTION_BYTES];
 	static char *arguments[FIT_FIXED_WORDS + FIT_MOST_KNOBS];
@@ -687,7 +688,6 @@ static bool tables_open(const char *placement, const char *const *knobs,
 					   FIT_PRO_FREE_MIB :
 					   FIT_CMP_FREE_MIB) *
 			BYTES_PER_MIB;
-	const struct ds41f_test_model_v41_change change = { .kind = kind };
 	const bool opened =
 		axis_expand(count, arguments, &expanded) &&
 		parse_arguments(expanded.count, expanded.values) &&
@@ -697,6 +697,15 @@ static bool tables_open(const char *placement, const char *const *knobs,
 			STATUS_OK;
 	card_count = split_cards; /* after the parse, which clears it */
 	return opened;
+}
+
+static bool tables_open(const char *placement, const char *const *knobs,
+			uint32_t split_cards, bool pro,
+			enum ds41f_test_model_v41_change_kind kind)
+{
+	return tables_open_change(
+		placement, knobs, split_cards, pro,
+		(struct ds41f_test_model_v41_change){ .kind = kind });
 }
 
 static bool child_passed(pid_t child)
@@ -1232,7 +1241,7 @@ static bool route_cases(void)
 	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
 	     index++) {
 		const uint32_t taken = batch_oracle_over_rung(
-			cases[index].held, cases[index].rung_sessions,
+			NULL, cases[index].held, cases[index].rung_sessions,
 			cases[index].is_narrower, FIT_MOST_SESSIONS,
 			cases[index].weighs_more,
 			cases[index].most_sessions ? FIT_MOST_SESSIONS : 0u);
@@ -1772,7 +1781,7 @@ static bool start_case_passed(const struct start_case *start)
 		fit_rungs_enough(served_arguments, &limits, batch_held),
 		&rung_sessions);
 	if (rung != NULL && batch != NULL &&
-	    batch_oracle_over_rung(batch_held, rung_sessions,
+	    batch_oracle_over_rung(served_arguments, batch_held, rung_sessions,
 				   fit_rung_yields_tie(rung),
 				   batch_full_step(batch), batch_weighs_more(),
 				   batch_full_step(batch)) != ORACLES)
@@ -1879,7 +1888,7 @@ static struct start_end start_end_of(uint32_t *homes, uint64_t kept,
 	const uint32_t full = balanced ? batch_full_step(given->batch_auto) :
 					 0u;
 	if (balanced && batch_weighed_unheld(planned, rung, spared_from)) {
-		kind = batch_oracle_over_rung(batch, rung_sessions,
+		kind = batch_oracle_over_rung(given, batch, rung_sessions,
 					      fit_rung_yields_tie(rung), full,
 					      batch_weighs_more(), search_end);
 	} else if (rung == NULL && planned == STATUS_OK) {
@@ -1889,11 +1898,13 @@ static struct start_end start_end_of(uint32_t *homes, uint64_t kept,
 			       fit_rung_over(fitted, &limits, kept, homes,
 					     given, enough, &rung_sessions);
 		if (rung != NULL && balanced)
-			kind = batch_oracle_over_rung(batch, rung_sessions,
+			kind = batch_oracle_over_rung(given, batch,
+						      rung_sessions,
 						      fit_rung_yields_tie(rung),
 						      full, batch_weighs_more(),
 						      search_end);
 		const uint32_t floor =
+			balanced && batch_one_wide(given, fitted, batch) ? 1u :
 			balanced ? batch_least_over_thin(given, context,
 							 rung_rerun, fitted) :
 				   0u;
@@ -3241,6 +3252,134 @@ static void second_cards(uint32_t mib)
 	cards_describe(free_bytes_of_card);
 }
 
+/* The two sides of the fit at 1M. Price the wide BATCH step on the fixture's own weights, then run the
+ * thin fit and the rerun separately, each with a fresh parser. */
+#define TIE_FAST_MATH 17u /* four cards at 2,048 rows */
+enum tie_run { TIE_PRICE, TIE_LARGE, TIE_FIRST, TIE_RERUN };
+struct tie_case {
+	uint32_t width, sessions;
+	const char *word;
+	bool takes_batch;
+};
+
+static bool tie_run_passed(const struct tie_case *test, enum tie_run run,
+			   uint32_t *edge)
+{
+	const bool fast = test->word != NULL &&
+			  strcmp(test->word, "--exactness=fast") == 0;
+	const char *const knobs[] = {
+		"--fitq2_dir=folder", test->word,
+		fast && run != TIE_LARGE ? AXIS_BATCH_WIDE_SETTING : NULL, NULL
+	};
+	const struct ds41f_test_model_v41_change change = {
+		.kind = DS41F_TEST_MODEL_V41_CHANGE_FITQ2, .value = test->width
+	};
+	if (run == TIE_PRICE || run == TIE_LARGE)
+		axis_batch_oracle(true, false);
+	if (run == TIE_RERUN) {
+		char word[BATCH_AUTO_WORD_BYTES];
+		batch_rerun_word(word, AXIS_BATCH_AUTO_BATCH_WIDE,
+				 (struct batch_floors){ test->sessions, 0 },
+				 true);
+		if (setenv(AXIS_BATCH_AUTO_ENVIRONMENT, word, 1) != 0)
+			return false;
+	}
+	if (!tables_open_change("--placement=tp4_fitq2", knobs, DS41F_TP4_RANKS,
+				false, change))
+		return false;
+	uint32_t *const homes =
+		calloc(pack_header_of(pack)->unit_count, sizeof(*homes));
+	if (homes == NULL)
+		return false;
+	const uint64_t kept =
+		(uint64_t)card_memory_kept_free_mib * BYTES_PER_MIB;
+	if (run == TIE_PRICE)
+		*edge = sweep_edge(homes, kept, test->sessions) + 1u;
+	sweep_cards(*edge);
+	struct program_limits limits = options_limits();
+	bool passed = limits.context_token_limit == FIT_CONTEXT_1M;
+	if (fast && run != TIE_LARGE)
+		passed = passed && prefill_join_tail == 0 &&
+			 ds41f_prefill_fast_math == TIE_FAST_MATH;
+	if (run == TIE_LARGE) {
+		const struct slot_fit fit = { NULL, kept, homes, false };
+		const uint32_t math = ds41f_prefill_fast_math;
+		passed = passed && front_may_narrow(served_arguments) &&
+			 front_sessions(&fit, &limits) == test->sessions &&
+			 large_front() && prefill_join_tail != 0 &&
+			 math != TIE_FAST_MATH &&
+			 ds41f_prefill_fast_math == math &&
+			 tensor_plan_fit(&limits, kept, homes, UINT32_MAX) ==
+				 STATUS_OUT_OF_MEMORY;
+		plan_release();
+	} else if (run == TIE_FIRST) {
+		const int64_t held[ORACLES] = { test->sessions, test->sessions,
+						0, 0 };
+		const struct start_end end =
+			start_end_of(homes, kept, held, false);
+		(void)printf(
+			"TIE width %u sessions %u thin %u oracle %u rung %s\n",
+			test->width, end.sessions, end.at_settings, end.kind,
+			end.rung != NULL ? end.rung : "-");
+		passed = passed && end.sessions == test->sessions &&
+			 end.kind ==
+				 (test->takes_batch ? ORACLE_WIDE : ORACLES);
+	} else {
+		const result_status status =
+			tensor_plan_fit(&limits, kept, homes, UINT32_MAX);
+		passed = passed && status == STATUS_OK &&
+			 limits.session_capacity == test->sessions &&
+			 batch_serving() && wide_rows == AXIS_BATCH_WIDE_ROWS &&
+			 ds41f_exl3_expert_rotation == DS41F_TP4_RANKS &&
+			 (run == TIE_PRICE ||
+			  served_arguments->batch_floor == test->sessions);
+		plan_release();
+	}
+	free(homes);
+	return passed;
+}
+
+static bool tie_cases(void)
+{
+	static const struct tie_case cases[] = {
+		{ EXL3_FITQ2_FQ3P5, 1u, NULL, true },
+		{ EXL3_FITQ2_FQ3P5, 1u, "--exactness=fast", true },
+		{ EXL3_FITQ2_FQ3P5, 1u, "--concurrency=balanced", false },
+		{ EXL3_FITQ2_FQ2P5, 1u, NULL, false },
+		{ EXL3_FITQ2_FQ2P5, FLOOR_SESSIONS, NULL, true }
+	};
+	uint32_t *const edge = mmap(NULL, sizeof(*edge), PROT_READ | PROT_WRITE,
+				    MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	if (edge == MAP_FAILED)
+		return false;
+	bool passed = true;
+	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
+	     index++)
+		for (enum tie_run run = TIE_PRICE; run <= TIE_RERUN; run++) {
+			if (run == TIE_LARGE &&
+			    (cases[index].word == NULL ||
+			     strcmp(cases[index].word, "--exactness=fast") !=
+				     0))
+				continue;
+			if (run == TIE_RERUN && !cases[index].takes_batch)
+				continue;
+			const pid_t child = fork();
+			if (child == 0)
+				_exit(tie_run_passed(&cases[index], run, edge) ?
+					      0 :
+					      1);
+			if (!child_passed(child)) {
+				(void)fprintf(
+					stderr,
+					"failed tie case %zu run %d at step %u\n",
+					index, (int)run, *edge);
+				passed = false;
+			}
+		}
+	(void)munmap(edge, sizeof(*edge));
+	return passed;
+}
+
 /* start: NULL finds the edge with --rows=8, by bisection; else the start's fit on edge's cards */
 static bool second_start_passed(const struct second_start *start,
 				uint32_t *edge_mib)
@@ -3705,6 +3844,7 @@ int main(int argument_count, char **arguments)
 		ds41f_tp_embedding_in_host = DS41F_SAVING_NEVER;
 		ds41f_tp_index_key_shares = DS41F_SAVING_NEVER;
 		const bool passed =
+			tie_cases() &&
 			saving_case(DS41F_SAVING_NEVER, DS41F_SAVING_NEVER) &&
 			saving_case(DS41F_SAVING_FITTED, DS41F_SAVING_NEVER) &&
 			saving_case(DS41F_SAVING_NEVER, DS41F_SAVING_FITTED) &&

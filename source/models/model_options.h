@@ -252,6 +252,8 @@ struct model_split_support {
 	bool batch_most_sessions;
 	/* with it: every session counts, also those above a full step, before the wide rows do */
 	bool batch_every_session;
+	/* Wide maps take a one-session tie at the wide BATCH rows and fit the automatic fast front. */
+	bool (*wide_map)(const struct pack_record *pack);
 	/* on another split's axis rows (gpu_splits.h axes_of): this split's own words, up to the one without here;
 	 * NULL: none */
 	const struct axis_split_word *axis_words;

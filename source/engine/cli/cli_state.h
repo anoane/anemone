@@ -681,7 +681,12 @@ void pipeline_schedule_report(void);
 void sessions_max_report(const struct program_limits *limits,
 			 const uint64_t *budget_bytes_of_card,
 			 const char *kept);
-/* The largest front keeps the requested width and serving reserve, even when narrower steps hold more. */
+/* Only an automatic fast front on a wide map may give up the upper pass. Price its smaller form before
+ * trimming the BATCH menu. Report the final width and words after all reruns. */
+bool front_may_narrow(const struct axis_arguments_record *arguments);
+uint32_t front_sessions(const struct slot_fit *fit,
+			const struct program_limits *limits);
+void front_report(const struct axis_arguments_record *arguments);
 bool large_front(void);
 void narrower_front_hint(FILE *stream);
 bool front_sessions_refused(void);
@@ -818,15 +823,20 @@ bool batch_unheld_thin(const struct axis_arguments_record *arguments,
  * (fit_rung_for's or fit_rung_over's words) holds, and what it changes */
 void fit_rung_report(FILE *stream, const char *rung, uint32_t sessions,
 		     uint32_t spared_from, uint32_t context_most);
+/* A tie at one session at the wide rows (also a fast front held by BATCH alone), on a map measured for it,
+ * with concurrency left to the fit. */
+bool batch_one_wide(const struct axis_arguments_record *arguments,
+		    uint32_t sessions, const int64_t held[ORACLES]);
 /* concurrency=balanced at --session_slots=max where the fit ladder's rung holds rung_sessions, more than thin steps
  * (0: no rung; the owner's rule: the route of the most sessions; a tie the rung's, whose prompt steps are wider, but
  * BATCH's over a rung of fit_rung_yields_tie and, but at a search_end of 0, at the wide rows; with
  * weighs_more, batch_weighs_more's, a BATCH that fills its step, full, over a rung of less than half as many again as
- * that step): the BATCH fit oracle whose rerun serves at least 2 and wins (held as batch_oracle_taken's, but one
- * without an answer is not taken),
+ * that step): the BATCH fit oracle whose rerun serves at least 2 (one for batch_one_wide) and wins (held as
+ * batch_oracle_taken's, but one without an answer is not taken),
  * batch_oracle_most's up to search_end (batch_search_end's) with the wide rows first, at 0 the first that holds them;
  * ORACLES: the rung, or nothing where there is none */
-uint32_t batch_oracle_over_rung(const int64_t held[ORACLES],
+uint32_t batch_oracle_over_rung(const struct axis_arguments_record *arguments,
+				const int64_t held[ORACLES],
 				uint32_t rung_sessions, bool rung_yields_tie,
 				uint32_t full, bool weighs_more,
 				uint32_t search_end);

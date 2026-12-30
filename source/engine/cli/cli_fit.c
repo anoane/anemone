@@ -461,7 +461,7 @@ batch_floors_of(const struct axis_arguments_record *arguments,
 	const struct axis_choice *const batch = arguments->batch_auto;
 	const bool is_wide = taken == ORACLE_WIDE ||
 			     taken == ORACLE_FALLBACK_WIDE;
-	if (!is_wide || narrower_set_rows(arguments) == 0u)
+	if (least == 1u || !is_wide || narrower_set_rows(arguments) == 0u)
 		return (struct batch_floors){ least, 0u };
 	const uint32_t end = batch_search_end(batch),
 		       wanted = end < batch->serve_slots_most ?
@@ -871,16 +871,6 @@ MUST_CHECK result_status tensor_plan_fit(struct program_limits *limits,
 				      false };
 	result_status refusal = STATUS_OK;
 	uint32_t most = slots_most(&fit, limits, &refusal);
-	if (large_front() && most != 0) {
-		const uint32_t other =
-			narrower_sessions(&fit, limits, AXIS_BATCH_WIDE_ROWS);
-		if (other > most) {
-			(void)printf(
-				"session slots: max holds %u sessions at --wide_rows=%u, %u at %u rows\n",
-				most, wide_rows, other, AXIS_BATCH_WIDE_ROWS);
-			narrower_front_hint(stdout);
-		}
-	}
 	if (most > served) {
 		(void)printf("session slots: max: %" PRIu32 " of %" PRIu32
 			     " tokens fit, this GPU split serves %" PRIu32
@@ -1763,8 +1753,33 @@ void fit_rung_report(FILE *stream, const char *rung, uint32_t sessions,
 			settings_kept);
 }
 
+static bool fast_front(const struct axis_arguments_record *arguments)
+{
+	return arguments != NULL && arguments->choice != NULL &&
+	       strcmp(arguments->choice->value[AXIS_EXACTNESS_VALUE], "fast") ==
+		       0 &&
+	       model_options()->splits[execution_placement].front_math_key !=
+		       NULL;
+}
+
 /* cli_state.h */
-uint32_t batch_oracle_over_rung(const int64_t held[ORACLES],
+bool batch_one_wide(const struct axis_arguments_record *arguments,
+		    uint32_t sessions, const int64_t held[ORACLES])
+{
+	const struct model_split_support *const split =
+		&model_options()->splits[execution_placement];
+	return (sessions == 1u || (sessions == 0u && fast_front(arguments))) &&
+	       held[ORACLE_WIDE] == 1 && held[ORACLE_SET] <= 1 &&
+	       held[ORACLE_FALLBACK] <= 1 && held[ORACLE_FALLBACK_WIDE] <= 1 &&
+	       session_slots_max && arguments != NULL &&
+	       arguments->selected[AXIS_CONCURRENCY_VALUE] == NULL &&
+	       wide_rows == AXIS_BATCH_WIDE_ROWS && split->wide_map != NULL &&
+	       split->wide_map(pack);
+}
+
+/* cli_state.h */
+uint32_t batch_oracle_over_rung(const struct axis_arguments_record *arguments,
+				const int64_t held[ORACLES],
 				uint32_t rung_sessions, bool rung_yields_tie,
 				uint32_t full, bool weighs_more,
 				uint32_t search_end)
@@ -1780,6 +1795,8 @@ uint32_t batch_oracle_over_rung(const int64_t held[ORACLES],
 		  (weighs_more && rung_sessions > full &&
 		   held[ORACLE_FALLBACK_WIDE] == (int64_t)rung_sessions)));
 	const uint32_t floor =
+		batch_one_wide(arguments, rung_sessions, held) ?
+			1u :
 		rung_sessions < AXIS_BATCH_AUTO_LEAST_SESSIONS ?
 			AXIS_BATCH_AUTO_LEAST_SESSIONS :
 		weighs_more && rung_sessions >= full &&
@@ -1800,14 +1817,80 @@ uint32_t batch_oracle_over_rung(const int64_t held[ORACLES],
 		       batch_oracle_taken(answered, floor);
 }
 
+/* The split's prompt arithmetic word, also when the user gave it. */
+static uint32_t *front_math(const struct model_split_support *split)
+{
+	const char *const key = split->front_math_key;
+	return key != NULL ? fit_rung_numbers(key, strlen(key)) : NULL;
+}
+
+/* cli_state.h */
+bool front_may_narrow(const struct axis_arguments_record *arguments)
+{
+	if (!large_front() || !fast_front(arguments) ||
+	    arguments->batch_floor != 0)
+		return false;
+	const struct model_split_support *const split =
+		&model_options()->splits[execution_placement];
+	const int count = arguments->explicit_count;
+	char *const *const words = arguments->explicit_values;
+	const uint32_t *const math = front_math(split);
+	if (math == NULL || split->wide_map == NULL || !split->wide_map(pack) ||
+	    explicit_key("--wide_rows=", count, words) ||
+	    (prefill_join_tail != 0 &&
+	     explicit_key("--prefill_join_tail=", count, words)) ||
+	    ((*math & split->front_upper) != 0 &&
+	     explicit_key(split->front_math_key, count, words)))
+		return false;
+	const uint32_t rows = wide_rows;
+	wide_rows = AXIS_BATCH_WIDE_ROWS;
+	const bool allowed = given_words_stand(count, words);
+	wide_rows = rows;
+	return allowed;
+}
+
+/* cli_state.h */
+uint32_t front_sessions(const struct slot_fit *fit,
+			const struct program_limits *limits)
+{
+	const struct model_split_support *const split =
+		&model_options()->splits[execution_placement];
+	uint32_t *const math = front_math(split);
+	if (math == NULL)
+		return 0;
+	const uint32_t saved = *math, join = prefill_join_tail;
+	*math &= ~split->front_upper;
+	prefill_join_tail = 0;
+	const uint32_t most =
+		narrower_sessions(fit, limits, AXIS_BATCH_WIDE_ROWS);
+	prefill_join_tail = join;
+	*math = saved;
+	const uint32_t served = tensor_served_sessions(limits);
+	return most < served ? most : served;
+}
+
+/* cli_state.h */
+void front_report(const struct axis_arguments_record *arguments)
+{
+	if (!fast_front(arguments))
+		return;
+	const struct model_split_support *const split =
+		&model_options()->splits[execution_placement];
+	const uint32_t *const math = front_math(split);
+	if (math == NULL)
+		return;
+	(void)printf(
+		"exactness=fast: --wide_rows=%u --prefill_join_tail=%u %s%u\n",
+		wide_rows, prefill_join_tail, split->front_math_key, *math);
+}
+
 /* cli_state.h */
 void narrower_front_hint(FILE *stream)
 {
 	const struct model_split_support *const split =
 		&model_options()->splits[execution_placement];
 	const char *const key = split->front_math_key;
-	const uint32_t *const math =
-		key != NULL ? fit_rung_numbers(key, strlen(key)) : NULL;
+	const uint32_t *const math = front_math(split);
 	(void)fprintf(stream, "try --wide_rows=%u", AXIS_BATCH_WIDE_ROWS);
 	if (prefill_join_tail != 0)
 		(void)fputs(" --prefill_join_tail=0", stream);
