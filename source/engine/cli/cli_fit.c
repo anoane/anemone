@@ -1870,6 +1870,15 @@ uint32_t front_sessions(const struct slot_fit *fit,
 }
 
 /* cli_state.h */
+uint32_t front_sessions_needed(void)
+{
+	const uint32_t least =
+		model_options()->splits[execution_placement].front_sessions;
+	return !session_slots_max && session_slots > least ? session_slots :
+							     least;
+}
+
+/* cli_state.h */
 void front_report(const struct axis_arguments_record *arguments)
 {
 	if (!fast_front(arguments))

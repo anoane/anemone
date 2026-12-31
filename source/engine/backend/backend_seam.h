@@ -403,7 +403,7 @@ struct backend_operations {
 	 * card that hangs; the calling thread is then lost, with the card's calls. calls_watch starts it, for a server
 	 * that is up: a call still open at limit_seconds ends the process with exit_status, after a line on stderr
 	 * that names the card, the call, what it launches and the card's work_note (call_watch.h); an exit_status
-	 * of 0 gives the line alone, for a start. A second call changes both numbers. It sees the calls
+	 * of 0 gives the line alone, for a start, until a second call gives the status and the limit. It sees the calls
 	 * made for one card, not staging_allocate's and staging_free's, which rightly take minutes. calls_watch_last:
 	 * only a call that is open now may still end the process, for a server's end; a signal handler may call it.
 	 * work_note says what the card is given next: a text that lives as long as the process, and its

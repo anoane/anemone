@@ -254,6 +254,11 @@ struct http_server {
 	const struct image_processor *image_processor;
 };
 
+/* server_constraint.c's: whether the request asks for an answer in JSON or for held calls that this server cannot hold
+ * (the refusal is then filled): a chat and its render say the same. */
+bool server_constraint_refused(const struct http_server *server,
+			       const struct chat_request *request,
+			       struct chat_refusal *refusal);
 /* server_constraint.c's: the constraint of a request that answers in JSON or holds its calls, read from body; NULL
  * with the refusal filled where this server holds none or memory is refused. Destroy accepts NULL. */
 MUST_CHECK struct server_constraint *

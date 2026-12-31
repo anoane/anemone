@@ -123,17 +123,29 @@ static void model_name_tests(void)
 			chat_answer_free(&answer);
 		}
 	}
-	/* more than the server gives: the answer fails, and nothing behind the name's room is read */
+	/* more than the server gives: a message and a chat fail, whole and streamed, their finish hides it not, and
+	 * nothing behind the name's room is read */
 	static char long_name[LONG_NAME_BYTES + 1u];
 	memset(long_name, '"', LONG_NAME_BYTES);
-	struct chat_request request = { .is_messages = true,
-					.is_streamed = true,
-					.format =
-						&test_synthetic_prompt_format };
-	struct chat_answer answer = { 0 };
-	chat_answer_begin(&answer, &request, long_name, "identifier", 1, 1);
-	expect(answer.output.is_short, "a name too long to answer with fails");
-	chat_answer_free(&answer);
+	for (uint32_t messages = 0; messages <= 1; messages++) {
+		for (uint32_t streamed = 0; streamed <= 1; streamed++) {
+			struct chat_request request = {
+				.is_messages = messages != 0,
+				.is_streamed = streamed != 0,
+				.format = &test_synthetic_prompt_format
+			};
+			struct chat_answer answer = { 0 };
+			chat_answer_begin(&answer, &request, long_name,
+					  "identifier", 1, 1);
+			expect(answer.output.is_short &&
+				       answer.prefix_count == 0,
+			       "a name too long to answer with fails");
+			chat_answer_finish(&answer, "stop");
+			expect(answer.output.is_short,
+			       "and stays failed at its end");
+			chat_answer_free(&answer);
+		}
+	}
 }
 /* server_messages_read's normalization: valid requests read with native thinking off (the first renders on the
  * synthetic format as its contract writes it), malformed ones refused */

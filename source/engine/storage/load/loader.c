@@ -120,7 +120,7 @@ static void progress_told(struct loader *loader)
 {
 	const struct load_request *const request = loader->request;
 	const uint64_t now = loader->last_arrival_nanoseconds;
-	if (request->progress != NULL &&
+	if (request->progress != NULL && now != UINT64_MAX &&
 	    now - loader->told_nanoseconds >= LOADER_PROGRESS_NANOSECONDS &&
 	    loader->bytes_not_delivered != 0) {
 		loader->told_nanoseconds = now;

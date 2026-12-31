@@ -1013,9 +1013,10 @@ static void start_call_run(void)
 		text,
 		"cuda: card 2 (0000:02:00.0): cuEventRecord has not returned for 1 s");
 	const char *const alive = strstr(text, "the start goes on\n");
+	const char *const end = strstr(text, "the process ends");
 	expect(line != NULL && alive != NULL && line < alive,
 	       "a start's watch names the call that hangs and the start goes on");
-	expect(alive != NULL && strstr(text, "the process ends") > alive &&
+	expect(alive != NULL && end != NULL && end > alive &&
 		       WIFEXITED(status) && WEXITSTATUS(status) == HUNG_STATUS,
 	       "the same call ends the process once it serves");
 }

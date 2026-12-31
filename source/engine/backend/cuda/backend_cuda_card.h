@@ -135,8 +135,8 @@ struct open_card_state {
     uint32_t peer_word_count;
     struct resident_answer resident_answers[RESIDENT_ANSWER_CAPACITY];
     uint32_t resident_answer_count;
-    char kernel_function_names[BACKEND_MAXIMUM_KERNELS]
-			      [KERNEL_FUNCTION_NAME_CAPACITY]; /* by handle */
+    const char *kernel_function_names
+	    [BACKEND_MAXIMUM_KERNELS]; /* by handle; they live as long as the process */
     bool is_open;
     bool is_queue; /* a card's further queue (queue_open): the arena is the card's */
     bool digest_kernel_is_in_flight;

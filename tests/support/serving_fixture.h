@@ -82,6 +82,8 @@ void test_serving_set_metrics(bool enabled);
 bool test_serving_metrics_valid(void);
 /* The model's state on the card: the bytes of slot 0's positions (a snapshot's range, open's context). */
 const unsigned char *test_serving_state(void);
+/* The whole id of the token that slot 0's row last read at the position, of which the state keeps a byte. */
+uint32_t test_serving_token_read(uint32_t position);
 void test_serving_set_cone(uint32_t cone_rows);
 /* Before an open with a cone, kept until set again: one chunk in flight and margin full rows beyond a prompt's cone
  * (the engine's prefill_margin), so that a prompt's decoder state begins late; 0, the default: the engine's own. */

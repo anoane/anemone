@@ -125,6 +125,11 @@ static void test_heads(void)
 		{ "GET /load HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\n\r\n",
 		  HTTP_BAD_REQUEST, 0 },
 		{ "GET /loads HTTP/1.1\r\nHost: x\r\n\r\n", HTTP_NOT_FOUND, 0 },
+		{ "get /load HTTP/1.1\r\nHost: x\r\n\r\n",
+		  HTTP_METHOD_NOT_ALLOWED, 0 },
+		{ "Post " RENDER_PATH
+		  " HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\n\r\n",
+		  HTTP_METHOD_NOT_ALLOWED, 0 },
 		{ "POST " RENDER_PATH
 		  " HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\n\r\n",
 		  0, CHAT_ROUTE_RENDER },
@@ -516,8 +521,8 @@ static void test_ids_served(void)
 		       "as many tokens as the request served");
 		bool is_same = count != 0;
 		for (uint32_t place = 0; is_same && place < count; place++)
-			is_same = test_serving_state()[place] ==
-				  (unsigned char)token_ids[place];
+			is_same = test_serving_token_read(place) ==
+				  token_ids[place];
 		expect(is_same, "the engine read these ids");
 	}
 	context_text = "the statistics";
@@ -705,6 +710,59 @@ static void test_key_asked(void)
 	expect(token_ids_of(response, token_ids) != 0, "/render with it");
 }
 
+/* An engine that keeps no row's logits can hold no answer to a format: both routes say so. */
+static void test_format_unheld(void)
+{
+	static const char *const asked[] = {
+		"{" USER_HI ",\"response_format\":{\"type\":\"json_object\"}}",
+		"{" USER_HI ",\"response_format\":{\"type\":\"json_schema\","
+		"\"json_schema\":{\"name\":\"n\",\"schema\":{\"type\":\"object\"}}}}"
+	};
+	static char rendered[RESPONSE_CAPACITY], served[RESPONSE_CAPACITY],
+		request[REQUEST_CAPACITY];
+	static uint32_t token_ids[CONTEXT];
+	context_text = "an engine without its rows' logits";
+	for (size_t index = 0; index < sizeof(asked) / sizeof(asked[0]);
+	     index++) {
+		exchange(post(request, RENDER_PATH, "", asked[index]),
+			 rendered);
+		exchange(post(request, CHAT_PATH, "", asked[index]), served);
+		expect(status_is(rendered, "400 ") &&
+			       strstr(rendered, "keeps each row's logits") !=
+				       NULL &&
+			       strcmp(rendered, served) == 0,
+		       "a render is refused as the request would be");
+	}
+	exchange(post(request, RENDER_PATH, "", "{" USER_HI "}"), rendered);
+	expect(token_ids_of(rendered, token_ids) != 0,
+	       "one that asks for neither is rendered");
+}
+
+/* HEAD is no route's method; what refuses it ends behind the head. */
+static void test_head_bare(void)
+{
+	static const struct {
+		const char *path, *status;
+	} cases[] = { { "/load", "405 " },
+		      { RENDER_PATH, "405 " },
+		      { "/none", "404 " } };
+	static char response[RESPONSE_CAPACITY], request[REQUEST_CAPACITY];
+	context_text = "HEAD";
+	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
+	     index++) {
+		(void)snprintf(request, sizeof(request),
+			       "HEAD %s HTTP/1.1\r\nHost: x\r\n\r\n",
+			       cases[index].path);
+		exchange(request, response);
+		const char *const end = strstr(response, "\r\n\r\n");
+		expect(strstr(response, "Content-Length") == NULL,
+		       "it gives no length, which would not be GET's");
+		expect(status_is(response, cases[index].status) &&
+			       end != NULL && end[strlen("\r\n\r\n")] == '\0',
+		       "its refusal has no body");
+	}
+}
+
 static void test_render_off(void)
 {
 	static char response[RESPONSE_CAPACITY], request[REQUEST_CAPACITY];
@@ -773,6 +831,7 @@ static void test_servers(const struct text_tokenizer *tokenizer)
 		if (server_started(&running, &options)) {
 			test_ids_served();
 			test_refusals();
+			test_head_bare();
 			context_text = "an image, no encoder";
 			image_refused("refused by name");
 			test_queue_full();
@@ -800,6 +859,16 @@ static void test_servers(const struct text_tokenizer *tokenizer)
 		options.chat_render = true;
 		test_serving_close();
 	}
+	test_serving_set_row_logits(false);
+	running.engine = engine_opened();
+	if (running.engine != NULL) {
+		if (server_started(&running, &options)) {
+			test_format_unheld();
+			server_stopped(&running);
+		}
+		test_serving_close();
+	}
+	test_serving_set_row_logits(true);
 	const struct image_processor processor = { no_plan, no_patches };
 	options.image_processor = &processor;
 	test_serving_set_encoder(IMAGE_IDENTITY);

@@ -20,6 +20,7 @@
 #include "common/hooks.h"
 #include "engine/storage/load/loader.h"
 #include "engine/formats/digest/pack_digest.h"
+#include "engine/backend/call_watch.h"
 #include "engine/runtime/placement/placement.h"
 #include "engine/storage/replicas/replicas.h"
 #include "engine/engram/engram_disk.h"
@@ -210,11 +211,11 @@ MUST_CHECK bool requests_failed(const struct text_tokenizer *tokenizer)
 	/* a card that hangs may hold what follows for ever (where a call of the driver does not return), and what
 	 * restarts a server waits for its process: SIGALRM, which ends it, is a failure too */
 	if (status == STATUS_DEVICE_ERROR || status == STATUS_TIMED_OUT) {
+		call_watch_alarm(DRIVER_CALL_SECONDS);
 		(void)fprintf(
 			stderr,
 			"serve: the engine failed: the cards are given back; past %u s the process ends without it\n",
 			DRIVER_CALL_SECONDS);
-		(void)alarm(DRIVER_CALL_SECONDS);
 	}
 	bool is_restored = !has_dumps || !is_ready ||
 			   dumps_ended(&dump_thread, &dump_before);

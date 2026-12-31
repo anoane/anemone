@@ -687,6 +687,8 @@ void sessions_max_report(const struct program_limits *limits,
 bool front_may_narrow(const struct axis_arguments_record *arguments);
 uint32_t front_sessions(const struct slot_fit *fit,
 			const struct program_limits *limits);
+/* What the large front has to hold: the split's least, or an explicit count above it. */
+uint32_t front_sessions_needed(void);
 void front_report(const struct axis_arguments_record *arguments);
 bool large_front(void);
 void narrower_front_hint(FILE *stream);

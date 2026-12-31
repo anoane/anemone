@@ -34,7 +34,9 @@
 #include "common/refusal.h"
 
 #include <inttypes.h>
+#include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "engine/backend/copy_records.h"
@@ -161,6 +163,7 @@ MUST_CHECK static result_status kernel_read(CUmodule module,
     CUdevice device = 0;
     int card_most_shared_bytes = 0;             /* of a block that asks for it */
     int static_shared_bytes = 0;
+    cuda_call_begins("cuModuleGetFunction", NULL);
     const CUresult result =
 	    FAULT_POINT(backend_cuda_cuModuleGetFunction) ?
 		    CUDA_ERROR_UNKNOWN :
@@ -211,6 +214,33 @@ MUST_CHECK static result_status kernel_read(CUmodule module,
                                            .most_threads_per_block = (uint32_t)most_threads,
                                            .most_dynamic_shared_byte_count = (uint32_t)most_shared_bytes};
     return STATUS_OK;
+}
+
+/* A kernel's name for as long as the process lives, one copy for every card: the watch on driver calls (call_watch.h)
+ * reads the name of a launch under no lock, also while its card closes. NULL without memory. */
+static const char *kernel_name_kept(const char *function_name)
+{
+	struct kept_name {
+		struct kept_name *next;
+		char text[KERNEL_FUNCTION_NAME_CAPACITY];
+	};
+	static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+	static struct kept_name *names;
+	(void)pthread_mutex_lock(&mutex);
+	struct kept_name *kept = names;
+	while (kept != NULL && strcmp(kept->text, function_name) != 0)
+		kept = kept->next;
+	if (kept == NULL) {
+		kept = calloc(1, sizeof(*kept));
+		if (kept != NULL) {
+			(void)snprintf(kept->text, sizeof(kept->text), "%s",
+				       function_name);
+			kept->next = names;
+			names = kept;
+		}
+	}
+	(void)pthread_mutex_unlock(&mutex);
+	return kept != NULL ? kept->text : NULL;
 }
 
 /* kernel_prepare on an entered card. */
@@ -268,11 +298,15 @@ kernel_prepare_entered(const struct device_card *card,
 	    return STATUS_UNSUPPORTED;
     }
     const uint32_t module_index = module_index_of(state, image);
-    const result_status status =
+    result_status status =
 	    module_index == state->module_count ?
 		    STATUS_DEVICE_ERROR :
 		    kernel_read(state->modules[module_index].module,
 				function_name, argument_byte_count, &kernel);
+    const char *const kept_name =
+	    status == STATUS_OK ? kernel_name_kept(function_name) : NULL;
+    if (status == STATUS_OK && kept_name == NULL)
+	    status = STATUS_OUT_OF_MEMORY;
     if (status != STATUS_OK) {
 	    if (state->module_count >
 		module_count_before) { /* loaded for this call: it is not left behind */
@@ -289,8 +323,7 @@ kernel_prepare_entered(const struct device_card *card,
     }
     kernel.image = image;
     state->kernels[state->kernel_count] = kernel;
-    memcpy(state->kernel_function_names[state->kernel_count], function_name, name_length);
-    state->kernel_function_names[state->kernel_count][name_length] = '\0';
+    state->kernel_function_names[state->kernel_count] = kept_name;
     *kernel_out = state->kernel_count;
     state->kernel_count++;
     return STATUS_OK;

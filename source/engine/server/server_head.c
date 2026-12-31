@@ -56,6 +56,12 @@ static bool is_named(const char *bytes, size_t count, const char *name)
     return count == strlen(name) && strncasecmp(bytes, name, count) == 0;
 }
 
+/* A method is its exact letters (RFC 9110, 9.1); a field's name and the version are not. */
+static bool is_method(const char *bytes, size_t count, const char *method)
+{
+	return count == strlen(method) && memcmp(bytes, method, count) == 0;
+}
+
 /* The refusal of a whole head of printable ASCII, or 0; what it says of the request goes to head. */
 static uint32_t head_refusal(const char *bytes, struct server_head *head,
 			     bool metrics_enabled, bool messages_enabled,
@@ -245,7 +251,7 @@ static uint32_t head_refusal(const char *bytes, struct server_head *head,
 	   is_1_1 && host_count == 0		     ? HTTP_BAD_REQUEST :
 	   has_coding && has_length ? HTTP_BAD_REQUEST : /* framed twice: a smuggling shape */
 	   route == sizeof(paths) / sizeof(paths[0]) ? HTTP_NOT_FOUND :
-	   !is_named(bytes, (size_t)(method_end - bytes), methods[route]) ?
+	   !is_method(bytes, (size_t)(method_end - bytes), methods[route]) ?
 						       HTTP_METHOD_NOT_ALLOWED :
 	   (route == CHAT_ROUTE_COMPLETIONS || route == CHAT_ROUTE_RESPONSES ||
 	    route == CHAT_ROUTE_MESSAGES || route == CHAT_ROUTE_RENDER) &&

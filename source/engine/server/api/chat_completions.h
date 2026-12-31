@@ -271,6 +271,9 @@ void chat_tool_names_kept(const char *tools, size_t count,
 void chat_refusal_write(struct byte_buffer *output,
 			const struct chat_refusal *refusal, const char *body,
 			uint32_t route);
+/* Leaves a whole response, none of it sent, its head alone and there no length, which would not be GET's: what HEAD is
+ * answered. */
+void chat_body_drop(struct byte_buffer *output);
 /* The response of GET /health ({"status": "ok"}) or GET /v1/models, in output, which it empties first: the
  * model's own name, then each alias (model_names.h; NULL: none) that is another. */
 void chat_listing_write(struct byte_buffer *output, uint32_t route,

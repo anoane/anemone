@@ -39,21 +39,30 @@ void server_constraint_destroy(struct server_constraint *constraint)
 	free(constraint);
 }
 
+bool server_constraint_refused(const struct http_server *server,
+			       const struct chat_request *request,
+			       struct chat_refusal *refusal)
+{
+	const bool has_logits = server->description.row_logits != NULL;
+	if ((!request->answers_json && !request->holds_calls) ||
+	    (has_logits && (request->reasoning_effort == 0 ||
+			    server->reasoning_end_token <
+				    server->description.vocabulary_size)))
+		return false;
+	refusal->status = HTTP_BAD_REQUEST;
+	refusal->message = has_logits ? CONSTRAINT_NO_REASONING_END :
+					CONSTRAINT_UNSUPPORTED;
+	return true;
+}
+
 struct server_constraint *
 server_constraint_create(const struct http_server *server,
 			 const struct chat_request *request, const char *body,
 			 struct chat_refusal *refusal)
 {
 	const bool is_reasoning = request->reasoning_effort != 0;
-	if (server->description.row_logits == NULL ||
-	    (is_reasoning && server->reasoning_end_token >=
-				     server->description.vocabulary_size)) {
-		refusal->status = HTTP_BAD_REQUEST;
-		refusal->message = server->description.row_logits == NULL ?
-					   CONSTRAINT_UNSUPPORTED :
-					   CONSTRAINT_NO_REASONING_END;
+	if (server_constraint_refused(server, request, refusal))
 		return NULL;
-	}
 	struct server_constraint *const own =
 		FAULT_POINT(server_memory) ? NULL : calloc(1, sizeof(*own));
 	struct json_constraint_refusal reason;

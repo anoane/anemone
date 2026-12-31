@@ -2203,6 +2203,7 @@ MUST_CHECK static result_status peer_connect(struct device_card *accessor,
 		} else if (available == 0) {
 			status = STATUS_UNSUPPORTED;
 		} else {
+			cuda_call_begins("cuCtxEnablePeerAccess", NULL);
 			const CUresult connected =
 				FAULT_POINT(
 					backend_cuda_cuCtxEnablePeerAccess) ?

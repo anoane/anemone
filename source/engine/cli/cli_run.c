@@ -180,9 +180,13 @@ double monotonic_seconds(void)
 		       0.0;
 }
 
-/* struct load_request's progress: a slow load says that it moves, and one that hangs where it stopped. */
+/* struct load_request's progress: a slow load says that it moves, and one that hangs where it stopped. The loader's
+ * readers wait for this: a stdout that takes no line goes without one. */
 static void load_progress_written(uint64_t delivered_bytes, uint64_t all_bytes)
 {
+	struct pollfd out = { .fd = STDOUT_FILENO, .events = POLLOUT };
+	if (poll(&out, 1u, 0) != 1 || (out.revents & POLLOUT) == 0)
+		return;
 	(void)printf("transfer: %.1f of %.1f GiB\n",
 		     (double)delivered_bytes / BYTES_PER_GIB,
 		     (double)all_bytes / BYTES_PER_GIB);
@@ -926,8 +930,7 @@ static void front_fit_rerun(const struct axis_arguments_record *arguments,
 		large = (uint32_t)batch_oracle_best(oracle_answers, large,
 						    &kind);
 	}
-	const uint32_t least =
-		model_options()->splits[execution_placement].front_sessions;
+	const uint32_t least = front_sessions_needed();
 	if (large >= least && large >= smaller)
 		return;
 	(void)printf(

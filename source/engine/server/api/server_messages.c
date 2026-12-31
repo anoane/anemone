@@ -343,6 +343,8 @@ void server_messages_finish(struct chat_answer *answer, const char *reason)
 	if (state->index == 0 && !state->text_open)
 		server_messages_text(answer, "", 0);
 	close_text(answer);
+	if (answer->output.is_short)
+		return; /* a new body would hide it: the connection closes */
 	const char *const stop =
 		strcmp(reason, "length") == 0 ?
 			(answer->completion_token_count <

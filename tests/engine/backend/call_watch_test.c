@@ -3,7 +3,8 @@
  * stays open ends the process with the status asked for and a line that names it; calls that follow one another do not,
  * however long their row; a process stopped for longer than the limit with a call open goes on; behind
  * call_watch_last a call that was open still ends the process and none that begins later, until it is said again; a
- * stderr that takes no line does not hold the end. */
+ * stderr that takes no line does not hold the end, also where the parent left SIGALRM ignored or blocked and where a
+ * start's line still waits for it. */
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -97,6 +98,13 @@ static void named_call(int from_parent, int to_parent)
 	sleep_for(NAMED_SECONDS);
 	calls_end(&owners[HUNG_OWNER]);
 	watch_start(HUNG_LIMIT);
+	/* it stays what it is: the same start changes nothing, another is refused */
+	watch_start(HUNG_LIMIT);
+	if (call_watch_start(owners, OWNERS, SHORT_LIMIT, 0) !=
+		    STATUS_INVALID_ARGUMENT ||
+	    call_watch_start(owners, OWNERS, SHORT_LIMIT, HUNG_STATUS) !=
+		    STATUS_INVALID_ARGUMENT)
+		_exit(EXIT_FAILURE);
 	sleep_for(OFF_SECONDS);
 }
 
@@ -113,6 +121,32 @@ static void hung_call(int from_parent, int to_parent)
 		calls_end(&owners[LATE_OWNER]);
 		sleep_for(CALL_SECONDS);
 	}
+}
+
+/* Two owners' calls hang from one look to the next: the line of each, though the first one's ends the process. */
+static void hung_calls(int from_parent, int to_parent)
+{
+	(void)from_parent;
+	(void)to_parent;
+	call_begins(&owners[HUNG_OWNER], "cuEventQuery", NULL);
+	call_begins(&owners[LATE_OWNER], "cuStreamQuery", NULL);
+	watch_start(SHORT_LIMIT);
+	for (;;)
+		(void)pause();
+}
+
+/* The end began before the serving did: a call behind it stays open for longer than the limit. */
+static void early_end(int from_parent, int to_parent)
+{
+	(void)from_parent;
+	(void)to_parent;
+	if (call_watch_start(owners, OWNERS, HUNG_LIMIT, 0) != STATUS_OK)
+		_exit(EXIT_FAILURE);
+	call_watch_last();
+	watch_start(SHORT_LIMIT);
+	call_begins(&owners[HUNG_OWNER], "cuMemFree", NULL);
+	sleep_for(OFF_SECONDS);
+	calls_end(&owners[HUNG_OWNER]);
 }
 
 /* A row of calls three times as long as the limit, with no end between them. */
@@ -170,12 +204,11 @@ static void late_call(int from_parent, int to_parent)
 		(void)pause();
 }
 
-/* The pipe is full and nobody reads it: the last words cannot be written. */
-static void mute_end(int from_parent, int to_parent)
+/* The pipe is full and nobody reads it. The test's own alarm is off: the watch's alone may end this process. */
+static void stderr_filled(void)
 {
+	(void)alarm(0);
 	static const char filler[TEXT_BYTES];
-	(void)from_parent;
-	(void)to_parent;
 	const int flags = fcntl(STDERR_FILENO, F_GETFL);
 	if (flags < 0 || fcntl(STDERR_FILENO, F_SETFL, flags | O_NONBLOCK) != 0)
 		_exit(EXIT_FAILURE);
@@ -185,6 +218,49 @@ static void mute_end(int from_parent, int to_parent)
 		;
 	if (fcntl(STDERR_FILENO, F_SETFL, flags) != 0)
 		_exit(EXIT_FAILURE);
+}
+
+/* The last words cannot be written. */
+static void mute_end(int from_parent, int to_parent)
+{
+	(void)from_parent;
+	(void)to_parent;
+	stderr_filled();
+	watch_start(SHORT_LIMIT);
+	call_begins(&owners[HUNG_OWNER], "cuLaunchKernel", NULL);
+	for (;;)
+		(void)pause();
+}
+
+/* As a parent may leave it to the programs it starts. */
+static void mute_end_ignored(int from_parent, int to_parent)
+{
+	const struct sigaction ignored = { .sa_handler = SIG_IGN };
+	if (sigaction(SIGALRM, &ignored, NULL) != 0)
+		_exit(EXIT_FAILURE);
+	mute_end(from_parent, to_parent);
+}
+
+static void mute_end_blocked(int from_parent, int to_parent)
+{
+	sigset_t alarms;
+	if (sigemptyset(&alarms) != 0 || sigaddset(&alarms, SIGALRM) != 0 ||
+	    sigprocmask(SIG_BLOCK, &alarms, NULL) != 0)
+		_exit(EXIT_FAILURE);
+	mute_end(from_parent, to_parent);
+}
+
+/* A start's line waits for its stderr for good; the server's watch looks on and ends the process. */
+static void mute_line(int from_parent, int to_parent)
+{
+	(void)from_parent;
+	(void)to_parent;
+	stderr_filled();
+	if (call_watch_start(owners, OWNERS, SHORT_LIMIT, 0) != STATUS_OK)
+		_exit(EXIT_FAILURE);
+	call_begins(&owners[HUNG_OWNER], "cuMemAlloc", NULL);
+	sleep_for(OFF_SECONDS);
+	calls_end(&owners[HUNG_OWNER]);
 	watch_start(SHORT_LIMIT);
 	call_begins(&owners[HUNG_OWNER], "cuLaunchKernel", NULL);
 	for (;;)
@@ -196,6 +272,10 @@ static const struct test_case cases[] = {
 	{ .run = named_call,
 	  .name = "a call that a start's watch names",
 	  .is_named = true },
+	{ .run = hung_calls,
+	  .name = "two calls that stay open",
+	  .is_hung = true },
+	{ .run = early_end, .name = "an end before the serving" },
 	{ .run = long_row, .name = "a long row of calls" },
 	{ .run = stopped_call, .name = "a stopped process", .is_stopped = true },
 	{ .run = open_call,
@@ -206,6 +286,18 @@ static const struct test_case cases[] = {
 	  .is_hung = true },
 	{ .run = mute_end,
 	  .name = "a stderr that is full",
+	  .is_hung = true,
+	  .is_mute = true },
+	{ .run = mute_end_ignored,
+	  .name = "a stderr that is full, SIGALRM ignored",
+	  .is_hung = true,
+	  .is_mute = true },
+	{ .run = mute_end_blocked,
+	  .name = "a stderr that is full, SIGALRM blocked",
+	  .is_hung = true,
+	  .is_mute = true },
+	{ .run = mute_line,
+	  .name = "a start's line that waits for a full stderr",
 	  .is_hung = true,
 	  .is_mute = true }
 };
@@ -267,6 +359,10 @@ static void child_stopped(const struct child *child)
 
 static void child_ended(const struct test_case *test, const struct child *child)
 {
+	if (child->process <= 0) {
+		expect(false, "a child starts");
+		return;
+	}
 	char words[TEXT_BYTES] = "";
 	size_t used = 0;
 	int status = 0;
@@ -299,6 +395,12 @@ static void child_ended(const struct test_case *test, const struct child *child)
 			       strstr(words, "card 2") == NULL,
 		       "they name no card whose calls return");
 	}
+	if (test->run == hung_calls)
+		expect(strstr(words,
+			      "card 1: cuEventQuery has not returned for 1 s\n"
+			      "card 2: cuStreamQuery has not returned for 1 s\n") !=
+			       NULL,
+		       "each card whose call stays open has its line");
 	if (test->run == open_call)
 		expect(strstr(words,
 			      "card 1: cuGraphLaunch has not returned for 2 s\n") !=
@@ -332,8 +434,11 @@ int main(void)
 		       call_watch_start(owners, 0, SHORT_LIMIT, HUNG_STATUS) ==
 			       STATUS_INVALID_ARGUMENT &&
 		       call_watch_start(owners, OWNERS, 0, HUNG_STATUS) ==
+			       STATUS_INVALID_ARGUMENT &&
+		       call_watch_start(owners, OWNERS, SHORT_LIMIT,
+					UINT8_MAX + 1) ==
 			       STATUS_INVALID_ARGUMENT,
-	       "a watch without owners or without a limit is refused");
+	       "a watch without owners or a limit, or with no exit status, is refused");
 	for (size_t index = 0; index < CASES; index++)
 		children[index] = child_start(&cases[index]);
 	for (size_t index = 0; index < CASES; index++) {

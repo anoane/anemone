@@ -3304,6 +3304,17 @@ static bool tie_run_passed(const struct tie_case *test, enum tie_run run,
 	if (run == TIE_LARGE) {
 		const struct slot_fit fit = { NULL, kept, homes, false };
 		const uint32_t math = ds41f_prefill_fast_math;
+		const uint32_t least = front_sessions_needed(),
+			       slots = session_slots;
+		const bool most = session_slots_max;
+		/* a count the user gave above the split's least is what the large front has to hold */
+		session_slots_max = false;
+		session_slots = least + 1u;
+		passed = passed && front_sessions_needed() == least + 1u;
+		session_slots = 1u;
+		passed = passed && front_sessions_needed() == least;
+		session_slots = slots;
+		session_slots_max = most;
 		passed = passed && front_may_narrow(served_arguments) &&
 			 front_sessions(&fit, &limits) == test->sessions &&
 			 large_front() && prefill_join_tail != 0 &&

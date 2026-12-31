@@ -198,6 +198,7 @@ static _Atomic uint32_t tail_delay_draws =
 	UINT32_MAX; /* script draws before the slow tail */
 static _Atomic uint64_t tail_delay_nanoseconds;
 static _Atomic uint64_t steps;
+static _Atomic uint32_t tokens_read[TEST_SERVING_STATE_POSITIONS]; /* slot 0's */
 static uint32_t slot_count = 1, pipeline_depth = 1,
 		engine_rows = TEST_SERVING_ROWS,
 		draft_positions; /* of the next open */
@@ -739,6 +740,10 @@ static bool model_stand_in(const struct kernel_launch *launch,
 				TEST_SERVING_STATE_POSITIONS;
 		state[(uint32_t)step_row.position % ring_positions] =
 			(unsigned char)step_row.token_id;
+		if (step_row.session_slot == 0)
+			atomic_store(&tokens_read[(uint32_t)step_row.position %
+						  ring_positions],
+				     (uint32_t)step_row.token_id);
 		uint32_t token = TEST_SERVING_END_TOKEN;
 		for (uint32_t index = 0;
 		     !is_function_model && index <= script_cursor &&
@@ -1984,6 +1989,11 @@ const unsigned char *test_serving_state(void)
 	const unsigned char *const arena =
 		test_host_memory_backend_arena_of(cards[0]);
 	return arena != NULL ? arena + STATE_OFFSET : NULL;
+}
+
+uint32_t test_serving_token_read(uint32_t position)
+{
+	return atomic_load(&tokens_read[position % ring_positions]);
 }
 
 void test_serving_set_reasoning_model(bool enabled)

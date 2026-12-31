@@ -1004,6 +1004,27 @@ static void body_begin(struct byte_buffer *output)
 		byte_buffer_room(output, HEAD_ROOM) != NULL ? HEAD_ROOM : 0;
 }
 
+void chat_body_drop(struct byte_buffer *output)
+{
+	static const char length_name[] = "Content-Length: ";
+	if (output->is_short || output->count < HEAD_ROOM)
+		return;
+	output->count = HEAD_ROOM;
+	char *const head = output->bytes + output->sent;
+	const size_t head_bytes = HEAD_ROOM - output->sent;
+	const char *const line =
+		memmem(head, head_bytes, length_name, sizeof(length_name) - 1u);
+	const char *const line_end =
+		line != NULL ?
+			memchr(line, '\n', head_bytes - (size_t)(line - head)) :
+			NULL;
+	if (line_end == NULL)
+		return;
+	const size_t line_bytes = (size_t)(line_end - line) + 1u;
+	memmove(head + line_bytes, head, (size_t)(line - head));
+	output->sent += line_bytes;
+}
+
 /* The head of the response whose body follows HEAD_ROOM, in front of it. */
 static void head_put(struct byte_buffer *output, uint32_t status,
 		     const char *extra)
@@ -1729,8 +1750,8 @@ void chat_answer_begin(struct chat_answer *answer,
     json_write_string(&prefix,
 		      (struct json_bytes){ model_name, strlen(model_name) });
     json_write_bytes(&prefix, ",\"choices\":[", strlen(",\"choices\":["));
-    answer->prefix_count = prefix.length;
     answer->output.is_short = prefix.length > prefix.capacity;
+    answer->prefix_count = answer->output.is_short ? 0 : prefix.length;
     if (request->is_streamed) {
 	    byte_buffer_text(&answer->output, STREAM_HEAD);
 	    chunk_begin(answer);
@@ -1832,6 +1853,8 @@ void chat_answer_finish(struct chat_answer *answer, const char *finish_reason)
     const char *const reason = answer->call_count != 0 && strcmp(stopped_reason, "stop") == 0 ? "tool_calls"
                                                                                            : stopped_reason;
     answer->is_finished = true;
+    if (output->is_short)
+	    return; /* a new body would hide it: the connection closes */
     if (answer->request->is_messages) {
 	    server_messages_finish(answer, reason);
 	    return;

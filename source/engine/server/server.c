@@ -721,15 +721,18 @@ static bool output_sent(struct http_server *server,
 			CHAT_MOST_OUTPUT_BYTES);
 		return false;
 	}
-	connection->write_deadline = connection->is_writing ?
-					     connection->write_deadline :
-					     now + SERVER_WRITE_SECONDS;
+	bool has_progress = !connection->is_writing;
 	while (output->sent < output->count) {
 		const ssize_t sent = send(connection->descriptor,
 					  output->bytes + output->sent,
 					  output->count - output->sent,
 					  MSG_NOSIGNAL);
 		if (sent <= 0 && !(sent < 0 && errno == EINTR)) {
+			/* by the clock: a response may have taken long to make since now was read */
+			if (has_progress)
+				connection->write_deadline =
+					monotonic_seconds() +
+					SERVER_WRITE_SECONDS;
 			connection->is_writing = true;
 			return sent < 0 &&
 			       (errno == EAGAIN || errno == EWOULDBLOCK);
@@ -765,7 +768,7 @@ static bool output_sent(struct http_server *server,
 		output->sent += sent > 0 ? (size_t)sent : 0;
 		connection->live.bytes_sent += sent > 0 ? (uint64_t)sent : 0;
 		server_stats_output(server, connection);
-		connection->write_deadline = now + SERVER_WRITE_SECONDS;
+		has_progress = has_progress || sent > 0;
 	}
     output->count = output->sent = 0;
     connection->is_writing = false;
@@ -808,6 +811,12 @@ static bool refusal_sent(struct http_server *server,
 	}
 	chat_refusal_write(&connection->answer.output, refusal, body,
 			   connection->head.route);
+	/* no route takes HEAD; its refusal has no body, however little of the head has arrived */
+	static const char head_method[] = "HEAD ";
+	if (connection->input.count >= sizeof(head_method) - 1u &&
+	    memcmp(connection->input.bytes, head_method,
+		   sizeof(head_method) - 1u) == 0)
+		chat_body_drop(&connection->answer.output);
 	return response_sent(server, connection, now);
 }
 
@@ -1824,12 +1833,15 @@ static bool render_answered(struct http_server *server,
 	struct encoded_prompt prompt;
 	chat_encoded(server, connection, true, &prompt);
 	free(prompt.trusted.spans);
-	const struct chat_refusal refusal =
+	struct chat_refusal refusal =
 		prompt.refusal.status != 0 ?
 			prompt.refusal :
 			prompt_refusal(prompt.rendered, prompt.encoded,
 				       prompt.token_count,
 				       server->description.context_token_limit);
+	if (refusal.status == 0)
+		(void)server_constraint_refused(server, &connection->request,
+						&refusal);
 	if (refusal.status != 0) {
 		return refusal_sent(server, connection, &refusal,
 				    connection->input.bytes +
