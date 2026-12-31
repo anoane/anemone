@@ -48,6 +48,7 @@
 #define REASONING_PHASE_TOKENS 2u
 #define GENERATED_BEFORE_STOP 2u
 #define LISTED_MODELS_WITH_ALIAS 2u
+#define LISTED_MODELS_WITH_TWO_ALIASES 3u
 #define OK_STATUS 0u
 #define BAD HTTP_BAD_REQUEST
 #define NOT_FOUND HTTP_NOT_FOUND
@@ -1018,6 +1019,46 @@ static void test_reasoning_usage(void)
 	chat_answer_free(&answer);
 }
 
+static void test_alias_lists(void)
+{
+	static const char *const valid[] = { "a", "a,b", "a,b,c" };
+	static const char *const invalid[] = { "", ",", ",a", "a,", "a,,b" };
+	static const char first_body[] = "{\"model\":\"first\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}";
+	static const char second_body[] = "{\"model\":\"second\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}";
+	static const char other_body[] = "{\"model\":\"other\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}";
+	static const char list[] = "first,second";
+	struct chat_request request = { 0 };
+	struct chat_refusal refusal = { 0 };
+	context_text = "a list of model aliases";
+	for (size_t index = 0; index < sizeof(valid) / sizeof(valid[0]); index++) {
+		expect(chat_alias_list_valid(valid[index]), "a list of non-empty names is valid");
+	}
+	for (size_t index = 0; index < sizeof(invalid) / sizeof(invalid[0]); index++) {
+		expect(!chat_alias_list_valid(invalid[index]), "a list with an empty name is not valid");
+	}
+	expect(chat_alias_first_length(list) == strlen("first") && chat_alias_first_length("one") == strlen("one"),
+	       "the first name ends at the first comma, or at the end");
+	expect(chat_request_read(first_body, strlen(first_body), MODEL, list, &defaults, &request, &refusal) ==
+		       OK_STATUS && request.uses_model_alias,
+	       "the first name of the list is accepted");
+	request = (struct chat_request){ 0 };
+	expect(chat_request_read(second_body, strlen(second_body), MODEL, list, &defaults, &request, &refusal) ==
+		       OK_STATUS && request.uses_model_alias,
+	       "another name of the list is accepted");
+	expect(chat_request_read(other_body, strlen(other_body), MODEL, list, &defaults, &request, &refusal) ==
+		       NOT_FOUND,
+	       "a name outside the list is refused");
+	struct byte_buffer output = { 0 };
+	static char text[TEXT_CAPACITY];
+	chat_listing_write(&output, CHAT_ROUTE_MODELS, MODEL, list, CREATED, DEFAULT_MAX_TOKENS);
+	(void)text_of(&output, text);
+	expect(occurrences(text, "\"input_modalities\":[\"text\",\"image\"]") == LISTED_MODELS_WITH_TWO_ALIASES &&
+		       strstr(text, "\"id\":\"test-model\"") != NULL && strstr(text, "\"id\":\"first\"") != NULL &&
+		       strstr(text, "\"id\":\"second\"") != NULL,
+	       "the listing holds the model and each alias");
+	byte_buffer_free(&output);
+}
+
 static void test_refusals_and_listings(void)
 {
 	static const char body[] = "{\"logprobs\":true}";
@@ -1307,6 +1348,7 @@ int main(void)
 	test_reasoning_usage();
 	test_draft_usage();
 	test_refusals_and_listings();
+	test_alias_lists();
 	(void)printf("chat_completions_test: %d failures\n", failures);
 	return failures == 0 ? 0 : 1;
 }
