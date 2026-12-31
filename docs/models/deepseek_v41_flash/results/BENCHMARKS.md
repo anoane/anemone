@@ -27,8 +27,8 @@ PP5 and the TP4 sum-card runs also use an RTX PRO 6000 Blackwell Workstation Edi
 - **Quality.** [Golden metrics](GOLDEN_METRICS.md#checkpoint-1214) uses one session
   with the preset's rows and arithmetic, drafts off.
 
-\* outdated or in progress on 31 December 2026: the current TP4_EXL3 map is LibertAIDAI's 2.9 bpw map, and another public
-map is being chosen. [POWER.md](../../../POWER.md) has the four CMP cards at 250 W beside 150 W.
+\* outdated: measured with an earlier release or on an earlier checkpoint. [POWER.md](../../../POWER.md) has the four CMP cards at 250 W
+beside 150 W.
 
 The November sections below use checkpoint 1017. “Current” there refers to the source
 and executable of that snapshot.

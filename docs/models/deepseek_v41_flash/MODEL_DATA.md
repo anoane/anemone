@@ -43,9 +43,7 @@ bytes, 1017's count, SHA256 `8271b79e…`; the pack passed `make_pack.py verify`
 
 `TP4_A4NX`, `PP5_A4NX` and `TP4_FITQ` still exist in this release and will be removed. See [HISTORY.md](../../HISTORY.md).
 
-TP4_EXL3 measurements use LibertAIDAI's 2.9 bpw map.\*
-
-\* outdated: another public map is being chosen.
+TP4_EXL3 measurements use LibertAIDAI's 2.9 bpw map. [Mia-AiLab's of the same size](results/COMPARISON_MATRIX.md#tp4_exl3-on-checkpoint-1214) was measured beside it.
 
 The appendix lists every selected source filename, exact byte count and SHA256.
 Machine-readable checks are [official.sha256](model-data/official.sha256) and

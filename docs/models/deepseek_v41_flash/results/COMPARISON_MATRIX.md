@@ -94,24 +94,58 @@ What each profile sets. A word of the command wins over its profile:
 
 ### TP4_EXL3 on checkpoint 1214
 
-`/opt/anemone/data_1214` holds `tokenizer.bin` and `model.exl3map` for checkpoint 1214.
-The [30 December comparison](../../../HISTORY.md#pp5-and-the-map-splits-on-checkpoint-1214)
-used LibertAIDAI's 2.9 bpw map. The server held two sessions. The 60K test therefore had one
-writer alongside the new prompt. Cold-prompt rates here use the writing client's texts and counts.
+Two public EXL3 maps of the original weights with v0.0.24-beta on 31 December 2026, each with two sessions of 1M:
+[LibertAIDAI's](https://huggingface.co/LibertAIDAI/DeepSeek-V4.1-Flash-1214-EXL3-2.9bpw) (experts of layers 18 to 22 at 2 bits, the others at 3) and
+[Mia-AiLab's](https://huggingface.co/Mia-AiLab/DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw) (layers 18 to 25 at 2.5 bits, the others at 3). Anemone takes only the
+routed experts from a map and the rest from the original weights, so these scores say nothing about the rest of either checkpoint.
 
-| Writing test | TP4_EXL3, 2.9 bpw |
-| --- | --- |
-| Cold prompt of 1,949 tokens, ms (tok/s) | 1,409 (1,383)\* |
-| Cold prompt of 8,593 tokens, ms (tok/s) | 3,396 (2,530)\* |
-| Cold prompt of 60,526 tokens, ms (tok/s) | 16,310 (3,711)\* |
-| One story, tok/s | 115.8\* |
-| One C program, tok/s | 286.2\* |
-| One explanation, tok/s | 163.7\* |
-| Two stories together, tok/s | 172.7\* |
-| One writer beside a cold 60K prompt, tok/s | 22.0\* |
-| First token of that prompt, s (prompt tok/s) | 20.63 (2,968)\* |
+Both are about as fast. Mia-AiLab's is closer to the original on the short prompts, LibertAIDAI's on both long sets. Over all 18,406 positions the first
+choice differs from the original's at 1,007 with LibertAIDAI's and at 1,056 with Mia-AiLab's. The other tables of this repository use LibertAIDAI's.
+TP4_EXL3 has no fast start. The best figure of a row is in bold.
 
-\* outdated: measured with Anemone v0.0.24-beta on 30 December 2026 (checkpoint 1214) on LibertAIDAI's 2.9 bpw map. Another public map is being chosen.
+| Quality | LibertAIDAI 2.9 bpw | Mia-AiLab v3 2.9 bpw |
+| --- | ---: | ---: |
+| 54 short prompts: same first choice as the original, % | 96.69 | **96.91** |
+| 54 short prompts: KL | 0.0228 | **0.0204** |
+| 54 short prompts: loss (original 0.0859) | 0.1134 | **0.1105** |
+| 28 long prompts: same first choice as the original, % | **93.16** | 92.75 |
+| 28 long prompts: KL | **0.0467** | 0.0607 |
+| 28 long prompts: loss (original 0.2969) | **0.3492** | 0.3592 |
+| 54 other long prompts: same first choice as the original, % | **92.73** | 91.97 |
+| 54 other long prompts: KL | **0.0501** | 0.0645 |
+| 54 other long prompts: loss (original 0.3255) | **0.3768** | 0.3945 |
+
+<details>
+<summary>Setup: 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W. Full commands, profiles, environment</summary>
+
+- **Cards:** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W
+- **Host:** AMD EPYC 9J14 (96 cores), 503 GiB RAM, driver 615.71.09, CUDA 13.5.37
+- **Anemone:** v0.0.24-beta, SHA-256 `be38aacd…`, 1,048,576 tokens a session when served, 32,768 for this test. Environment: `CUDA_DEVICE_ORDER=PCI_BUS_ID`, for four-card starts also `CUDA_VISIBLE_DEVICES=0,1,3,4`. The engine reads no environment variable for its settings
+- **Paths:** examples, the rest of a command is as it ran. `/opt/anemone/data_1214` holds `tokenizer.bin` and `original.anemone`, `model.exl3map` is LibertAIDAI's EXL3 map, `exl3_mia29/model.exl3map` Mia-AiLab's. `golden_1214` holds the original's logits, `cases.txt` the names of the texts of a set, `capture_out` takes the result
+
+| Preset | Full server command | Profile |
+| --- | --- | --- |
+| TP4_EXL3, 2.9 bpw | `anemone capture --placement=tp4_exl3 --exl3_unrated_map=1 --capture_rows=6 --capture_golden=/opt/anemone/golden_1214 --capture_cases=/opt/anemone/cases.txt --capture_out=/opt/anemone/capture_out --context_tokens=32768 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/model.exl3map` | 1 |
+| TP4_EXL3, Mia-AiLab's 2.9 bpw | `anemone capture --placement=tp4_exl3 --exl3_unrated_map=1 --capture_rows=6 --capture_golden=/opt/anemone/golden_1214 --capture_cases=/opt/anemone/cases.txt --capture_out=/opt/anemone/capture_out --context_tokens=32768 /opt/anemone/data_1214/exl3_mia29/tokenizer.bin /opt/anemone/data_1214/exl3_mia29/model.exl3map` | 1 |
+
+What each profile sets. A word of the command wins over its profile:
+
+1. `tp4_exl3`, category/exactness/concurrency/focus = balanced/balanced/balanced/balanced; it sets `--numerics=relaxed`, `--cmp_order=reference`, `--tp_wire_bf16=1`, `--rows=8`, `--wide_rows=1024`, `--full_steps=1`, `--prefill_cone=1`, `--chunks_in_flight=1`, `--pipeline_steps=1`, `--step_graphs=1`, `--exl3_tc_moe=1`, `--tp_head_mma=1`, `--tp_trunk_mma=1`, `--tp_ordered_wide=1`, `--tp_head_shards=1`, `--tp_head_stream=1`, `--tp_draft_shards=1`, `--speculative=2`, `--draft_block=5`, `--draft_positions=5`, `--draft_learned_acceptance=1`, `--draft_base_us=13000`, `--draft_tail_us=0`, `--draft_row_us=1200`, `--tp_split_least_rows=512`, `--card_memory_kept_free_mib=0`, `--batch_rows=8,8,12,12,16,24,32,48`, `--batch_verifiers=1,2,2,4,4,4,8,8`, `--batch_wide_head=1`, `--batch_draft_rows=1`, `--draft_session_acceptance=0`, `--batch_plan_ties=0`, `--exl3_tc_product_blocks=0`, `--tp_decode_round_once=0`, `--official_hc_rows=0`, `--tp_draft_layers=1`, `--prefill_first=1`, `--prefill_decode_rows=1024`, `--prefill_decode_rounds=1`, `--prefill_decode_waiters=0`, `--prefill_order=3`
+
+</details>
+
+| Cold prompt, tokens, first token in ms (tok/s) | LibertAIDAI 2.9 bpw | Mia-AiLab v3 2.9 bpw |
+| --- | ---: | ---: |
+| 40 | 100 (400) | **99 (403)** |
+| 500 | 659 (759) | **656 (762)** |
+| 1,000 | 1,065 (939) | **1,062 (942)** |
+| 2,000 | 1,447 (1,382) | **1,445 (1,385)** |
+| 2,700 | **1,546 (1,746)** | 1,547 (1,746) |
+| 4,000 | 1,973 (2,027) | **1,973 (2,028)** |
+| 8,000 | 3,239 (2,470) | **3,236 (2,472)** |
+| 16,000 | 5,220 (3,065) | **5,194 (3,081)** |
+| 32,000 | 9,376 (3,413) | **9,351 (3,422)** |
+| 60,000 | 16,391 (3,660) | **16,326 (3,675)** |
 
 <details>
 <summary>Setup: 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W. Full commands, profiles, environment</summary>
@@ -119,10 +153,83 @@ writer alongside the new prompt. Cold-prompt rates here use the writing client's
 - **Cards:** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W
 - **Host:** AMD EPYC 9J14 (96 cores), 503 GiB RAM, driver 615.71.09, CUDA 13.5.37
 - **Anemone:** v0.0.24-beta, SHA-256 `be38aacd…`, 1,048,576 tokens a session. Environment: `CUDA_DEVICE_ORDER=PCI_BUS_ID`. The engine reads no environment variable for its settings
+- **Paths:** examples, the rest of a command is as it ran. `/opt/anemone/data_1214` holds `tokenizer.bin` and `original.anemone`, `model.exl3map` is LibertAIDAI's EXL3 map, `exl3_mia29/model.exl3map` Mia-AiLab's
 
 | Preset | Full server command | Profile |
 | --- | --- | --- |
-| TP4_EXL3, 2.9 bpw | `anemone serve --placement=tp4_exl3 --exl3_unrated_map=1 --model_alias=anemone --bind_address=127.0.0.1 --port=8437 --metrics=1 --temperature=0 --top_p=1 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/model.exl3map` | 1 |
+| TP4_EXL3, 2.9 bpw | `anemone serve --placement=tp4_exl3 --exl3_unrated_map=1 --model_alias=anemone --bind_address=127.0.0.1 --port=8479 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --prefix_reuse=0 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/model.exl3map` | 1 |
+| TP4_EXL3, Mia-AiLab's 2.9 bpw | `anemone serve --placement=tp4_exl3 --exl3_unrated_map=1 --model_alias=anemone --bind_address=127.0.0.1 --port=8479 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --prefix_reuse=0 /opt/anemone/data_1214/exl3_mia29/tokenizer.bin /opt/anemone/data_1214/exl3_mia29/model.exl3map` | 1 |
+
+What each profile sets. A word of the command wins over its profile:
+
+1. `tp4_exl3`, category/exactness/concurrency/focus = balanced/balanced/balanced/balanced; it sets `--numerics=relaxed`, `--cmp_order=reference`, `--tp_wire_bf16=1`, `--rows=8`, `--wide_rows=1024`, `--full_steps=1`, `--prefill_cone=1`, `--chunks_in_flight=1`, `--pipeline_steps=1`, `--step_graphs=1`, `--exl3_tc_moe=1`, `--tp_head_mma=1`, `--tp_trunk_mma=1`, `--tp_ordered_wide=1`, `--tp_head_shards=1`, `--tp_head_stream=1`, `--tp_draft_shards=1`, `--speculative=2`, `--draft_block=5`, `--draft_positions=5`, `--draft_learned_acceptance=1`, `--draft_base_us=13000`, `--draft_tail_us=0`, `--draft_row_us=1200`, `--tp_split_least_rows=512`, `--card_memory_kept_free_mib=0`, `--batch_rows=8,8,12,12,16,24,32,48`, `--batch_verifiers=1,2,2,4,4,4,8,8`, `--batch_wide_head=1`, `--batch_draft_rows=1`, `--draft_session_acceptance=0`, `--batch_plan_ties=0`, `--exl3_tc_product_blocks=0`, `--tp_decode_round_once=0`, `--official_hc_rows=0`, `--tp_draft_layers=1`, `--prefill_first=1`, `--prefill_decode_rows=1024`, `--prefill_decode_rounds=1`, `--prefill_decode_waiters=0`, `--prefill_order=3`
+
+</details>
+
+| Writing, tokens a second | LibertAIDAI 2.9 bpw | Mia-AiLab v3 2.9 bpw |
+| --- | ---: | ---: |
+| One story | 114.7 | **119.2** |
+| One C program | **282.9** | 266.2 |
+| One explanation | **162.2** | 155.9 |
+| Two stories together | 172.1 | **179.4** |
+| Two programs together | 315.7 | **320.3** |
+| One writer beside a cold 60K prompt | **21.7** | 21.3 |
+| First token of that prompt, s (tok/s) | 20.80 (2,944) | **20.79 (2,946)** |
+
+<details>
+<summary>Setup: 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W. Full commands, profiles, environment</summary>
+
+- **Cards:** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W
+- **Host:** AMD EPYC 9J14 (96 cores), 503 GiB RAM, driver 615.71.09, CUDA 13.5.37
+- **Anemone:** v0.0.24-beta, SHA-256 `be38aacd…`, 1,048,576 tokens a session. Environment: `CUDA_DEVICE_ORDER=PCI_BUS_ID`. The engine reads no environment variable for its settings
+- **Paths:** examples, the rest of a command is as it ran. `/opt/anemone/data_1214` holds `tokenizer.bin` and `original.anemone`, `model.exl3map` is LibertAIDAI's EXL3 map, `exl3_mia29/model.exl3map` Mia-AiLab's
+
+| Preset | Full server command | Profile |
+| --- | --- | --- |
+| TP4_EXL3, 2.9 bpw | `anemone serve --placement=tp4_exl3 --exl3_unrated_map=1 --model_alias=anemone --bind_address=127.0.0.1 --port=8479 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/model.exl3map` | 1 |
+| TP4_EXL3, Mia-AiLab's 2.9 bpw | `anemone serve --placement=tp4_exl3 --exl3_unrated_map=1 --model_alias=anemone --bind_address=127.0.0.1 --port=8479 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 /opt/anemone/data_1214/exl3_mia29/tokenizer.bin /opt/anemone/data_1214/exl3_mia29/model.exl3map` | 1 |
+
+What each profile sets. A word of the command wins over its profile:
+
+1. `tp4_exl3`, category/exactness/concurrency/focus = balanced/balanced/balanced/balanced; it sets `--numerics=relaxed`, `--cmp_order=reference`, `--tp_wire_bf16=1`, `--rows=8`, `--wide_rows=1024`, `--full_steps=1`, `--prefill_cone=1`, `--chunks_in_flight=1`, `--pipeline_steps=1`, `--step_graphs=1`, `--exl3_tc_moe=1`, `--tp_head_mma=1`, `--tp_trunk_mma=1`, `--tp_ordered_wide=1`, `--tp_head_shards=1`, `--tp_head_stream=1`, `--tp_draft_shards=1`, `--speculative=2`, `--draft_block=5`, `--draft_positions=5`, `--draft_learned_acceptance=1`, `--draft_base_us=13000`, `--draft_tail_us=0`, `--draft_row_us=1200`, `--tp_split_least_rows=512`, `--card_memory_kept_free_mib=0`, `--batch_rows=8,8,12,12,16,24,32,48`, `--batch_verifiers=1,2,2,4,4,4,8,8`, `--batch_wide_head=1`, `--batch_draft_rows=1`, `--draft_session_acceptance=0`, `--batch_plan_ties=0`, `--exl3_tc_product_blocks=0`, `--tp_decode_round_once=0`, `--official_hc_rows=0`, `--tp_draft_layers=1`, `--prefill_first=1`, `--prefill_decode_rows=1024`, `--prefill_decode_rounds=1`, `--prefill_decode_waiters=0`, `--prefill_order=3`
+
+</details>
+
+MIA with two users: each user / both together.
+
+| MIA, tokens a second | LibertAIDAI 2.9 bpw | Mia-AiLab v3 2.9 bpw |
+| --- | ---: | ---: |
+| JSON-like text, 1 user | 321.9 | **322.5** |
+| JSON-like text, 2 users | 225.5 / 443.6 | **225.6 / 443.8** |
+| JSON-like text, 4 users | not served | not served |
+| JSON-like text, 8 users | not served | not served |
+| Code, 1 user | **266.9** | 237.3 |
+| Code, 2 users | 181.4 / 329.1 | **182.3 / 336.2** |
+| Code, 4 users | not served | not served |
+| Code, 8 users | not served | not served |
+| Prose, 1 user | **162.2** | 156.4 |
+| Prose, 2 users | 129.5 / 257.3 | **132.9 / 264.0** |
+| Prose, 4 users | not served | not served |
+| Prose, 8 users | not served | not served |
+
+| Fraser | LibertAIDAI 2.9 bpw | Mia-AiLab v3 2.9 bpw |
+| --- | ---: | ---: |
+| Tokens a second, median of five | 219.6 | **225.0** |
+| Lowest to highest | 214.3 to 227.4 | 221.3 to 230.1 |
+| First token, ms (tok/s) | 1,613 (1,659) | **1,607 (1,664)** |
+
+<details>
+<summary>Setup: 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W. Full commands, profiles, environment</summary>
+
+- **Cards:** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W
+- **Host:** AMD EPYC 9J14 (96 cores), 503 GiB RAM, driver 615.71.09, CUDA 13.5.37
+- **Anemone:** v0.0.24-beta, SHA-256 `be38aacd…`, 1,048,576 tokens a session. Environment: `CUDA_DEVICE_ORDER=PCI_BUS_ID`. The engine reads no environment variable for its settings
+- **Paths:** examples, the rest of a command is as it ran. `/opt/anemone/data_1214` holds `tokenizer.bin` and `original.anemone`, `model.exl3map` is LibertAIDAI's EXL3 map, `exl3_mia29/model.exl3map` Mia-AiLab's
+
+| Preset | Full server command | Profile |
+| --- | --- | --- |
+| TP4_EXL3, 2.9 bpw | `anemone serve --placement=tp4_exl3 --exl3_unrated_map=1 --model_alias=anemone --bind_address=127.0.0.1 --port=8479 --metrics=1 --temperature=1 --top_p=1 --context_tokens=1048576 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/model.exl3map` | 1 |
+| TP4_EXL3, Mia-AiLab's 2.9 bpw | `anemone serve --placement=tp4_exl3 --exl3_unrated_map=1 --model_alias=anemone --bind_address=127.0.0.1 --port=8479 --metrics=1 --temperature=1 --top_p=1 --context_tokens=1048576 /opt/anemone/data_1214/exl3_mia29/tokenizer.bin /opt/anemone/data_1214/exl3_mia29/model.exl3map` | 1 |
 
 What each profile sets. A word of the command wins over its profile:
 
@@ -257,8 +364,8 @@ What each profile sets. A word of the command wins over its profile:
 
 [Quality on the three selections](GOLDEN_METRICS.md) uses separate captures.
 
-\* outdated or in progress on 31 December 2026: the current TP4_EXL3 map is LibertAIDAI's 2.9 bpw map, and another public
-map is being chosen. [POWER.md](../../../POWER.md) has the four CMP cards at 250 W beside 150 W.
+\* outdated: measured with an earlier release or on an earlier checkpoint. [POWER.md](../../../POWER.md) has the four CMP cards at 250 W
+beside 150 W.
 
 `TP4_A4NX`, `PP5_A4NX` and `TP4_FITQ` still exist in this release and will be removed. See [HISTORY.md](../../../HISTORY.md).
 

@@ -228,9 +228,9 @@ The original PP5 row uses the same pack and tokenizer as FITQ 2.0.
 | `pp4_fitq2`, 3.25 map | 2 | 2,048 |
 | `pp5_fitq2`, 2.60 map | 18 | 1,024 |
 | `pp5_fitq2`, 3.25 map | 16 | 1,024 |
-| TP4_EXL3, 2.9 bpw | 2\* | 1,024\* |
+| TP4_EXL3, 2.9 bpw | 2 | 1,024 |
 
-\* outdated: measured with Anemone v0.0.24-beta on 30 December 2026 (checkpoint 1214) on LibertAIDAI's 2.9 bpw map. Another public map is being chosen.
+TP4_EXL3 ran with LibertAIDAI's 2.9 bpw map.
 
 <details>
 <summary>Setup: 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W; with the PRO and on PP5 also 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, PCIe Gen5 x16), limited to 400 W. Full commands, profiles, environment</summary>
@@ -262,8 +262,8 @@ What each profile sets. A word of the command wins over its profile:
 
 </details>
 
-\* outdated or in progress on 31 December 2026: the current TP4_EXL3 map is LibertAIDAI's 2.9 bpw map, and another public
-map is being chosen. [POWER.md](POWER.md) has the four CMP cards at 250 W beside 150 W.
+\* outdated: measured with an earlier release or on an earlier checkpoint. [POWER.md](POWER.md) has the four CMP cards at 250 W
+beside 150 W.
 
 For several users of the 3.25 bpw map take PP5_FITQ2. If a requested session count does not fit, TP4_FITQ2
 can move the token embedding to host memory and divide index keys among the cards

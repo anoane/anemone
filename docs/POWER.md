@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Four cards at 250 W
 
-Anemone v0.0.24-beta on four CMP 170HX with FITQ 2.0 maps, once limited to 150 W a card and once to 250 W. Everything else is the same:
+Anemone v0.0.24-beta on four CMP 170HX with FITQ 2.0 maps and with an EXL3 map, once limited to 150 W a card and once to 250 W. Everything else is the same:
 the program, the commands, the cards (74 SM cores, PCIe Gen2 x16) and the test programs. The RTX PRO 6000 in the same machine did no work.
-The tables at 150 W are in [PRESETS.md](PRESETS.md), those beside other engines in [ENGINES.md](ENGINES.md).
+The tables at 150 W are in [PRESETS.md](PRESETS.md) and, for EXL3, in the [comparison matrix](models/deepseek_v41_flash/results/COMPARISON_MATRIX.md#tp4_exl3-on-checkpoint-1214), those beside other engines in [ENGINES.md](ENGINES.md).
 
 On this page:
 
@@ -12,6 +12,7 @@ On this page:
 - [Clock, draw and temperature](#clock-draw-and-temperature)
 - [The 2.60 bpw map at 250 W](#the-260-bpw-map-at-250-w)
 - [The 3.25 bpw map at 250 W](#the-325-bpw-map-at-250-w)
+- [TP4_EXL3 at 250 W](#tp4_exl3-at-250-w)
 - [How it was measured](#how-it-was-measured)
 
 ## In short
@@ -23,6 +24,8 @@ stories together reach 243.3 tokens a second instead of 206.1. One user there wr
 **On TP4_FITQ2 the gain is smaller:** 8,803 ms (6,816 tok/s) instead of 9,724 ms (6,170 tok/s) for 60,000 tokens, 156.9 tokens a second instead of 151.1 for one story.
 
 **The fastest of these presets for a long prompt** is PP4_FITQ2 for long prompts: 5,175 ms (11,593 tok/s) at 250 W, 5,917 ms (10,140 tok/s) at 150 W.
+
+**TP4_EXL3** reads 60,000 tokens in 14,508 ms (4,136 tok/s) instead of 16,391 ms (3,660 tok/s), and writes one C program at 312.6 tokens a second instead of 282.9.
 
 **The answers are the same.** On the 54 short prompts every logit equals that at 150 W.
 
@@ -42,6 +45,7 @@ Cold prompts, first token in ms (tok/s), 150 W → 250 W:
 | PP4_FITQ2, 3.25 | 779 (2,568) → 648 (3,087) | 2,117 (3,779) → 1,777 (4,502) | 11,588 (5,178) → 9,717 (6,175) |
 | PP4_FITQ2, fast, 3.25 | 781 (2,560) → 649 (3,083) | 2,025 (3,952) → 1,695 (4,719) | 10,967 (5,471) → 9,183 (6,534) |
 | PP4_FITQ2, long prompts, 3.25 | 830 (2,410) → 744 (2,687) | 1,780 (4,493) → 1,521 (5,260) | 7,356 (8,157) → 6,291 (9,537) |
+| TP4_EXL3, 2.9 | 1,447 (1,382) → 1,369 (1,461) | 3,239 (2,470) → 2,961 (2,702) | 16,391 (3,660) → 14,508 (4,136) |
 
 Writing, tokens a second, 150 W → 250 W:
 
@@ -57,6 +61,7 @@ Writing, tokens a second, 150 W → 250 W:
 | PP4_FITQ2, 3.25 | 98.2 → 102.0 | 236.3 → 239.9 | 142.8 → 147.4 | not served | not served | not served | 199.8 → 203.3 |
 | PP4_FITQ2, fast, 3.25 | 98.4 → 102.0 | 236.7 → 240.0 | 142.9 → 147.4 | not served | not served | not served | 199.4 → 198.2 |
 | PP4_FITQ2, long prompts, 3.25 | 98.6 → 102.3 | 234.9 → 237.7 | 142.4 → 146.6 | not served | not served | not served | 192.7 → 199.1 |
+| TP4_EXL3, 2.9 | 114.7 → 122.5 | 282.9 → 312.6 | 162.2 → 176.6 | not served | not served | not served | 219.6 → 243.7 |
 
 ## Clock, draw and temperature
 
@@ -79,6 +84,7 @@ limit of 250 W. The preset for long prompts draws 192, 225, 254 and 239 W.
 | PP4_FITQ2, 3.25 | 594 | 1,455 | 64 / 67 | 11.1 | 587 | 1,470 | 59 / 65 | 0.33 |
 | PP4_FITQ2, fast, 3.25 | 515 | 1,455 | 66 / 68 | 12.0 | 578 | 1,470 | 59 / 65 | 0.34 |
 | PP4_FITQ2, long prompts, 3.25 | 656 | 1,425 | 67 / 67 | 13.4 | 620 | 1,470 | 59 / 65 | 0.32 |
+| TP4_EXL3, 2.9 | 950 | 1,440 | 73 / 72 | 4.4 | 828 | 1,455 | 69 / 70 | 0.29 |
 
 ## The 2.60 bpw map at 250 W
 
@@ -413,6 +419,130 @@ What each profile sets. A word of the command wins over its profile:
 1. `tp4_fitq2`, category/exactness/concurrency/focus = balanced/balanced/multiple/balanced; it sets `--numerics=relaxed`, `--cmp_order=reference`, `--tp_wire_bf16=1`, `--rows=8`, `--full_steps=1`, `--prefill_cone=1`, `--chunks_in_flight=1`, `--pipeline_steps=1`, `--step_graphs=1`, `--exl3_tc_moe=1`, `--tp_head_mma=1`, `--tp_trunk_mma=1`, `--tp_ordered_wide=1`, `--tp_head_shards=1`, `--tp_head_stream=1`, `--tp_draft_shards=1`, `--exl3_expert_rotation=4`, `--speculative=2`, `--draft_block=5`, `--draft_positions=5`, `--draft_learned_acceptance=1`, `--draft_base_us=13000`, `--draft_tail_us=0`, `--draft_row_us=1200`, `--tp_split_least_rows=512`, `--card_memory_kept_free_mib=0`, `--batch_rows=8,8,8,12,16,24,32,48`, `--batch_verifiers=1,2,4,4,4,4,8,8`, `--batch_wide_head=1`, `--batch_draft_rows=1`, `--draft_session_acceptance=0`, `--batch_plan_ties=0`, `--exl3_tc_product_blocks=0`, `--tp_decode_round_once=0`, `--official_hc_rows=0`, `--tp_draft_layers=1`, `--tp_parallel_launch=2`, `--prefill_first=1`, `--prefill_decode_rows=1024`, `--prefill_decode_rounds=1`, `--prefill_decode_waiters=0`, `--prefill_order=3`
 2. `tp4_fitq2`, category/exactness/concurrency/focus = balanced/fast/multiple/balanced; it sets `--numerics=relaxed`, `--cmp_order=reference`, `--tp_wire_bf16=1`, `--rows=8`, `--full_steps=1`, `--prefill_cone=1`, `--chunks_in_flight=1`, `--pipeline_steps=1`, `--step_graphs=1`, `--exl3_tc_moe=1`, `--tp_head_mma=1`, `--tp_trunk_mma=1`, `--tp_ordered_wide=1`, `--tp_head_shards=1`, `--tp_head_stream=1`, `--tp_draft_shards=1`, `--exl3_expert_rotation=4`, `--speculative=2`, `--draft_block=5`, `--draft_positions=5`, `--draft_learned_acceptance=1`, `--draft_base_us=13000`, `--draft_tail_us=0`, `--draft_row_us=1200`, `--tp_split_least_rows=512`, `--card_memory_kept_free_mib=0`, `--batch_rows=8,8,8,12,16,24,32,48`, `--batch_verifiers=1,2,4,4,4,4,8,8`, `--batch_wide_head=1`, `--batch_draft_rows=1`, `--draft_session_acceptance=0`, `--batch_plan_ties=0`, `--exl3_tc_product_blocks=0`, `--tp_decode_round_once=0`, `--official_hc_rows=0`, `--tp_draft_layers=1`, `--tp_parallel_launch=2`, `--prefill_first=1`, `--prefill_decode_rows=1024`, `--prefill_decode_rounds=1`, `--prefill_decode_waiters=0`, `--prefill_order=3`
 3. `pp4_fitq2`, category/exactness/concurrency/focus = balanced/balanced/single/balanced; it sets `--prefill_cone=1`, `--step_graphs=1`, `--speculative=2`, `--pipeline_order=diagonal`, `--pipeline_arrival=front`, `--prefill_prompt_chunks=1`, `--prefix_reuse_tokens=0`, `--rows=8`, `--draft_block=7`, `--draft_positions=7`, `--draft_sampled_block=5`, `--draft_policy=2`, `--draft_base_us=14430`, `--draft_tail_us=1600`, `--draft_row_us=1450`, `--draft_round_steps=2`, `--draft_session_acceptance=0`
+
+</details>
+
+## TP4_EXL3 at 250 W
+
+With LibertAIDAI's 2.9 bpw map and two sessions. The best figure of a row is in bold.
+
+| Prompt tokens, ms (tok/s) | 150 W | 250 W |
+| --- | ---: | ---: |
+| 40 | 100 (400) | **93 (430)** |
+| 500 | 659 (759) | **616 (811)** |
+| 1,000 | 1,065 (939) | **1,012 (988)** |
+| 2,000 | 1,447 (1,382) | **1,369 (1,461)** |
+| 2,700 | 1,546 (1,746) | **1,453 (1,858)** |
+| 4,000 | 1,973 (2,027) | **1,836 (2,179)** |
+| 8,000 | 3,239 (2,470) | **2,961 (2,702)** |
+| 16,000 | 5,220 (3,065) | **4,693 (3,409)** |
+| 32,000 | 9,376 (3,413) | **8,367 (3,824)** |
+| 60,000 | 16,391 (3,660) | **14,508 (4,136)** |
+
+<details>
+<summary>Setup: 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 250 W. The RTX PRO 6000 in the same machine was limited to its minimum of 150 W and did no work. Full commands, profiles, environment</summary>
+
+- **Cards:** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 250 W. The RTX PRO 6000 in the same machine was limited to its minimum of 150 W and did no work
+- **Host:** AMD EPYC 9J14 (96 cores), 503 GiB RAM, driver 615.71.09, CUDA 13.5.37
+- **Anemone:** v0.0.24-beta, SHA-256 `be38aacd…`, 1,048,576 tokens a session. Environment: `CUDA_DEVICE_ORDER=PCI_BUS_ID`. The engine reads no environment variable for its settings
+- **Paths:** examples, the rest of a command is as it ran. `/opt/anemone/data_1214` holds `tokenizer.bin` and `original.anemone`, `model.exl3map` is LibertAIDAI's EXL3 map
+
+| Preset | Full server command | Profile |
+| --- | --- | --- |
+| TP4_EXL3, 2.9 bpw | `anemone serve --placement=tp4_exl3 --exl3_unrated_map=1 --model_alias=anemone --bind_address=127.0.0.1 --port=8479 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --prefix_reuse=0 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/model.exl3map` | 1 |
+
+What each profile sets. A word of the command wins over its profile:
+
+1. `tp4_exl3`, category/exactness/concurrency/focus = balanced/balanced/balanced/balanced; it sets `--numerics=relaxed`, `--cmp_order=reference`, `--tp_wire_bf16=1`, `--rows=8`, `--wide_rows=1024`, `--full_steps=1`, `--prefill_cone=1`, `--chunks_in_flight=1`, `--pipeline_steps=1`, `--step_graphs=1`, `--exl3_tc_moe=1`, `--tp_head_mma=1`, `--tp_trunk_mma=1`, `--tp_ordered_wide=1`, `--tp_head_shards=1`, `--tp_head_stream=1`, `--tp_draft_shards=1`, `--speculative=2`, `--draft_block=5`, `--draft_positions=5`, `--draft_learned_acceptance=1`, `--draft_base_us=13000`, `--draft_tail_us=0`, `--draft_row_us=1200`, `--tp_split_least_rows=512`, `--card_memory_kept_free_mib=0`, `--batch_rows=8,8,12,12,16,24,32,48`, `--batch_verifiers=1,2,2,4,4,4,8,8`, `--batch_wide_head=1`, `--batch_draft_rows=1`, `--draft_session_acceptance=0`, `--batch_plan_ties=0`, `--exl3_tc_product_blocks=0`, `--tp_decode_round_once=0`, `--official_hc_rows=0`, `--tp_draft_layers=1`, `--prefill_first=1`, `--prefill_decode_rows=1024`, `--prefill_decode_rounds=1`, `--prefill_decode_waiters=0`, `--prefill_order=3`
+
+</details>
+
+| Writing, tokens a second | 150 W | 250 W |
+| --- | ---: | ---: |
+| One story | 114.7 | **122.5** |
+| One C program | 282.9 | **312.6** |
+| One explanation | 162.2 | **176.6** |
+| Two stories together | 172.1 | **191.3** |
+| Two programs together | 315.7 | **352.9** |
+| One writer beside a cold 60K prompt | 21.7 | **24.0** |
+| First token of that prompt, s (tok/s) | 20.80 (2,944) | **18.47 (3,316)** |
+
+<details>
+<summary>Setup: 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 250 W. The RTX PRO 6000 in the same machine was limited to its minimum of 150 W and did no work. Full commands, profiles, environment</summary>
+
+- **Cards:** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 250 W. The RTX PRO 6000 in the same machine was limited to its minimum of 150 W and did no work
+- **Host:** AMD EPYC 9J14 (96 cores), 503 GiB RAM, driver 615.71.09, CUDA 13.5.37
+- **Anemone:** v0.0.24-beta, SHA-256 `be38aacd…`, 1,048,576 tokens a session. Environment: `CUDA_DEVICE_ORDER=PCI_BUS_ID`. The engine reads no environment variable for its settings
+- **Paths:** examples, the rest of a command is as it ran. `/opt/anemone/data_1214` holds `tokenizer.bin` and `original.anemone`, `model.exl3map` is LibertAIDAI's EXL3 map
+
+| Preset | Full server command | Profile |
+| --- | --- | --- |
+| TP4_EXL3, 2.9 bpw | `anemone serve --placement=tp4_exl3 --exl3_unrated_map=1 --model_alias=anemone --bind_address=127.0.0.1 --port=8479 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/model.exl3map` | 1 |
+
+What each profile sets. A word of the command wins over its profile:
+
+1. `tp4_exl3`, category/exactness/concurrency/focus = balanced/balanced/balanced/balanced; it sets `--numerics=relaxed`, `--cmp_order=reference`, `--tp_wire_bf16=1`, `--rows=8`, `--wide_rows=1024`, `--full_steps=1`, `--prefill_cone=1`, `--chunks_in_flight=1`, `--pipeline_steps=1`, `--step_graphs=1`, `--exl3_tc_moe=1`, `--tp_head_mma=1`, `--tp_trunk_mma=1`, `--tp_ordered_wide=1`, `--tp_head_shards=1`, `--tp_head_stream=1`, `--tp_draft_shards=1`, `--speculative=2`, `--draft_block=5`, `--draft_positions=5`, `--draft_learned_acceptance=1`, `--draft_base_us=13000`, `--draft_tail_us=0`, `--draft_row_us=1200`, `--tp_split_least_rows=512`, `--card_memory_kept_free_mib=0`, `--batch_rows=8,8,12,12,16,24,32,48`, `--batch_verifiers=1,2,2,4,4,4,8,8`, `--batch_wide_head=1`, `--batch_draft_rows=1`, `--draft_session_acceptance=0`, `--batch_plan_ties=0`, `--exl3_tc_product_blocks=0`, `--tp_decode_round_once=0`, `--official_hc_rows=0`, `--tp_draft_layers=1`, `--prefill_first=1`, `--prefill_decode_rows=1024`, `--prefill_decode_rounds=1`, `--prefill_decode_waiters=0`, `--prefill_order=3`
+
+</details>
+
+MIA with two users: each user / both together.
+
+| MIA, tokens a second | 150 W | 250 W |
+| --- | ---: | ---: |
+| JSON-like text, 1 user | 321.9 | **344.9** |
+| JSON-like text, 2 users | 225.5 / 443.6 | **247.3 / 486.2** |
+| JSON-like text, 4 users | not served | not served |
+| JSON-like text, 8 users | not served | not served |
+| Code, 1 user | 266.9 | **292.4** |
+| Code, 2 users | 181.4 / 329.1 | **201.0 / 365.0** |
+| Code, 4 users | not served | not served |
+| Code, 8 users | not served | not served |
+| Prose, 1 user | 162.2 | **176.4** |
+| Prose, 2 users | 129.5 / 257.3 | **143.3 / 284.7** |
+| Prose, 4 users | not served | not served |
+| Prose, 8 users | not served | not served |
+
+| Fraser | 150 W | 250 W |
+| --- | ---: | ---: |
+| Tokens a second, median of five | 219.6 | **243.7** |
+| Lowest to highest | 214.3 to 227.4 | 238.2 to 248.2 |
+| First token, ms (tok/s) | 1,613 (1,659) | **1,508 (1,776)** |
+
+<details>
+<summary>Setup: 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 250 W. The RTX PRO 6000 in the same machine was limited to its minimum of 150 W and did no work. Full commands, profiles, environment</summary>
+
+- **Cards:** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 250 W. The RTX PRO 6000 in the same machine was limited to its minimum of 150 W and did no work
+- **Host:** AMD EPYC 9J14 (96 cores), 503 GiB RAM, driver 615.71.09, CUDA 13.5.37
+- **Anemone:** v0.0.24-beta, SHA-256 `be38aacd…`, 1,048,576 tokens a session. Environment: `CUDA_DEVICE_ORDER=PCI_BUS_ID`. The engine reads no environment variable for its settings
+- **Paths:** examples, the rest of a command is as it ran. `/opt/anemone/data_1214` holds `tokenizer.bin` and `original.anemone`, `model.exl3map` is LibertAIDAI's EXL3 map
+
+| Preset | Full server command | Profile |
+| --- | --- | --- |
+| TP4_EXL3, 2.9 bpw | `anemone serve --placement=tp4_exl3 --exl3_unrated_map=1 --model_alias=anemone --bind_address=127.0.0.1 --port=8479 --metrics=1 --temperature=1 --top_p=1 --context_tokens=1048576 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/model.exl3map` | 1 |
+
+What each profile sets. A word of the command wins over its profile:
+
+1. `tp4_exl3`, category/exactness/concurrency/focus = balanced/balanced/balanced/balanced; it sets `--numerics=relaxed`, `--cmp_order=reference`, `--tp_wire_bf16=1`, `--rows=8`, `--wide_rows=1024`, `--full_steps=1`, `--prefill_cone=1`, `--chunks_in_flight=1`, `--pipeline_steps=1`, `--step_graphs=1`, `--exl3_tc_moe=1`, `--tp_head_mma=1`, `--tp_trunk_mma=1`, `--tp_ordered_wide=1`, `--tp_head_shards=1`, `--tp_head_stream=1`, `--tp_draft_shards=1`, `--speculative=2`, `--draft_block=5`, `--draft_positions=5`, `--draft_learned_acceptance=1`, `--draft_base_us=13000`, `--draft_tail_us=0`, `--draft_row_us=1200`, `--tp_split_least_rows=512`, `--card_memory_kept_free_mib=0`, `--batch_rows=8,8,12,12,16,24,32,48`, `--batch_verifiers=1,2,2,4,4,4,8,8`, `--batch_wide_head=1`, `--batch_draft_rows=1`, `--draft_session_acceptance=0`, `--batch_plan_ties=0`, `--exl3_tc_product_blocks=0`, `--tp_decode_round_once=0`, `--official_hc_rows=0`, `--tp_draft_layers=1`, `--prefill_first=1`, `--prefill_decode_rows=1024`, `--prefill_decode_rounds=1`, `--prefill_decode_waiters=0`, `--prefill_order=3`
+
+</details>
+
+On the 54 short prompts it has the same first choice as the original at 96.69 % of the positions and a loss of 0.1134 (original 0.0859), the same at both limits.
+
+<details>
+<summary>Setup: 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 250 W. The RTX PRO 6000 in the same machine was limited to its minimum of 150 W and did no work. Full commands, profiles, environment</summary>
+
+- **Cards:** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 250 W. The RTX PRO 6000 in the same machine was limited to its minimum of 150 W and did no work
+- **Host:** AMD EPYC 9J14 (96 cores), 503 GiB RAM, driver 615.71.09, CUDA 13.5.37
+- **Anemone:** v0.0.24-beta, SHA-256 `be38aacd…`, 1,048,576 tokens a session when served, 32,768 for this test. Environment: `CUDA_DEVICE_ORDER=PCI_BUS_ID`, for four-card starts also `CUDA_VISIBLE_DEVICES=0,1,3,4`. The engine reads no environment variable for its settings
+- **Paths:** examples, the rest of a command is as it ran. `/opt/anemone/data_1214` holds `tokenizer.bin` and `original.anemone`, `model.exl3map` is LibertAIDAI's EXL3 map. `golden_1214` holds the original's logits, `cases.txt` the names of the texts of a set, `capture_out` takes the result
+
+| Preset | Full server command | Profile |
+| --- | --- | --- |
+| TP4_EXL3, 2.9 bpw | `anemone capture --placement=tp4_exl3 --exl3_unrated_map=1 --capture_rows=6 --capture_golden=/opt/anemone/golden_1214 --capture_cases=/opt/anemone/cases.txt --capture_out=/opt/anemone/capture_out --context_tokens=32768 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/model.exl3map` | 1 |
+
+What each profile sets. A word of the command wins over its profile:
+
+1. `tp4_exl3`, category/exactness/concurrency/focus = balanced/balanced/balanced/balanced; it sets `--numerics=relaxed`, `--cmp_order=reference`, `--tp_wire_bf16=1`, `--rows=8`, `--wide_rows=1024`, `--full_steps=1`, `--prefill_cone=1`, `--chunks_in_flight=1`, `--pipeline_steps=1`, `--step_graphs=1`, `--exl3_tc_moe=1`, `--tp_head_mma=1`, `--tp_trunk_mma=1`, `--tp_ordered_wide=1`, `--tp_head_shards=1`, `--tp_head_stream=1`, `--tp_draft_shards=1`, `--speculative=2`, `--draft_block=5`, `--draft_positions=5`, `--draft_learned_acceptance=1`, `--draft_base_us=13000`, `--draft_tail_us=0`, `--draft_row_us=1200`, `--tp_split_least_rows=512`, `--card_memory_kept_free_mib=0`, `--batch_rows=8,8,12,12,16,24,32,48`, `--batch_verifiers=1,2,2,4,4,4,8,8`, `--batch_wide_head=1`, `--batch_draft_rows=1`, `--draft_session_acceptance=0`, `--batch_plan_ties=0`, `--exl3_tc_product_blocks=0`, `--tp_decode_round_once=0`, `--official_hc_rows=0`, `--tp_draft_layers=1`, `--prefill_first=1`, `--prefill_decode_rows=1024`, `--prefill_decode_rounds=1`, `--prefill_decode_waiters=0`, `--prefill_order=3`
 
 </details>
 

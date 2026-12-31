@@ -2,7 +2,7 @@
 # The server commands behind the tables
 
 Every benchmark of v0.0.24-beta, with the full command its server ran with. The commands were written down by the runs themselves, not typed in afterwards.
-Only the paths are examples, everything else is as it ran: `/opt/anemone/data_1214` holds `original.anemone`, `tokenizer.bin` and `model.exl3map` (the EXL3 map), `fitq2` in it is the 2.60 map and `fitq2_325` the 3.25 map.
+Only the paths are examples, everything else is as it ran: `/opt/anemone/data_1214` holds `original.anemone`, `tokenizer.bin` and `model.exl3map` (LibertAIDAI's EXL3 map), `exl3_mia29` in it is Mia-AiLab's EXL3 map, `fitq2` in it is the 2.60 map and `fitq2_325` the 3.25 map.
 The commands and environment of TensorFold and MoNaiZi-170HX, which ran for comparison, are in the setup blocks of [ENGINES.md](ENGINES.md).
 The cards are counted in PCI order (`CUDA_DEVICE_ORDER=PCI_BUS_ID`): 0, 1, 3 and 4 are the CMP 170HX, 2 is the RTX PRO 6000. The port changes from run to run and means nothing.
 
@@ -400,6 +400,42 @@ anemone serve \
     --concurrency=balanced \
     /opt/anemone/data_1214/tokenizer.bin \
     /opt/anemone/data_1214/original.anemone
+```
+
+### TP4_EXL3, Mia-AiLab's map, usual
+
+```bash
+anemone serve \
+    --placement=tp4_exl3 \
+    --exl3_unrated_map=1 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=8479 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --context_tokens=1048576 \
+    --prefix_reuse=0 \
+    /opt/anemone/data_1214/exl3_mia29/tokenizer.bin \
+    /opt/anemone/data_1214/exl3_mia29/model.exl3map
+```
+
+### TP4_EXL3, usual
+
+```bash
+anemone serve \
+    --placement=tp4_exl3 \
+    --exl3_unrated_map=1 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=8479 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --context_tokens=1048576 \
+    --prefix_reuse=0 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/model.exl3map
 ```
 
 ### TP4_FITQ2, 2.60-bit map with the PRO 6000 adding up, fast
@@ -1066,6 +1102,23 @@ anemone serve \
     /opt/anemone/data_1214/original.anemone
 ```
 
+### TP4_EXL3, Mia-AiLab's map, usual
+
+```bash
+anemone serve \
+    --placement=tp4_exl3 \
+    --exl3_unrated_map=1 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=8479 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --context_tokens=1048576 \
+    /opt/anemone/data_1214/exl3_mia29/tokenizer.bin \
+    /opt/anemone/data_1214/exl3_mia29/model.exl3map
+```
+
 ### TP4_EXL3, usual
 
 ```bash
@@ -1074,10 +1127,11 @@ anemone serve \
     --exl3_unrated_map=1 \
     --model_alias=anemone \
     --bind_address=127.0.0.1 \
-    --port=8437 \
+    --port=8479 \
     --metrics=1 \
     --temperature=0 \
     --top_p=1 \
+    --context_tokens=1048576 \
     /opt/anemone/data_1214/tokenizer.bin \
     /opt/anemone/data_1214/model.exl3map
 ```
@@ -1718,6 +1772,40 @@ anemone serve \
     /opt/anemone/data_1214/original.anemone
 ```
 
+### TP4_EXL3, Mia-AiLab's map, usual
+
+```bash
+anemone serve \
+    --placement=tp4_exl3 \
+    --exl3_unrated_map=1 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=8479 \
+    --metrics=1 \
+    --temperature=1 \
+    --top_p=1 \
+    --context_tokens=1048576 \
+    /opt/anemone/data_1214/exl3_mia29/tokenizer.bin \
+    /opt/anemone/data_1214/exl3_mia29/model.exl3map
+```
+
+### TP4_EXL3, usual
+
+```bash
+anemone serve \
+    --placement=tp4_exl3 \
+    --exl3_unrated_map=1 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=8479 \
+    --metrics=1 \
+    --temperature=1 \
+    --top_p=1 \
+    --context_tokens=1048576 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/model.exl3map
+```
+
 ### TP4_FITQ2, 2.60-bit map with the PRO 6000 adding up, fast
 
 ```bash
@@ -2225,6 +2313,36 @@ anemone capture \
     --context_tokens=32768 \
     /opt/anemone/data_1214/tokenizer.bin \
     /opt/anemone/data_1214/original.anemone
+```
+
+### TP4_EXL3, Mia-AiLab's map, usual
+
+```bash
+anemone capture \
+    --placement=tp4_exl3 \
+    --exl3_unrated_map=1 \
+    --capture_rows=6 \
+    --capture_golden=/opt/anemone/golden_1214 \
+    --capture_cases=/opt/anemone/cases.txt \
+    --capture_out=/opt/anemone/capture_out \
+    --context_tokens=32768 \
+    /opt/anemone/data_1214/exl3_mia29/tokenizer.bin \
+    /opt/anemone/data_1214/exl3_mia29/model.exl3map
+```
+
+### TP4_EXL3, usual
+
+```bash
+anemone capture \
+    --placement=tp4_exl3 \
+    --exl3_unrated_map=1 \
+    --capture_rows=6 \
+    --capture_golden=/opt/anemone/golden_1214 \
+    --capture_cases=/opt/anemone/cases.txt \
+    --capture_out=/opt/anemone/capture_out \
+    --context_tokens=32768 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/model.exl3map
 ```
 
 ### TP4_FITQ2, 2.60-bit map with the PRO 6000 adding up, fast
