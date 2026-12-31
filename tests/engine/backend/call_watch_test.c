@@ -33,6 +33,8 @@
 #define ROW_SECONDS 6.0
 #define CALL_SECONDS 0.1
 #define OFF_SECONDS 3.0
+#define NAMED_SECONDS \
+	5.0 /* two limits of one second, and the look that finds the call first */
 #define ROWS 1024u
 #define TEXT_BYTES 4096u
 #define PIPE_ENDS 2
@@ -92,7 +94,7 @@ static void named_call(int from_parent, int to_parent)
 	if (call_watch_start(owners, OWNERS, SHORT_LIMIT, 0) != STATUS_OK)
 		_exit(EXIT_FAILURE);
 	call_begins(&owners[HUNG_OWNER], "cuMemAlloc", NULL);
-	sleep_for(OFF_SECONDS);
+	sleep_for(NAMED_SECONDS);
 	calls_end(&owners[HUNG_OWNER]);
 	watch_start(HUNG_LIMIT);
 	sleep_for(OFF_SECONDS);

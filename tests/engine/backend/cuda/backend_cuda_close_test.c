@@ -48,6 +48,7 @@
 	60u /* ends the test where a watch with a limit of a second does not */
 #define UNWATCHED_SECONDS \
 	4u /* the life of a process whose call began behind calls_watch_last; the watch would have ended it before */
+#define START_NAMED_SECONDS 3 /* a few looks behind the limit of one */
 #define LOOK_NANOSECONDS \
 	1000000 /* between two looks for a thread that is lost */
 #define WORK_ROWS 1024u
@@ -979,6 +980,46 @@ static void lost_call(uint32_t is_signal)
 	expect(false, "a card whose lock is lost does not close");
 }
 
+/* cli_run.c's start and cli_serve.c's serving: the watch runs before a card is open and only names a call that hangs;
+ * once it is started again with an exit status, the same call ends the process. */
+static void start_call(uint32_t unused)
+{
+	const struct timespec look = { .tv_nsec = LOOK_NANOSECONDS };
+	const struct timespec named = { .tv_sec = START_NAMED_SECONDS };
+	pthread_t lost;
+	(void)unused;
+	(void)alarm(HUNG_ALARM_SECONDS);
+	if (backend_cuda_value.calls_watch(1u, 0) != STATUS_OK)
+		_exit(EXIT_FAILURE);
+	struct device_card *const card = opened(HUNG_CARD);
+	records_hang = true;
+	if (pthread_create(&lost, NULL, thread_lost, card) != 0)
+		_exit(EXIT_FAILURE);
+	while (!atomic_load(&is_lost))
+		(void)nanosleep(&look, NULL);
+	(void)nanosleep(&named, NULL);
+	(void)fprintf(stderr, "the start goes on\n");
+	if (backend_cuda_value.calls_watch(1u, HUNG_STATUS) != STATUS_OK)
+		_exit(EXIT_FAILURE);
+	for (;;)
+		(void)pause();
+}
+
+static void start_call_run(void)
+{
+	char text[WORDS_BYTES] = "";
+	const int status = child_run(start_call, 0, text);
+	const char *const line = strstr(
+		text,
+		"cuda: card 2 (0000:02:00.0): cuEventRecord has not returned for 1 s");
+	const char *const alive = strstr(text, "the start goes on\n");
+	expect(line != NULL && alive != NULL && line < alive,
+	       "a start's watch names the call that hangs and the start goes on");
+	expect(alive != NULL && strstr(text, "the process ends") > alive &&
+		       WIFEXITED(status) && WEXITSTATUS(status) == HUNG_STATUS,
+	       "the same call ends the process once it serves");
+}
+
 static void lost_call_run(uint32_t is_signal)
 {
 	char text[WORDS_BYTES] = "";
@@ -1051,6 +1092,7 @@ int main(void)
 	hung_call_run(
 		1u); /* before this process's own first call of the backend */
 	hung_call_run(0);
+	start_call_run();
 	lost_call_run(0);
 	lost_call_run(1u);
 	named_call_run(0);
