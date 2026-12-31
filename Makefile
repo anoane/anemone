@@ -13,7 +13,7 @@
 SHELL := /bin/sh
 .DELETE_ON_ERROR:
 
-CC := gcc
+CC ?= gcc
 CUDA_DIRECTORY := /usr/local/cuda
 NVCC := $(CUDA_DIRECTORY)/bin/nvcc
 COMPUTE_SANITIZER := $(CUDA_DIRECTORY)/bin/compute-sanitizer
@@ -112,8 +112,9 @@ $(error no header, source or test program found: make runs in the engine directo
 endif
 
 # ---- Flags -----------------------------------------------------------------------------------------------------
-# The host this build is tuned for. (The check of the processor at start-up comes with the file that holds main.)
-HOST_ARCHITECTURE := znver4
+# The host this build is tuned for; override with the command line or the environment, e.g. HOST_ARCHITECTURE=x86-64-v3
+# on a pre-AVX-512 host (the default znver4 binary dies there with an invalid-opcode trap at start-up).
+HOST_ARCHITECTURE ?= znver4
 WARNINGS := -Wall -Wextra -Wpedantic -Wconversion -Wdouble-promotion -Wshadow -Wstrict-prototypes \
             -Wmissing-prototypes -Wpointer-arith -Wcast-qual -Wcast-align=strict -Wwrite-strings -Wformat=2 \
             -Wformat-signedness -Wswitch-enum -Wvla -Walloca -Wnull-dereference -Wundef -Werror
