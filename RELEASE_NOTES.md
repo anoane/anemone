@@ -1,27 +1,35 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Release notes
 
-## v0.0.25-beta-untested
+## v0.0.25-beta
 
-**Not tested on the cards.** The release was built and the parts it changes were tested without a GPU; no model was
-loaded with it and no speed was measured with it. The GPU code is that of v0.0.24-beta, in every file. Packs, maps and
-folders are unchanged. For a tested version stay on
-[v0.0.24-beta](https://github.com/anoane/anemone/tree/v0.0.24-beta).
+The tested and completed form of `v0.0.25-beta-untested`, which it replaces. It holds the first changes sent by users;
+[thank you](README.md#contributions-by-users). The GPU code is that of v0.0.24-beta, in every file, so its speed tables
+stand. Packs, maps and folders are unchanged.
 
 ### New
 
 - **`--model_alias` takes several names**, separated by commas: `--model_alias=anemone,default`. `/v1/models` lists each,
-  a request may give any of them, and statistics and metrics report the first. A name has up to 63 bytes. A name that
-  itself holds a comma is now two names. By [cibernox](https://github.com/cibernox) (#1).
+  and a request may give any of them on every endpoint, `/v1/messages` included, which took only `anemone` before and now
+  answers with the name it was asked by. Metrics report the first alias, live statistics the name each request gave. By
+  [cibernox](https://github.com/cibernox) (#1), completed here.
+  The list is checked before the model is loaded, and the message says what is wrong: an empty name, one of more than 63
+  bytes, one twice, a control character, bytes that are not UTF-8, a space at either end, more than 32 names. An alias
+  that is the model's own name is listed once. A name that itself holds a comma is now two names.
 - **`GET /load`** answers `{"server_load": N}`, the requests in flight, for a router in front of several servers. With a
   key file it needs a key. By [snoby](https://github.com/snoby) (#4).
 - **`POST /v1/chat/completions/render`** answers with the token ids of a request's prompt, for a router that knows which
   server holds which prefix. It is off by default; `--chat_render=1` turns it on. Every open stream waits while a prompt
-  is encoded: 76 ms (1,214,000 tok/s) for 92,290 tokens. By [snoby](https://github.com/snoby) (#4).
+  is encoded: 76 ms (1,214,000 tok/s) for 92,290 tokens. What the server would refuse as a request it refuses here too.
+  By [snoby](https://github.com/snoby) (#4).
 - **Builds for processors without AVX-512:** `make HOST_ARCHITECTURE=x86-64-v3 release`, or the same variable in the
-  environment. [BUILD.md](BUILD.md#processors-other-than-zen-4) has the commands. A program started on a processor that
-  its build does not fit now says so in place of ending with an invalid instruction. By
-  [snoby](https://github.com/snoby) (#5), with the start-up check added.
+  environment; `CC` and `CUDA_DIRECTORY` work in the same two ways. [BUILD.md](BUILD.md#processors-other-than-zen-4) has
+  the commands. By [snoby](https://github.com/snoby) (#5), completed here:
+  - A build folder remembers its compiler, processor and test defines. A changed one compiles the C files again; before,
+    objects of two processors could end in one program.
+  - Before anything else runs, the program compares the processor with the 28 instruction sets that its code may use, and
+    names those that its build has and the processor lacks. That check is itself compiled for any x86-64 processor.
+  - `anemone --version` also prints the processor and the compiler of the build.
 
 ### Changed
 
@@ -38,17 +46,26 @@ folders are unchanged. For a tested version stay on
   `--driver_call_limit_seconds` (120) is named on stderr with its card, again at each further limit; the start goes on
   waiting. On the pipelines (PP5, PP4) the load also says when it begins to read and, every 30 seconds, how much has
   arrived. This does not mend the hang at a second start reported in #3; it is there to find it.
+- **The watch on driver calls is harder to fool.** It ends a server whose card hangs. In v0.0.24-beta a call that began
+  just as the watch looked could be given the time of the call before it, in the rarest case enough to end a healthy
+  server; each call now has a number of its own. A log that takes no more lines, or a service manager that starts the
+  server with SIGALRM ignored or blocked, no longer keeps a hung server alive.
+- **Smaller repairs of the server:** a client that reads slowly has the whole 30 seconds since the last byte it took;
+  methods are read by their exact letters (`get` is refused); a refused `HEAD` has no body.
 - The help texts of `--engram_step_io`, `--fitq2_dense` and `--fitq2_tables` name PP4_FITQ2.
 
 ### Checks
 
-- The release executable and all its GPU modules build without a warning; every host source and test also compiles for
-  `x86-64-v3`.
-- The host tests of the changed parts passed in the debug build with the address and undefined-behaviour checkers: the
-  server and its endpoints, aliases, metrics and statistics, the option axes and the session fit, the weight loader, and
-  the watch on driver calls against a stand-in driver.
-- Not run: a start with a model on cards, the comparison of logits with v0.0.24-beta, stability runs, speed tables and
-  the whole of `make check`.
+- On the cards, beside v0.0.24-beta: six answers at temperature 0 are the same on PP5 with the original weights and on
+  TP4_FITQ2 with the 2.60 map, and on TP4_FITQ2 with the 3.25 map and `--concurrency=balanced`. PP4_FITQ2 with
+  `--engram_ram_percent=60` started three times in a row and gave the same answers each time.
+- On the cards, the changed parts: each name of a list on every endpoint, `/load` and the render beside open streams, the
+  statistics and metrics, and the `x86-64-v3` build, whose answers are those of the `znver4` build.
+- Speed beside v0.0.24-beta on PP5 and on TP4_FITQ2 with the 2.60 map: level, for one user's story, code and prose and
+  for cold prompts of 2,000, 8,000 and 60,000 tokens.
+- The whole of `make check`: the host tests in four builds, the Python tests, the static analysis and the lints. Not run:
+  the stability runs, the comparison of the logits with v0.0.24-beta's, and `make card_tests`. Commands and figures:
+  [docs/VALIDATION.md](docs/VALIDATION.md).
 
 ## v0.0.24-beta
 

@@ -1,11 +1,9 @@
-# Anemone v0.0.25-beta-untested
+# Anemone v0.0.25-beta
 
 SPDX-License-Identifier: AGPL-3.0-or-later
 
-**This version was built and its changed parts were tested without a GPU; no model was loaded with it.** Its GPU code is
-that of v0.0.24-beta. For a version tested on the cards take
-[v0.0.24-beta](https://github.com/anoane/anemone/tree/v0.0.24-beta). All figures on this page are v0.0.24-beta's or
-older. [What is new](RELEASE_NOTES.md).
+The GPU code of this version is that of v0.0.24-beta, and so are the figures on this page or older.
+[What is new](RELEASE_NOTES.md), with thanks to the [users who contributed it](#contributions-by-users).
 
 Anemone runs DeepSeek-V4.1-Flash on four NVIDIA CMP 170HX cards, with an optional RTX PRO 6000 Blackwell.
 The engine is written in C11 and CUDA. It supports checkpoints 1214 and 1017. All Anemone results here use **1214**.
@@ -15,7 +13,8 @@ Copyright (C) 2026 Fabiano Anemone <fabiano.anemone@gmail.com>.
 
 [Start the server](#start-the-server) · [Build](#build) · [Model files](#prepare-models-and-serve) ·
 [Sessions and memory](#sessions-and-context) · [Quality](#quality-on-checkpoint-1214) ·
-[150 W and 250 W](#four-cmp-cards-at-150-w-and-250-w) · [Earlier results](docs/HISTORY.md)
+[150 W and 250 W](#four-cmp-cards-at-150-w-and-250-w) · [Earlier results](docs/HISTORY.md) ·
+[Contributions by users](#contributions-by-users)
 
 ## Which preset to use
 
@@ -1276,6 +1275,24 @@ that is needed, every linter clean, long testing on all four builds, and evidenc
 The tree contains source, required build inputs and curated public results.
 Development notebooks, operator handoffs and raw workstation logs are retained
 outside the public repository. Generated build outputs belong in `build/`.
+
+## Contributions by users
+
+Thank you to everyone who runs Anemone, reports what goes wrong and sends a fix. These changes came from users:
+
+- **Miguel Camba** ([@cibernox](https://github.com/cibernox)): one server answers to several model names,
+  `--model_alias=name,name` ([#1](https://github.com/anoane/anemone/pull/1), v0.0.25-beta).
+- **Snoby** ([@snoby](https://github.com/snoby)):
+  - builds for processors without AVX-512, with the processor and the compiler named on the command line or in the
+    environment ([#5](https://github.com/anoane/anemone/pull/5), v0.0.25-beta);
+  - `GET /load` and `POST /v1/chat/completions/render` for a router in front of several servers
+    ([#4](https://github.com/anoane/anemone/pull/4), v0.0.25-beta);
+  - the cause of a failed start with part of the n-gram tables on a drive, and a fix for it
+    ([#2](https://github.com/anoane/anemone/pull/2), mended in v0.0.24-beta);
+  - the report of a start that hangs after another server has ended
+    ([#3](https://github.com/anoane/anemone/issues/3), open).
+
+Yours is welcome too: [CONTRIBUTING.md](CONTRIBUTING.md) says how.
 
 ## Credits
 

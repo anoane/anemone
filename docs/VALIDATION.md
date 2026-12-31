@@ -1,29 +1,52 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Validation and evidence boundaries
 
-## v0.0.25-beta-untested
+## v0.0.25-beta
 
-Built and tested on 31 December 2026 without a GPU. No model was loaded and nothing was measured with it, so it has no
-reference executable and no row in any table.
+Built and tested on 31 December 2026. The speed was compared with v0.0.24-beta's on two placements; the version has no
+row of its own in the tables.
 
 - GPU code: no kernel source differs from v0.0.24-beta's.
-- Build: `make release` with GCC 14.2.0 for `znver4`, all warnings as errors. Every host source and test compiles for
-  `x86-64-v3` in the debug build too.
-- `make header_check`, `make release_audit` (the GPU modules of the release) and the layout, literal, layering and
-  option-table checks passed.
-- Tests, debug build with the address and undefined-behaviour checkers, 23 programs: `server_test`,
-  `server_render_test`, `server_metrics_test`, `server_cache_test`, `server_forks_test`, `live_stats_test`,
-  `chat_completions_test`, `server_responses_test`, `server_messages_test`, `parser_fuzz_test`,
-  `ds41f_chat_completions_test`, `ds41f_server_responses_test`, `ds41f_server_messages_test`, `ds41f_axes_test`,
-  `ds41f_tp_session_fit_test`, `loader_test`, `loader_fault_test`, `call_watch_test`, `backend_cuda_close_test` (a
-  stand-in driver), `step_engram_io_test`, `checkpoint_layout_test`, `pack_digest_test` and `sha256_test`. Eight of
-  them passed in the `x86-64-v3` build as well.
-- The start-up check of the processor: under an emulated processor with AVX2 and without AVX-512 the `znver4` form
-  refuses and the `x86-64-v3` form goes on.
-- The settings of TP4_FITQ2 with the 3.25 map were measured on the cards on 30 December 2026 with a build of that
-  change alone; the [release notes](../RELEASE_NOTES.md) give the figures.
-- Not run: a start on cards, the logits beside v0.0.24-beta's, stability runs, speed tables, the other host programs,
-  the thread and profile builds, the static analysis.
+- Build: `make release` with GCC 14.2.0 for `znver4`, all warnings as errors. The executable, the same from a clean
+  source tree, has SHA256 `2d56fa29c3bf62d090fbcf88403ed835f05a630d9cfeed1650d34d6d5ba4ef2e`. `make header_check` and
+  `make release_audit` (the GPU modules of the release) passed, as did the layout, literal, layering and option-table
+  checks.
+- On the cards, CMP cards at 150 W, contexts of 1M, beside the v0.0.24-beta executable: the six answers of a fixed set
+  (short, story, code, a reasoning effort, tools, a prompt of 10,633 tokens) at temperature 0 are the same on PP5, on
+  TP4_FITQ2 with the 2.60 map and on TP4_FITQ2 with the 3.25 map and `--concurrency=balanced`. Without that option
+  the 3.25 map takes other settings, and answers can differ ([release notes](../RELEASE_NOTES.md)).
+- PP4_FITQ2 with the 2.60 map and `--engram_ram_percent=60`: three starts one after another, serving after 50, 48 and
+  47 s, with the same answers. The hang reported in issue #3 did not appear.
+- Model names, on PP5 with three aliases, one of them not ASCII and one the model's own name: Chat, Responses, Messages
+  (whole and streamed) and the render under each name, four names outside the list, seven faulty lists, the statistics
+  and the metrics: 41 checks.
+- `GET /load` read 0, 3 and 0 before, during and after three streams. The render gave as many tokens as each served
+  prompt had, one with a JSON schema included, and twenty renders of 10,633 tokens paused an open stream for at most
+  91 ms. An unknown format, a schema with a faulty keyword and a temperature of 9 were refused by the render with the
+  chat's own answer. `HEAD` got 405 or 404 without a body, `get /load` 405.
+- PP5 started with `--driver_call_limit_seconds=1` in 50 s; no call of the card driver took that long.
+- Other processors: the `x86-64-v3` build, made in a folder that held a `znver4` build, compiled every C file again and
+  no GPU module, and gave the same six answers on PP5. On the Zen 4 host the start check built for Zen 5, Sapphire
+  Rapids and Granite Rapids refused and named the missing sets; built for Zen 4, `x86-64`, its `v3` and `v4` and
+  `native` it went on. The check's machine code holds no instruction beyond `x86-64`. Eighteen cases of changed, empty,
+  unknown and faulty settings of make behaved as [BUILD.md](../BUILD.md#processors-other-than-zen-4) says.
+- Speed beside v0.0.24-beta, both programs started twice in turn, one table each; the first and second start.
+  PP5: story 117.5 and 117.3 tok/s before, 117.4 and 117.2 now; code 258.6 and 258.1, 258.1 and 257.9; prose 147.8 and
+  147.3, 147.4 and 147.1; a cold prompt of 60,000 tokens 9,908 ms (5,883 tok/s) and 9,981 ms (5,840 tok/s) before,
+  9,958 ms (5,854 tok/s) and 9,982 ms (5,840 tok/s) now. TP4_FITQ2 with the 2.60 map: story 151.7 and 151.6 tok/s
+  before, 151.8 and 152.1 now; code 373.6 and 372.6, 372.3 and 374.4; prose 227.0 and 226.9, 226.9 and 227.1; 60,000
+  tokens 9,445 ms (6,172 tok/s) and 9,438 ms (6,177 tok/s) before, 9,452 ms (6,168 tok/s) and 9,434 ms (6,179 tok/s)
+  now.
+- Host tests: all 255 programs in the debug build with the address and undefined-behaviour checkers, with the regression
+  cases that hold a planted fault. 36 of them were built for `x86-64-v3` as well and passed.
+- The other three builds (thread checker, profile, release): the same 255 programs in each, every program with its own
+  exit code. All passed. `ds41f_split_program_dump_test` does not end within 50 minutes under the thread checker, so
+  its 184 cases ran there five at a time, each in a process of its own (`--case=NAME`). Its last step, ten readings of
+  `--rows`, ran in the other builds.
+- The rest of `make check`: the Python tests (without the cases that need a pack on a second disk or the official
+  client library), cppcheck and clang-tidy with no finding, the build without models, the second model's build and the
+  self-test of the GPU checks.
+- Not run: the stability runs, the comparison of the logits with v0.0.24-beta's, and `make card_tests`.
 
 ## v0.0.24-beta
 

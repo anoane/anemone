@@ -8,8 +8,8 @@ static const struct knob_help cli_knobs[] = {
 	{ "--version",
 	  "  values: standalone flag\n"
 	  "  default: absent\n"
-	  "  meaning: Print v0.0.25-beta-untested, author attribution and the existing license identifier,"
-	  " then exit without loading a model.\n"
+	  "  meaning: Print v0.0.25-beta, author attribution, the existing license identifier, and the "
+	  "processor and compiler of the build, then exit without loading a model.\n"
 	  "  commands: standalone\n"
 	  "  placement/recipe: no model, weights or cards\n"
 	  "  exactness: product output only\n"
@@ -2634,15 +2634,16 @@ static const struct knob_help cli_knobs[] = {
 	  "source/models/model_registry.c (model_registry_named, _default, _select); the build's list: "
 	  "model_list.c (tools/build/write_model_list.sh). No cost: one lookup at parse.\n" },
 	{ "--model_alias",
-	  "  values: one name or several separated by commas, 1..63 bytes each\n"
+	  "  values: 1..32 names separated by commas, 1..63 bytes each\n"
 	  "  default: none\n"
-	  "  meaning: Add request/listing model aliases.\n"
+	  "  meaning: Give the model more names, for requests on every endpoint and for /v1/models.\n"
 	  "  commands: serve\n"
 	  "  placement/recipe: all placements/recipes\n"
 	  "  exactness: same bits\n"
 	  "  gates: G0\n"
-	  "  interactions: No name is empty or has a space at either end; the names are added and do not "
-	  "replace the model identity; statistics and metrics report the first.\n"
+	  "  interactions: Checked before anything is loaded: a name is UTF-8 without control characters "
+	  "or a space at either end, and none comes twice; the names are added and do not replace the "
+	  "model identity; metrics report the first, live statistics the name of each request.\n"
 	  "  measured effect/source: source/engine/cli/cli_options.c custom parser and named "
 	  "implementation gates. Unmeasured isolated effect.\n" },
 	{ "--session_directory",
