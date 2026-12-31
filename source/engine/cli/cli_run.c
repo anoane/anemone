@@ -179,6 +179,14 @@ double monotonic_seconds(void)
 		       0.0;
 }
 
+/* struct load_request's progress: a slow load says that it moves, and one that hangs where it stopped. */
+static void load_progress_written(uint64_t delivered_bytes, uint64_t all_bytes)
+{
+	(void)printf("transfer: %.1f of %.1f GiB\n",
+		     (double)delivered_bytes / BYTES_PER_GIB,
+		     (double)all_bytes / BYTES_PER_GIB);
+}
+
 /* Ends a step: its line with its duration, or the error line that names it. True when it failed: the run ends. */
 bool step_failed(const char *step_name, result_status status)
 {
@@ -2078,6 +2086,13 @@ int run_program(int argument_count, char **arguments,
 	if (!failed && head_offload_banked())
 		failed = step_failed("plan original head flight banks",
 				     head_banks_grown(plan));
+	/* a card may hang while it is loaded too: the watch names the call, and does not end the start (cli_serve.c) */
+	if (!failed && is_serving && driver_call_limit_seconds != 0) {
+		status = backend_cuda_value.calls_watch(
+			driver_call_limit_seconds, 0);
+		failed = status != STATUS_OK &&
+			 step_failed("watch the driver's calls", status);
+	}
 	/* an elastic pool's arenas are held at open, their growing ranges not at all (step.h) */
 	if (!failed && tensor_model != NULL && session_pool == 0)
 		failed = step_failed("hold the arenas' room",
@@ -2105,7 +2120,8 @@ int run_program(int argument_count, char **arguments,
 			.whole_extents = fitq2_source_is_open() ? 1u : 0u,
 			.piece_bytes = (uint64_t)load_piece_mib * BYTES_PER_MIB,
 			.stall_limit_nanoseconds =
-				LOADER_DEFAULT_STALL_LIMIT_NANOSECONDS
+				LOADER_DEFAULT_STALL_LIMIT_NANOSECONDS,
+			.progress = load_progress_written
 		};
 		if (tuned_load_active && load_tuned_weights != 0)
 			memcpy(request.copy_weights, tuned_load_weights,

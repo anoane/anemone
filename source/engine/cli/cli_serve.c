@@ -197,7 +197,7 @@ MUST_CHECK bool requests_failed(const struct text_tokenizer *tokenizer)
 	if (info_status == STATUS_OK)
 		info_status = server_storage_info(server, storage_replica_info,
 						  storage_replica_info_bytes);
-	/* while it serves and not before: a start has calls that rightly take minutes */
+	/* from here on it ends the process; before, it only spoke: a start has calls that rightly take minutes */
 	if (info_status == STATUS_OK && driver_call_limit_seconds != 0)
 		info_status = backend_cuda_value.calls_watch(
 			driver_call_limit_seconds, PROGRAM_CARD_HUNG);

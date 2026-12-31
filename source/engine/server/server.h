@@ -62,10 +62,11 @@
  *     session_idle_save_seconds (zero/default 120) control the snapshot policy. A continuing prefix preserves its
  *     already-saved count. Snapshot files (v5) keep the complete namespace; files of older versions stay untouched.
  *   - GET /load is {"server_load": N}, the requests in flight (server_requests_in_flight), whatever --metrics says.
- *   - POST /v1/chat/completions/render (chat_render, default false: 404) takes a chat request's body and answers {"token_ids":[...]}, the ids that
- *     request's prompt has when served: one function reads, renders and encodes for both. It never waits, starts no
- *     engine work and takes no slot, so a full queue does not refuse it; it does not use the tokenizer
- *     entries. A request with images is 400: its ids are known only once the images are prepared.
+ *   - POST /v1/chat/completions/render (chat_render, default false: an unknown path) takes a chat request's body and
+ *     answers {"token_ids":[...]}, the ids that request's prompt has when served: one function reads, renders and
+ *     encodes for both. It never waits, starts no engine work and takes no slot, so a full queue does not refuse it;
+ *     every other connection waits while it encodes. It does not use the tokenizer entries. A request with images is
+ *     400: its ids are known only once the images are prepared.
  *   - POST /v1/responses is stateless: full plaintext input, instructions and function tools map to the same
  *     Chat renderer and native decoder; store:false is the only storage mode. previous_response_id and
  *     conversation restoration are refused. SSE uses Responses item/text/function events and a terminal

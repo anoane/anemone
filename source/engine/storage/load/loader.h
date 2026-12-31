@@ -70,6 +70,8 @@
 #define LOADER_DEFAULT_STALL_LIMIT_NANOSECONDS \
 	240000000000ull /* a third above the storage's read bound */
 
+#define LOADER_PROGRESS_NANOSECONDS 30000000000ull
+
 struct load_layout {
 	uint64_t *byte_offset_of_extent; /* per extent: where it begins in its destination */
 	uint32_t *card_of_extent; /* per extent: a card, or PLACEMENT_IN_HOST_MEMORY */
@@ -111,6 +113,10 @@ struct load_request {
 	 * extent out of others reads and turns all of it for any part). 0: pieces are cut wherever they are full. */
 	uint32_t whole_extents;
 	uint64_t stall_limit_nanoseconds;
+	/* NULL, or told how far the load is: with 0 once the staging memory is held and the readers begin, then as
+	 * pieces arrive, at most once in LOADER_PROGRESS_NANOSECONDS. Called under the loader's mutex, from any
+	 * thread. */
+	void (*progress)(uint64_t delivered_bytes, uint64_t all_bytes);
 };
 
 struct load_result {

@@ -74,6 +74,7 @@ struct test_case {
 	bool is_hung; /* the watch ends it */
 	bool is_stopped; /* the parent stops it for STOPPED_SECONDS */
 	bool is_mute; /* its stderr takes nothing */
+	bool is_named; /* it lives, and its call is named */
 };
 
 static void watch_start(uint32_t limit_seconds)
@@ -81,6 +82,20 @@ static void watch_start(uint32_t limit_seconds)
 	if (call_watch_start(owners, OWNERS, limit_seconds, HUNG_STATUS) !=
 	    STATUS_OK)
 		_exit(EXIT_FAILURE);
+}
+
+/* A start's watch: an open call is named at every limit and ends nothing; then the end of the start. */
+static void named_call(int from_parent, int to_parent)
+{
+	(void)from_parent;
+	(void)to_parent;
+	if (call_watch_start(owners, OWNERS, SHORT_LIMIT, 0) != STATUS_OK)
+		_exit(EXIT_FAILURE);
+	call_begins(&owners[HUNG_OWNER], "cuMemAlloc", NULL);
+	sleep_for(OFF_SECONDS);
+	calls_end(&owners[HUNG_OWNER]);
+	watch_start(HUNG_LIMIT);
+	sleep_for(OFF_SECONDS);
 }
 
 /* One owner's call stays open; another's calls come and go beside it. */
@@ -176,6 +191,9 @@ static void mute_end(int from_parent, int to_parent)
 
 static const struct test_case cases[] = {
 	{ .run = hung_call, .name = "a call that stays open", .is_hung = true },
+	{ .run = named_call,
+	  .name = "a call that a start's watch names",
+	  .is_named = true },
 	{ .run = long_row, .name = "a long row of calls" },
 	{ .run = stopped_call, .name = "a stopped process", .is_stopped = true },
 	{ .run = open_call,
@@ -289,7 +307,14 @@ static void child_ended(const struct test_case *test, const struct child *child)
 			      "lived behind the end's begin\ncard 1: cuMemFree has not returned for ") !=
 			       NULL,
 		       "a later one ends the process only once the end begins again");
-	if (!test->is_hung)
+	if (test->is_named)
+		expect(strstr(words,
+			      "card 1: cuMemAlloc has not returned for 1 s\n"
+			      "card 1: cuMemAlloc has not returned for 2 s\n") !=
+				       NULL &&
+			       strstr(words, "the process ends") == NULL,
+		       "a start's watch names the call at every limit and ends nothing");
+	if (!test->is_hung && !test->is_named)
 		expect(used == 0, "a process that lives says nothing");
 	(void)close(child->words);
 	(void)close(child->to_child);

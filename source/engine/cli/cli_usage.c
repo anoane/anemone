@@ -347,7 +347,7 @@ void wrong_usage(void)
 		" [--session_idle_save_seconds=1..86400 (default 120)]"
 		" [--session_file_limit_seconds=1..3600 (default 10: a session file whose disk moves nothing)]"
 		" [--driver_call_limit_seconds=0..3600 (default 120: a driver call that does not return ends"
-		" the process; 0: off)]"
+		" the process, during a start it is only named; 0: off)]"
 		" [--session_directory_mib=N (default 262144: the snapshots' most MiB, the least needed go)]\n",
 		stderr);
 	(void)fputs(

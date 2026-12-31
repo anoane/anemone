@@ -90,11 +90,16 @@ static void *calls_watched(void *argument)
 		(void)clock_nanosleep(CLOCK_MONOTONIC, 0, &pause, NULL);
 		const uint32_t limit = atomic_load_explicit(
 			&limit_looks, memory_order_relaxed);
+		const bool only_speaks =
+			atomic_load_explicit(&ended_status,
+					     memory_order_relaxed) == 0;
 		bool is_over = false;
 		for (uint32_t index = 0; index < count; index++) {
 			const uint32_t looks = owner_look(&watched[index]);
+			if (only_speaks && looks != 0 && looks % limit == 0)
+				open_call_write(&watched[index]);
 			is_over = is_over ||
-				  (looks >= limit &&
+				  (!only_speaks && looks >= limit &&
 				   watched[index].seen <=
 					   atomic_load_explicit(
 						   &watched[index].last,

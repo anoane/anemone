@@ -616,6 +616,17 @@ static uint64_t byte_count_read_of_all_copies(const struct load_case *load_case)
 	return byte_count_read;
 }
 
+static uint32_t progress_calls;
+static uint64_t progress_delivered, progress_all;
+
+/* The loader calls it before its threads begin, or under its mutex. */
+static void progress_noted(uint64_t delivered_bytes, uint64_t all_bytes)
+{
+	progress_calls++;
+	progress_delivered = delivered_bytes;
+	progress_all = all_bytes;
+}
+
 /* A load that must succeed: every byte delivered and none behind the last, the per-copy byte counts adding up to
  * what was read, an arrival time for every destination that received bytes and for no other, no staging block left:
  * the host arena is none. extents_read_again says how many extents the load had to send again. */
@@ -625,8 +636,17 @@ static void expect_complete_load(struct load_case *load_case,
 	const struct load_result *const result = &load_case->result;
 	const bool has_host_bytes = load_case->layout->host_byte_count != 0;
 	bool arrivals_are_where_bytes_went = true;
+	uint64_t all_bytes = load_case->layout->host_byte_count;
+	for (uint32_t card_index = 0; card_index < load_case->card_count;
+	     card_index++)
+		all_bytes += load_case->layout->card_byte_count[card_index];
+	progress_calls = 0;
+	load_case->request.progress = progress_noted;
 	expect(case_run_request(load_case, &load_case->request) == STATUS_OK,
 	       "the load succeeds");
+	expect(progress_calls == 1u && progress_delivered == 0 &&
+		       progress_all == all_bytes,
+	       "a short load tells its progress once, as its readers begin");
 	if (!load_case->has_loaded) {
 		return;
 	}

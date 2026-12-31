@@ -90,6 +90,8 @@ struct loader {
 	uint32_t next_thread_number; /* a thread takes it as it begins: it names the copy it reads */
 	uint32_t tuned_weight, tuned_tick;
 	uint64_t bytes_not_delivered;
+	uint64_t all_bytes; /* bytes_not_delivered as the readers began */
+	uint64_t told_nanoseconds; /* when the request's progress was last called */
 	uint64_t last_arrival_nanoseconds; /* the stall rule counts from here */
 	bool copy_is_dropped[STORAGE_MAXIMUM_COPIES];
 	struct load_result
@@ -111,6 +113,21 @@ static uint64_t nanoseconds_since(uint64_t earlier_nanoseconds)
 		(uint64_t)now.tv_sec * NANOSECONDS_PER_SECOND +
 		(uint64_t)now.tv_nsec;
 	return is_read ? now_nanoseconds - earlier_nanoseconds : UINT64_MAX;
+}
+
+/* Under the mutex, behind an arrival: tells the request's progress when its time has come. */
+static void progress_told(struct loader *loader)
+{
+	const struct load_request *const request = loader->request;
+	const uint64_t now = loader->last_arrival_nanoseconds;
+	if (request->progress != NULL &&
+	    now - loader->told_nanoseconds >= LOADER_PROGRESS_NANOSECONDS &&
+	    loader->bytes_not_delivered != 0) {
+		loader->told_nanoseconds = now;
+		request->progress(loader->all_bytes -
+					  loader->bytes_not_delivered,
+				  loader->all_bytes);
+	}
 }
 
 static uint64_t smaller_of(uint64_t left, uint64_t right)
@@ -219,6 +236,7 @@ static void reclaim_finished_uploads(struct loader *loader)
 				lane->arrival_nanoseconds =
 					loader->last_arrival_nanoseconds =
 						nanoseconds_since(0);
+				progress_told(loader);
 			}
 		}
 		loader->status = status == STATUS_TIMED_OUT ? STATUS_OK :
@@ -399,6 +417,7 @@ static void *transfer_and_check(void *argument)
 					.arrival_nanoseconds =
 					loader->last_arrival_nanoseconds =
 						nanoseconds_since(0);
+				progress_told(loader);
 			}
 			status = is_read_again ? STATUS_OK : status;
 			piece = is_read_again ? piece : NULL;
@@ -490,7 +509,8 @@ static void send_differing_extents_again(struct loader *loader)
 				lane->bytes_not_taken =
 					loader->extents[extent_index].byte_count;
 				loader->bytes_not_delivered =
-					lane->bytes_not_taken;
+					loader->all_bytes =
+						lane->bytes_not_taken;
 				loader->last_arrival_nanoseconds =
 					nanoseconds_since(0);
 				loader->next_thread_number =
@@ -748,7 +768,10 @@ result_status load_run_entry(const struct load_request *request,
 	const uint32_t thread_limit =
 		loader->copy_count * request->reader_threads_per_copy;
 	const uint64_t started_nanoseconds = loader->last_arrival_nanoseconds =
-		nanoseconds_since(0);
+		loader->told_nanoseconds = nanoseconds_since(0);
+	loader->all_bytes = loader->bytes_not_delivered;
+	if (status == STATUS_OK && request->progress != NULL)
+		request->progress(0, loader->all_bytes);
 	uint64_t transfer_nanoseconds = 0;
 	uint32_t thread_count = 0;
 	while (status == STATUS_OK && thread_count < thread_limit &&

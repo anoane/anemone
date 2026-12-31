@@ -2402,7 +2402,10 @@ MUST_CHECK static result_status calls_watch(uint32_t limit_seconds,
 	const result_status status = backend_start();
 	if (status != STATUS_OK)
 		return status;
-	for (uint32_t index = 0; index < RECORD_COUNT; index++) {
+	/* named once: a second start finds the watch's thread reading the names */
+	for (uint32_t index = 0;
+	     index < RECORD_COUNT && card_calls[index].owner[0] == '\0';
+	     index++) {
 		const uint32_t card = index < NO_CARD_INDEX ?
 					      index :
 					      (index - NO_CARD_INDEX - 1u) %

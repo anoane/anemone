@@ -12,6 +12,9 @@
  *     and for each other owner with a call open since the look before, then _exit(exit_status). The end takes no lock
  *     and no memory, for the lost thread may hold the allocator's or stderr's; if stderr takes no line, SIGALRM ends
  *     the process after CALL_WATCH_WORDS_SECONDS.
+ *   - With an exit_status of 0 the watch only speaks: the owner's line at every limit_seconds looks, and the process
+ *     goes on. A start uses it, whose calls may rightly take minutes. A later call_watch_start with the same owners
+ *     changes the limit and the exit status; a call open since before it counts with all its looks.
  *   - Looks are counted, not time: a process that was stopped (SIGSTOP, a debugger, a frozen group) has not looked, so
  *     the time it stood still is no call's.
  *   - call_watch_last: from here on only a call that is open now may end the process, for it holds the end of what the
