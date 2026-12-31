@@ -145,6 +145,25 @@ anemone serve \
     /opt/anemone/data_1214/original.anemone
 ```
 
+```bash
+anemone serve \
+    --placement=pp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_325 \
+    --concurrency=single \
+    --wide_rows=2048 \
+    --prefill_fast_math=1 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=8479 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --context_tokens=1048576 \
+    --prefix_reuse=0 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
 ### PP4_FITQ2, 3.25-bit map, long prompts
 
 ```bash
@@ -163,6 +182,26 @@ anemone serve \
     --wide_rows=2048 \
     --prefill_fast_math=1 \
     "--layout=vision: card 2; embedding: card 0; layers 0..6: card 0; layers 7..13: card 1; layers 14..23: card 2; layers 24..28: card 0; layers 29..31: card 1; layers 32..39: card 3; head: card 3; draft head: card 3" \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+```bash
+anemone serve \
+    --placement=pp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_325 \
+    --concurrency=single \
+    --wide_rows=2048 \
+    --prefill_fast_math=1 \
+    "--layout=vision: card 2; embedding: card 0; layers 0..6: card 0; layers 7..13: card 1; layers 14..23: card 2; layers 24..28: card 0; layers 29..31: card 1; layers 32..39: card 3; head: card 3; draft head: card 3" \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=8479 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --context_tokens=1048576 \
+    --prefix_reuse=0 \
     /opt/anemone/data_1214/tokenizer.bin \
     /opt/anemone/data_1214/original.anemone
 ```
@@ -726,6 +765,24 @@ anemone serve \
     /opt/anemone/data_1214/original.anemone
 ```
 
+```bash
+anemone serve \
+    --placement=pp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_325 \
+    --concurrency=single \
+    --wide_rows=2048 \
+    --prefill_fast_math=1 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=8479 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --context_tokens=1048576 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
 ### PP4_FITQ2, 3.25-bit map, long prompts
 
 ```bash
@@ -743,6 +800,25 @@ anemone serve \
     --wide_rows=2048 \
     --prefill_fast_math=1 \
     "--layout=vision: card 2; embedding: card 0; layers 0..6: card 0; layers 7..13: card 1; layers 14..23: card 2; layers 24..28: card 0; layers 29..31: card 1; layers 32..39: card 3; head: card 3; draft head: card 3" \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+```bash
+anemone serve \
+    --placement=pp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_325 \
+    --concurrency=single \
+    --wide_rows=2048 \
+    --prefill_fast_math=1 \
+    "--layout=vision: card 2; embedding: card 0; layers 0..6: card 0; layers 7..13: card 1; layers 14..23: card 2; layers 24..28: card 0; layers 29..31: card 1; layers 32..39: card 3; head: card 3; draft head: card 3" \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=8479 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --context_tokens=1048576 \
     /opt/anemone/data_1214/tokenizer.bin \
     /opt/anemone/data_1214/original.anemone
 ```
@@ -1393,6 +1469,24 @@ anemone serve \
     /opt/anemone/data_1214/original.anemone
 ```
 
+```bash
+anemone serve \
+    --placement=pp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_325 \
+    --concurrency=single \
+    --wide_rows=2048 \
+    --prefill_fast_math=1 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=8479 \
+    --metrics=1 \
+    --temperature=1 \
+    --top_p=1 \
+    --context_tokens=1048576 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
 ### PP4_FITQ2, 3.25-bit map, long prompts
 
 ```bash
@@ -1409,6 +1503,25 @@ anemone serve \
     --metrics=1 \
     --temperature=1 \
     --top_p=1 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+```bash
+anemone serve \
+    --placement=pp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_325 \
+    --concurrency=single \
+    --wide_rows=2048 \
+    --prefill_fast_math=1 \
+    "--layout=vision: card 2; embedding: card 0; layers 0..6: card 0; layers 7..13: card 1; layers 14..23: card 2; layers 24..28: card 0; layers 29..31: card 1; layers 32..39: card 3; head: card 3; draft head: card 3" \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=8479 \
+    --metrics=1 \
+    --temperature=1 \
+    --top_p=1 \
+    --context_tokens=1048576 \
     /opt/anemone/data_1214/tokenizer.bin \
     /opt/anemone/data_1214/original.anemone
 ```
@@ -1915,6 +2028,20 @@ anemone capture \
     /opt/anemone/data_1214/original.anemone
 ```
 
+```bash
+anemone capture \
+    --placement=pp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_325 \
+    --wide_rows=2048 \
+    --prefill_fast_math=1 \
+    --capture_golden=/opt/anemone/golden_1214 \
+    --capture_cases=/opt/anemone/cases.txt \
+    --capture_out=/opt/anemone/capture_out \
+    --context_tokens=32768 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
 ### PP4_FITQ2, 3.25-bit map, long prompts
 
 ```bash
@@ -1932,6 +2059,21 @@ anemone capture \
     /opt/anemone/data_1214/original.anemone
 ```
 
+```bash
+anemone capture \
+    --placement=pp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_325 \
+    --wide_rows=2048 \
+    --prefill_fast_math=1 \
+    "--layout=vision: card 2; embedding: card 0; layers 0..6: card 0; layers 7..13: card 1; layers 14..23: card 2; layers 24..28: card 0; layers 29..31: card 1; layers 32..39: card 3; head: card 3; draft head: card 3" \
+    --capture_golden=/opt/anemone/golden_1214 \
+    --capture_cases=/opt/anemone/cases.txt \
+    --capture_out=/opt/anemone/capture_out \
+    --context_tokens=32768 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
 ### PP4_FITQ2, 3.25-bit map, usual
 
 ```bash
@@ -1939,6 +2081,19 @@ anemone capture \
     --wide_rows=2048 \
     --placement=pp4_fitq2 \
     --fitq2_dir=/opt/anemone/data_1214/fitq2_325 \
+    --capture_golden=/opt/anemone/golden_1214 \
+    --capture_cases=/opt/anemone/cases.txt \
+    --capture_out=/opt/anemone/capture_out \
+    --context_tokens=32768 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+```bash
+anemone capture \
+    --placement=pp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_325 \
+    --wide_rows=2048 \
     --capture_golden=/opt/anemone/golden_1214 \
     --capture_cases=/opt/anemone/cases.txt \
     --capture_out=/opt/anemone/capture_out \

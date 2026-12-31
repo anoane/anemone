@@ -5,8 +5,6 @@ Anemone v0.0.24-beta on four CMP 170HX with FITQ 2.0 maps, once limited to 150 W
 the program, the commands, the cards (74 SM cores, PCIe Gen2 x16) and the test programs. The RTX PRO 6000 in the same machine did no work.
 The tables at 150 W are in [PRESETS.md](PRESETS.md), those beside other engines in [ENGINES.md](ENGINES.md).
 
-\* in progress: PP4_FITQ2, fast, 3.25, PP4_FITQ2, long prompts, 3.25.
-
 On this page:
 
 - [In short](#in-short)
@@ -19,7 +17,8 @@ On this page:
 ## In short
 
 **PP4_FITQ2 gains most from 250 W.** With the 2.60 map a cold prompt of 60,000 tokens takes 11,282 ms (5,318 tok/s) instead of 13,501 ms (4,444 tok/s), and four users'
-stories together reach 243.3 tokens a second instead of 206.1. One user there writes no faster (94.1 and 94.1).
+stories together reach 243.3 tokens a second instead of 206.1. One user there writes no faster
+(94.1 in both); with the 3.25 map one user gets 102.0 instead of 98.2.
 
 **On TP4_FITQ2 the gain is smaller:** 8,803 ms (6,816 tok/s) instead of 9,724 ms (6,170 tok/s) for 60,000 tokens, 156.9 tokens a second instead of 151.1 for one story.
 
@@ -40,7 +39,9 @@ Cold prompts, first token in ms (tok/s), 150 W → 250 W:
 | PP4_FITQ2, long prompts, 2.60 | 737 (2,713) → 673 (2,972) | 1,470 (5,444) → 1,298 (6,164) | 5,917 (10,140) → 5,175 (11,593) |
 | TP4_FITQ2, 3.25 | 812 (2,464) → 772 (2,591) | 2,079 (3,847) → 1,955 (4,091) | 10,024 (5,986) → 9,007 (6,662) |
 | TP4_FITQ2, fast, 3.25 | 783 (2,555) → 758 (2,640) | 1,974 (4,053) → 1,882 (4,251) | 9,062 (6,621) → 8,343 (7,192) |
-| PP4_FITQ2, 3.25 | 779 (2,568) → 649 (3,080) | 2,117 (3,779) → 1,776 (4,503) | 11,588 (5,178) → 9,700 (6,186) |
+| PP4_FITQ2, 3.25 | 779 (2,568) → 648 (3,087) | 2,117 (3,779) → 1,777 (4,502) | 11,588 (5,178) → 9,717 (6,175) |
+| PP4_FITQ2, fast, 3.25 | 781 (2,560) → 649 (3,083) | 2,025 (3,952) → 1,695 (4,719) | 10,967 (5,471) → 9,183 (6,534) |
+| PP4_FITQ2, long prompts, 3.25 | 830 (2,410) → 744 (2,687) | 1,780 (4,493) → 1,521 (5,260) | 7,356 (8,157) → 6,291 (9,537) |
 
 Writing, tokens a second, 150 W → 250 W:
 
@@ -53,7 +54,9 @@ Writing, tokens a second, 150 W → 250 W:
 | PP4_FITQ2, long prompts, 2.60 | 92.3 → 92.3 | 230.3 → 230.6 | 133.0 → 132.2 | 204.1 → 238.1 | 488.8 → 557.5 | 91.0 → 102.7 | 187.0 → 187.9 |
 | TP4_FITQ2, 3.25 | 140.5 → 147.2 | 377.1 → 399.1 | 222.2 → 234.8 | not served | not served | not served | 295.4 → 319.2 |
 | TP4_FITQ2, fast, 3.25 | 140.7 → 147.1 | 377.7 → 399.4 | 222.8 → 234.8 | not served | not served | not served | 290.9 → 311.1 |
-| PP4_FITQ2, 3.25 | 98.2 → 102.1 | 236.3 → 240.2 | 142.8 → 147.5 | not served | not served | not served | 199.8 → 203.3 |
+| PP4_FITQ2, 3.25 | 98.2 → 102.0 | 236.3 → 239.9 | 142.8 → 147.4 | not served | not served | not served | 199.8 → 203.3 |
+| PP4_FITQ2, fast, 3.25 | 98.4 → 102.0 | 236.7 → 240.0 | 142.9 → 147.4 | not served | not served | not served | 199.4 → 198.2 |
+| PP4_FITQ2, long prompts, 3.25 | 98.6 → 102.3 | 234.9 → 237.7 | 142.4 → 146.6 | not served | not served | not served | 192.7 → 199.1 |
 
 ## Clock, draw and temperature
 
@@ -73,7 +76,9 @@ limit of 250 W. The preset for long prompts draws 192, 225, 254 and 239 W.
 | PP4_FITQ2, long prompts, 2.60 | 814 | 1,425 | 61 / 63 | 14.2 | 472 | 1,470 | 56 / 63 | 0.39 |
 | TP4_FITQ2, 3.25 | 947 | 1,455 | 68 / 67 | 7.1 | 751 | 1,470 | 62 / 66 | 0.41 |
 | TP4_FITQ2, fast, 3.25 | 931 | 1,455 | 67 / 67 | 7.7 | 746 | 1,470 | 62 / 66 | 0.41 |
-| PP4_FITQ2, 3.25 | 479 | 1,455 | 64 / 66 | 11.5 | 613 | 1,470 | 57 / 64 | 0.33 |
+| PP4_FITQ2, 3.25 | 594 | 1,455 | 64 / 67 | 11.1 | 587 | 1,470 | 59 / 65 | 0.33 |
+| PP4_FITQ2, fast, 3.25 | 515 | 1,455 | 66 / 68 | 12.0 | 578 | 1,470 | 59 / 65 | 0.34 |
+| PP4_FITQ2, long prompts, 3.25 | 656 | 1,425 | 67 / 67 | 13.4 | 620 | 1,470 | 59 / 65 | 0.32 |
 
 ## The 2.60 bpw map at 250 W
 
@@ -258,18 +263,18 @@ The best figure of a row is in bold.
 
 ### First token, 3.25
 
-| Prompt tokens, ms (tok/s) | TP4_FITQ2 | TP4_FITQ2, fast | PP4_FITQ2 |
-| --- | ---: | ---: | ---: |
-| 40 | 75 (531) | 75 (531) | **57 (703)** |
-| 500 | 405 (1,234) | 406 (1,232) | **319 (1,567)** |
-| 1,000 | 589 (1,697) | 581 (1,721) | **545 (1,836)** |
-| 2,000 | 772 (2,591) | 758 (2,640) | **649 (3,080)** |
-| 2,700 | 1,056 (2,558) | 1,044 (2,586) | **801 (3,370)** |
-| 4,000 | 1,347 (2,970) | 1,324 (3,022) | **1,077 (3,715)** |
-| 8,000 | 1,955 (4,091) | 1,882 (4,251) | **1,776 (4,503)** |
-| 16,000 | 3,021 (5,296) | **2,855 (5,604)** | 3,067 (5,217) |
-| 32,000 | 5,263 (6,080) | **4,928 (6,493)** | 5,473 (5,847) |
-| 60,000 | 9,007 (6,662) | **8,343 (7,192)** | 9,700 (6,186) |
+| Prompt tokens, ms (tok/s) | TP4_FITQ2 | TP4_FITQ2, fast | PP4_FITQ2 | PP4_FITQ2, fast | PP4_FITQ2, long prompts |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 40 | 75 (531) | 75 (531) | **57 (701)** | 57 (698) | 61 (651) |
+| 500 | 405 (1,234) | 406 (1,232) | **320 (1,564)** | 321 (1,556) | 352 (1,421) |
+| 1,000 | 589 (1,697) | 581 (1,721) | **545 (1,836)** | 546 (1,833) | 626 (1,598) |
+| 2,000 | 772 (2,591) | 758 (2,640) | **648 (3,087)** | 649 (3,083) | 744 (2,687) |
+| 2,700 | 1,056 (2,558) | 1,044 (2,586) | 804 (3,360) | **770 (3,506)** | 809 (3,338) |
+| 4,000 | 1,347 (2,970) | 1,324 (3,022) | 1,080 (3,703) | 1,038 (3,852) | **988 (4,050)** |
+| 8,000 | 1,955 (4,091) | 1,882 (4,251) | 1,777 (4,502) | 1,695 (4,719) | **1,521 (5,260)** |
+| 16,000 | 3,021 (5,296) | 2,855 (5,604) | 3,071 (5,209) | 2,910 (5,498) | **2,318 (6,901)** |
+| 32,000 | 5,263 (6,080) | 4,928 (6,493) | 5,478 (5,842) | 5,184 (6,173) | **3,773 (8,481)** |
+| 60,000 | 9,007 (6,662) | 8,343 (7,192) | 9,717 (6,175) | 9,183 (6,534) | **6,291 (9,537)** |
 
 <details>
 <summary>Setup: 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 250 W. The RTX PRO 6000 in the same machine was limited to its minimum of 150 W and did no work. Full commands, profiles, environment</summary>
@@ -284,6 +289,8 @@ The best figure of a row is in bold.
 | `tp4_fitq2`, 3.25 map | `anemone serve --placement=tp4_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2_325 --concurrency=multiple --wide_rows=2048 --model_alias=anemone --bind_address=127.0.0.1 --port=8479 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --prefix_reuse=0 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone` | 1 |
 | `tp4_fitq2_fast`, 3.25 map | `anemone serve --placement=tp4_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2_325 --concurrency=multiple --wide_rows=2048 --exactness=fast --prefill_join_tail=0 --prefill_fast_math=17 --model_alias=anemone --bind_address=127.0.0.1 --port=8479 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --prefix_reuse=0 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone` | 2 |
 | `pp4_fitq2`, 3.25 map | `anemone serve --placement=pp4_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2_325 --concurrency=single --wide_rows=2048 --model_alias=anemone --bind_address=127.0.0.1 --port=8479 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --prefix_reuse=0 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone` | 3 |
+| `pp4_fitq2_fast`, 3.25 map | `anemone serve --placement=pp4_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2_325 --concurrency=single --wide_rows=2048 --prefill_fast_math=1 --model_alias=anemone --bind_address=127.0.0.1 --port=8479 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --prefix_reuse=0 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone` | 3 |
+| `pp4_fitq2_long`, 3.25 map | `anemone serve --placement=pp4_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2_325 --concurrency=single --wide_rows=2048 --prefill_fast_math=1 "--layout=vision: card 2; embedding: card 0; layers 0..6: card 0; layers 7..13: card 1; layers 14..23: card 2; layers 24..28: card 0; layers 29..31: card 1; layers 32..39: card 3; head: card 3; draft head: card 3" --model_alias=anemone --bind_address=127.0.0.1 --port=8479 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 --prefix_reuse=0 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone` | 3 |
 
 What each profile sets. A word of the command wins over its profile:
 
@@ -295,13 +302,13 @@ What each profile sets. A word of the command wins over its profile:
 
 ### Writing, 3.25
 
-| Tokens a second, together | TP4_FITQ2 | TP4_FITQ2, fast | PP4_FITQ2 |
-| --- | ---: | ---: | ---: |
-| One user, a story | **147.2** | 147.1 | 102.1 |
-| One user, a C program | 399.1 | **399.4** | 240.2 |
-| One user, an explanation in prose | **234.8** | **234.8** | 147.5 |
-| 2 users, a story each | not served | not served | **168.0** |
-| 2 users, a program each | not served | not served | **371.1** |
+| Tokens a second, together | TP4_FITQ2 | TP4_FITQ2, fast | PP4_FITQ2 | PP4_FITQ2, fast | PP4_FITQ2, long prompts |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| One user, a story | **147.2** | 147.1 | 102.0 | 102.0 | 102.3 |
+| One user, a C program | 399.1 | **399.4** | 239.9 | 240.0 | 237.7 |
+| One user, an explanation in prose | **234.8** | **234.8** | 147.4 | 147.4 | 146.6 |
+| 2 users, a story each | not served | not served | 167.7 | **167.9** | 145.6 |
+| 2 users, a program each | not served | not served | 373.4 | **373.5** | 308.4 |
 
 <details>
 <summary>Setup: 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 250 W. The RTX PRO 6000 in the same machine was limited to its minimum of 150 W and did no work. Full commands, profiles, environment</summary>
@@ -316,6 +323,8 @@ What each profile sets. A word of the command wins over its profile:
 | `tp4_fitq2`, 3.25 map | `anemone serve --placement=tp4_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2_325 --concurrency=multiple --wide_rows=2048 --model_alias=anemone --bind_address=127.0.0.1 --port=8479 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone` | 1 |
 | `tp4_fitq2_fast`, 3.25 map | `anemone serve --placement=tp4_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2_325 --concurrency=multiple --wide_rows=2048 --exactness=fast --prefill_join_tail=0 --prefill_fast_math=17 --model_alias=anemone --bind_address=127.0.0.1 --port=8479 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone` | 2 |
 | `pp4_fitq2`, 3.25 map | `anemone serve --placement=pp4_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2_325 --concurrency=single --wide_rows=2048 --model_alias=anemone --bind_address=127.0.0.1 --port=8479 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone` | 3 |
+| `pp4_fitq2_fast`, 3.25 map | `anemone serve --placement=pp4_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2_325 --concurrency=single --wide_rows=2048 --prefill_fast_math=1 --model_alias=anemone --bind_address=127.0.0.1 --port=8479 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone` | 3 |
+| `pp4_fitq2_long`, 3.25 map | `anemone serve --placement=pp4_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2_325 --concurrency=single --wide_rows=2048 --prefill_fast_math=1 "--layout=vision: card 2; embedding: card 0; layers 0..6: card 0; layers 7..13: card 1; layers 14..23: card 2; layers 24..28: card 0; layers 29..31: card 1; layers 32..39: card 3; head: card 3; draft head: card 3" --model_alias=anemone --bind_address=127.0.0.1 --port=8479 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone` | 3 |
 
 What each profile sets. A word of the command wins over its profile:
 
@@ -329,26 +338,26 @@ What each profile sets. A word of the command wins over its profile:
 
 MIA with several users: each user / all together.
 
-| MIA, tokens a second | TP4_FITQ2 | TP4_FITQ2, fast | PP4_FITQ2 |
-| --- | ---: | ---: | ---: |
-| JSON-like text, 1 user | 418.3 | **424.4** | 231.9 |
-| JSON-like text, 2 users | not served | not served | **230.8 / 454.9** |
-| JSON-like text, 4 users | not served | not served | not served |
-| JSON-like text, 8 users | not served | not served | not served |
-| Code, 1 user | 301.9 | **306.2** | 199.6 |
-| Code, 2 users | not served | not served | **184.1 / 310.0** |
-| Code, 4 users | not served | not served | not served |
-| Code, 8 users | not served | not served | not served |
-| Prose, 1 user | **234.7** | **234.7** | 147.6 |
-| Prose, 2 users | not served | not served | **133.2 / 262.9** |
-| Prose, 4 users | not served | not served | not served |
-| Prose, 8 users | not served | not served | not served |
+| MIA, tokens a second | TP4_FITQ2 | TP4_FITQ2, fast | PP4_FITQ2 | PP4_FITQ2, fast | PP4_FITQ2, long prompts |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| JSON-like text, 1 user | 418.3 | **424.4** | 231.0 | 230.7 | 228.5 |
+| JSON-like text, 2 users | not served | not served | 230.6 / 454.3 | **230.6 / 454.5** | 177.2 / 350.6 |
+| JSON-like text, 4 users | not served | not served | not served | not served | not served |
+| JSON-like text, 8 users | not served | not served | not served | not served | not served |
+| Code, 1 user | 301.9 | **306.2** | 199.3 | 199.4 | 197.4 |
+| Code, 2 users | not served | not served | **183.6 / 309.4** | 183.8 / 309.3 | 149.4 / 256.5 |
+| Code, 4 users | not served | not served | not served | not served | not served |
+| Code, 8 users | not served | not served | not served | not served | not served |
+| Prose, 1 user | **234.7** | **234.7** | 147.6 | 147.5 | 146.7 |
+| Prose, 2 users | not served | not served | 133.0 / 262.4 | **133.1 / 262.7** | 103.1 / 204.2 |
+| Prose, 4 users | not served | not served | not served | not served | not served |
+| Prose, 8 users | not served | not served | not served | not served | not served |
 
-| Fraser | TP4_FITQ2 | TP4_FITQ2, fast | PP4_FITQ2 |
-| --- | ---: | ---: | ---: |
-| Tokens a second, median of five | **319.2** | 311.1 | 203.3 |
-| Lowest to highest | 311.8 to 323.6 | 308.6 to 324.1 | 195.2 to 209.5 |
-| First token, ms (tok/s) | 1,064 (2,515) | 1,057 (2,532) | **819 (3,267)** |
+| Fraser | TP4_FITQ2 | TP4_FITQ2, fast | PP4_FITQ2 | PP4_FITQ2, fast | PP4_FITQ2, long prompts |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Tokens a second, median of five | **319.2** | 311.1 | 203.3 | 198.2 | 199.1 |
+| Lowest to highest | 311.8 to 323.6 | 308.6 to 324.1 | 197.3 to 205.4 | 192.5 to 204.5 | 193.6 to 201.4 |
+| First token, ms (tok/s) | 1,064 (2,515) | 1,057 (2,532) | 823 (3,254) | **798 (3,355)** | 837 (3,196) |
 
 <details>
 <summary>Setup: 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 250 W. The RTX PRO 6000 in the same machine was limited to its minimum of 150 W and did no work. Full commands, profiles, environment</summary>
@@ -363,6 +372,8 @@ MIA with several users: each user / all together.
 | `tp4_fitq2`, 3.25 map | `anemone serve --placement=tp4_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2_325 --concurrency=multiple --wide_rows=2048 --model_alias=anemone --bind_address=127.0.0.1 --port=8479 --metrics=1 --temperature=1 --top_p=1 --context_tokens=1048576 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone` | 1 |
 | `tp4_fitq2_fast`, 3.25 map | `anemone serve --placement=tp4_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2_325 --concurrency=multiple --wide_rows=2048 --exactness=fast --prefill_join_tail=0 --prefill_fast_math=17 --model_alias=anemone --bind_address=127.0.0.1 --port=8479 --metrics=1 --temperature=1 --top_p=1 --context_tokens=1048576 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone` | 2 |
 | `pp4_fitq2`, 3.25 map | `anemone serve --placement=pp4_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2_325 --concurrency=single --wide_rows=2048 --model_alias=anemone --bind_address=127.0.0.1 --port=8479 --metrics=1 --temperature=1 --top_p=1 --context_tokens=1048576 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone` | 3 |
+| `pp4_fitq2_fast`, 3.25 map | `anemone serve --placement=pp4_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2_325 --concurrency=single --wide_rows=2048 --prefill_fast_math=1 --model_alias=anemone --bind_address=127.0.0.1 --port=8479 --metrics=1 --temperature=1 --top_p=1 --context_tokens=1048576 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone` | 3 |
+| `pp4_fitq2_long`, 3.25 map | `anemone serve --placement=pp4_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2_325 --concurrency=single --wide_rows=2048 --prefill_fast_math=1 "--layout=vision: card 2; embedding: card 0; layers 0..6: card 0; layers 7..13: card 1; layers 14..23: card 2; layers 24..28: card 0; layers 29..31: card 1; layers 32..39: card 3; head: card 3; draft head: card 3" --model_alias=anemone --bind_address=127.0.0.1 --port=8479 --metrics=1 --temperature=1 --top_p=1 --context_tokens=1048576 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone` | 3 |
 
 What each profile sets. A word of the command wins over its profile:
 
@@ -376,10 +387,10 @@ What each profile sets. A word of the command wins over its profile:
 
 The 54 short prompts at 250 W, the same as at 150 W.
 
-| 54 short prompts | TP4_FITQ2 | TP4_FITQ2, fast | PP4_FITQ2 |
-| --- | ---: | ---: | ---: |
-| Loss (original 0.0859) | **0.0956** | **0.0956** | 0.0970 |
-| Same first choice as the original, % | **97.87** | **97.87** | 97.73 |
+| 54 short prompts | TP4_FITQ2 | TP4_FITQ2, fast | PP4_FITQ2 | PP4_FITQ2, fast | PP4_FITQ2, long prompts |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Loss (original 0.0859) | **0.0956** | **0.0956** | 0.0970 | 0.0970 | 0.0970 |
+| Same first choice as the original, % | **97.87** | **97.87** | 97.73 | 97.73 | 97.73 |
 
 <details>
 <summary>Setup: 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 250 W. The RTX PRO 6000 in the same machine was limited to its minimum of 150 W and did no work. Full commands, profiles, environment</summary>
@@ -393,12 +404,15 @@ The 54 short prompts at 250 W, the same as at 150 W.
 | --- | --- | --- |
 | `tp4_fitq2`, 3.25 map | `anemone capture --placement=tp4_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2_325 --exl3_expert_rotation=4 --tp_split_overlap=5 --routed_first=1 --pipeline_steps=1 --wide_rows=2048 --rows=8 --card_memory_kept_free_mib=0 --tp_draft_layers=1 --capture_golden=/opt/anemone/golden_1214 --capture_cases=/opt/anemone/cases.txt --capture_out=/opt/anemone/capture_out --context_tokens=32768 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone` | 1 |
 | `tp4_fitq2_fast`, 3.25 map | `anemone capture --placement=tp4_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2_325 --exl3_expert_rotation=4 --tp_split_overlap=5 --routed_first=1 --pipeline_steps=1 --wide_rows=2048 --rows=8 --card_memory_kept_free_mib=0 --tp_draft_layers=1 --exactness=fast --prefill_join_tail=0 --prefill_fast_math=17 --capture_golden=/opt/anemone/golden_1214 --capture_cases=/opt/anemone/cases.txt --capture_out=/opt/anemone/capture_out --context_tokens=32768 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone` | 2 |
-| `pp4_fitq2`, 3.25 map | in progress\* | |
+| `pp4_fitq2`, 3.25 map | `anemone capture --placement=pp4_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2_325 --wide_rows=2048 --capture_golden=/opt/anemone/golden_1214 --capture_cases=/opt/anemone/cases.txt --capture_out=/opt/anemone/capture_out --context_tokens=32768 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone` | 3 |
+| `pp4_fitq2_fast`, 3.25 map | `anemone capture --placement=pp4_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2_325 --wide_rows=2048 --prefill_fast_math=1 --capture_golden=/opt/anemone/golden_1214 --capture_cases=/opt/anemone/cases.txt --capture_out=/opt/anemone/capture_out --context_tokens=32768 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone` | 3 |
+| `pp4_fitq2_long`, 3.25 map | `anemone capture --placement=pp4_fitq2 --fitq2_dir=/opt/anemone/data_1214/fitq2_325 --wide_rows=2048 --prefill_fast_math=1 "--layout=vision: card 2; embedding: card 0; layers 0..6: card 0; layers 7..13: card 1; layers 14..23: card 2; layers 24..28: card 0; layers 29..31: card 1; layers 32..39: card 3; head: card 3; draft head: card 3" --capture_golden=/opt/anemone/golden_1214 --capture_cases=/opt/anemone/cases.txt --capture_out=/opt/anemone/capture_out --context_tokens=32768 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone` | 3 |
 
 What each profile sets. A word of the command wins over its profile:
 
 1. `tp4_fitq2`, category/exactness/concurrency/focus = balanced/balanced/multiple/balanced; it sets `--numerics=relaxed`, `--cmp_order=reference`, `--tp_wire_bf16=1`, `--rows=8`, `--full_steps=1`, `--prefill_cone=1`, `--chunks_in_flight=1`, `--pipeline_steps=1`, `--step_graphs=1`, `--exl3_tc_moe=1`, `--tp_head_mma=1`, `--tp_trunk_mma=1`, `--tp_ordered_wide=1`, `--tp_head_shards=1`, `--tp_head_stream=1`, `--tp_draft_shards=1`, `--exl3_expert_rotation=4`, `--speculative=2`, `--draft_block=5`, `--draft_positions=5`, `--draft_learned_acceptance=1`, `--draft_base_us=13000`, `--draft_tail_us=0`, `--draft_row_us=1200`, `--tp_split_least_rows=512`, `--card_memory_kept_free_mib=0`, `--batch_rows=8,8,8,12,16,24,32,48`, `--batch_verifiers=1,2,4,4,4,4,8,8`, `--batch_wide_head=1`, `--batch_draft_rows=1`, `--draft_session_acceptance=0`, `--batch_plan_ties=0`, `--exl3_tc_product_blocks=0`, `--tp_decode_round_once=0`, `--official_hc_rows=0`, `--tp_draft_layers=1`, `--tp_parallel_launch=2`, `--prefill_first=1`, `--prefill_decode_rows=1024`, `--prefill_decode_rounds=1`, `--prefill_decode_waiters=0`, `--prefill_order=3`
 2. `tp4_fitq2`, category/exactness/concurrency/focus = balanced/fast/multiple/balanced; it sets `--numerics=relaxed`, `--cmp_order=reference`, `--tp_wire_bf16=1`, `--rows=8`, `--full_steps=1`, `--prefill_cone=1`, `--chunks_in_flight=1`, `--pipeline_steps=1`, `--step_graphs=1`, `--exl3_tc_moe=1`, `--tp_head_mma=1`, `--tp_trunk_mma=1`, `--tp_ordered_wide=1`, `--tp_head_shards=1`, `--tp_head_stream=1`, `--tp_draft_shards=1`, `--exl3_expert_rotation=4`, `--speculative=2`, `--draft_block=5`, `--draft_positions=5`, `--draft_learned_acceptance=1`, `--draft_base_us=13000`, `--draft_tail_us=0`, `--draft_row_us=1200`, `--tp_split_least_rows=512`, `--card_memory_kept_free_mib=0`, `--batch_rows=8,8,8,12,16,24,32,48`, `--batch_verifiers=1,2,4,4,4,4,8,8`, `--batch_wide_head=1`, `--batch_draft_rows=1`, `--draft_session_acceptance=0`, `--batch_plan_ties=0`, `--exl3_tc_product_blocks=0`, `--tp_decode_round_once=0`, `--official_hc_rows=0`, `--tp_draft_layers=1`, `--tp_parallel_launch=2`, `--prefill_first=1`, `--prefill_decode_rows=1024`, `--prefill_decode_rounds=1`, `--prefill_decode_waiters=0`, `--prefill_order=3`
+3. `pp4_fitq2`, category/exactness/concurrency/focus = balanced/balanced/single/balanced; it sets `--prefill_cone=1`, `--step_graphs=1`, `--speculative=2`, `--pipeline_order=diagonal`, `--pipeline_arrival=front`, `--prefill_prompt_chunks=1`, `--prefix_reuse_tokens=0`, `--rows=8`, `--draft_block=7`, `--draft_positions=7`, `--draft_sampled_block=5`, `--draft_policy=2`, `--draft_base_us=14430`, `--draft_tail_us=1600`, `--draft_row_us=1450`, `--draft_round_steps=2`, `--draft_session_acceptance=0`
 
 </details>
 

@@ -911,9 +911,13 @@ The limit is per CMP 170HX. The PRO does no work in either run. The two waits ar
 | TP4 3.25 fast | 150 | 783 (2,555) | 9,062 (6,621) | 140.7 | Full | 402.1 | 290.9 |
 | TP4 3.25 fast | 250 | 758 (2,640) | 8,343 (7,192) | 147.1 | Full | 424.4 | 311.1 |
 | PP4 3.25 | 150 | 779 (2,568) | 11,588 (5,178) | 98.2 | Full | 230.9 | 199.8 |
-| PP4 3.25 | 250 | 649 (3,080) | 9,700 (6,186) | 102.1 | Full | 231.9 | 203.3 |
+| PP4 3.25 | 250 | 648 (3,087) | 9,717 (6,175) | 102.0 | Full | 231.0 | 203.3 |
+| PP4 3.25 fast | 150 | 781 (2,560) | 10,967 (5,471) | 98.4 | Full | 230.9 | 199.4 |
+| PP4 3.25 fast | 250 | 649 (3,083) | 9,183 (6,534) | 102.0 | Full | 230.7 | 198.2 |
+| PP4 3.25 long prompts | 150 | 830 (2,410) | 7,356 (8,157) | 98.6 | Full | 228.9 | 192.7 |
+| PP4 3.25 long prompts | 250 | 744 (2,687) | 6,291 (9,537) | 102.3 | Full | 228.5 | 199.1 |
 
-\* in progress at 250 W: EXL3*, PP4 3.25 fast, PP4 3.25 long prompts.
+\* in progress at 250 W: EXL3*.
 
 At 250 W per card, reading covers cold 60,000-token prompts through the first token. Writing covers each Fraser reply from its first piece to its last. The clock is the median across the four CMP cards. Power is the median of their combined draw. Temperature is the highest GPU reading during the test.
 
@@ -933,8 +937,12 @@ At 250 W per card, reading covers cold 60,000-token prompts through the first to
 | TP4 3.25 | Writing | 1,470 | 751 | 62 |
 | TP4 3.25 fast | Reading | 1,455 | 931 | 67 |
 | TP4 3.25 fast | Writing | 1,470 | 746 | 62 |
-| PP4 3.25 | Reading | 1,455 | 479 | 64 |
-| PP4 3.25 | Writing | 1,470 | 613 | 57 |
+| PP4 3.25 | Reading | 1,455 | 594 | 64 |
+| PP4 3.25 | Writing | 1,470 | 587 | 59 |
+| PP4 3.25 fast | Reading | 1,455 | 515 | 66 |
+| PP4 3.25 fast | Writing | 1,470 | 578 | 59 |
+| PP4 3.25 long prompts | Reading | 1,425 | 656 | 67 |
+| PP4 3.25 long prompts | Writing | 1,470 | 620 | 59 |
 
 The same 54 short prompts at each power limit, with mean KL and changed first choices.
 
@@ -948,6 +956,8 @@ The same 54 short prompts at each power limit, with mean KL and changed first ch
 | TP4 3.25 | 0.0090 / 170 of 7,969 | 0.0090 / 170 of 7,969 |
 | TP4 3.25 fast | 0.0090 / 170 of 7,969 | 0.0090 / 170 of 7,969 |
 | PP4 3.25 | 0.0099 / 181 of 7,969 | 0.0099 / 181 of 7,969 |
+| PP4 3.25 fast | 0.0099 / 181 of 7,969 | 0.0099 / 181 of 7,969 |
+| PP4 3.25 long prompts | 0.0099 / 181 of 7,969 | 0.0099 / 181 of 7,969 |
 
 ## Engine comparison
 
