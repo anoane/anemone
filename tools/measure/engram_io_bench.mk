@@ -13,7 +13,7 @@ ENGRAM_IO_ENGINE_SOURCES := source/engine/engram/engram.c source/engine/engram/e
                             source/engine/engram/engram_hot.c source/common/sha256.c
 ENGRAM_IO_BENCH_OBJECTS := $(patsubst %.c,build/release/%.o,$(ENGRAM_IO_BENCH_SOURCES) $(ENGRAM_IO_ENGINE_SOURCES))
 build/release/tools/measure/%.o: tools/measure/%.c tools/measure/engram_io_bench.h Makefile \
-    tools/measure/engram_io_bench.mk
+    tools/measure/engram_io_bench.mk $(HOST_STAMP)
 	@mkdir -p $(dir $@)
 	$(CC) $(COMMON_FLAGS) $(COMPILE_release) $(DEPENDENCY_FLAGS) -Wno-missing-prototypes -c $< -o $@
 .PHONY: engram_io_bench

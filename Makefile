@@ -13,12 +13,14 @@
 SHELL := /bin/sh
 .DELETE_ON_ERROR:
 
-# CC and HOST_ARCHITECTURE: make's command line, else the environment, else these. (make has a CC of its own, cc, which
-# ?= would keep. It does not rebuild for a changed value: a folder built with another one needs a make clean.)
-ifeq ($(origin CC),default)
-CC := gcc
+# CC, HOST_ARCHITECTURE and CUDA_DIRECTORY: make's command line, else the environment, else these; one given empty is
+# not given. (make has a CC of its own, cc, which ?= would keep.) A changed value builds the host's objects again
+# (HOST_STAMP); the kernels of another CUDA toolkit need a make clean.
+override CC := $(or $(if $(filter default,$(origin CC)),,$(strip $(CC))),gcc)
+override CUDA_DIRECTORY := $(or $(strip $(CUDA_DIRECTORY)),/usr/local/cuda)
+ifneq ($(words $(CUDA_DIRECTORY)),1)
+$(error CUDA_DIRECTORY=$(CUDA_DIRECTORY): make reads no path with a space; give a link without one)
 endif
-CUDA_DIRECTORY := /usr/local/cuda
 NVCC := $(CUDA_DIRECTORY)/bin/nvcc
 COMPUTE_SANITIZER := $(CUDA_DIRECTORY)/bin/compute-sanitizer
 CUOBJDUMP := $(CUDA_DIRECTORY)/bin/cuobjdump
@@ -102,6 +104,10 @@ MODEL_LIST := $(BUILD)/model_list.c
 # folder of its own).
 MODELS_STAMP := $(BUILD)/models.stamp
 MODELS_STAMPED := $(strip $(MODELS) $(MODEL_DIRECTORIES))
+quoted = '$(subst ','\'',$(1))'
+# The host objects' stamp, by the same rule: the compiler, what it says of the processor it builds for (its version and
+# every instruction set, so that HOST_ARCHITECTURE=native is another build on another machine) and the test defines.
+HOST_STAMP := $(BUILD)/host.stamp
 # The kernel modules as one C table (tools/build/embed_kernel_images.c): the release set for profile and release, the
 # checked set for debug and thread (see Kernels). anemone carries the table itself. The test programs load it from one
 # shared library a set, beside them or in the set's folder: the table is over 100 MB, and there are hundreds of tests.
@@ -117,8 +123,8 @@ endif
 
 # ---- Flags -----------------------------------------------------------------------------------------------------
 # The host this build is tuned for; override with the command line or the environment, e.g. HOST_ARCHITECTURE=x86-64-v3
-# on a host without AVX-512 (source/main.c refuses to start on a processor without the build's instructions).
-HOST_ARCHITECTURE ?= znver4
+# on a host without AVX-512 (source/main.c refuses to start on a processor without the build's instruction sets).
+override HOST_ARCHITECTURE := $(or $(strip $(HOST_ARCHITECTURE)),znver4)
 WARNINGS := -Wall -Wextra -Wpedantic -Wconversion -Wdouble-promotion -Wshadow -Wstrict-prototypes \
             -Wmissing-prototypes -Wpointer-arith -Wcast-qual -Wcast-align=strict -Wwrite-strings -Wformat=2 \
             -Wformat-signedness -Wswitch-enum -Wvla -Walloca -Wnull-dereference -Wundef -Werror
@@ -132,8 +138,8 @@ INCLUDE_FLAGS := -iquote source -iquote generated -isystem $(CUDA_DIRECTORY)/inc
 TEST_INCLUDE_FLAGS := -iquote tests -iquote tools/convert
 # -ffp-contract=off: a result never depends on what the compiler chose to fuse. A fused multiply-add is written
 # fma() where it is wanted.
-# TEST_DEFINES (empty): a test build's defines from make's command line, in a tree of its own (make does not rebuild
-# for a changed define), e.g. TEST_DEFINES=-DDS41F_SAME_WIDTH_GROUPS=1 (ds41f_tp_stage.h).
+# TEST_DEFINES (empty): a test build's defines from make's command line, e.g.
+# TEST_DEFINES=-DDS41F_SAME_WIDTH_GROUPS=1 (ds41f_tp_stage.h).
 TEST_DEFINES :=
 COMMON_FLAGS := -std=c11 $(SYSTEM_LEVEL) $(INCLUDE_FLAGS) -march=$(HOST_ARCHITECTURE) -ffp-contract=off -pthread \
                 $(WARNINGS) $(TEST_DEFINES)
@@ -205,10 +211,10 @@ TEST_PROGRAMS_$(1) := $$(foreach test,$$(TEST_PROGRAM_SOURCES),$(BUILD)/$(1)/$$(
 PROGRAM_$(1) := $(BUILD)/$(1)/anemone
 $(1): $$(TEST_PROGRAMS_$(1)) $$(PROGRAM_$(1))
 $(BUILD)/$(1)/source/engine/cli/cli_axes.o: generated/engine/cli/cli_axes.inc
-$(BUILD)/$(1)/%.o: %.c Makefile
+$(BUILD)/$(1)/%.o: %.c Makefile $(HOST_STAMP)
 	@mkdir -p $$(dir $$@)
 	$$(CC) $$(COMMON_FLAGS) $$(COMPILE_$(1)) $$(UNIT_FLAGS) $$(DEPENDENCY_FLAGS) -c $$< -o $$@
-$(BUILD)/$(1)/tests/%.o: tests/%.c Makefile
+$(BUILD)/$(1)/tests/%.o: tests/%.c Makefile $(HOST_STAMP)
 	@mkdir -p $$(dir $$@)
 	$$(CC) $$(COMMON_FLAGS) $$(TEST_INCLUDE_FLAGS) $$(COMPILE_$(1)) $$(UNIT_FLAGS) $$(DEPENDENCY_FLAGS) -c $$< -o $$@
 $$(PROGRAM_$(1)): $(BUILD)/$(1)/$$(PROGRAM_SOURCE:.c=.o) $$(ENGINE_OBJECTS_$(1)) Makefile
@@ -324,6 +330,15 @@ models_stamp_check:
 $(MODELS_STAMP): models_stamp_check
 	@mkdir -p $(dir $@)
 	@[ "$$(cat $@ 2> /dev/null)" = '$(MODELS_STAMPED)' ] || printf '%s\n' '$(MODELS_STAMPED)' > $@
+.PHONY: host_stamp_check
+host_stamp_check:
+$(HOST_STAMP): host_stamp_check
+	@mkdir -p $(dir $@)
+	@new=$@.$$$$; { printf '%s\n' $(call quoted,$(CC) -march=$(HOST_ARCHITECTURE) $(CUDA_DIRECTORY) $(TEST_DEFINES)) && \
+	    $(CC) -march=$(HOST_ARCHITECTURE) -dM -E -x c /dev/null; } > $$new || { rm -f $$new; \
+	    echo "make: no host build: is CC=$(CC) a compiler, and HOST_ARCHITECTURE=$(HOST_ARCHITECTURE) a name that its" \
+	    "-march= takes? (BUILD.md)" >&2; exit 1; }; \
+	if cmp -s $$new $@; then rm $$new; else mv -f $$new $@ && echo "host build: $(CC) -march=$(HOST_ARCHITECTURE)"; fi
 $(MODEL_LIST): tools/build/write_model_list.sh Makefile $(call find_files,source,%/module.mk) \
     $(addsuffix /module.mk,$(MODEL_DIRECTORIES)) $(MODELS_STAMP)
 	@mkdir -p $(dir $@)
@@ -342,7 +357,8 @@ $(foreach kernel_set,$(KERNEL_SETS),$(eval $(call KERNEL_IMAGES_RULE,$(kernel_se
 # The library names its table by the table's digest (a second symbol, kernel_images_of_<digest>), and a test program
 # holds that symbol's address: the loader does not start a test with other kernels than those of its own build.
 KERNEL_IMAGES_NAME = kernel_images_of_$$(sha256sum $< | cut -c1-16)
-$(KERNEL_SETS:%=$(BUILD)/%/$(TEST_KERNEL_IMAGES)): $(BUILD)/%/$(TEST_KERNEL_IMAGES): $(BUILD)/%/kernel_images.c Makefile
+$(KERNEL_SETS:%=$(BUILD)/%/$(TEST_KERNEL_IMAGES)): $(BUILD)/%/$(TEST_KERNEL_IMAGES): $(BUILD)/%/kernel_images.c Makefile \
+    $(HOST_STAMP)
 	$(CC) $(COMMON_FLAGS) -fPIC -shared -Wl,-soname,$(notdir $@) \
 	    -Wl,--defsym,$(KERNEL_IMAGES_NAME)=cuda_kernel_images $< -o $@
 $(KERNEL_SETS:%=$(BUILD)/%/kernel_images_asked.c): $(BUILD)/%/kernel_images_asked.c: $(BUILD)/%/kernel_images.c Makefile
@@ -383,7 +399,7 @@ $(ENCODERS)/objects/%.cu.o: tools/convert/%.cu Makefile
 	@mkdir -p $(dir $@)
 	$(NVCC) $(ENCODER_NVCC_FLAGS) -MMD -MP -MF $(@:.o=.d) -c $< -o $@ > $(@:.o=.report) 2>&1 || \
 	    { cat $(@:.o=.report); exit 1; }
-$(ENCODERS)/objects/%.c.o: tools/convert/%.c Makefile
+$(ENCODERS)/objects/%.c.o: tools/convert/%.c Makefile $(HOST_STAMP)
 	@mkdir -p $(dir $@)
 	$(CC) $(ENCODER_C_FLAGS) $(DEPENDENCY_FLAGS) -c $< -o $@
 $(foreach library,$(ENCODER_LIBRARIES),\
@@ -438,6 +454,17 @@ close := )
 UNIT_HEADER_CASES := $(foreach model,$(MODELS),$(if $(MODEL_UNIT_DEFINE_$(model)),source/models/$(model)/* | \
     tests/models/$(model)/*$(foreach guest,$(filter %.h,$(MODEL_UNIT_GUESTS_$(model))), | $(guest))$(close) \
     unit=-D$(MODEL_UNIT_DEFINE_$(model)) ;;))
+# ---- The start check's objects ----------------------------------------------------------------------------------
+# The start check runs before anything is known of the processor: these objects take every x86-64 processor's
+# instructions alone (also where CC itself names more: -mno-sse3 takes back every wider vector set), and stay out of the
+# link-time optimisation, which could move others into them (common/processor.h).
+# The third object holds the build's processor by name.
+START_CHECK_OBJECTS := $(foreach build_type,$(BUILD_TYPES),$(BUILD)/$(build_type)/source/main.o \
+    $(BUILD)/$(build_type)/source/common/processor.o)
+$(START_CHECK_OBJECTS): private UNIT_FLAGS += -march=x86-64 -mtune=generic -mno-sse3 -mno-popcnt -mno-lzcnt \
+    -mno-bmi -mno-bmi2 -mno-movbe -fno-lto
+$(foreach build_type,$(BUILD_TYPES),$(BUILD)/$(build_type)/source/common/processor_build.o): \
+    private UNIT_FLAGS += -DBUILD_PROCESSOR='"$(HOST_ARCHITECTURE)"'
 
 # ---- Snapshot checks ---------------------------------------------------------
 TEST_BUILD ?= release

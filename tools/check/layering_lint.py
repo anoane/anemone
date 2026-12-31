@@ -49,7 +49,7 @@ SCHEDULER_INTERNAL = "source/engine/runtime/scheduler/scheduler_internal.h"
 SERVER_INTERNAL = "source/engine/server/server_internal.h"
 C_LIBRARY = "libc.so.6"  # whose names a test program may define for itself (L3)
 PROGRAM_FILE = "source/main.c"  # the program's main(), in no module (layout_lint.py)
-PROGRAM_REQUIRES = {"engine/cli"}  # the modules it may include: source/main.c's row of the layering
+PROGRAM_REQUIRES = {"common", "engine/cli"}  # the modules it may include: source/main.c's row of the layering
 # Debt D-L4 (v0.0.9: a test-only seam header for the fields of struct inference_engine and of the server that these
 # read): each file below reads one other module's internal header, the one named, where no mirror folder holds both.
 L4_TEST_READERS = {

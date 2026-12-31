@@ -20,6 +20,7 @@
 
 #include "models/model_prompt.h"
 #include "common/hooks.h"
+#include "common/processor.h"
 #include "common/refusal.h"
 #include "engine/storage/load/loader.h"
 #include "engine/formats/digest/pack_digest.h"
@@ -1333,7 +1334,8 @@ int run_program(int argument_count, char **arguments,
 		return PROGRAM_FAILED;
 	if (argument_count == ARGUMENTS_BEFORE_THE_OPTIONS &&
 	    strcmp(arguments[1], "--version") == 0)
-		return fputs(PROGRAM_ATTRIBUTION_NOTICE, stdout) == EOF ?
+		return printf("%sBuilt for %s\n", PROGRAM_ATTRIBUTION_NOTICE,
+			      processor_build_name) < 0 ?
 			       PROGRAM_FAILED :
 			       PROGRAM_SUCCEEDED;
 	if (argument_count > 1 && strcmp(arguments[1], "stats") == 0) {

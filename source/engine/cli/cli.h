@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * cli.h: the program's command: run_program and its status, parse_arguments, and the parsed state that source outside
- * the cli reads (the copies, the pack and its reader, Engram's record, steps and disk, the seed).
+ * cli.h: the program's command: program_main, run_program and their status, parse_arguments, and the parsed state that
+ * source outside the cli reads (the copies, the pack and its reader, Engram's record, steps and disk, the seed).
  */
 #ifndef CLI_H
 #define CLI_H
@@ -13,7 +13,7 @@
 #include "models/model_program.h"
 #include "cli_axes.h"
 
-/* What the cli shares with main.c (run_program) and with the tests that drive its parse, its start-up and its
+/* What the cli shares with main.c (program_main) and with the tests that drive its parse, its start-up and its
  * plan's fit without a model or a card: the options as parsed (each one's meaning and default stay at its definition
  * in its cli unit) and the steps that read them. An includer includes it after its other headers: some of their inline
  * functions name a parameter as one of these globals, which would shadow it (-Wshadow). */
@@ -41,10 +41,12 @@ bool parse_arguments(int argument_count, char **arguments);
 /* The user's own words of the command line parse_arguments takes next (axis_arguments_record's explicit ones), which
  * tell a knob the user gave from one an axis inserted; none given (the default): every word is taken for the axes'. */
 void parse_given_words(int count, char *const *values);
-/* A concurrency=balanced serve that may take BATCH (thin->batch_auto): main() forks its BATCH fit oracle, before any
- * thread, card or file of the run (cli_run.c); nothing otherwise. */
+/* A concurrency=balanced serve that may take BATCH (thin->batch_auto): program_main forks its BATCH fit oracle, before
+ * any thread, card or file of the run (cli_run.c); nothing otherwise. */
 void batch_oracle_start(int argument_count, char **arguments,
 			const struct axis_arguments_record *thin);
+/* The whole program behind its start check (source/main.c): main's arguments and its status. */
+int program_main(int argument_count, char **arguments);
 int run_program(int argument_count, char **arguments,
 		const struct axis_arguments_record *axis_arguments);
 

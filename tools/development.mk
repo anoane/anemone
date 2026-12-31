@@ -87,7 +87,7 @@ define QUALITY_CASE_RULE
 build/debug/check_cases/quality/$(call quality_case_name,$(1)): $(1) \
     $$(filter-out $$(QUALITY_OMIT_$(call quality_case_name,$(1))),$$(ENGINE_OBJECTS_debug)) \
     $$(TEST_SUPPORT_OBJECTS_debug) \
-    Makefile tools/development.mk
+    Makefile tools/development.mk $(HOST_STAMP)
 	@mkdir -p $$(dir $$@)
 	$$(CC) $$(COMMON_FLAGS) -Itests $$(COMPILE_debug) $$(UNIT_FLAGS) $$(DEPENDENCY_FLAGS) \
 	    -MF $$(dir $$@)$(notdir $(1)).d $$< $$(filter %.o,$$^) $$(LIBRARIES) -o $$@
