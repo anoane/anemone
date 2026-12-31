@@ -307,7 +307,7 @@ void wrong_usage(void)
 		" --queue_overtakes=0..%u (default 0: a user's requests start in their order)"
 		" --draft_usage=none|compact|full (default compact)"
 		" --dsml_parsing=tolerant|reference (default tolerant)"
-		" --bind_address=%s --port=1..%u --key_file=<file> --model_alias=<name>"
+		" --bind_address=%s --port=1..%u --key_file=<file> --model_alias=<name>[,<name>...]"
 		" --session_directory=<snapshots of sessions>"
 		" --prefix_reuse=0|1 (default 1; 0 disables GPU prefix reuse and refuses session_directory)"
 		" --prefix_reuse_tokens=N (default %u on the TP splits, 0 on the pipelines' serve;"

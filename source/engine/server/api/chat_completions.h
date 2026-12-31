@@ -265,16 +265,17 @@ MUST_CHECK uint32_t chat_request_read(const char *body, size_t byte_count,
  * answer's tool_names; is_short when memory is refused. */
 void chat_tool_names_kept(const char *tools, size_t count,
 			  struct byte_buffer *names);
-/* A --model_alias is one name or several, separated by commas; the first is the name that statistics and metrics
- * report. The length of the first name of a list, and whether every name of it is non-empty. */
+/* Model aliases: one name or several, separated by commas; statistics and metrics report the first. The length of a
+ * list's first name, and whether every name has 1 to name_capacity - 1 bytes and no space at either end. */
 size_t chat_alias_first_length(const char *aliases);
-bool chat_alias_list_valid(const char *aliases);
+MUST_CHECK bool chat_alias_list_valid(const char *aliases,
+				      size_t name_capacity);
 /* A refusal's response, in output, which it empties first; body is the request's (NULL: no member is named). */
 void chat_refusal_write(struct byte_buffer *output,
 			const struct chat_refusal *refusal, const char *body,
 			uint32_t route);
-/* The response of GET /health ({"status": "ok"}) or GET /v1/models, in output, which it empties first; a model alias
- * (NULL: none; one name or a comma-separated list) are listed too, and a request may name any as the model. */
+/* The response of GET /health ({"status": "ok"}) or GET /v1/models, in output, which it empties first; the model
+ * aliases (NULL: none; else a list as above) are listed too, and a request may name any of them as the model. */
 void chat_listing_write(struct byte_buffer *output, uint32_t route,
 			const char *model_name, const char *model_alias,
 			int64_t created_seconds, uint32_t context_token_limit);

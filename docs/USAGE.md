@@ -125,7 +125,7 @@ A minimal generate messages file is a JSON array:
 [{"role":"user","content":"Write a Python function that adds two integers."}]
 ```
 
-The CLI renders this through the model's chat template. The server receives the equivalent array in the HTTP `messages` field. The prepared pack contains the canonical model name. Omit the HTTP `model` field to use that canonical name, or set `--model_alias=anemone` on serve and use `"model":"anemone"` as in this manual's HTTP examples. A different non-null model name receives 404.
+The CLI renders this through the model's chat template. The server receives the equivalent array in the HTTP `messages` field. The prepared pack contains the canonical model name. Omit the HTTP `model` field to use that canonical name, or set `--model_alias=anemone` on serve and use `"model":"anemone"` as in this manual's HTTP examples. Several names are separated by commas (`--model_alias=anemone,default`): `/v1/models` lists each, a request may give any of them, and statistics and metrics report the first. A different non-null model name receives 404.
 
 ### 3.4 Weight family and model folder
 

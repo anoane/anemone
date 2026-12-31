@@ -2415,18 +2415,21 @@ result_status server_open(const struct server_options *options,
 	 (options->live_stats_interval_ms < LIVE_STATS_LEAST_INTERVAL_MS ||
 	  options->live_stats_interval_ms > LIVE_STATS_MOST_INTERVAL_MS)) ||
 	(options->model_alias != NULL &&
-	 (options->model_alias[0] == '\0' ||
-	  strnlen(options->model_alias, PACK_MODEL_NAME_CAPACITY) ==
-		  PACK_MODEL_NAME_CAPACITY ||
-	  !chat_alias_list_valid(options->model_alias)))) {
+	 !chat_alias_list_valid(options->model_alias,
+				PACK_MODEL_NAME_CAPACITY))) {
 	    LOG_ERROR(
-		    "server: refused: no options, address or output, an invalid port or queue depth, or an alias "
-		    "that is empty or longer than a model name, or snapshots incompatible with the prefix "
-		    "policy");
+		    "server: refused: no options, address or output, an invalid port or queue depth, or a model "
+		    "alias that is empty, longer than a model name or with a space at an end, or snapshots "
+		    "incompatible with the prefix policy");
 	    return STATUS_INVALID_ARGUMENT;
     }
+    char alias_first[PACK_MODEL_NAME_CAPACITY] = { 0 };
+    if (options->model_alias != NULL) {
+	    memcpy(alias_first, options->model_alias,
+		   chat_alias_first_length(options->model_alias));
+    }
     if (options->metrics && options->model_alias != NULL &&
-	!server_metrics_model_valid(options->model_alias)) {
+	!server_metrics_model_valid(alias_first)) {
 	    (void)fputs(
 		    "server: --metrics=1 requires a UTF-8 model alias without carriage returns\n",
 		    stderr);
@@ -2486,7 +2489,8 @@ result_status server_open(const struct server_options *options,
     server->anthropic_messages = options->anthropic_messages;
     server->model_aliases = options->model_alias;
     if (options->model_alias != NULL) {
-	    memcpy(server->model_alias_first, options->model_alias, chat_alias_first_length(options->model_alias));
+	    memcpy(server->model_alias_first, alias_first,
+		   sizeof(alias_first));
 	    server->model_alias = server->model_alias_first;
     }
     server->disable_prefix_reuse = options->disable_prefix_reuse;

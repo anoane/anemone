@@ -21,51 +21,8 @@
 #include <sys/random.h>
 
 #include "models/model_prompt.h"
-#include "engine/formats/pack/pack.h"
 #include "engine/input/image/request_images.h"
 #include "common/hooks.h"
-
-#define ALIAS_SEPARATOR ','
-
-size_t chat_alias_first_length(const char *aliases)
-{
-	const char *const separator = strchr(aliases, ALIAS_SEPARATOR);
-	return separator != NULL ? (size_t)(separator - aliases) : strlen(aliases);
-}
-
-bool chat_alias_list_valid(const char *aliases)
-{
-	for (;;) {
-		const size_t length = chat_alias_first_length(aliases);
-		if (length == 0) {
-			return false;
-		}
-		if (aliases[length] == '\0') {
-			return true;
-		}
-		aliases += length + 1;
-	}
-}
-
-/* Whether a value is a string that is one of the names of a comma-separated list. */
-static bool alias_is_listed(struct json_scratch *scratch, struct json_value value, const char *aliases)
-{
-	char name[PACK_MODEL_NAME_CAPACITY];
-	for (;;) {
-		const size_t length = chat_alias_first_length(aliases);
-		if (length < sizeof(name)) {
-			memcpy(name, aliases, length);
-			name[length] = '\0';
-			if (json_string_is(scratch, value, name)) {
-				return true;
-			}
-		}
-		if (aliases[length] == '\0') {
-			return false;
-		}
-		aliases += length + 1;
-	}
-}
 #include "common/json.h"
 #include "engine/runtime/constraint/json_constraint.h"
 #include "server_responses.h"
@@ -85,6 +42,7 @@ static bool alias_is_listed(struct json_scratch *scratch, struct json_value valu
 #define STREAM_HEAD "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n" \
                     "Connection: close\r\n\r\n"
 #define NAMESPACE_SEPARATOR "::"
+#define ALIAS_SEPARATOR ","
 #define DOUBLE_QUOTE '"'
 #define NAME_WORD "name"
 #define TOOL_NAME_MOST_BYTES \
@@ -708,6 +666,50 @@ static void calls_checked(struct reading *reading, const char *body)
 							reading->choice_key);
 }
 
+/* chat_completions.h */
+size_t chat_alias_first_length(const char *aliases)
+{
+	return strcspn(aliases, ALIAS_SEPARATOR);
+}
+
+/* chat_completions.h */
+bool chat_alias_list_valid(const char *aliases, size_t name_capacity)
+{
+	for (;;) {
+		const size_t length = chat_alias_first_length(aliases);
+		if (length == 0 || length >= name_capacity ||
+		    aliases[0] == ' ' || aliases[length - 1u] == ' ') {
+			return false;
+		}
+		if (aliases[length] == '\0') {
+			return true;
+		}
+		aliases += length + 1u;
+	}
+}
+
+/* Whether a value is a string that is one of the names of a list; no list (NULL) holds none. */
+static bool alias_is_listed(struct json_scratch *scratch,
+			    struct json_value value, const char *aliases)
+{
+	if (aliases == NULL || value.text == NULL ||
+	    value.text[value.begin] != '"') {
+		return false;
+	}
+	const size_t kept = scratch->used;
+	const struct json_bytes name = json_unescape(scratch, value);
+	bool is_listed = false;
+	while (!is_listed && aliases != NULL) {
+		const size_t length = chat_alias_first_length(aliases);
+		is_listed = name.count == length &&
+			    memcmp(name.data, aliases, length) == 0;
+		aliases = aliases[length] == '\0' ? NULL :
+						    aliases + length + 1u;
+	}
+	scratch->used = kept;
+	return is_listed;
+}
+
 /* One member of the request; a null one keeps the default. */
 static void member_read(struct reading *reading, struct json_value key, struct json_value value, const char *model_name,
                         uint64_t *most_tokens)
@@ -736,7 +738,7 @@ static void member_read(struct reading *reading, struct json_value key, struct j
     if (member == MEMBER_MODEL) {
 	    const bool canonical = json_string_is(scratch, value, model_name);
 	    request->uses_model_alias =
-		    !canonical && reading->model_alias != NULL &&
+		    !canonical &&
 		    alias_is_listed(scratch, value, reading->model_alias);
 	    if (!canonical && !request->uses_model_alias) {
 		    refuse(reading, HTTP_NOT_FOUND,

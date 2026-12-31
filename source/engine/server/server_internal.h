@@ -183,9 +183,10 @@ struct http_server {
 	char *key_path;
 	char stats_users[SERVER_MOST_USERS][SERVER_USER_BYTES];
 	struct chat_request defaults;
-	const char *model_alias; /* NULL: none; the first name of model_aliases, kept in model_alias_first */
-	const char *model_aliases; /* NULL: none; the options', one name or a comma-separated list */
-	char model_alias_first[LIVE_STATS_MODEL_BYTES];
+	const char *
+		model_aliases; /* NULL: none; else the options' comma-separated list */
+	const char *model_alias; /* NULL: none; else model_alias_first */
+	char model_alias_first[LIVE_STATS_MODEL_BYTES]; /* statistics' name */
 	struct inference_engine *engine; /* the run's */
 	const struct text_tokenizer *tokenizer;
 	struct engine_description_record description;

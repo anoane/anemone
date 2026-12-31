@@ -2633,15 +2633,15 @@ static const struct knob_help cli_knobs[] = {
 	  "source/models/model_registry.c (model_registry_named, _default, _select); the build's list: "
 	  "model_list.c (tools/build/write_model_list.sh). No cost: one lookup at parse.\n" },
 	{ "--model_alias",
-	  "  values: 1..63 bytes\n"
+	  "  values: one name or several separated by commas, 1..63 bytes each\n"
 	  "  default: none\n"
-	  "  meaning: Add a request/listing model alias.\n"
+	  "  meaning: Add request/listing model aliases.\n"
 	  "  commands: serve\n"
 	  "  placement/recipe: all placements/recipes\n"
 	  "  exactness: same bits\n"
 	  "  gates: G0\n"
-	  "  interactions: Supplied alias must fit63 bytes; adds a name without replacing the model "
-	  "identity (server.c:1011..1013).\n"
+	  "  interactions: No name is empty or has a space at either end; the names are added and do not "
+	  "replace the model identity; statistics and metrics report the first.\n"
 	  "  measured effect/source: source/engine/cli/cli_options.c custom parser and named "
 	  "implementation gates. Unmeasured isolated effect.\n" },
 	{ "--session_directory",
