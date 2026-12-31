@@ -1,6 +1,30 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Validation and evidence boundaries
 
+## v0.0.25-beta-untested
+
+Built and tested on 31 December 2026 without a GPU. No model was loaded and nothing was measured with it, so it has no
+reference executable and no row in any table.
+
+- GPU code: no kernel source differs from v0.0.24-beta's.
+- Build: `make release` with GCC 14.2.0 for `znver4`, all warnings as errors. Every host source and test compiles for
+  `x86-64-v3` in the debug build too.
+- `make header_check`, `make release_audit` (the GPU modules of the release) and the layout, literal, layering and
+  option-table checks passed.
+- Tests, debug build with the address and undefined-behaviour checkers, 23 programs: `server_test`,
+  `server_render_test`, `server_metrics_test`, `server_cache_test`, `server_forks_test`, `live_stats_test`,
+  `chat_completions_test`, `server_responses_test`, `server_messages_test`, `parser_fuzz_test`,
+  `ds41f_chat_completions_test`, `ds41f_server_responses_test`, `ds41f_server_messages_test`, `ds41f_axes_test`,
+  `ds41f_tp_session_fit_test`, `loader_test`, `loader_fault_test`, `call_watch_test`, `backend_cuda_close_test` (a
+  stand-in driver), `step_engram_io_test`, `checkpoint_layout_test`, `pack_digest_test` and `sha256_test`. Eight of
+  them passed in the `x86-64-v3` build as well.
+- The start-up check of the processor: under an emulated processor with AVX2 and without AVX-512 the `znver4` form
+  refuses and the `x86-64-v3` form goes on.
+- The settings of TP4_FITQ2 with the 3.25 map were measured on the cards on 30 December 2026 with a build of that
+  change alone; the [release notes](../RELEASE_NOTES.md) give the figures.
+- Not run: a start on cards, the logits beside v0.0.24-beta's, stability runs, speed tables, the other host programs,
+  the thread and profile builds, the static analysis.
+
 ## v0.0.24-beta
 
 The v0.0.24-beta release executable, built from source `fe8e9206f5d3b58bda692c53bb77fd1d52c7cb9c`, has SHA256:

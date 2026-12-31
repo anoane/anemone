@@ -448,8 +448,8 @@ MUST_CHECK result_status head_banks_grown(struct model_plan *grown);
 MUST_CHECK result_status plan_grown(struct model_plan *grown_plan);
 
 /* REUSE-IgnoreStart: the tag below is the printed notice's, not this file's */
-#define PROGRAM_ATTRIBUTION_NOTICE                                                               \
-	"Anemone v0.0.24-beta\nCopyright (C) 2026 Fabiano Anemone <fabiano.anemone@gmail.com>\n" \
+#define PROGRAM_ATTRIBUTION_NOTICE                                                                        \
+	"Anemone v0.0.25-beta-untested\nCopyright (C) 2026 Fabiano Anemone <fabiano.anemone@gmail.com>\n" \
 	"SPDX-License-Identifier: AGPL-3.0-or-later\n" /* REUSE-IgnoreEnd */
 #define NANOSECONDS_PER_SECOND 1e9
 #define DECIMAL_BASE 10

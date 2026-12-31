@@ -8,8 +8,8 @@ static const struct knob_help cli_knobs[] = {
 	{ "--version",
 	  "  values: standalone flag\n"
 	  "  default: absent\n"
-	  "  meaning: Print v0.0.24-beta, author attribution and the existing license identifier, then "
-	  "exit without loading a model.\n"
+	  "  meaning: Print v0.0.25-beta-untested, author attribution and the existing license identifier,"
+	  " then exit without loading a model.\n"
 	  "  commands: standalone\n"
 	  "  placement/recipe: no model, weights or cards\n"
 	  "  exactness: product output only\n"

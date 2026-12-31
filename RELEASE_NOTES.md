@@ -1,6 +1,55 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Release notes
 
+## v0.0.25-beta-untested
+
+**Not tested on the cards.** The release was built and the parts it changes were tested without a GPU; no model was
+loaded with it and no speed was measured with it. The GPU code is that of v0.0.24-beta, in every file. Packs, maps and
+folders are unchanged. For a tested version stay on
+[v0.0.24-beta](https://github.com/anoane/anemone/tree/v0.0.24-beta).
+
+### New
+
+- **`--model_alias` takes several names**, separated by commas: `--model_alias=anemone,default`. `/v1/models` lists each,
+  a request may give any of them, and statistics and metrics report the first. A name has up to 63 bytes. A name that
+  itself holds a comma is now two names. By [cibernox](https://github.com/cibernox) (#1).
+- **`GET /load`** answers `{"server_load": N}`, the requests in flight, for a router in front of several servers. With a
+  key file it needs a key. By [snoby](https://github.com/snoby) (#4).
+- **`POST /v1/chat/completions/render`** answers with the token ids of a request's prompt, for a router that knows which
+  server holds which prefix. It is off by default; `--chat_render=1` turns it on. Every open stream waits while a prompt
+  is encoded: 76 ms (1,214,000 tok/s) for 92,290 tokens. By [snoby](https://github.com/snoby) (#4).
+- **Builds for processors without AVX-512:** `make HOST_ARCHITECTURE=x86-64-v3 release`, or the same variable in the
+  environment. [BUILD.md](BUILD.md#processors-other-than-zen-4) has the commands. A program started on a processor that
+  its build does not fit now says so in place of ending with an invalid instruction. By
+  [snoby](https://github.com/snoby) (#5), with the start-up check added.
+
+### Changed
+
+- **TP4_FITQ2 with the 3.25 map writes faster for its one session.** Where one session of 1M is all that fits, the start
+  now takes the settings for several users. Measured on 30 December 2026 with a build of this change alone, one user,
+  before and after: story 104.7 and 140.9 tok/s, code 325.2 and 378.4, prose 163.0 and 223.1. Prompts take a little
+  longer: 2,000 tokens 788 ms (2,537 tok/s) and 818 ms (2,446 tok/s), 8,000 tokens 1,923 ms (4,161 tok/s) and 2,068 ms
+  (3,868 tok/s), 60,000 tokens 9,990 ms (6,006 tok/s) and 10,013 ms (5,992 tok/s). Answers can differ from before: the
+  first choice was that of the original weights at 95.45 % and 95.26 % of the places on 28 long prompts.
+  `--concurrency=balanced` gives the former settings.
+- **`--exactness=fast` starts on TP4_FITQ2 with the 3.25 map** without further words: it takes the chunk of 4,096 or 2,048
+  rows that holds more sessions.
+- **A start that hangs says where.** While the weights are loaded, a call of the card driver that has not returned for
+  `--driver_call_limit_seconds` (120) is named on stderr with its card, again at each further limit; the start goes on
+  waiting. On the pipelines (PP5, PP4) the load also says when it begins to read and, every 30 seconds, how much has
+  arrived. This does not mend the hang at a second start reported in #3; it is there to find it.
+- The help texts of `--engram_step_io`, `--fitq2_dense` and `--fitq2_tables` name PP4_FITQ2.
+
+### Checks
+
+- The release executable and all its GPU modules build without a warning; every host source and test also compiles for
+  `x86-64-v3`.
+- The host tests of the changed parts passed in the debug build with the address and undefined-behaviour checkers: the
+  server and its endpoints, aliases, metrics and statistics, the option axes and the session fit, the weight loader, and
+  the watch on driver calls against a stand-in driver.
+- Not run: a start with a model on cards, the comparison of logits with v0.0.24-beta, stability runs, speed tables and
+  the whole of `make check`.
+
 ## v0.0.24-beta
 
 Anemone v0.0.24-beta reads prompts faster on four CMP 170HX cards with a FITQ 2.0 folder (TP4_FITQ2). An RTX PRO 6000

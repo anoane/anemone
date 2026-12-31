@@ -4,10 +4,7 @@
 Anemone builds on Linux x86-64. The recorded toolchain is CUDA 13.5 V13.5.37, GCC 14.2.0 and GNU Make 4.4.1. Install the CUDA toolkit, CUDA driver development
 library (`libcuda`), a C/C++ compiler, binutils and Make through the target
 system's normal setup. The reference host is AMD Zen 4; `HOST_ARCHITECTURE` in
-[Makefile](Makefile) selects that host target. Set `HOST_ARCHITECTURE` or `CC` on
-make's command line or in the environment, for example
-`make HOST_ARCHITECTURE=x86-64-v3` for a processor without AVX-512, and run
-`make clean` first when a build folder was made with another value. See [README](README.md#target-hardware)
+[Makefile](Makefile) selects that host target (see [below](#processors-other-than-zen-4)). See [README](README.md#target-hardware)
 for the EXL3 and original-weight GPU configurations.
 
 ## Clean build
@@ -21,6 +18,23 @@ env -i PATH=/usr/local/cuda/bin:/usr/bin:/bin make -j32 header_check
 sha256sum build/release/anemone
 ```
 
+### Processors other than Zen 4
+
+The default build is for AMD Zen 4 (`znver4`) and needs AVX-512. For another processor give `HOST_ARCHITECTURE`, a
+name that GCC's `-march=` takes, on make's command line or in the environment:
+
+| Processor | Command |
+| --- | --- |
+| AMD Zen 4 | `make -j32 release` |
+| AMD Zen 5 | `make -j32 HOST_ARCHITECTURE=znver5 release` |
+| Without AVX-512 (AVX2 and FMA needed) | `make -j32 HOST_ARCHITECTURE=x86-64-v3 release` |
+| The machine that builds | `make -j32 HOST_ARCHITECTURE=native release` |
+
+`HOST_ARCHITECTURE=x86-64-v3 make -j32 release` does the same through the environment, and `CC=gcc-14` names a compiler
+in either way. Make does not notice a changed value: run `make clean` first in a folder that was built with another one.
+The GPU code is the same for every value. A program started on a processor without its build's AVX-512, or AVX2 and
+FMA, says so and ends. Only `znver4` was used for the measurements.
+
 The release executable is `build/release/anemone`. The v0.0.24-beta reference
 executable SHA256 (source `fe8e9206f5d3b58bda692c53bb77fd1d52c7cb9c`) with the
 recorded toolchain and flags is:
@@ -33,12 +47,13 @@ Compilation and native host/header checks need no weights or GPU context.
 Release compilation uses native C/CUDA helpers and pinned inputs, with no Python,
 Git checkout, package download or code-generation overlay prerequisite. It
 compiles 162 CUDA modules for the selected class-80/class-120 targets; host tests
-run 252 programs excluding `_card_test`, and header checks cover 1,212 compilations.
+run 253 programs excluding `_card_test`, and header checks cover 1,212 compilations.
 The command above gives `make host_tests` an empty `HOME`, so that no test reads
 or writes the operator's own. The suite also passes without one: `anemone
 autotune` names a missing default profile (no `XDG_CONFIG_HOME` or `HOME`) and its
 own option refusals first, where v0.0.3-alpha printed the usage alone and a case of
 `replica_prepare_test` failed under `env -i`.
+The `v0.0.25-beta-untested` tag has no reference SHA256.
 The `v0.0.24-beta` tag marks the published source snapshot. Its build inputs are
 those of the release source named above, which is not in the
 published repository; [VALIDATION.md](docs/VALIDATION.md) gives the scope. Since that source the published

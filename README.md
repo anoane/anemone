@@ -1,6 +1,11 @@
-# Anemone v0.0.24-beta
+# Anemone v0.0.25-beta-untested
 
 SPDX-License-Identifier: AGPL-3.0-or-later
+
+**This version was built and its changed parts were tested without a GPU; no model was loaded with it.** Its GPU code is
+that of v0.0.24-beta. For a version tested on the cards take
+[v0.0.24-beta](https://github.com/anoane/anemone/tree/v0.0.24-beta). All figures on this page are v0.0.24-beta's or
+older. [What is new](RELEASE_NOTES.md).
 
 Anemone runs DeepSeek-V4.1-Flash on four NVIDIA CMP 170HX cards, with an optional RTX PRO 6000 Blackwell.
 The engine is written in C11 and CUDA. It supports checkpoints 1214 and 1017. All Anemone results here use **1214**.
