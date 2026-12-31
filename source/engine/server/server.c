@@ -1987,7 +1987,7 @@ static bool request_bytes_read(struct http_server *server,
 	 input->count >= SERVER_MOST_HEAD_BYTES)) {
 	    connection->is_head_read = server_head_read_options(
 		    input->bytes, input->count, server->metrics.enabled,
-		    server->anthropic_messages, head);
+		    server->anthropic_messages, server->chat_render, head);
 	    connection->read_deadline = connection->is_head_read ?
 						now + SERVER_READ_SECONDS :
 						connection->read_deadline;
@@ -2577,6 +2577,7 @@ result_status server_open(const struct server_options *options,
     server->image_tokens = options->image_tokens;
     server->image_whole = options->image_whole;
     server->anthropic_messages = options->anthropic_messages;
+    server->chat_render = options->chat_render;
     server->model_aliases = options->model_alias;
     if (options->model_alias != NULL) {
 	    memcpy(server->model_alias_first, alias_first,

@@ -271,6 +271,7 @@ uint32_t image_session_rows; /* serve: a session's window of its images' rows; 0
 uint32_t image_queue =
 	1; /* serve: a layer split's images on queues of their own, beside the steps */
 uint32_t anthropic_messages;
+uint32_t chat_render; /* serve: POST /v1/chat/completions/render */
 uint32_t session_fork; /* experimental independent same-owner clones; qualification required */
 #define DEFAULT_SESSION_GRACE_SECONDS 30u
 uint32_t session_grace_seconds = DEFAULT_SESSION_GRACE_SECONDS;
@@ -1489,6 +1490,7 @@ bool parse_arguments_table(int argument_count, char **arguments, FILE *table)
 		{ "--image_queue=", &image_queue, 0, 1, 1, TAKEN_BY_SERVE },
 		{ "--anthropic_messages=", &anthropic_messages, 0, 1, 1,
 		  TAKEN_BY_SERVE },
+		{ "--chat_render=", &chat_render, 0, 1, 1, TAKEN_BY_SERVE },
 		{ "--session_fork=", &session_fork, 0, 1, 1, TAKEN_BY_SERVE },
 		{ "--session_grace_seconds=", &session_grace_seconds, 0,
 		  SERVER_MOST_GRACE_SECONDS, 1, TAKEN_BY_SERVE },

@@ -58,7 +58,8 @@ static bool is_named(const char *bytes, size_t count, const char *name)
 
 /* The refusal of a whole head of printable ASCII, or 0; what it says of the request goes to head. */
 static uint32_t head_refusal(const char *bytes, struct server_head *head,
-			     bool metrics_enabled, bool messages_enabled)
+			     bool metrics_enabled, bool messages_enabled,
+			     bool render_enabled)
 {
 	static const char *const paths[] = {
 		"/health",	     "/v1/models",    "/v1/chat/completions",
@@ -110,6 +111,8 @@ static uint32_t head_refusal(const char *bytes, struct server_head *head,
 	    route = (index != CHAT_ROUTE_METRICS || metrics_enabled) &&
 				    (index != CHAT_ROUTE_MESSAGES ||
 				     messages_enabled) &&
+				    (index != CHAT_ROUTE_RENDER ||
+				     render_enabled) &&
 				    target_bytes == strlen(paths[index]) &&
 				    memcmp(method_end + 1, paths[index],
 					   target_bytes) == 0 ?
@@ -383,7 +386,7 @@ bool server_body_whole(const struct server_head *head, size_t received)
 
 bool server_head_read_options(const char *bytes, size_t byte_count,
 			      bool metrics_enabled, bool messages_enabled,
-			      struct server_head *head_out)
+			      bool render_enabled, struct server_head *head_out)
 {
 	const size_t searched = bytes == NULL ? 0 :
 				byte_count < SERVER_MOST_HEAD_BYTES ?
@@ -414,7 +417,8 @@ bool server_head_read_options(const char *bytes, size_t byte_count,
 	head.refusal = head.refusal != 0 ? head.refusal :
 		       end == NULL ? HTTP_FIELDS_TOO_LARGE :
 				     head_refusal(bytes, &head, metrics_enabled,
-						  messages_enabled);
+						  messages_enabled,
+						  render_enabled);
 	*head_out = head;
 	return true;
 }
@@ -424,7 +428,7 @@ bool server_head_read_metrics(const char *bytes, size_t byte_count,
 			      struct server_head *head_out)
 {
 	return server_head_read_options(bytes, byte_count, metrics_enabled,
-					false, head_out);
+					false, true, head_out);
 }
 
 bool server_head_read(const char *bytes, size_t byte_count,

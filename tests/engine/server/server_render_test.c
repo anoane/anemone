@@ -150,6 +150,15 @@ static void test_heads(void)
 		expect(head.refusal != 0 || head.route == cases[index].route,
 		       "the route");
 	}
+	static const char render[] =
+		"POST " RENDER_PATH
+		" HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\n\r\n";
+	struct server_head head = { 0 };
+	context_text = "a render without its option";
+	expect(server_head_read_options(render, strlen(render), false, false,
+					false, &head) &&
+		       head.refusal == HTTP_NOT_FOUND,
+	       "an unknown path");
 }
 
 /* Whether a response's bytes begin with head and end with an empty line and body. */
@@ -696,6 +705,17 @@ static void test_key_asked(void)
 	expect(token_ids_of(response, token_ids) != 0, "/render with it");
 }
 
+static void test_render_off(void)
+{
+	static char response[RESPONSE_CAPACITY], request[REQUEST_CAPACITY];
+	context_text = "a server without the option";
+	exchange(post(request, RENDER_PATH, "", "{" USER_HI "}"), response);
+	expect(status_is(response, "404 "), "/render is no path of it");
+	exchange("GET /load HTTP/1.1\r\nHost: x\r\n\r\n", response);
+	expect(integer_of(answered(response), "server_load") == 0,
+	       "/load needs no option");
+}
+
 /* No image comes this far: a render is refused before its images are prepared. */
 MUST_CHECK static result_status no_plan(uint32_t width, uint32_t height,
 					struct image_limits limits,
@@ -740,6 +760,7 @@ static void test_servers(const struct text_tokenizer *tokenizer)
 		.bind_address = SERVER_DEFAULT_ADDRESS,
 		.queue_depth = 1,
 		.user_queue_depth = 1,
+		.chat_render = true,
 		.defaults = { .format = &format,
 			      .max_tokens = UINT32_MAX,
 			      .top_p = 1.0f,
@@ -771,6 +792,12 @@ static void test_servers(const struct text_tokenizer *tokenizer)
 		}
 		options.key_file = NULL;
 		expect(unlink(path) == 0, "removed");
+		options.chat_render = false;
+		if (server_started(&running, &options)) {
+			test_render_off();
+			server_stopped(&running);
+		}
+		options.chat_render = true;
 		test_serving_close();
 	}
 	const struct image_processor processor = { no_plan, no_patches };

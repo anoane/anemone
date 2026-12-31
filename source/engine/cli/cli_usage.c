@@ -340,6 +340,7 @@ void wrong_usage(void)
 		" [--image_session_rows=0..8192 (default 0: by the fit; a session's window of its images' rows)]"
 		" [--image_queue=0|1 (default 1; pp5: images are encoded beside the steps, not between them)]"
 		" [--anthropic_messages=0|1 (default 0; bounded Messages API)]"
+		" [--chat_render=0|1 (default 0; a prompt's token ids for a router)]"
 		" [--session_fork=0|1 (default 0; exact same-owner independent slot clone, cache_scope=0)]"
 		" [--session_save_tokens=N (default 1024)] [--session_load_tokens=N (default 256)]"
 		" [--shared_prefix_tokens=N (default 0: off)]"

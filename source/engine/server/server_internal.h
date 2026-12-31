@@ -172,6 +172,7 @@ struct http_server {
 	uint32_t image_tokens;
 	bool image_whole;
 	bool anthropic_messages;
+	bool chat_render;
 	uint32_t reasoning_end_token;
 	const char *storage_replica_info;
 	size_t storage_replica_info_bytes;

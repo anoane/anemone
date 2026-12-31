@@ -525,6 +525,7 @@ extern uint32_t image_download;
 extern uint32_t image_tokens, image_prefix, image_encoder_by_fit;
 extern uint32_t image_session_rows, image_queue;
 extern uint32_t anthropic_messages;
+extern uint32_t chat_render;
 extern uint32_t session_fork;
 extern uint32_t session_grace_seconds;
 extern uint32_t session_save_tokens;

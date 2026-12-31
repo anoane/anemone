@@ -59,7 +59,7 @@ static void test_http(const char *bytes, size_t count)
 	struct server_head head = { 0 };
 	/* metrics and Messages on: every route and header branch (x-api-key, anthropic-version) is reachable */
 	const bool complete =
-		server_head_read_options(bytes, count, true, true, &head);
+		server_head_read_options(bytes, count, true, true, true, &head);
 	if (complete && (head.head_byte_count > count ||
 			 head.head_byte_count > SERVER_MOST_HEAD_BYTES ||
 			 head.key_begin > head.key_end ||

@@ -62,7 +62,7 @@
  *     session_idle_save_seconds (zero/default 120) control the snapshot policy. A continuing prefix preserves its
  *     already-saved count. Snapshot files (v5) keep the complete namespace; files of older versions stay untouched.
  *   - GET /load is {"server_load": N}, the requests in flight (server_requests_in_flight), whatever --metrics says.
- *   - POST /v1/chat/completions/render takes a chat request's body and answers {"token_ids":[...]}, the ids that
+ *   - POST /v1/chat/completions/render (chat_render, default false: 404) takes a chat request's body and answers {"token_ids":[...]}, the ids that
  *     request's prompt has when served: one function reads, renders and encodes for both. It never waits, starts no
  *     engine work and takes no slot, so a full queue does not refuse it; it does not use the tokenizer
  *     entries. A request with images is 400: its ids are known only once the images are prepared.
@@ -183,6 +183,7 @@ struct server_options {
 	uint32_t image_tokens; /* one image's most prompt tokens; 0: the model's */
 	bool image_whole; /* --image_prefix=0: a prompt keeps a prefix with all its images or none */
 	bool anthropic_messages; /* default-off bounded POST /v1/messages adapter */
+	bool chat_render; /* default-off POST /v1/chat/completions/render: every stream waits while one encodes */
 	const char *
 		storage_replica_info; /* immutable startup snapshot; NULL/0: none */
 	size_t storage_replica_info_bytes;
@@ -264,9 +265,11 @@ uint32_t server_chunked_read(struct server_head *head, char *body,
 			     uint64_t most_bytes);
 /* Whether the body is whole: received bytes after the head of a Content-Length, a chunked body's last chunk read */
 bool server_body_whole(const struct server_head *head, size_t received);
-/* The same parser with optional /metrics recognition; false leaves it an ordinary unknown path. */
+/* The same parser with optional paths: /metrics, /v1/messages and /v1/chat/completions/render; false leaves one an
+ * ordinary unknown path. The two shorter forms know no /v1/messages and always know the render. */
 bool server_head_read_options(const char *bytes, size_t byte_count,
 			      bool metrics_enabled, bool messages_enabled,
+			      bool render_enabled,
 			      struct server_head *head_out);
 bool server_head_read_metrics(const char *bytes, size_t byte_count,
 			      bool metrics_enabled,

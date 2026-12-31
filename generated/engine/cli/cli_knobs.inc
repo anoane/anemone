@@ -3661,6 +3661,21 @@ static const struct knob_help cli_knobs[] = {
 	  "control. Unsupported blocks are refused. See docs/ANTHROPIC_MESSAGES.md.\n"
 	  "  measured effect/source: CPU contract and client tests are separate from native-model "
 	  "qualification; no speed claim.\n" },
+	{ "--chat_render",
+	  "  values: 0 or 1\n"
+	  "  default: 0\n"
+	  "  meaning: Answer `POST /v1/chat/completions/render` with the token ids of a chat request's "
+	  "prompt, for a cache-aware router.\n"
+	  "  commands: serve\n"
+	  "  placement/recipe: All otherwise admitted serving recipes\n"
+	  "  exactness: same bits\n"
+	  "  gates: G0\n"
+	  "  interactions: Default off: the path is then unknown (404). The server's one connection thread"
+	  " renders and encodes the whole prompt, and every open stream waits meanwhile: 76 ms (1,214,000 "
+	  "tok/s) for 92,290 tokens. Allow it for a router, not for clients of their own. Requests with "
+	  "images are refused. `GET /load` needs no option.\n"
+	  "  measured effect/source: source/engine/server/server.c; "
+	  "tests/engine/server/server_render_test.c. No axis maps it.\n" },
 	{ "--session_fork",
 	  "  values: 0 or1\n"
 	  "  default: 0\n"

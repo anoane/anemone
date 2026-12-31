@@ -696,6 +696,14 @@
     "commands": "TAKEN_BY_SERVE"
   },
   {
+    "name": "chat_render",
+    "variable": "&chat_render",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_SERVE"
+  },
+  {
     "name": "session_fork",
     "variable": "&session_fork",
     "least": "0",
