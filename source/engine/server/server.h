@@ -193,7 +193,7 @@ struct server_options {
 	const char *
 		stats_users; /* NULL: every valid user; else comma-separated valid usernames, requires key_file */
 	const char *
-		model_alias; /* NULL: none; else other names requests may give the model, separated by commas */
+		model_alias; /* NULL: none; else more names of the model, separated by commas (model_names.h) */
 	const char *
 		session_directory; /* NULL: no snapshots; else where sessions are kept (server_sessions.c) */
 	uint64_t session_directory_bytes; /* the most its snapshots take */

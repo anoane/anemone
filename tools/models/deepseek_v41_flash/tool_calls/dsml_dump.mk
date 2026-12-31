@@ -16,7 +16,11 @@ DSML_DUMP_SOURCES := source/engine/server/api/chat_completions.c source/engine/i
                      $(wildcard source/models/deepseek_v41_flash/prompt/ds41f_prompt_format.c) source/common/status.c \
                      $(wildcard source/models/deepseek_v41_flash/prompt/ds41f_pretokenizer.c) \
                      $(wildcard source/models/deepseek_v41_flash/prompt/ds41f_tool_calls.c) \
-                     source/common/hooks.c $(wildcard source/common/byte_buffer.c)
+                     source/common/hooks.c $(wildcard source/common/byte_buffer.c) \
+                     $(wildcard source/engine/server/api/model_names.c) $(wildcard source/common/utf8.c) \
+                     $(wildcard source/engine/runtime/constraint/json_schema.c) \
+                     $(wildcard source/engine/runtime/constraint/json_walk.c) \
+                     $(wildcard source/engine/input/image/image_fetch.c)
 else
 DSML_DUMP_SOURCES := source/chat_completions.c source/chat_images.c source/json.c source/server_messages.c \
                      source/server_responses.c source/sha256.c source/tokenizer.c source/chat_template.c \

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* Validate the protocol before normalizing into the existing trusted Chat template. */
 #include "server_messages.h"
+#include "model_names.h"
 #include <math.h>
 #include <stdio.h>
 #include "models/model_prompt.h"
@@ -48,6 +49,22 @@ static bool word(struct reader *reader, struct json_value value,
 	const bool equal = json_string_is(&reader->scratch, value, text);
 	reader->scratch.used = saved;
 	return equal;
+}
+/* The number of the model's name a body gives (model_names.h), MESSAGES_MODEL among them. */
+static uint32_t name_number_of(struct reader *reader, struct json_value model,
+			       const char *model_name,
+			       const char *model_aliases)
+{
+	if (!kind(model, '"'))
+		return MODEL_NAME_UNKNOWN;
+	if (word(reader, model, MESSAGES_MODEL))
+		return MODEL_NAME_MESSAGES;
+	const size_t saved = reader->scratch.used;
+	const uint32_t number =
+		model_name_number(model_name, model_aliases,
+				  json_unescape(&reader->scratch, model));
+	reader->scratch.used = saved;
+	return number;
 }
 static struct json_value member(struct reader *reader, struct json_value object,
 				const char *name)
@@ -729,6 +746,7 @@ static void output_settings(struct reader *reader, struct json_value output)
 }
 
 uint32_t server_messages_read(const char *body, size_t count,
+			      const char *model_name, const char *model_aliases,
 			      bool legacy_sampling,
 			      const struct chat_request *defaults,
 			      struct chat_request *request,
@@ -736,8 +754,9 @@ uint32_t server_messages_read(const char *body, size_t count,
 			      struct json_scratch *workspace,
 			      struct chat_refusal *refusal)
 {
-	if (body == NULL || defaults == NULL || defaults->format == NULL ||
-	    request == NULL || converted == NULL || refusal == NULL)
+	if (body == NULL || model_name == NULL || defaults == NULL ||
+	    defaults->format == NULL || request == NULL || converted == NULL ||
+	    refusal == NULL)
 		return HTTP_SERVER_ERROR;
 	if (workspace == NULL || workspace->bytes == NULL)
 		return HTTP_SERVER_ERROR;
@@ -753,6 +772,7 @@ uint32_t server_messages_read(const char *body, size_t count,
 		(struct json_scratch){ .bytes = workspace->bytes,
 				       .capacity = workspace->capacity };
 	struct json_value document = { 0 };
+	uint32_t name_number = MODEL_NAME_UNKNOWN;
 	const enum json_document parsed =
 		json_read_document(body, count, &document);
 	bool valid = parsed == JSON_DOCUMENT_VALID && kind(document, '{');
@@ -785,12 +805,15 @@ uint32_t server_messages_read(const char *body, size_t count,
 						       "max_tokens"),
 					messages = member(&reader, document,
 							  "messages");
+		name_number = name_number_of(&reader, model, model_name,
+					     model_aliases);
 		if (!kind(model, '"'))
 			refuse(&reader, "model is required");
-		else if (!word(&reader, model, MESSAGES_MODEL))
+		else if (name_number == MODEL_NAME_UNKNOWN)
 			*refusal = (struct chat_refusal){
 				.status = HTTP_NOT_FOUND,
-				.message = "unknown model"
+				.message =
+					"no such model: /v1/models lists this server's"
 			};
 		if (!number_in(limit, 1, UINT32_MAX, true) ||
 		    !kind(messages, '['))
@@ -903,6 +926,7 @@ uint32_t server_messages_read(const char *body, size_t count,
 			refusal->member_begin = refusal->member_end = 0;
 		} else {
 			request->is_messages = true;
+			request->model_name_number = (uint8_t)name_number;
 			request->thinking_budget = reader.budget;
 			request->thinking_adaptive_share =
 				reader.adaptive_share;

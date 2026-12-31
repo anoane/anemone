@@ -18,6 +18,8 @@
 #include "engine/input/image/request_images.h"
 #include "models/deepseek_v41_flash/prompt/ds41f_chat_template.h"
 
+#define SERVED_MODEL "served-model"
+
 #define PNG_URL "data:image/png;base64,AA=="
 #define JPEG_URL "data:image/jpeg;base64,AQ=="
 #define IMAGE_PART \
@@ -241,7 +243,8 @@ static void test_client_requests(void)
 		const size_t length = strlen(body);
 		uint32_t status = 0;
 		if (cases[index].route == CHAT_ROUTE_MESSAGES)
-			status = server_messages_read(body, length, true,
+			status = server_messages_read(body, length,
+						      SERVED_MODEL, NULL, true,
 						      &defaults, &request,
 						      &converted, &workspace,
 						      &refusal);

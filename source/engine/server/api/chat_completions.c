@@ -24,6 +24,7 @@
 #include "engine/input/image/request_images.h"
 #include "common/hooks.h"
 #include "common/json.h"
+#include "model_names.h"
 #include "engine/runtime/constraint/json_constraint.h"
 #include "server_responses.h"
 #include "server_messages.h"
@@ -42,7 +43,6 @@
 #define STREAM_HEAD "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n" \
                     "Connection: close\r\n\r\n"
 #define NAMESPACE_SEPARATOR "::"
-#define ALIAS_SEPARATOR ","
 #define DOUBLE_QUOTE '"'
 #define NAME_WORD "name"
 #define TOOL_NAME_MOST_BYTES \
@@ -173,7 +173,7 @@ struct reading {
     struct json_scratch scratch;
     struct chat_request *request;
     struct chat_refusal *refusal;
-    const char *model_alias;                     /* NULL: none */
+    const char *model_aliases; /* model_names.h; NULL: none */
     bool declines_tools;                         /* tool_choice "none": the tools are not rendered */
     bool has_strict_tool;
     struct json_value tools_key, choice_key;
@@ -666,50 +666,6 @@ static void calls_checked(struct reading *reading, const char *body)
 							reading->choice_key);
 }
 
-/* chat_completions.h */
-size_t chat_alias_first_length(const char *aliases)
-{
-	return strcspn(aliases, ALIAS_SEPARATOR);
-}
-
-/* chat_completions.h */
-bool chat_alias_list_valid(const char *aliases, size_t name_capacity)
-{
-	for (;;) {
-		const size_t length = chat_alias_first_length(aliases);
-		if (length == 0 || length >= name_capacity ||
-		    aliases[0] == ' ' || aliases[length - 1u] == ' ') {
-			return false;
-		}
-		if (aliases[length] == '\0') {
-			return true;
-		}
-		aliases += length + 1u;
-	}
-}
-
-/* Whether a value is a string that is one of the names of a list; no list (NULL) holds none. */
-static bool alias_is_listed(struct json_scratch *scratch,
-			    struct json_value value, const char *aliases)
-{
-	if (aliases == NULL || value.text == NULL ||
-	    value.text[value.begin] != '"') {
-		return false;
-	}
-	const size_t kept = scratch->used;
-	const struct json_bytes name = json_unescape(scratch, value);
-	bool is_listed = false;
-	while (!is_listed && aliases != NULL) {
-		const size_t length = chat_alias_first_length(aliases);
-		is_listed = name.count == length &&
-			    memcmp(name.data, aliases, length) == 0;
-		aliases = aliases[length] == '\0' ? NULL :
-						    aliases + length + 1u;
-	}
-	scratch->used = kept;
-	return is_listed;
-}
-
 /* One member of the request; a null one keeps the default. */
 static void member_read(struct reading *reading, struct json_value key, struct json_value value, const char *model_name,
                         uint64_t *most_tokens)
@@ -736,15 +692,21 @@ static void member_read(struct reading *reading, struct json_value key, struct j
         return;
     }
     if (member == MEMBER_MODEL) {
-	    const bool canonical = json_string_is(scratch, value, model_name);
-	    request->uses_model_alias =
-		    !canonical &&
-		    alias_is_listed(scratch, value, reading->model_alias);
-	    if (!canonical && !request->uses_model_alias) {
+	    const size_t mark = scratch->used;
+	    const uint32_t place =
+		    kind == '"' ?
+			    model_name_number(model_name,
+					      reading->model_aliases,
+					      json_unescape(scratch, value)) :
+			    MODEL_NAME_UNKNOWN;
+	    scratch->used = mark;
+	    if (place == MODEL_NAME_UNKNOWN) {
 		    refuse(reading, HTTP_NOT_FOUND,
 			   "no such model: /v1/models lists this server's",
 			   key);
 		    reading->refusal->code = "model_not_found";
+	    } else {
+		    request->model_name_number = (uint8_t)place;
 	    }
     } else if (member == MEMBER_MESSAGES && kind != '[') {
         refuse(reading, BAD_REQUEST, "messages is an array of messages", key);
@@ -878,7 +840,7 @@ static void member_read(struct reading *reading, struct json_value key, struct j
 }
 
 uint32_t chat_request_read(const char *body, size_t byte_count,
-			   const char *model_name, const char *model_alias,
+			   const char *model_name, const char *model_aliases,
 			   const struct chat_request *defaults,
 			   struct chat_request *request_out,
 			   struct chat_refusal *refusal_out)
@@ -888,7 +850,7 @@ uint32_t chat_request_read(const char *body, size_t byte_count,
 	struct json_value document = { 0 }, key = { 0 }, value = { 0 };
 	struct reading reading = { .request = &request,
 				   .refusal = &refusal,
-				   .model_alias = model_alias };
+				   .model_aliases = model_aliases };
 	uint64_t most_tokens = UINT64_MAX;
 	if (body == NULL || model_name == NULL || defaults == NULL ||
 	    defaults->format == NULL || request_out == NULL ||
@@ -1127,7 +1089,7 @@ static void listing_entry_write(struct byte_buffer *output, const char *name, si
 }
 
 void chat_listing_write(struct byte_buffer *output, uint32_t route,
-			const char *model_name, const char *model_alias,
+			const char *model_name, const char *model_aliases,
 			int64_t created_seconds, uint32_t context_token_limit)
 {
     body_begin(output);
@@ -1136,10 +1098,13 @@ void chat_listing_write(struct byte_buffer *output, uint32_t route,
     } else {
 	    byte_buffer_text(output, "{\"object\":\"list\",\"data\":[");
 	    listing_entry_write(output, model_name, strlen(model_name), true, created_seconds, context_token_limit);
-	    for (const char *alias = model_alias; alias != NULL;) {
-		    const size_t length = chat_alias_first_length(alias);
-		    listing_entry_write(output, alias, length, false, created_seconds, context_token_limit);
-		    alias = alias[length] == '\0' ? NULL : alias + length + 1;
+	    for (const char *rest = model_aliases; rest != NULL;) {
+		    const struct json_bytes alias = model_alias_next(&rest);
+		    if (model_name_number(model_name, NULL, alias) !=
+			MODEL_NAME_OWN)
+			    listing_entry_write(output, alias.data, alias.count,
+						false, created_seconds,
+						context_token_limit);
 	    }
 	    byte_buffer_text(output, "]}\n");
     }
@@ -1739,7 +1704,14 @@ void chat_answer_begin(struct chat_answer *answer,
     answer->defers_stop_finish = answer->stop_matched = answer->has_draft_statistics = false;
     (void)snprintf(answer->identifier, sizeof(answer->identifier), "%s", identifier);
     if (request->is_messages) {
+	    /* the name alone, for the message's own head */
+	    json_write_string(&prefix,
+			      (struct json_bytes){ model_name,
+						   strlen(model_name) });
+	    const bool fits = prefix.length <= prefix.capacity;
+	    answer->prefix_count = fits ? prefix.length : 0;
 	    server_messages_begin(answer);
+	    answer->output.is_short = answer->output.is_short || !fits;
 	    return;
     }
     if (request->is_responses) {

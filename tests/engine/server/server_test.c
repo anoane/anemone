@@ -638,7 +638,8 @@ static void test_identity_metadata(void)
 	expect(chat_request_read(body, strlen(body), TEST_SERVING_MODEL,
 				 "stats-alias", &defaults, &request,
 				 &refusal) == 0 &&
-		       request.uses_model_alias && request.tools_declared &&
+		       request.model_name_number == 1u &&
+		       request.tools_declared &&
 		       request.tools_begin == request.tools_end,
 	       "the requested alias and declared tools survive even when tool_choice disables tools");
 }

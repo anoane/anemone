@@ -116,8 +116,9 @@ static void message(struct chat_answer *answer, struct byte_buffer *target,
 {
 	text(target, "{\"id\":");
 	quoted(target, answer->identifier);
-	text(target,
-	     ",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"anemone\",\"content\":[");
+	text(target, ",\"type\":\"message\",\"role\":\"assistant\",\"model\":");
+	byte_buffer_write(target, answer->prefix, answer->prefix_count);
+	text(target, ",\"content\":[");
 	if (reason != NULL)
 		byte_buffer_write(target, answer->content.bytes,
 				  answer->content.count);

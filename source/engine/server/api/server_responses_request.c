@@ -585,7 +585,7 @@ static void settings(struct reader *reader, struct json_value root)
 }
 
 uint32_t server_responses_read_fields(const char *body, size_t count,
-				      const char *model, const char *alias,
+				      const char *model, const char *aliases,
 				      const struct chat_request *defaults,
 				      struct chat_request *request,
 				      struct byte_buffer *chat_body,
@@ -695,7 +695,7 @@ uint32_t server_responses_read_fields(const char *body, size_t count,
 		refusal->status = HTTP_CONTENT_TOO_LARGE;
 	} else if (refusal->status == 0) {
 		const uint32_t status = chat_request_read(
-			chat_body->bytes, chat_body->count, model, alias,
+			chat_body->bytes, chat_body->count, model, aliases,
 			defaults, request, refusal);
 		const size_t format_begin =
 			reader.format_end -
@@ -760,12 +760,13 @@ uint32_t server_responses_read_fields(const char *body, size_t count,
 }
 
 uint32_t server_responses_read(const char *body, size_t count,
-			       const char *model, const char *alias,
+			       const char *model, const char *aliases,
 			       const struct chat_request *defaults,
 			       struct chat_request *request,
 			       struct byte_buffer *chat_body,
 			       struct chat_refusal *refusal)
 {
-	return server_responses_read_fields(body, count, model, alias, defaults,
-					    request, chat_body, NULL, refusal);
+	return server_responses_read_fields(body, count, model, aliases,
+					    defaults, request, chat_body, NULL,
+					    refusal);
 }

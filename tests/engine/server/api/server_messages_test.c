@@ -7,11 +7,16 @@
 #include "support/serving_fixture.h"
 #include "support/test_pretokenizer.h"
 #include "support/test_prompt_format.h"
+#include "engine/server/api/model_names.h"
 #include "engine/server/api/server_messages.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+#define SERVED_MODEL "served-model"
+#define NAME_BODY_BYTES 256u
+#define LONG_NAME_BYTES 2048u
 #define CONTEXT 16384u
 #define OUTPUT_LIMIT 4096u
 #define DEFAULT_EFFORT 75u
@@ -63,6 +68,73 @@ static void expect(bool condition, const char *label)
 		failures++;
 	}
 }
+/* The names a message may give the model, and the one its answer gives back. */
+static void model_name_tests(void)
+{
+	static const struct {
+		const char *asked, *answered; /* NULL: refused */
+	} cases[] = { { "anemone", "anemone" },
+		      { "served-model", "served-model" },
+		      { "first", "first" },
+		      { "second", "second" },
+		      { "\\u0073econd", "second" },
+		      { "third", NULL },
+		      { "first,second", NULL },
+		      { "", NULL } };
+	static const char aliases[] = "first,second";
+	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
+	     index++) {
+		char body[NAME_BODY_BYTES], expected[NAME_BODY_BYTES],
+			name[MODEL_NAME_CAPACITY];
+		const int length = snprintf(
+			body, sizeof(body),
+			"{\"model\":\"%s\",\"max_tokens\":8,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}",
+			cases[index].asked);
+		struct byte_buffer converted = { 0 };
+		struct chat_request request = { 0 };
+		struct chat_refusal refusal = { 0 };
+		const uint32_t status = server_messages_read(
+			body, (size_t)length, SERVED_MODEL, aliases, true,
+			&defaults, &request, &converted, &reader_workspace,
+			&refusal);
+		byte_buffer_free(&converted);
+		expect(status == (cases[index].answered != NULL ?
+					  0 :
+					  HTTP_NOT_FOUND),
+		       "a message names the model by any of its names, and by no other");
+		if (status != 0)
+			continue;
+		model_name_write(name, SERVED_MODEL, aliases,
+				 request.model_name_number);
+		(void)snprintf(expected, sizeof(expected), "\"model\":\"%s\",",
+			       cases[index].answered);
+		for (uint32_t streamed = 0; streamed <= 1; streamed++) {
+			struct chat_answer answer = { 0 };
+			request.is_streamed = streamed != 0;
+			chat_answer_begin(&answer, &request, name, "identifier",
+					  1, 1);
+			chat_answer_finish(&answer, "stop");
+			byte_buffer_write(&answer.output, "", 1u);
+			expect(!answer.output.is_short &&
+				       strstr(answer.output.bytes +
+						      answer.output.sent,
+					      expected) != NULL,
+			       "the answer gives the name it was asked by, whole and streamed");
+			chat_answer_free(&answer);
+		}
+	}
+	/* more than the server gives: the answer fails, and nothing behind the name's room is read */
+	static char long_name[LONG_NAME_BYTES + 1u];
+	memset(long_name, '"', LONG_NAME_BYTES);
+	struct chat_request request = { .is_messages = true,
+					.is_streamed = true,
+					.format =
+						&test_synthetic_prompt_format };
+	struct chat_answer answer = { 0 };
+	chat_answer_begin(&answer, &request, long_name, "identifier", 1, 1);
+	expect(answer.output.is_short, "a name too long to answer with fails");
+	chat_answer_free(&answer);
+}
 /* server_messages_read's normalization: valid requests read with native thinking off (the first renders on the
  * synthetic format as its contract writes it), malformed ones refused */
 static void normalization_tests(void)
@@ -84,8 +156,9 @@ static void normalization_tests(void)
 		struct chat_request request = { 0 };
 		struct chat_refusal refusal = { 0 };
 		expect(server_messages_read(valid[index], strlen(valid[index]),
-					    true, &defaults, &request, &body,
-					    &reader_workspace, &refusal) == 0 &&
+					    SERVED_MODEL, NULL, true, &defaults,
+					    &request, &body, &reader_workspace,
+					    &refusal) == 0 &&
 			       request.is_messages &&
 			       request.reasoning_effort == 0,
 		       "valid normalization disables native thinking");
@@ -123,10 +196,11 @@ static void normalization_tests(void)
 		struct byte_buffer body = { 0 };
 		struct chat_request request = { 0 };
 		struct chat_refusal refusal = { 0 };
-		expect(server_messages_read(
-			       invalid[index], strlen(invalid[index]), true,
-			       &defaults, &request, &body, &reader_workspace,
-			       &refusal) == HTTP_BAD_REQUEST,
+		expect(server_messages_read(invalid[index],
+					    strlen(invalid[index]),
+					    SERVED_MODEL, NULL, true, &defaults,
+					    &request, &body, &reader_workspace,
+					    &refusal) == HTTP_BAD_REQUEST,
 		       "malformed request refused");
 		byte_buffer_free(&body);
 	}
@@ -165,8 +239,8 @@ static void tool_choice_tests(void)
 			"{\"type\":\"object\"}}],\"tool_choice\":%s}",
 			cases[index].choice);
 		const uint32_t status = server_messages_read(
-			body, strlen(body), true, &defaults, &request,
-			&converted, &reader_workspace, &refusal);
+			body, strlen(body), SERVED_MODEL, NULL, true, &defaults,
+			&request, &converted, &reader_workspace, &refusal);
 		expect(cases[index].converted != NULL ?
 			       converted.bytes != NULL &&
 				       memmem(converted.bytes, converted.count,
@@ -201,9 +275,9 @@ static void later_system_tests(void)
 	struct byte_buffer converted = { 0 }, output = { 0 };
 	struct chat_request request = { 0 };
 	struct chat_refusal refusal = { 0 };
-	expect(server_messages_read(body, sizeof(body) - 1u, true, &defaults,
-				    &request, &converted, &reader_workspace,
-				    &refusal) == 0 &&
+	expect(server_messages_read(body, sizeof(body) - 1u, SERVED_MODEL, NULL,
+				    true, &defaults, &request, &converted,
+				    &reader_workspace, &refusal) == 0 &&
 		       request.messages_end - request.messages_begin ==
 			       sizeof(history) - 1u &&
 		       memcmp(converted.bytes + request.messages_begin, history,
@@ -214,8 +288,8 @@ static void later_system_tests(void)
 			       .effort_of_level[MODEL_PROMPT_EFFORT_LOW],
 	       "the last effort named is the answer's");
 	byte_buffer_free(&converted);
-	expect(server_messages_read(unknown, sizeof(unknown) - 1u, true,
-				    &defaults, &request, &converted,
+	expect(server_messages_read(unknown, sizeof(unknown) - 1u, SERVED_MODEL,
+				    NULL, true, &defaults, &request, &converted,
 				    &reader_workspace,
 				    &refusal) == HTTP_BAD_REQUEST,
 	       "an unknown field is refused");
@@ -236,8 +310,8 @@ static void allocation_refusal(void)
 	struct chat_refusal refusal = { 0 };
 	expect(fault_arm("chat_memory", 1), "allocation failure armed");
 	const uint32_t status = server_messages_read(
-		body, sizeof(body) - 1u, true, &defaults, &request, &normalized,
-		&reader_workspace, &refusal);
+		body, sizeof(body) - 1u, SERVED_MODEL, NULL, true, &defaults,
+		&request, &normalized, &reader_workspace, &refusal);
 	const uint64_t reached = fault_disarm();
 	expect(status == HTTP_SERVER_ERROR && reached != 0,
 	       "actual allocation failure remains a server error");
@@ -409,6 +483,7 @@ int main(int argc, char **argv)
 	    strcmp(argv[1], "--client-fixture") == 0)
 		return fixture(argc, argv);
 	normalization_tests();
+	model_name_tests();
 	later_system_tests();
 	tool_choice_tests();
 	allocation_refusal();

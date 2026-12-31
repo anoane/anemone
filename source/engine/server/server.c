@@ -45,7 +45,11 @@ _Static_assert(MODEL_PROMPT_MOST_IMAGES == IMAGE_MAX_IMAGES,
 #include "server_internal.h"
 #include "engine/server/api/server_responses.h"
 #include "engine/server/api/server_messages.h"
+#include "engine/server/api/model_names.h"
 #include "engine/runtime/scheduler/serving_cursor.h"
+
+_Static_assert(MODEL_NAME_CAPACITY == PACK_MODEL_NAME_CAPACITY,
+	       "an alias is as long as a pack's own name may be");
 
 #define OK STATUS_OK
 #define LINE_END_BYTES 2u
@@ -1319,9 +1323,16 @@ static void next_started(struct http_server *server, double now)
 		connection->answer.pending_responses_fields =
 			request->is_responses ? &connection->responses_fields :
 						NULL;
-		chat_answer_begin(&connection->answer, request,
-				  server->description.model_name, identifier,
-				  (int64_t)time(NULL), connection->token_count);
+		/* a message answers with the name it was asked by; the others with the model's own */
+		char answer_name[MODEL_NAME_CAPACITY];
+		model_name_write(answer_name, server->description.model_name,
+				 server->model_aliases,
+				 request->is_messages ?
+					 request->model_name_number :
+					 MODEL_NAME_OWN);
+		chat_answer_begin(&connection->answer, request, answer_name,
+				  identifier, (int64_t)time(NULL),
+				  connection->token_count);
 		connection->answer.tool_names = &connection->responses_input;
 		/* server_stats_started's, above, with metrics or without: the engine's own count */
 		connection->answer.cached_token_count =
@@ -1660,6 +1671,8 @@ static void chat_encoded(struct http_server *server,
 			    server_messages_read(
 				    original_body,
 				    connection->head.body_byte_count,
+				    server->description.model_name,
+				    server->model_aliases,
 				    connection->head.messages_legacy_sampling,
 				    &server->defaults, &connection->request,
 				    &connection->responses_input,
@@ -2505,24 +2518,10 @@ result_status server_open(const struct server_options *options,
 	 (options->live_stats_interval_ms < LIVE_STATS_LEAST_INTERVAL_MS ||
 	  options->live_stats_interval_ms > LIVE_STATS_MOST_INTERVAL_MS)) ||
 	(options->model_alias != NULL &&
-	 !chat_alias_list_valid(options->model_alias,
-				PACK_MODEL_NAME_CAPACITY))) {
+	 model_aliases_fault(options->model_alias) != NULL)) {
 	    LOG_ERROR(
-		    "server: refused: no options, address or output, an invalid port or queue depth, or a model "
-		    "alias that is empty, longer than a model name or with a space at an end, or snapshots "
-		    "incompatible with the prefix policy");
-	    return STATUS_INVALID_ARGUMENT;
-    }
-    char alias_first[PACK_MODEL_NAME_CAPACITY] = { 0 };
-    if (options->model_alias != NULL) {
-	    memcpy(alias_first, options->model_alias,
-		   chat_alias_first_length(options->model_alias));
-    }
-    if (options->metrics && options->model_alias != NULL &&
-	!server_metrics_model_valid(alias_first)) {
-	    (void)fputs(
-		    "server: --metrics=1 requires a UTF-8 model alias without carriage returns\n",
-		    stderr);
+		    "server: refused: no options, address or output, an invalid port or queue depth, or model "
+		    "aliases with a fault (model_names.h), or snapshots incompatible with the prefix policy");
 	    return STATUS_INVALID_ARGUMENT;
     }
     const bool is_4 = inet_pton(AF_INET, options->bind_address, &address_4.sin_addr) == 1;
@@ -2580,8 +2579,8 @@ result_status server_open(const struct server_options *options,
     server->chat_render = options->chat_render;
     server->model_aliases = options->model_alias;
     if (options->model_alias != NULL) {
-	    memcpy(server->model_alias_first, alias_first,
-		   sizeof(alias_first));
+	    model_name_write(server->model_alias_first, "",
+			     options->model_alias, 1u);
 	    server->model_alias = server->model_alias_first;
     }
     server->disable_prefix_reuse = options->disable_prefix_reuse;

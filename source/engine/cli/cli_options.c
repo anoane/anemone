@@ -28,6 +28,7 @@
 #include "engine/storage/profile/storage_profile.h"
 #include "engine/storage/autotune/storage_autotune.h"
 #include "engine/server/server.h"
+#include "engine/server/api/model_names.h"
 #include "engine/runtime/placement/session_fit.h"
 #include "cli_stats_client.h"
 #include "cli_policy.h"
@@ -2146,9 +2147,11 @@ bool parse_arguments_table(int argument_count, char **arguments, FILE *table)
 		return parse_refused(
 			"--engram_hot_set",
 			"taken only with its recorded --engram_hot_sha256, and that only with it");
+	const char *const aliases_fault = model_aliases_fault(model_alias);
 	const struct parse_refusal refusals[] = {
 		{ user_queue_depth > queue_depth, "--user_queue_depth",
 		  "above --queue_depth" },
+		{ aliases_fault != NULL, "--model_alias", aliases_fault },
 		{ strcmp(draft_usage, "compact") != 0 &&
 			  strcmp(draft_usage, "none") != 0 &&
 			  strcmp(draft_usage, "full") != 0,

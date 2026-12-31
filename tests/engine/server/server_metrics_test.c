@@ -813,18 +813,10 @@ static void test_startup_labels(void)
 		expect(!server_metrics_model_valid(invalid[index]),
 		       "shared model label validation rejects invalid data");
 		options.metrics = false;
-		result_status opened = STATUS_INPUT_OUTPUT_ERROR;
-		for (uint32_t attempt = 0;
-		     attempt < TEST_PORT_TRIES && opened != STATUS_OK;
-		     attempt++) {
-			options.port = TEST_PORT_FIRST +
-				       (uint32_t)getpid() % TEST_PORT_FIRST +
-				       attempt;
-			opened = server_open(&options, &server);
-		}
-		expect(opened == STATUS_OK,
-		       "metrics-off alias admission retains the base behavior");
-		server_close(server);
+		expect(server_open(&options, &server) ==
+				       STATUS_INVALID_ARGUMENT &&
+			       server == NULL,
+		       "a name that /v1/models could not list is refused without metrics too");
 	}
 	expect(server_metrics_model_valid("valid\\\"\nalias"),
 	       "escapeable model identity is admitted");
@@ -876,7 +868,7 @@ static bool start(struct running *running, bool metrics)
 		.key_file = running->key_file,
 		.stats_users = running->stats_users,
 		.bind_address = SERVER_DEFAULT_ADDRESS,
-		.model_alias = "fixture\\\"\nmodel",
+		.model_alias = "fixture\\\"model",
 		.metrics = metrics,
 		.storage_replica_info = storage_text,
 		.storage_replica_info_bytes = strlen(storage_text),
@@ -1374,7 +1366,7 @@ int main(int argument_count, char **arguments)
 					NULL) == 0,
 		       "engine restart resets counters and histograms");
 		expect(strstr(response,
-			      "model_name=\"fixture\\\\\\\"\\nmodel\"") != NULL,
+			      "model_name=\"fixture\\\\\\\"model\"") != NULL,
 		       "startup labels escape quote/backslash/newline");
 		generation_request(request, TEST_OUTPUT);
 		expect(exchange(request, response) &&

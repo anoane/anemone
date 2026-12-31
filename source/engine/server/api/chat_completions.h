@@ -177,7 +177,7 @@ struct chat_request {
 	bool is_streamed;
 	bool includes_usage;
 	bool is_seeded; /* seed was given: by the request, or as the server's default */
-	bool uses_model_alias; /* the body named the alias; absent/null model is canonical */
+	uint8_t model_name_number; /* the name the body gave (model_names.h); absent or null: the model's own */
 	bool is_messages; /* native Messages adapter, never an HTTP setting */
 	bool is_responses; /* server route, never an HTTP setting */
 	bool tools_declared; /* nonempty tools, including when tool_choice is none */
@@ -259,7 +259,7 @@ struct chat_answer {
  * missing argument or memory refused. */
 MUST_CHECK uint32_t chat_request_read(const char *body, size_t byte_count,
 				      const char *model_name,
-				      const char *model_alias,
+				      const char *model_aliases,
 				      const struct chat_request *defaults,
 				      struct chat_request *request_out,
 				      struct chat_refusal *refusal_out);
@@ -267,19 +267,14 @@ MUST_CHECK uint32_t chat_request_read(const char *body, size_t byte_count,
  * answer's tool_names; is_short when memory is refused. */
 void chat_tool_names_kept(const char *tools, size_t count,
 			  struct byte_buffer *names);
-/* Model aliases: one name or several, separated by commas; statistics and metrics report the first. The length of a
- * list's first name, and whether every name has 1 to name_capacity - 1 bytes and no space at either end. */
-size_t chat_alias_first_length(const char *aliases);
-MUST_CHECK bool chat_alias_list_valid(const char *aliases,
-				      size_t name_capacity);
 /* A refusal's response, in output, which it empties first; body is the request's (NULL: no member is named). */
 void chat_refusal_write(struct byte_buffer *output,
 			const struct chat_refusal *refusal, const char *body,
 			uint32_t route);
-/* The response of GET /health ({"status": "ok"}) or GET /v1/models, in output, which it empties first; the model
- * aliases (NULL: none; else a list as above) are listed too, and a request may name any of them as the model. */
+/* The response of GET /health ({"status": "ok"}) or GET /v1/models, in output, which it empties first: the
+ * model's own name, then each alias (model_names.h; NULL: none) that is another. */
 void chat_listing_write(struct byte_buffer *output, uint32_t route,
-			const char *model_name, const char *model_alias,
+			const char *model_name, const char *model_aliases,
 			int64_t created_seconds, uint32_t context_token_limit);
 /* The response of GET /load, {"server_load": requests}, in output, which it empties first. */
 void chat_load_write(struct byte_buffer *output, uint32_t requests);

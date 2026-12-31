@@ -14,6 +14,8 @@
 #include "parser_fuzz_cases.h"
 #include "engine/server/api/server_messages.h"
 
+#define SERVED_MODEL "served-model"
+
 #define FUZZ_INPUT_BYTES 65536u
 #define FUZZ_OUTPUT_BYTES 131072u
 #define FUZZ_SCRATCH_FACTOR 8u
@@ -180,8 +182,8 @@ static void test_messages(const char *bytes, size_t count)
 	struct byte_buffer converted = { 0 };
 	struct chat_refusal refusal = { 0 };
 	const uint32_t status = server_messages_read(
-		bytes, count, (count & 1u) != 0, &defaults, &request,
-		&converted, &workspace, &refusal);
+		bytes, count, SERVED_MODEL, NULL, (count & 1u) != 0, &defaults,
+		&request, &converted, &workspace, &refusal);
 	const bool inside = request.messages_begin <= request.messages_end &&
 			    request.messages_end <= converted.count &&
 			    request.tools_begin <= request.tools_end &&

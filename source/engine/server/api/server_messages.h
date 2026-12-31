@@ -11,13 +11,13 @@
 #define MESSAGES_MOST_TOOLS 128u
 #define MESSAGES_NAME_BYTES 64u
 #define MESSAGES_ID_BYTES 128u
-MUST_CHECK uint32_t server_messages_read(const char *body, size_t count,
-					 bool legacy_sampling,
-					 const struct chat_request *defaults,
-					 struct chat_request *request,
-					 struct byte_buffer *converted,
-					 struct json_scratch *workspace,
-					 struct chat_refusal *refusal);
+/* The model a body names: MESSAGES_MODEL, the server's own name or one of its aliases (model_names.h). */
+MUST_CHECK uint32_t server_messages_read(
+	const char *body, size_t count, const char *model_name,
+	const char *model_aliases, bool legacy_sampling,
+	const struct chat_request *defaults, struct chat_request *request,
+	struct byte_buffer *converted, struct json_scratch *workspace,
+	struct chat_refusal *refusal);
 /* body: the request's, which a refusal of one of its fields names it from; NULL without one */
 void server_messages_refuse(struct byte_buffer *output,
 			    const struct chat_refusal *refusal,

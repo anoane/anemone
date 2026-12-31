@@ -10,7 +10,8 @@ REQUEST_FRONT_END_SOURCES := tools/models/deepseek_v41_flash/measure/request_fro
                              source/models/deepseek_v41_flash/prompt/ds41f_prompt_format.c \
                              source/models/deepseek_v41_flash/prompt/ds41f_pretokenizer.c \
                              source/models/deepseek_v41_flash/prompt/ds41f_tool_calls.c \
-                             source/engine/server/api/chat_completions.c source/engine/input/image/request_images.c \
+                             source/engine/server/api/chat_completions.c source/engine/server/api/model_names.c \
+                             source/engine/input/image/request_images.c \
                              source/engine/input/image/image_fetch.c source/engine/runtime/constraint/json_schema.c \
                              source/engine/runtime/constraint/json_walk.c \
                              source/common/status.c source/common/hooks.c source/common/byte_buffer.c source/common/utf8.c \

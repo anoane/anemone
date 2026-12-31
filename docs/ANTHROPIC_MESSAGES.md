@@ -7,7 +7,7 @@ through the same engine, per-user queues, session slots, cache isolation and
 cancellation paths as Chat and Responses. Existing OpenAI routes and their
 defaults are unchanged. With the option disabled, Messages-specific head parsing is disabled too, including for malformed requests; the path uses the ordinary unknown-route response bytes.
 
-This is a text/client-tool compatibility subset for model `anemone`. It does
+This is a text/client-tool compatibility subset. It does
 not provide Claude model identity, model quality, billing or hosted tools.
 
 Supply one `anthropic-version` header: `2023-06-01` or `2026-10-21`.
@@ -16,8 +16,10 @@ With server authentication configured, send either `x-api-key` or
 repeated credentials are refused. The key selects the same native username
 and queue; no additional account system is created.
 
-Require `model: "anemone"`, a positive integer `max_tokens`, and a nonempty
-`messages` array beginning with a user turn and ending with a user or system one. Accept string or
+Require a `model`: a name that `GET /v1/models` lists (the model's own and each of
+`--model_alias`), or `anemone`, which this endpoint always takes. The answer gives
+the same name back; another name receives 404. Require also a positive integer
+`max_tokens` and a nonempty `messages` array beginning with a user turn and ending with a user or system one. Accept string or
 text-block content, a top-level string/text-block `system`, assistant
 `tool_use` object inputs, and immediately matching user `tool_result` blocks.
 Text blocks may lie anywhere among a turn's calls: every text block joins the

@@ -18,6 +18,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+#define SERVED_MODEL "served-model"
 #define CONTEXT 16384u
 #define OUTPUT_LIMIT 4096u
 #define DEFAULT_EFFORT 75u
@@ -106,8 +108,9 @@ static void conversion_tests(void)
 		struct chat_request request = { 0 };
 		struct chat_refusal refusal = { 0 };
 		expect(server_messages_read(valid[index], strlen(valid[index]),
-					    true, &defaults, &request, &body,
-					    &reader_workspace, &refusal) == 0 &&
+					    SERVED_MODEL, NULL, true, &defaults,
+					    &request, &body, &reader_workspace,
+					    &refusal) == 0 &&
 			       request.is_messages &&
 			       request.reasoning_effort == 0,
 		       "valid normalization disables native thinking");
@@ -142,10 +145,11 @@ static void conversion_tests(void)
 		struct byte_buffer body = { 0 };
 		struct chat_request request = { 0 };
 		struct chat_refusal refusal = { 0 };
-		expect(server_messages_read(
-			       invalid[index], strlen(invalid[index]), true,
-			       &defaults, &request, &body, &reader_workspace,
-			       &refusal) == HTTP_BAD_REQUEST,
+		expect(server_messages_read(invalid[index],
+					    strlen(invalid[index]),
+					    SERVED_MODEL, NULL, true, &defaults,
+					    &request, &body, &reader_workspace,
+					    &refusal) == HTTP_BAD_REQUEST,
 		       "malformed request refused");
 		byte_buffer_free(&body);
 	}
@@ -161,9 +165,9 @@ static void stable_history_tests(void)
 	struct byte_buffer normalized = { 0 };
 	struct chat_request request = { 0 };
 	struct chat_refusal refusal = { 0 };
-	expect(server_messages_read(body, strlen(body), true, &defaults,
-				    &request, &normalized, &reader_workspace,
-				    &refusal) == 0,
+	expect(server_messages_read(body, strlen(body), SERVED_MODEL, NULL,
+				    true, &defaults, &request, &normalized,
+				    &reader_workspace, &refusal) == 0,
 	       "thinking history normalized");
 	static const uint32_t levels[] = { 0, 50, 75, 100 };
 	static char first[RENDER_BYTES], rendered[RENDER_BYTES];
@@ -231,9 +235,10 @@ static void signature_effort_tests(void)
 		struct chat_refusal refusal = { 0 };
 		const bool read =
 			length > 0 && (size_t)length < sizeof(body) &&
-			server_messages_read(body, (size_t)length, true,
-					     &defaults, &request, &normalized,
-					     &reader_workspace, &refusal) == 0;
+			server_messages_read(body, (size_t)length, SERVED_MODEL,
+					     NULL, true, &defaults, &request,
+					     &normalized, &reader_workspace,
+					     &refusal) == 0;
 		const struct model_prompt_options options = {
 			.stable_turns = true,
 			.is_thinking = true,
@@ -288,9 +293,10 @@ static uint32_t replay_read(const char *assistant, const char *user,
 		"}",
 		assistant, user);
 	return length > 0 && (size_t)length < sizeof(body) ?
-		       server_messages_read(body, (size_t)length, true,
-					    &defaults, &request, converted,
-					    &reader_workspace, refusal) :
+		       server_messages_read(body, (size_t)length, SERVED_MODEL,
+					    NULL, true, &defaults, &request,
+					    converted, &reader_workspace,
+					    refusal) :
 		       HTTP_SERVER_ERROR;
 }
 
@@ -312,8 +318,9 @@ static struct json_value answered_content(struct answered *answered,
 	struct chat_answer *const answer = &answered->answer;
 	struct chat_refusal refusal = { 0 };
 	expect(count > 0 && (size_t)count < RENDER_BYTES &&
-		       server_messages_read(asked, sizeof(asked) - 1u, true,
-					    &defaults, &answered->request,
+		       server_messages_read(asked, sizeof(asked) - 1u,
+					    SERVED_MODEL, NULL, true, &defaults,
+					    &answered->request,
 					    &answered->asked_body,
 					    &reader_workspace, &refusal) == 0,
 	       "the answered turn's request is read");

@@ -4,6 +4,7 @@
  * Request identity contains no headers, credentials, messages or tool definitions.
  */
 #include "server_internal.h"
+#include "engine/server/api/model_names.h"
 #include "common/hooks.h"
 
 #include <errno.h>
@@ -469,10 +470,9 @@ void server_stats_queued(struct http_server *server,
 		server->description.context_token_limit;
 	request->phase_seconds = now;
 	text_copy(request->phase, sizeof(request->phase), "queued");
-	text_copy(request->model, sizeof(request->model),
-		  connection->request.uses_model_alias ?
-			  server->model_alias :
-			  server->description.model_name);
+	model_name_write(request->model, server->description.model_name,
+			 server->model_aliases,
+			 connection->request.model_name_number);
 }
 
 void server_stats_started(struct http_server *server,
