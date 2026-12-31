@@ -526,6 +526,8 @@ _Static_assert(SERVER_MOST_HEAD_BYTES <=
 #define IMAGES_UNSUPPORTED \
 	"this server takes text only: its model, its GPU split (--placement; a TP4 split of a map needs " \
 	"--tp_images=1) or its exact profile has no image encoder"
+#define IMAGES_UNRENDERED \
+	"a request with images is not rendered: its token ids are known only once its images are prepared"
 struct image_job {
 	pthread_t thread;
 	uint64_t order;
@@ -791,7 +793,15 @@ static bool refusal_sent(struct http_server *server,
 			 const struct chat_refusal *refusal, const char *body,
 			 double now)
 {
-	server_stats_refused(server, connection, refusal->status, now);
+	if (connection->head.route == CHAT_ROUTE_RENDER) {
+		/* Not in refused_400 or the user's refused: no request to be served was refused. */
+		server->live.refused_auth +=
+			refusal->status == HTTP_UNAUTHORIZED ? 1u : 0u;
+		server->live.failed_requests +=
+			refusal->status == HTTP_SERVER_ERROR ? 1u : 0u;
+	} else {
+		server_stats_refused(server, connection, refusal->status, now);
+	}
 	chat_refusal_write(&connection->answer.output, refusal, body,
 			   connection->head.route);
 	return response_sent(server, connection, now);
@@ -1377,6 +1387,33 @@ request_cache(struct http_server *server, size_t prompt_bytes,
 		   NULL;
 }
 
+/* Why a prompt so rendered and encoded cannot be served, whatever the queue holds; status 0 when it can. */
+static struct chat_refusal prompt_refusal(result_status rendered,
+					  result_status encoded,
+					  uint32_t token_count,
+					  uint32_t context)
+{
+	struct chat_refusal refusal = { 0 };
+	if (rendered == STATUS_INVALID_ARGUMENT) {
+		refusal.status = HTTP_BAD_REQUEST;
+		refusal.message =
+			"the messages are no conversation the model's chat template takes";
+	} else if (rendered == STATUS_UNSUPPORTED ||
+		   encoded == STATUS_UNSUPPORTED ||
+		   encoded == STATUS_INVALID_ARGUMENT ||
+		   (encoded == OK && token_count >= context)) {
+		refusal = (struct chat_refusal){
+			HTTP_BAD_REQUEST,
+			"context length exceeded: the prompt "
+			"leaves no token of the context free",
+			"context_length_exceeded", 0, 0
+		};
+	} else if (encoded != OK || token_count == 0) {
+		refusal.status = HTTP_SERVER_ERROR;
+	}
+	return refusal;
+}
+
 static bool finish_chat(struct http_server *server,
 			struct connection *connection, uint32_t index,
 			double now, struct chat_refusal refusal,
@@ -1435,25 +1472,15 @@ static bool finish_chat(struct http_server *server,
 			refusal.message =
 				"thinking budget requires a native closing token and room for an answer";
 		}
-		if (rendered == STATUS_INVALID_ARGUMENT) {
-			refusal.status = HTTP_BAD_REQUEST;
-			refusal.message =
-				"the messages are no conversation the model's chat template takes";
-		} else if (rendered == STATUS_UNSUPPORTED ||
-			   encoded == STATUS_UNSUPPORTED ||
-			   encoded == STATUS_INVALID_ARGUMENT ||
-			   (encoded == OK && token_count >= context)) {
-			refusal = (struct chat_refusal){
-				HTTP_BAD_REQUEST,
-				"context length exceeded: the prompt "
-				"leaves no token of the context free",
-				"context_length_exceeded", 0, 0
-			};
-		} else if (refusal.status ==
-			   0) { /* the queue may have filled while the body came */
+		const struct chat_refusal unserved =
+			prompt_refusal(rendered, encoded, token_count, context);
+		if (refusal.status == 0 ||
+		    unserved.status == HTTP_BAD_REQUEST) {
+			refusal = unserved;
+		}
+		if (refusal.status ==
+		    0) { /* the queue may have filled while the body came */
 			refusal.status =
-				encoded != OK || token_count == 0 ?
-					HTTP_SERVER_ERROR :
 				waiting_is_full(server, connection->live.user,
 						connection->images) ?
 					HTTP_UNAVAILABLE :
@@ -1590,11 +1617,21 @@ static void image_jobs_finish(struct http_server *server, double now,
 	}
 }
 
-/* A chat request whose body is whole: refused, or encoded into the queue, and the queue's first submitted if no
- * command runs. False when the connection is to be closed. */
-static bool chat_answered(struct http_server *server,
-			  struct connection *connection, uint32_t index,
-			  double now)
+/* A request's prompt as chat_encoded leaves it: its ids are server->encoded's first token_count, unless refusal, or
+ * prompt_refusal of the rest, refuses it. The caller frees trusted.spans. */
+struct encoded_prompt {
+	struct chat_refusal refusal;
+	result_status rendered, encoded;
+	uint32_t token_count;
+	struct model_prompt_spans trusted;
+};
+
+/* Reads, renders and encodes a chat request whose body is whole, for the chat routes and /render alike, so that the
+ * ids /render answers are those the request is served with. is_render: images are refused, as only their preparation
+ * knows the final ids, and the request caches are not used: a render's text would replace the session's. */
+static void chat_encoded(struct http_server *server,
+			 struct connection *connection, bool is_render,
+			 struct encoded_prompt *prompt)
 {
 	const char *const original_body =
 		connection->input.bytes + connection->head.head_byte_count;
@@ -1603,20 +1640,22 @@ static bool chat_answered(struct http_server *server,
 	const bool messages = connection->head.route == CHAT_ROUTE_MESSAGES;
 	const struct chat_request *const request = &connection->request;
 	const uint32_t context = server->description.context_token_limit;
-	struct chat_refusal refusal = { 0 };
 	struct json_scratch messages_scratch = {
 		.bytes = server->prompt,
 		.capacity = (size_t)context * TOKENIZER_MAXIMUM_TOKEN_BYTES
 	};
 	size_t prompt_bytes = 0;
-	result_status rendered = OK, encoded = OK;
-	uint32_t token_count = 0;
+	memset(prompt, 0, sizeof(*prompt));
+	prompt->rendered = OK;
+	prompt->encoded = OK;
+	struct chat_refusal *const refusal = &prompt->refusal;
+	struct model_prompt_spans *const trusted = &prompt->trusted;
 	/* A request refused while it waited may leave its tool names. */
 	converted_erased(connection);
 	if (server->engine_failed) {
-		refusal = (struct chat_refusal){ HTTP_SERVER_ERROR,
-						 CHAT_ENGINE_FAILED, NULL, 0,
-						 0 };
+		*refusal = (struct chat_refusal){ HTTP_SERVER_ERROR,
+						  CHAT_ENGINE_FAILED, NULL, 0,
+						  0 };
 	} else if ((messages ?
 			    server_messages_read(
 				    original_body,
@@ -1624,7 +1663,7 @@ static bool chat_answered(struct http_server *server,
 				    connection->head.messages_legacy_sampling,
 				    &server->defaults, &connection->request,
 				    &connection->responses_input,
-				    &messages_scratch, &refusal) :
+				    &messages_scratch, refusal) :
 		    responses ?
 			    server_responses_read_fields(
 				    original_body,
@@ -1633,28 +1672,29 @@ static bool chat_answered(struct http_server *server,
 				    server->model_aliases, &server->defaults,
 				    &connection->request,
 				    &connection->responses_input,
-				    &connection->responses_fields, &refusal) :
+				    &connection->responses_fields, refusal) :
 			    chat_request_read(
 				    body, connection->head.body_byte_count,
 				    server->description.model_name,
 				    server->model_aliases, &server->defaults,
-				    &connection->request, &refusal)) == 0) {
+				    &connection->request, refusal)) == 0) {
 		body = (responses || messages) ?
 			       connection->responses_input.bytes :
 			       original_body;
-		if (server_cache_namespace_read(server, connection, &refusal) !=
+		if (server_cache_namespace_read(server, connection, refusal) !=
 		    0) {
-			return refusal_sent(server, connection, &refusal,
-					    original_body, now);
+			return;
 		}
 		if (request->image_count != 0 &&
-		    server->image_processor == NULL) {
-			refusal = (struct chat_refusal){
-				HTTP_BAD_REQUEST, IMAGES_UNSUPPORTED,
+		    (server->image_processor == NULL || is_render)) {
+			*refusal = (struct chat_refusal){
+				HTTP_BAD_REQUEST,
+				server->image_processor == NULL ?
+					IMAGES_UNSUPPORTED :
+					IMAGES_UNRENDERED,
 				CHAT_IMAGES_UNSUPPORTED, 0, 0
 			};
-			return refusal_sent(server, connection, &refusal,
-					    original_body, now);
+			return;
 		}
 		const struct model_prompt_options options = {
 			.reasoning_effort =
@@ -1672,8 +1712,7 @@ static bool chat_answered(struct http_server *server,
 			.response_format_byte_count =
 				request->answers_json ? request->fit_count : 0
 		};
-		struct model_prompt_spans trusted = { 0 };
-		rendered = request->format->render_spans(
+		prompt->rendered = request->format->render_spans(
 			body + request->messages_begin,
 			request->messages_end - request->messages_begin,
 			request->tools_end > request->tools_begin ?
@@ -1682,78 +1721,116 @@ static bool chat_answered(struct http_server *server,
 			request->tools_end - request->tools_begin, &options,
 			server->prompt,
 			(size_t)context * TOKENIZER_MAXIMUM_TOKEN_BYTES,
-			&prompt_bytes, &trusted);
+			&prompt_bytes, trusted);
 		struct tokenizer_cache *const cache =
-			rendered == OK ?
+			prompt->rendered == OK && !is_render ?
 				request_cache(server, prompt_bytes,
 					      &connection->cache_namespace) :
 				NULL;
-		encoded = rendered != OK ?
-				  rendered :
-			  cache != NULL ?
-				  tokenizer_encode_cached_spans(
-					  cache, server->prompt, prompt_bytes,
-					  trusted.spans, trusted.count,
-					  server->encoded, context,
-					  &token_count) :
-				  tokenizer_encode_spans(
-					  server->tokenizer, server->prompt,
-					  prompt_bytes, trusted.spans,
-					  trusted.count, server->encoded,
-					  context, &token_count);
-		if (encoded == OK &&
-		    trusted.image_count != request->image_count) {
-			refusal.status = HTTP_BAD_REQUEST;
-			refusal.message =
+		prompt->encoded =
+			prompt->rendered != OK ?
+				prompt->rendered :
+			cache != NULL ?
+				tokenizer_encode_cached_spans(
+					cache, server->prompt, prompt_bytes,
+					trusted->spans, trusted->count,
+					server->encoded, context,
+					&prompt->token_count) :
+				tokenizer_encode_spans(
+					server->tokenizer, server->prompt,
+					prompt_bytes, trusted->spans,
+					trusted->count, server->encoded,
+					context, &prompt->token_count);
+		if (prompt->encoded == OK &&
+		    trusted->image_count != request->image_count) {
+			refusal->status = HTTP_BAD_REQUEST;
+			refusal->message =
 				"the prompt cannot preserve all image sources";
-		} else if (encoded == OK && trusted.image_count != 0) {
-			struct chat_image_source sources[IMAGE_MAX_IMAGES] = {
-				{ 0 }
-			};
-			for (uint32_t image = 0; image < trusted.image_count &&
-						 image < IMAGE_MAX_IMAGES;
-			     image++)
-				sources[image] = (struct chat_image_source){
-					.url_begin =
-						trusted.images[image].url_begin,
-					.url_end =
-						trusted.images[image].url_end,
-					.raw_base64 =
-						trusted.images[image].raw_base64,
-					.low_detail =
-						trusted.images[image].low_detail
-				};
-			const char *messages_json =
-				body + request->messages_begin;
-			const size_t size =
-				request->messages_end - request->messages_begin;
-			/* Downloading and decoding take a worker, never the poller: a job waits for one in order, and
-			 * past IMAGE_JOBS the request is refused (503, Retry-After) */
-			if (request->remote_images &&
-			    server->image_download_off)
-				refusal = (struct chat_refusal){
-					HTTP_BAD_REQUEST, IMAGE_DOWNLOADS_OFF,
-					CHAT_IMAGE_URL_REMOTE, 0, 0
-				};
-			else
-				refusal.status = image_job_start(
-					server, index, messages_json, size,
-					trusted.image_count, sources,
-					token_count);
-			if (!refusal.status) {
-				free(trusted.spans);
-				return true;
-			}
 		}
-		free(trusted.spans);
 	}
-	return finish_chat(server, connection, index, now, refusal, rendered,
-			   encoded, token_count);
 }
 
-/* What the head decides alone: a refusal, a missing key, a GET, a full queue; a chat request goes on to read its
- * body. The credential is erased once compared, before the buffer can grow. False when the connection is to be
- * closed. */
+/* A chat request whose body is whole: refused, or encoded into the queue, and the queue's first submitted if no
+ * command runs. False when the connection is to be closed. */
+static bool chat_answered(struct http_server *server,
+			  struct connection *connection, uint32_t index,
+			  double now)
+{
+	const struct chat_request *const request = &connection->request;
+	struct encoded_prompt prompt;
+	chat_encoded(server, connection, false, &prompt);
+	const struct model_prompt_spans *const trusted = &prompt.trusted;
+	struct chat_refusal refusal = prompt.refusal;
+	if (refusal.status == 0 && prompt.encoded == OK &&
+	    trusted->image_count != 0) {
+		const char *const body =
+			request->is_responses || request->is_messages ?
+				connection->responses_input.bytes :
+				connection->input.bytes +
+					connection->head.head_byte_count;
+		struct chat_image_source sources[IMAGE_MAX_IMAGES] = { { 0 } };
+		for (uint32_t image = 0; image < trusted->image_count &&
+					 image < IMAGE_MAX_IMAGES;
+		     image++)
+			sources[image] = (struct chat_image_source){
+				.url_begin = trusted->images[image].url_begin,
+				.url_end = trusted->images[image].url_end,
+				.raw_base64 = trusted->images[image].raw_base64,
+				.low_detail = trusted->images[image].low_detail
+			};
+		const char *messages_json = body + request->messages_begin;
+		const size_t size =
+			request->messages_end - request->messages_begin;
+		/* Downloading and decoding take a worker, never the poller: a job waits for one in order, and
+		 * past IMAGE_JOBS the request is refused (503, Retry-After) */
+		if (request->remote_images && server->image_download_off)
+			refusal = (struct chat_refusal){ HTTP_BAD_REQUEST,
+							 IMAGE_DOWNLOADS_OFF,
+							 CHAT_IMAGE_URL_REMOTE,
+							 0, 0 };
+		else
+			refusal.status = image_job_start(
+				server, index, messages_json, size,
+				trusted->image_count, sources,
+				prompt.token_count);
+		if (!refusal.status) {
+			free(prompt.trusted.spans);
+			return true;
+		}
+	}
+	free(prompt.trusted.spans);
+	return finish_chat(server, connection, index, now, refusal,
+			   prompt.rendered, prompt.encoded, prompt.token_count);
+}
+
+/* A /render request whose body is whole: refused, or answered with its prompt's ids. It goes no further: no queue, no
+ * slot, no command. False when the connection is to be closed. */
+static bool render_answered(struct http_server *server,
+			    struct connection *connection, double now)
+{
+	struct encoded_prompt prompt;
+	chat_encoded(server, connection, true, &prompt);
+	free(prompt.trusted.spans);
+	const struct chat_refusal refusal =
+		prompt.refusal.status != 0 ?
+			prompt.refusal :
+			prompt_refusal(prompt.rendered, prompt.encoded,
+				       prompt.token_count,
+				       server->description.context_token_limit);
+	if (refusal.status != 0) {
+		return refusal_sent(server, connection, &refusal,
+				    connection->input.bytes +
+					    connection->head.head_byte_count,
+				    now);
+	}
+	chat_render_write(&connection->answer.output, server->encoded,
+			  prompt.token_count);
+	return response_sent(server, connection, now);
+}
+
+/* What the head decides alone: a refusal, a missing key, a GET, a full queue (not for /render, which never waits in
+ * it); a chat request or a /render goes on to read its body. The credential is erased once compared, before the
+ * buffer can grow. False when the connection is to be closed. */
 static bool head_answered(struct http_server *server,
 			  struct connection *connection, double now)
 {
@@ -1796,10 +1873,11 @@ static bool head_answered(struct http_server *server,
     const bool is_chat = head->route == CHAT_ROUTE_COMPLETIONS ||
 			 head->route == CHAT_ROUTE_RESPONSES ||
 			 head->route == CHAT_ROUTE_MESSAGES;
+    const bool has_body = is_chat || head->route == CHAT_ROUTE_RENDER;
     if (refusal.status == 0 && server->engine_failed &&
-	(is_chat || head->route == CHAT_ROUTE_HEALTH)) {
-	    refusal = (struct chat_refusal){ is_chat ? HTTP_SERVER_ERROR :
-						       HTTP_UNAVAILABLE,
+	(has_body || head->route == CHAT_ROUTE_HEALTH)) {
+	    refusal = (struct chat_refusal){ has_body ? HTTP_SERVER_ERROR :
+							HTTP_UNAVAILABLE,
 					     CHAT_ENGINE_FAILED, NULL, 0, 0 };
     } else if (refusal.status == 0 && is_chat &&
 	       waiting_is_full(server, connection->live.user, NULL)) {
@@ -1811,7 +1889,7 @@ static bool head_answered(struct http_server *server,
     if (refusal.status != 0) {
         return refusal_sent(server, connection, &refusal, NULL, now);
     }
-    if (is_chat) {
+    if (has_body) {
 	    const bool is_early = !server_body_whole(
 		    head, connection->input.count - head->head_byte_count);
 	    byte_buffer_write(output, CONTINUE_RESPONSE,
@@ -1855,6 +1933,10 @@ static bool head_answered(struct http_server *server,
 							 NULL, NULL, 0, 0 };
 		    return refusal_sent(server, connection, &failed, NULL, now);
 	    }
+	    return response_sent(server, connection, now);
+    }
+    if (head->route == CHAT_ROUTE_LOAD) {
+	    chat_load_write(output, server_requests_in_flight(server));
 	    return response_sent(server, connection, now);
     }
     chat_listing_write(output, head->route, server->description.model_name,
@@ -1936,9 +2018,17 @@ static bool request_bytes_read(struct http_server *server,
     if (is_open && connection->phase == PHASE_READING && connection->is_head_read &&
 	server_body_whole(head, input->count - head->head_byte_count)) {
 	    const double began = monotonic_seconds();
-	    is_open = chat_answered(server, connection, index, now);
+	    const bool is_render = head->route == CHAT_ROUTE_RENDER;
+	    is_open = is_render ?
+			      render_answered(server, connection, now) :
+			      chat_answered(server, connection, index, now);
 	    const double elapsed = monotonic_seconds() - began;
-	    server->live.request_prepare_seconds += elapsed;
+	    if (is_render) {
+		    server->live.render_requests++;
+		    server->live.render_seconds += elapsed;
+	    } else {
+		    server->live.request_prepare_seconds += elapsed;
+	    }
 	    if (elapsed > server->live.request_prepare_longest_seconds)
 		    server->live.request_prepare_longest_seconds = elapsed;
     }

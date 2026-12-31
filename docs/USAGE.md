@@ -554,6 +554,8 @@ The default listener is numeric address `127.0.0.1`, port **8321**. Serve is HTT
 | `GET /health` | Health endpoint; 503 once the engine failed. The server then answers what is open with an error and ends by itself with a failure code, so a service manager restarts it. |
 | `GET /v1/models` | Canonical model and configured alias information. |
 | `POST /v1/chat/completions` | Full Chat request, JSON or SSE response. |
+| `POST /v1/chat/completions/render` | For a cache-aware router: takes the body of `POST /v1/chat/completions` and answers `{"token_ids":[…]}`, the prompt's token IDs exactly as that request is served with (tools, reasoning effort, response format and the server's defaults included), without generating. It takes no queue place or session slot, so a full queue does not refuse it. Renders do not use the request cache of tokenized text: they neither claim, evict nor refresh any entry, and each encodes its whole prompt. Requests with images are refused (400, `images_not_supported`), as is a prompt that leaves no token of the context free. The statistics' global part counts these as `render_requests` and `render_ms`; one refused is in neither `refused_400` nor its user's `refused`. |
+| `GET /load` | `{"server_load": N}`: the requests in flight now, waiting, generating or having their images prepared. It needs no `--metrics`, and with a key file any valid key. |
 | `POST /v1/responses` | Stateless plaintext Responses adapter over the same rendering/decoder. |
 | `GET /v1/anemone/stats` | Live counters, subject to authentication and stats-user policy. In its global part `served_requests` counts answers given whole, `failed_requests` errors and `cancelled_requests` answers cut short because the client left or the server stopped. |
 | `GET /metrics` | Prometheus 0.0.4 text when [`--metrics=1`](#knob-metrics); same stats authentication/ACL, anonymous without a key file. Disabled requests follow unknown-path behavior. See [metrics](METRICS.md). |
@@ -2902,7 +2904,9 @@ once; a session saved because another prompt took its slot is no spill: its load
 alone), and `pool_held_requests` with `pool_held_ms` (the requests admitted after waiting at their queue's head for
 room, and how long they waited).
 `request_prepare_ms` and `request_prepare_longest_ms` give the time that reading, rendering and encoding of chat
-requests took, in all and for the longest; no stream is sent meanwhile.
+requests took, in all and for the longest; no stream is sent meanwhile. `render_requests` and `render_ms` give the
+number and the time of the same work for `POST /v1/chat/completions/render`, which holds the streams likewise;
+`request_prepare_longest_ms` covers these too, `request_prepare_ms` does not.
 
 **Earlier measurements.** On build `3f8b7ac0` at 1M, `--session_slots=max`, elastic against static,
 the T=0 and seeded T=1 texts matched on the four identity prompts. MIA C4 aggregate rates below

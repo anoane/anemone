@@ -482,10 +482,12 @@ void server_metrics_http_head(struct connection *connection,
 	const char *const query = memchr(path, '?', (size_t)(path_end - path));
 	const size_t path_bytes =
 		(size_t)((query != NULL ? query : path_end) - path);
-	/* Upstream exclusions are regex searches of the URL path, before query parameters. */
+	/* Upstream exclusions are regex searches of the URL path, before query parameters. The last is this server's:
+	 * a render generates nothing, and live_stats.h counts it. */
 	static const char *const excluded[] = { "/metrics", "/health",
 						"/load",    "/ping",
-						"/version", "/server_info" };
+						"/version", "/server_info",
+						"/v1/chat/completions/render" };
 	for (uint32_t index = 0; index < sizeof(excluded) / sizeof(excluded[0]);
 	     index++)
 		connection->metrics_http_excluded |=
@@ -805,6 +807,27 @@ static void server_metrics_http_render(const struct http_server *server,
 	}
 }
 
+/* Whether a slot runs a request: that of a session command or a shared beginning is still among the waiting. */
+static bool slot_runs_request(const struct http_server *server, uint32_t slot)
+{
+	return server->active[slot].token_ids != NULL &&
+	       server->active[slot].operation == 0;
+}
+
+uint32_t server_requests_in_flight(const struct http_server *server)
+{
+	ASSERT(server_tables_present(server));
+	uint32_t requests = server->waiting_count;
+	for (uint32_t slot = 0; slot < server->description.session_slot_count;
+	     slot++)
+		requests += slot_runs_request(server, slot) ? 1u : 0u;
+	for (uint32_t index = 0; index < server->connection_limit; index++)
+		requests += server->connections[index].phase == PHASE_IMAGES ?
+				    1u :
+				    0u;
+	return requests;
+}
+
 result_status server_metrics_render(const struct http_server *server,
 				    const struct engine_stats *engine,
 				    struct byte_buffer *output)
@@ -834,8 +857,7 @@ result_status server_metrics_render(const struct http_server *server,
 	for (uint32_t slot = 0; slot < server->description.session_slot_count;
 	     slot++) {
 		ASSERT(server_tables_present(server));
-		if (server->active[slot].token_ids != NULL &&
-		    server->active[slot].operation == 0) {
+		if (slot_runs_request(server, slot)) {
 			const struct engine_slot_stats *const current =
 				&engine->slots[slot];
 			const bool queued =
