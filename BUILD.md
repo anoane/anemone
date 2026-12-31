@@ -4,7 +4,10 @@
 Anemone builds on Linux x86-64. The recorded toolchain is CUDA 13.5 V13.5.37, GCC 14.2.0 and GNU Make 4.4.1. Install the CUDA toolkit, CUDA driver development
 library (`libcuda`), a C/C++ compiler, binutils and Make through the target
 system's normal setup. The reference host is AMD Zen 4; `HOST_ARCHITECTURE` in
-[Makefile](Makefile) selects that host target. See [README](README.md#target-hardware)
+[Makefile](Makefile) selects that host target. Set `HOST_ARCHITECTURE` or `CC` on
+make's command line or in the environment, for example
+`make HOST_ARCHITECTURE=x86-64-v3` for a processor without AVX-512, and run
+`make clean` first when a build folder was made with another value. See [README](README.md#target-hardware)
 for the EXL3 and original-weight GPU configurations.
 
 ## Clean build

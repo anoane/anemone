@@ -283,19 +283,16 @@ static bool blockwise_digest(const unsigned char *buffer, size_t bytes,
 }
 #endif
 
-/* Whether the processor reports the SHA extensions (CPUID leaf 7, EBX bit 29); false off x86-64. Unused when the
- * SHA extensions are not compiled in (plain x86-64-v3): static inline keeps -Werror=unused-function quiet there. */
-static inline bool processor_has_sha(void)
+#if defined(__SHA__) && defined(__SSE4_1__) && defined(__SSSE3__)
+/* Whether the processor reports the SHA extensions (CPUID leaf 7, EBX bit 29). */
+static bool processor_has_sha(void)
 {
-#if defined(__x86_64__)
 	unsigned eax = 0, ebx = 0, ecx = 0, edx = 0;
 	return __get_cpuid_count(CPUID_FEATURES_LEAF, 0, &eax, &ebx, &ecx,
 				 &edx) != 0 &&
 	       (ebx >> CPUID_SHA_BIT & 1u) != 0;
-#else
-	return false;
-#endif
 }
+#endif
 
 /* The path that ran: a build with the extensions on a processor that has them uses them (review finding 18). */
 static void sha_path(void)
