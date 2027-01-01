@@ -1442,6 +1442,9 @@ On TP4_FITQ2, `--wide_rows=4096` enables an experimental front program with two 
 
 **Mechanics.** Run chunks below this row count whole instead of split.
 
+**TP4_FITQ2, since v0.0.26-beta.** Its settings for several users have 448 in place of 512: a prompt's step of 448 rows runs in two pieces, 256 and 192,
+with the same bits. 512 runs it whole. [Release notes](../../../RELEASE_NOTES.md#v0026-beta).
+
 Native help describes the selected path as: `--tp_split_least_rows=N (default 0; fewer rows unsplit)`. Evaluated defaults/ranges above take precedence where this prose is build-dependent.
 
 **Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; T.

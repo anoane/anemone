@@ -96,9 +96,9 @@ One prompt alone that the server has not seen before. Milliseconds, in brackets 
 | Prompt tokens, ms (tok/s) | TP4_FITQ2 | TP4_FITQ2, fast | PP4_FITQ2 | PP4_FITQ2, fast | PP4_FITQ2, long prompts | TensorFold |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | 40 | 55 (727) | **55 (728)** | 58 (694) | 57 (698) | 55 (726) | 75 (535) |
-| 500 | 373 (1,342) | 225 (2,223) | 370 (1,352) | 371 (1,349) | 348 (1,437) | **187 (2,670)** |
-| 1,000 | 577 (1,733) | 569 (1,758) | 642 (1,557) | 645 (1,551) | 610 (1,639) | **268 (3,728)** |
-| 2,000 | 794 (2,519) | 767 (2,607) | 780 (2,565) | 783 (2,554) | 737 (2,713) | **381 (5,245)** |
+| 500 | 293 (1,707) | 225 (2,223) | 370 (1,352) | 371 (1,349) | 348 (1,437) | **187 (2,670)** |
+| 1,000 | 496 (2,017) | 569 (1,758) | 642 (1,557) | 645 (1,551) | 610 (1,639) | **268 (3,728)** |
+| 2,000 | 709 (2,821) | 767 (2,607) | 780 (2,565) | 783 (2,554) | 737 (2,713) | **381 (5,245)** |
 | 2,700 | 1,065 (2,535) | 690 (3,914) | 1,024 (2,636) | 927 (2,914) | 849 (3,181) | **454 (5,948)** |
 | 4,000 | 1,365 (2,930) | 865 (4,626) | 1,474 (2,713) | 1,251 (3,198) | 978 (4,091) | **600 (6,664)** |
 | 8,000 | 1,997 (4,005) | 1,394 (5,740) | 2,196 (3,644) | 2,067 (3,870) | 1,470 (5,444) | **1,031 (7,757)** |
@@ -111,7 +111,7 @@ One prompt alone that the server has not seen before. Milliseconds, in brackets 
 
 - **Cards:** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W
 - **Host:** AMD EPYC 9J14 (96 cores), 503 GiB RAM, driver 615.71.09, CUDA 13.5.37
-- **Anemone:** v0.0.24-beta, SHA-256 `be38aacd…`, 1,048,576 tokens a session. Environment: `CUDA_DEVICE_ORDER=PCI_BUS_ID`. The engine reads no environment variable for its settings
+- **Anemone:** v0.0.24-beta, SHA-256 `be38aacd…`, 1,048,576 tokens a session. Environment: `CUDA_DEVICE_ORDER=PCI_BUS_ID`. The engine reads no environment variable for its settings. TP4_FITQ2 on four cards at 500, 1,000 and 2,000 tokens: v0.0.26-beta, SHA-256 `a98d3d76…`, 1 January 2027, same commands; their profile has `--tp_split_least_rows=448`.
 - **TensorFold:** recipe `507a1358` on TensorFold `ccce693d`, 1,048,576 tokens a request, 16 sessions that share 3,145,728 tokens, 2.60 map. Its command and environment are below the profiles
 - **Paths:** examples, the rest of a command is as it ran. `/opt/anemone/data_1214` holds `tokenizer.bin` and `original.anemone`, `fitq2` is the 2.60 map. TensorFold ran in a container: `/model` is the 2.60 map there, `/recipe` its recipe
 

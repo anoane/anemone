@@ -205,10 +205,12 @@ bool ds41f_copies_apply(const struct ds41f_builder *b)
 	return apply;
 }
 
-/* The pipeline's gathers of a quarter a rank apply to the selected half: those copies, and whole quarters of slabs. */
+/* Keep the tail's pool products, index scans and router local. At 192 rows a
+ * quarter would take only 48 rows and could select a different product form. */
 bool ds41f_gathers_apply(const struct ds41f_builder *b)
 {
-	return b->half_view_first != 0 && b->chunk_view >= b->half_view_first &&
+	return !b->split_tail && b->half_view_first != 0 &&
+	       b->chunk_view >= b->half_view_first &&
 	       b->chunk_rows % (DS41F_TP4_RANKS * LINEAR_MAXIMUM_ROWS) == 0 &&
 	       ds41f_copies_apply(b);
 }

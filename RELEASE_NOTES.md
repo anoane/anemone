@@ -1,6 +1,41 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Release notes
 
+## v0.0.26-beta
+
+Short prompts are read sooner on TP4_FITQ2, with the same answers in every bit. Packs, maps and folders are unchanged,
+and so is every other placement.
+
+### Changed
+
+- **A prompt's step of 448 rows runs in two pieces on TP4_FITQ2.** The last steps of a prompt are smaller than the ones
+  before. Where one of them has 448 rows, its sums between the cards now travel while the cards work on the other piece,
+  256 and 192 rows; before, the cards waited for them. About one prompt length in four has this step: those of at least 448
+  tokens whose rest after division by 256 is 192 or more, such as 500, 1,000 and 2,000 tokens, and not 2,700, 8,000 or
+  60,000. First token of one cold prompt on four CMP cards at 150 W, v0.0.24-beta and now:
+
+  | Prompt tokens, ms (tok/s) | 2.60 map, before | 2.60 map, now | 3.25 map, before | 3.25 map, now |
+  | --- | ---: | ---: | ---: | ---: |
+  | 500 | 373 (1,342) | 293 (1,707) | 412 (1,213) | 338 (1,479) |
+  | 1,000 | 577 (1,733) | 496 (2,017) | 613 (1,630) | 535 (1,868) |
+  | 2,000 | 794 (2,519) | 709 (2,821) | 812 (2,464) | 737 (2,715) |
+
+  Beside three writers on the 2.60 map, a prompt of 2,000 tokens has its first token after 1,013 ms (1,988 tok/s) in place of
+  1,153 ms (1,747 tok/s), and the three write 191.0 tok/s together in place of 183.0. One to four users without a prompt
+  beside them write as fast as before.
+- It is the default. `--tp_split_least_rows=512` runs the step whole, as before. It belongs to the settings for several users, which a
+  start of TP4_FITQ2 takes by itself; `--concurrency=single` runs the step whole. It costs 16 to 20 MiB a card. It is not used with the PRO
+  (`--tp_sum_card`), with `--exactness=fast`, with `--tp_index_key_shares=1`, for a prompt with images or with layers of original
+  weights; these starts are as fast as before.
+  On four cards the usual start is now sooner than fast at 1,000 and 2,000 tokens, with the 3.25 map at 500 too
+  ([what fast gives](docs/PRESETS.md#what-fast-switches)).
+
+### Checks
+
+- On the cards, the new default beside `--tp_split_least_rows=512` in the same program: every logit is the same in every bit, with both maps, on the
+  54 short prompts, the 28 long ones and the 54 others, and on 32 prompts of 16 lengths from 40 to 4,600 tokens, 24 of which use the step.
+- The host tests, static analysis and lints. What ran and what did not: [docs/VALIDATION.md](docs/VALIDATION.md).
+
 ## v0.0.25-beta
 
 The tested and completed form of `v0.0.25-beta-untested`, which it replaces. It holds the first changes sent by users;

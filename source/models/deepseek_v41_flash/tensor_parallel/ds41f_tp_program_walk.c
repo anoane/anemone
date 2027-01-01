@@ -572,6 +572,30 @@ result_status ds41f_tp4_graph_ranges_merge(struct ds41f_made_program *made,
 	return DS41F_OK;
 }
 
+/* The usual 512 minimum and the old unrestricted setting (0) both keep the tail whole.
+ * At an explicit 448, give A four groups and B three. The ordinary midpoint would split
+ * a product group. Both views keep the tail's arithmetic and the original slab boundaries. */
+static bool
+split_tail_applies(const struct ds41f_tp2_program_description *description)
+{
+	const struct ds41f_tp2_stage_description *const stage =
+		&description->stages[0]->description;
+	if (stage->split_least_rows != DS41F_TAIL_WIDEST_ROWS ||
+	    stage->tail_rows != DS41F_TAIL_WIDEST_ROWS || !stage->tail_sets ||
+	    stage->split_overlap != DS41F_SPLIT_PIPELINE ||
+	    stage->full_split_overlap != 0 ||
+	    stage->wide_exchange != DS41F_TP_EXCHANGE_CE_RINGS ||
+	    stage->rank_count != DS41F_TP4_RANKS || stage->index_key_shares ||
+	    description->sum != NULL || description->images ||
+	    description->padded_full ||
+	    description->canonical->prefill_fast_math != 0)
+		return false;
+	for (uint32_t layer = 0; layer < DS41F_LAYERS; layer++)
+		if (!ds41f_fitq2_layer(description->canonical, layer))
+			return false;
+	return true;
+}
+
 result_status ds41f_tp_program_prepare(
 	const struct ds41f_tp2_program_description *description,
 	const struct backend_operations *backend,
@@ -801,9 +825,14 @@ result_status ds41f_tp_program_prepare(
 		       "both sets of views fit the reserved range");
 	const bool upper = description->padded_full &&
 			   row_count > DS41F_TP_SPLIT_MOST_ROWS;
-	const uint32_t half_rows = row_count /
-				   (DS41F_CHUNK_HALVES * LINEAR_MAXIMUM_ROWS) *
-				   LINEAR_MAXIMUM_ROWS;
+	const bool split_tail = kind == PROGRAM_FULL &&
+				row_count == DS41F_TAIL_WIDEST_ROWS &&
+				split_tail_applies(description);
+	const uint32_t half_rows =
+		split_tail ?
+			STEP_FULL_GRANULE_ROWS :
+			row_count / (DS41F_CHUNK_HALVES * LINEAR_MAXIMUM_ROWS) *
+				LINEAR_MAXIMUM_ROWS;
 	const bool halves = (kind == PROGRAM_WIDE || kind == PROGRAM_FULL) &&
 			    description->stages[0]->description.split_overlap &&
 			    half_rows >= DS41F_SPAN_ROWS &&
@@ -824,6 +853,7 @@ result_status ds41f_tp_program_prepare(
 		.slab_count = slabs,
 		.half_view_first = halves ? slabs + 1u : 0u,
 		.half_rows = halves ? half_rows : 0u,
+		.split_tail = split_tail,
 		.tensor_slices = description->slice_count,
 		.vision_active = description->images,
 		.head_stream_kernel = BACKEND_NO_KERNEL

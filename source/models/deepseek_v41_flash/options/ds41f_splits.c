@@ -195,9 +195,14 @@ static const struct axis_split_word tp4_fitq2_batch_words[] = {
  * Its programs: one of 8 rows for four drafting sessions, each session's own token and first draft, in place of the one
  * of 12 rows for two, whose steps no two sessions missed (DS41F_MENU_FITQ2).
  * category=prose and structured name their menu's prices themselves (generate: its one program's), so those are
- * DS41F_MENU_FITQ2's too. */
+ * DS41F_MENU_FITQ2's too.
+ * A prompt's step of 448 rows in two pieces, each one's sums under the other's work (31 Dec 2026, 2.60 bpw map, 150 W a
+ * card, every logit bit as in one piece at 16 prompt lengths): first token of 500 tokens after 258 ms in place of 348,
+ * of 2,000 after 625 in place of 717. */
 static const struct axis_split_word tp4_fitq2_words[] = {
 	{ "--exl3_expert_rotation=3", NULL, NULL, "--exl3_expert_rotation=4" },
+	{ "--tp_split_least_rows=512", NULL, NULL,
+	  "--tp_split_least_rows=448" },
 	{ "--batch_rows=8,8,12,12,16,24,32,48", NULL, NULL,
 	  "--batch_rows=8,8,8,12,16,24,32,48" },
 	{ "--batch_verifiers=1,2,2,4,4,4,8,8", NULL, NULL,

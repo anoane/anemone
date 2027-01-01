@@ -86,7 +86,8 @@ static bool split_applies(const struct ds41f_builder *b, uint32_t layer)
 	       tensor->ring_rows <= LINEAR_MAXIMUM_ROWS &&
 	       ds41f_bf16_rows_layer(b->plan, layer) &&
 	       b->made->program.kind != PROGRAM_BATCH &&
-	       b->half_rows > EXL3_TC_MOST_ROWS && !ds41f_tail_program(b) &&
+	       b->half_rows > EXL3_TC_MOST_ROWS &&
+	       (b->split_tail || !ds41f_tail_program(b)) &&
 	       b->chunk_rows >= tensor->split_least_rows &&
 	       b->chunk_rows - b->half_rows <=
 		       (b->plan->half_scratch ?

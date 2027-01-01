@@ -58,6 +58,7 @@
 #include "models/deepseek_v41_flash/support/ds41f_test_pack.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_model.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_stage.h"
+#include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_exchange_phases.h"
 
 #define CARDS DS41F_TP4_RANKS
 #define SESSIONS 4u
@@ -1198,12 +1199,11 @@ static void check_rank_cores(uint32_t flags)
 				&ranked->cards[card];
 			const bool slices = (flags & DS41F_TP_CHUNK_SLICES) !=
 					    0;
-			const uint32_t due = !slices ? 0u :
-					     chunk->rows == WIDE_ROWS ?
-						       WIDE_HALVES :
-					     chunk->rows == SHORT_CHUNK_ROWS ?
-						       WIDE_LAYERS :
-						       0u;
+			const uint32_t due =
+				!slices				? 0u :
+				chunk->rows == WIDE_ROWS	? WIDE_HALVES :
+				chunk->rows == SHORT_CHUNK_ROWS ? WIDE_LAYERS :
+								  0u;
 			expect(named_count(card, own,
 					   "fitq2_slice_gate_up_fq2_fq3") ==
 					       due &&
@@ -2429,6 +2429,93 @@ static void check_large_front(void)
 	pack_close(pack);
 }
 
+/* FULL 448 keeps seven groups per product and sends every partial exactly once. */
+static void check_tail_cut(struct ds41f_tp2_model *model,
+			   const struct execution_program *whole)
+{
+	static const char title[] = "--tp_split_least_rows=448";
+	static const uint32_t rows[] = { STEP_FULL_GRANULE_ROWS,
+					 TAIL_ROWS - STEP_FULL_GRANULE_ROWS };
+	static const uint32_t phase[] = { 2, 4 };
+	for (uint32_t rank = 0; rank < CARDS; rank++)
+		model->stages[rank]->description.split_least_rows = TAIL_ROWS;
+	struct execution_program *const split =
+		step_program(model, PROGRAM_FULL, TAIL_ROWS, 0);
+	for (uint32_t rank = 0; rank < CARDS; rank++)
+		model->stages[rank]->description.split_least_rows =
+			SHORT_CHUNK_ROWS;
+	if (split == NULL)
+		return;
+	expect(ds41f_test_program_fits(title, split), title,
+	       "split program fits");
+	for (uint32_t rank = 0; rank < CARDS; rank++) {
+		const struct program_card_record
+			*const own = &split->cards[rank],
+			       *const old = &whole->cards[rank];
+		const uint32_t slabs = TAIL_ROWS / LINEAR_MAXIMUM_ROWS;
+		expect(own->view_count == slabs + DS41F_HALF_VIEWS &&
+			       old->view_count == own->view_count &&
+			       memcmp(own->views, old->views,
+				      slabs * sizeof(*own->views)) == 0 &&
+			       own->views[slabs].first_row == 0 &&
+			       own->views[slabs].row_limit == rows[0] &&
+			       own->views[slabs + 1].first_row == rows[0] &&
+			       own->views[slabs + 1].row_limit == rows[1],
+		       title, "same slabs followed by 256 and 192");
+		uint32_t sums = 0, forks = 0, groups = 0, original = 0;
+		uint64_t bytes = 0;
+		bool valid = true;
+		for (uint32_t i = 0; i < old->launch_count; i++)
+			if (is_named(rank, &old->launches[i],
+				     TRUNK_MMA_WIDE_KERNEL))
+				original += old->launches[i].grid[1];
+		for (uint32_t i = 0; i < own->launch_count; i++) {
+			const struct kernel_launch *const launch =
+				&own->launches[i];
+			if (launch->kernel == BACKEND_COPY) {
+				struct exchange_copy_arguments copy;
+				memcpy(&copy, launch->argument, sizeof(copy));
+				if (copy.destination.address_word_offset !=
+				    EXCHANGE_OWN_ARENA)
+					bytes += copy.byte_count;
+			} else if (is_named(rank, launch,
+					    TRUNK_MMA_WIDE_KERNEL)) {
+				groups += launch->grid[1];
+			} else if (is_named(rank, launch,
+					    KERNEL_TP_EXCHANGE_READY)) {
+				struct tp_exchange_arguments a;
+				memcpy(&a, launch->argument, sizeof(a));
+				const uint32_t half = sums % DS41F_HALF_VIEWS;
+				const uint32_t layer =
+					sums /
+					(DS41F_HALF_VIEWS * SUMS_PER_LAYER);
+				valid = valid &&
+					a.layer ==
+						layer * DS41F_TP_EXCHANGE_LAYER_PHASES +
+							phase[half] &&
+					a.collective.element_count ==
+						rows[half] * DS41F_HIDDEN;
+				forks += launch->branch == LAUNCH_SIDE;
+				sums++;
+			}
+		}
+		expect(valid &&
+			       sums == DS41F_LAYERS * SUMS_PER_LAYER *
+					       DS41F_HALF_VIEWS &&
+			       forks == sums - (DS41F_LAYERS -
+						DS41F_DRAFT_FIRST_TAP_LAYER +
+						SUMS_PER_LAYER) &&
+			       groups == original && groups != 0 &&
+			       bytes == (uint64_t)TAIL_ROWS * DS41F_HIDDEN *
+						LINEAR_BFLOAT16_BYTES *
+						DS41F_LAYERS * SUMS_PER_LAYER *
+						(CARDS - 1u) * SUMS_PER_LAYER /
+						CARDS,
+		       title, "whole groups, phases, forks and peer volume");
+	}
+	free(split);
+}
+
 /* One open per complete serving ladder. Closing between shapes hides
  * exhaustion of the per-card kernel table when BATCH and WIDE coexist. */
 #define KERNEL_RESERVE 32u
@@ -2562,6 +2649,9 @@ static void check_ladder(uint32_t width, bool hub, uint32_t products,
 			if (!made)
 				(void)printf("ladder failed full=%u rows=%u\n",
 					     full, sizes[i]);
+			if (made && full && !hub && sizes[i] == TAIL_ROWS &&
+			    ds41f_prefill_fast_math == 0)
+				check_tail_cut(model, p);
 			free(p);
 		}
 	(void)printf("%s products=%u fast=%u shell=%u hub=%d limit=%d counts",

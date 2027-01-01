@@ -337,7 +337,8 @@ struct ds41f_builder {
 	uint32_t chunk_first,
 		chunk_view; /* split_overlap: a half of the chunk, its first row and its view (else 0, 0) */
 	uint32_t half_view_first; /* split_overlap: first half view behind the slabs; 0 without half views. */
-	uint32_t half_rows; /* split_overlap: the first half's rows (the program's rows over two, a multiple of 8) */
+	uint32_t half_rows; /* split_overlap: the first half's rows, a multiple of 8 */
+	bool split_tail; /* FULL tail in two views of whole 64-row product groups */
 	enum exl3_tcp_take
 		tcp_take; /* split_overlap mode 7: the next TC prefill call's launches */
 	uint32_t index_row_first; /* index_span, span_core: the view's row of the next scan's first row */

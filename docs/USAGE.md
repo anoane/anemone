@@ -396,9 +396,9 @@ the mean of the medians of two starts with three prompts per length. The four-ca
 | Prompt tokens, ms (tok/s) | `tp4_fitq2`, 2.60 map | `tp4_fitq2_pro`, 2.60 map | `tp4_fitq2_pro_fast`, 2.60 map | `tp4_fitq2_fast`, 2.60 map |
 | --- | --- | --- | --- | --- |
 | 40 | 55 (727) | 55 (726) | 55 (727) | 55 (728) |
-| 500 | 373 (1,342) | 375 (1,333) | 225 (2,222) | 225 (2,223) |
-| 1,000 | 577 (1,733) | 576 (1,735) | 298 (3,360) | 569 (1,758) |
-| 2,000 | 794 (2,519) | 795 (2,516) | 468 (4,271) | 767 (2,607) |
+| 500 | 293 (1,707) | 375 (1,333) | 225 (2,222) | 225 (2,223) |
+| 1,000 | 496 (2,017) | 576 (1,735) | 298 (3,360) | 569 (1,758) |
+| 2,000 | 709 (2,821) | 795 (2,516) | 468 (4,271) | 767 (2,607) |
 | 2,700 | 1,065 (2,535) | 1,063 (2,540) | 618 (4,370) | 690 (3,914) |
 | 4,000 | 1,365 (2,930) | 1,350 (2,963) | 684 (5,849) | 865 (4,626) |
 | 8,000 | 1,997 (4,005) | 1,982 (4,037) | 1,052 (7,603) | 1,394 (5,740) |
@@ -411,7 +411,7 @@ the mean of the medians of two starts with three prompts per length. The four-ca
 
 - **Cards:** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W; with the PRO and on PP5 also 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, PCIe Gen5 x16), limited to 400 W
 - **Host:** AMD EPYC 9J14 (96 cores), 503 GiB RAM, driver 615.71.09, CUDA 13.5.37
-- **Anemone:** v0.0.24-beta, SHA-256 `be38aacd…`, 1,048,576 tokens a session. Environment: `CUDA_DEVICE_ORDER=PCI_BUS_ID`. The engine reads no environment variable for its settings
+- **Anemone:** v0.0.24-beta, SHA-256 `be38aacd…`, 1,048,576 tokens a session. Environment: `CUDA_DEVICE_ORDER=PCI_BUS_ID`. The engine reads no environment variable for its settings. TP4_FITQ2 on four cards at 500, 1,000 and 2,000 tokens: v0.0.26-beta, SHA-256 `a98d3d76…`, 1 January 2027, same commands; their profile has `--tp_split_least_rows=448`.
 
 | Preset | Full server command | Profile |
 | --- | --- | --- |

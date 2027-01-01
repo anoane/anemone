@@ -1,6 +1,48 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Validation and evidence boundaries
 
+## v0.0.26-beta
+
+Built and tested on 31 December 2026 and 1 January 2027. The change is one step of a prompt on TP4_FITQ2; no kernel source differs from
+v0.0.25-beta's.
+
+- Build: `make release` with GCC 14.2.0 for `znver4`, all warnings as errors. The executable, the same from two source trees, has SHA256
+  `a98d3d76ad8a6e2f2043e2763607b4ccd617993c6a13f3e7b30e24940651948b`. `make header_check` and `make release_audit` passed.
+- Logits, four CMP cards at 150 W, this executable with the new default and with `--tp_split_least_rows=512`, one session, chunks of 2,048 rows, each file's
+  SHA256 compared: 28 long prompts, 54 others and the 54 short ones, with the 2.60 and with the 3.25 map: 136 of 136 and
+  136 of 136 equal. Only 16 of these prompts have a step of 448 rows, so 32 more were made for it, 16 lengths from 40 to 4,600 tokens with 24
+  positions each; 24 of them have the step. With the 2.60 map (development build of the same change) and with the 3.25 map every
+  logit byte is equal, a repeated run equals itself, and one planted bit was found.
+- First token of one cold prompt, the client and texts of v0.0.24-beta's tables, two starts with three prompts a length, mean of the two medians, in ms (tok/s).
+  "With the PRO" does not use the new step:
+
+  | Prompt tokens, ms (tok/s) | 2.60 map | 2.60 map with the PRO | 3.25 map | 3.25 map with the PRO |
+  | --- | ---: | ---: | ---: | ---: |
+  | 40 | 55 (729) | 55 (726) | 78 (515) | 78 (515) |
+  | 500 | 293 (1,707) | 373 (1,339) | 338 (1,479) | 413 (1,209) |
+  | 1,000 | 496 (2,017) | 578 (1,729) | 535 (1,868) | 612 (1,634) |
+  | 2,000 | 709 (2,821) | 796 (2,511) | 737 (2,715) | 814 (2,456) |
+  | 2,700 | 1,060 (2,548) | 1,067 (2,529) | 1,088 (2,481) | 1,090 (2,478) |
+  | 4,000 | 1,362 (2,937) | 1,349 (2,966) | 1,403 (2,850) | 1,390 (2,878) |
+  | 8,000 | 1,905 (4,200) | 1,982 (4,036) | 2,001 (3,998) | 2,034 (3,934) |
+  | 16,000 | 3,072 (5,208) | 2,993 (5,346) | 3,198 (5,003) | 3,104 (5,154) |
+  | 32,000 | 5,520 (5,797) | 5,113 (6,259) | 5,713 (5,602) | 5,396 (5,930) |
+  | 60,000 | 9,621 (6,236) | 8,592 (6,983) | 9,945 (6,033) | 9,154 (6,555) |
+
+- Writing, 2.60 map, the same program with 512 and with 448, started in the order 512, 448, 448, 512: one story 148.6 and 149.8 tok/s with 512, 151.9 and
+  151.5 with 448; four together 356.8 and 353.9, 355.9 and 355.6. Three writers beside prompts of 2,000 tokens: 183.5 and 182.6, 190.0 and 192.0 together;
+  the prompt's first token 1,149 ms (1,753 tok/s) and 1,156 ms (1,741 tok/s), 1,015 ms (1,985 tok/s) and 1,011 ms (1,993 tok/s); the
+  longest wait of a writer 304 to 309 ms, 300 to 304 ms. Beside prompts of 500 tokens all are level. The writers' texts are the same.
+- Host tests: all 255 programs in the debug build with the address and undefined-behaviour checkers. The programs that hold the changed code
+  ran in the thread-checker, profile and release builds too (`ds41f_tp_fitq2_program_test`, `ds41f_axes_test`, `ds41f_option_bits_test`,
+  `ds41f_plan_test`, `ds41f_placement_test`; `ds41f_tp_session_fit_test` in the profile and release builds), with three cases of `ds41f_split_program_dump_test` in each
+  (`tp4_fitq2_split_tail`, `tp4_fitq2_multiple`, `tp4_fitq2_1m`). All passed.
+- The rest of `make check`: the lints, the Python tests (without the cases that need a pack on a second disk or the official client library), cppcheck and clang-tidy with no finding, the build without models, the second model's build
+  and the self-test of the GPU checks.
+- Not run: the other host tests in the thread-checker, profile and release builds, the stability runs, and `make card_tests`.
+- The server command of every start here is the one of [BENCHMARK_COMMANDS.md](BENCHMARK_COMMANDS.md) for `tp4_fitq2` and `tp4_fitq2_pro` with the map
+  in question; with 512 it has `--tp_split_least_rows=512` besides.
+
 ## v0.0.25-beta
 
 Built and tested on 31 December 2026. The speed was compared with v0.0.24-beta's on two placements; the version has no
