@@ -62,6 +62,7 @@ struct queued_command {
 /* A step in flight (a pipeline's): its rows, each owner's together in turn order. */
 struct flight {
 	uint64_t submitted_ns;
+	uint32_t pair_first; /* first of two consecutive FULL cuts */
 	uint32_t row_count, owner_count;
 	uint32_t owners[FLIGHT_MOST_OWNERS];
 	uint32_t taken[FLIGHT_MOST_OWNERS]; /* rows, by owner */
@@ -252,6 +253,7 @@ struct inference_engine {
 	 * holds its next one while a decoder is on the lane (the lane's steps then have the cards alone) */
 	uint64_t steps_landed_ns, lane_pause_until_ns;
 	float *constraint_logits; /* a row's, the stepping thread's (scheduler_constraint.c); NULL without row_logits */
+	struct step_front *front; /* optional, borrowed from the eager driver */
 };
 
 /* Product timestamps; zero if the monotonic clock fails. No optional timing hooks. */
@@ -276,6 +278,13 @@ uint32_t engine_burst_rounds(uint32_t rounds, uint32_t share, uint64_t chunk_ns,
 /* Mode 3 only, after admission and the cap beside a writer. */
 void engine_upper_plan(const struct inference_engine *engine,
 		       struct command_cursor *cursor);
+/* The next FULL cut that can run with the first in one submission, or zero. */
+uint32_t engine_pair_second(const struct inference_engine *engine,
+			    const struct command_cursor *cursor,
+			    uint32_t first);
+/* The row limit when filling a BATCH step with prompt rows. */
+uint32_t engine_prompt_batch_limit(const struct inference_engine *engine,
+				   const struct command_cursor *cursor);
 /* The full step of a lone cold prompt, or zero to keep its ordinary cut. */
 uint32_t engine_cold_chunk_rows(const struct inference_engine *engine,
 				const struct command_cursor *cursor,

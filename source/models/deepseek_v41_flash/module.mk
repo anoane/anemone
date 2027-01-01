@@ -36,10 +36,13 @@ REGISTER_CHECKED_INSTANCES += attention_(groups|projection)
 NATIVE_KERNEL_SOURCES += source/models/deepseek_v41_flash/hyper_connection/ds41f_shared_join.cu
 REGISTER_CHECKED_INSTANCES += expert_shared_join
 WIDE_SLICE_INSTANCES += attention_groups
+REQUIRED_TRAPS_ds41f_index_scan := ds41f_index_ring_entry
+REQUIRED_TRAPS_ds41f_index_scan_native := ds41f_index_ring_entry
 REQUIRED_TRAPS_ds41f_draft_share := draft_share_wait
 REQUIRED_TRAPS_ds41f_sum_card := sum_wait sum_arrive
 # the TP exchange instance (tensor_parallel/ds41f_tp_exchange.cu): its body's required traps
 REQUIRED_TRAPS_ds41f_tp_exchange = $(TP_EXCHANGE_REQUIRED_TRAPS)
+SM_80_ONLY_KERNEL_SOURCES += source/models/deepseek_v41_flash/tensor_parallel/ds41f_tp_row_fold.cu
 # the relaxed trunk instance (linear/ds41f_trunk_relaxed.cu) uses class 80's operands, as its body
 SM_80_ONLY_KERNEL_SOURCES += source/models/deepseek_v41_flash/linear/ds41f_trunk_relaxed.cu
 SM_80_ONLY_KERNEL_SOURCES += source/models/deepseek_v41_flash/linear/ds41f_prefill_math.cu

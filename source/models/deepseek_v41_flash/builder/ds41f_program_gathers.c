@@ -39,7 +39,7 @@
 #include "models/deepseek_v41_flash/hyper_connection/ds41f_hyper_connection.h"
 #include "engine/library/tensor_parallel/peer_row_copy.h"
 #include "models/deepseek_v41_flash/indexer/ds41f_index_scan.h"
-#include "models/deepseek_v41_flash/indexer/ds41f_index_share_records.h"
+#include "models/deepseek_v41_flash/indexer/ds41f_index_share.h"
 #include "models/deepseek_v41_flash/vision/ds41f_image_routing.h"
 #include "models/deepseek_v41_flash/moe/ds41f_router.h"
 #include "engine/library/block_scaled_linear/relaxed_linear.h"
@@ -270,10 +270,14 @@ static uint32_t cone_first_row(const struct ds41f_builder *b, uint32_t layer)
 	if (b->tp_description == NULL || b->tensor_layer == NULL ||
 	    b->made->program.kind != PROGRAM_FULL ||
 	    layer < DS41F_DECODER_FIRST_LAYER || layer >= DS41F_LAYERS ||
+	    b->made->program.pair_first != 0 ||
 	    b->program_rows < STEP_FULL_GRANULE_ROWS ||
 	    b->program_rows % STEP_FULL_GRANULE_ROWS != 0 ||
 	    b->half_view_first == 0)
 		return 0;
+	if (b->made->program.guarded.layers != 0)
+		return program_cone_first(b->made->program.guarded,
+					  layer - DS41F_DECODER_FIRST_LAYER);
 	const uint32_t behind =
 		b->tp_description->stages[b->card]->description.full_cone_behind;
 	if (behind == 0)
@@ -1193,17 +1197,52 @@ MUST_CHECK result_status ds41f_index_share_gather(struct ds41f_builder *b,
 				      ds41f_index_share_bank_bytes(row_bytes));
 }
 
-/* key shares: the cards' picks of eight rows, card after card a stride apart from the picks' start on, to every card,
- * in place, by the lossless ring in their own bank: as ds41f_index_share_gather */
-MUST_CHECK result_status ds41f_key_picks_gather(struct ds41f_builder *b)
+/* The picks and their in-place gather share one launch. Keep the eight-row bank and its stride across programs. */
+MUST_CHECK result_status
+ds41f_key_picks_gather(struct ds41f_builder *b,
+		       const struct ds41f_index_share_description *own)
 {
 	const struct ds41f_tp2_layer_plan *const tensor = b->tensor_layer;
 	const struct linear_range picks = {
 		tensor->key_picks,
 		DS41F_KEY_SHARES * ds41f_key_picks_stride(LINEAR_MAXIMUM_ROWS)
 	};
-	return share_ring_put(b, picks, tensor->key_picks_bank,
-			      ds41f_key_picks_bank_bytes());
+	const struct exact_ring_description ring = {
+		.input = picks,
+		.output = picks,
+		.bank = { tensor->key_picks_bank,
+			  ds41f_key_picks_bank_bytes() },
+		.region_offset = tensor->index_share_region_offset,
+		.peer_table_offset = tensor->index_share_peer_table_offset,
+		.deadline_cycles = DS41F_TP2_DEADLINE_CYCLES,
+		.byte_count = (uint32_t)picks.byte_count,
+		.vectors = 1u,
+		.rank = tensor->rank,
+		.mode = EXACT_RING_GATHER
+	};
+	if (own->row_count > LINEAR_MAXIMUM_ROWS ||
+	    own->key_share != tensor->rank + 1u ||
+	    own->share_stride != ds41f_key_picks_stride(LINEAR_MAXIMUM_ROWS) ||
+	    own->picks.byte_offset != picks.byte_offset ||
+	    b->scan.ring == BACKEND_NO_KERNEL)
+		return STATUS_INVALID_ARGUMENT;
+	struct kernel_launch launch;
+	struct ds41f_index_ring_arguments arguments;
+	result_status status =
+		ds41f_index_picks_prepare(own, b->arena, &b->scan, &launch);
+	if (status != DS41F_OK)
+		return status;
+	memcpy(&arguments.picks, launch.argument, sizeof(arguments.picks));
+	status = exact_ring_prepare(&ring, b->arena, b->exact_ring_kernel,
+				    &launch);
+	if (status != DS41F_OK)
+		return status;
+	memcpy(&arguments.ring, launch.argument, sizeof(arguments.ring));
+	prepare_launch_fill(&launch, b->scan.ring,
+			    own->row_count * DS41F_INDEX_RING_PARTS, 1u,
+			    DS41F_INDEX_SHARE_THREADS, 0, &arguments,
+			    sizeof(arguments));
+	return ds41f_put(b, &launch);
 }
 
 /* A gather's part of units (slabs, rows) the rank computes: its first and count. A quarter each; gather_balance: the

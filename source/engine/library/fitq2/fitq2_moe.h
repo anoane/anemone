@@ -64,6 +64,7 @@ struct fitq2_moe_description {
 	float step_floor; /* fitq2_moe_step_floor of the layer's norm */
 	bool short_tiles; /* a prompt tile's live groups on class 80 */
 	bool slice_kernels; /* dedicated kernels of a tensor split */
+	bool vector_down; /* held down with four FP32 outputs per store */
 	bool is_plain; /* the plain launches alone, the reference of the fast ones */
 	bool has_wide_step; /* a chunk's fast launches with a wide step's products where it takes the call
 				  (fitq2_chunk_records.h) */

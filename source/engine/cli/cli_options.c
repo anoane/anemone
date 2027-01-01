@@ -80,8 +80,7 @@
 #define PREFILL_CONE_SKIP_MOST \
 	3u /* --prefill_cone_skip's modes (front_end_seam.h) */
 #define THIN_TAIL_AUTO \
-	UINT32_MAX /* --prefill_thin_tail not given: 1 with the tail program and no BATCH (a BATCH step
-				    takes the rows short of a 64-row chunk with the row of logits in one; EVIDENCE) */
+	UINT32_MAX /* THIN here, optional larger BATCH programs after fitting the sessions */
 #define LADDER_FINE_AUTO \
 	UINT32_MAX /* --prefill_ladder_fine not given: 1 with TAIL_LONG_WIDE_ROWS or more, no BATCH */
 #define TAIL_ROWS_AUTO \
@@ -334,6 +333,7 @@ uint32_t engram_ahead =
 	1; /* TP host gathers of the next prompt chunk while the one before it runs */
 uint32_t prefill_cone_skip =
 	1; /* full steps' rows past their cone: no core or routed experts (scheduler.c) */
+uint32_t prefill_pairs = MODEL_DEFAULT_AUTO;
 uint32_t prefill_tail_rows =
 	TAIL_ROWS_AUTO; /* the 64-row tail chunks two a step, their forms (scheduler.c) */
 static bool tail_rows_given; /* the command gives --prefill_tail_rows */
@@ -345,13 +345,14 @@ uint32_t prefill_ladder_fine =
 							   1,024 and 1,536; ri07 / gsi10: identical, cold prefill
 							   +0.8%, ~200 MiB a card of programs) */
 uint32_t prefill_ladder_1536 =
-	1; /* a ladder above the model's 1,536-row rung takes a program of that many rows too
+	MODEL_DEFAULT_AUTO; /* a ladder above the model's 1,536-row rung takes a program of that many rows too
 					    (ri06: identical, a 1,905-token prompt -84 ms) */
 uint32_t prefill_ladder_halves; /* half of every size whose next one is a quarter of it: shared chunks take a prompt's
 				 * end in fewer of them (scheduler_flights.c) */
 uint32_t prefill_front_tail =
 	FRONT_TAIL_AUTO; /* with the tail program: a wide one for the front region's tail
 							   too (by default where the tail program applies) */
+bool batch_tail_optional;
 uint32_t prefill_thin_tail =
 	THIN_TAIL_AUTO; /* the tail's rows short of a 64-row chunk in one full step,
 							thin steps' forms (by default with the tail program, THIN) */
@@ -692,7 +693,7 @@ struct engine_option_values engine_values(void)
 		.prefill_cone_skip = prefill_cone_skip,
 		.prefill_prefix_stable = prefill_prefix_stable,
 		.prefill_tail_rows = prefill_tail_rows,
-		.prefill_thin_tail = prefill_thin_tail,
+		.prefill_thin_tail = prefill_thin_tail == 1u,
 		.session_slots_max = session_slots_max,
 		.session_savings = session_savings,
 		.session_directory_given = session_directory != NULL,
@@ -719,6 +720,39 @@ uint32_t tail_rows_resolved(void)
 							MODEL_DEFAULT_AUTO };
 	model_options()->scheduling_defaults(&values, &scheduling);
 	return scheduling.prefill_tail_rows;
+}
+
+/* Resolve after knob_defaults sets split overlap, and again if the fit
+ * ladder changes the width. The parse-time recipe can still change. */
+uint32_t cold_batch_slots(bool *pairs_only)
+{
+	if (pairs_only != NULL)
+		*pairs_only = false;
+	if (card_memory_kept_free_mib != 0 || prefill_shared_chunks == 1u ||
+	    prefill_chunk_rows != 0 ||
+	    prefill_tail_rows != model_descriptor()->exact.tail_most_rows ||
+	    prefill_cone_skip == 0 || prefill_cone == 0 || step_graphs != 1u)
+		return 0;
+	const struct engine_option_values values = engine_values();
+	struct engine_scheduling scheduling = { .prefill_tail_rows =
+							prefill_tail_rows };
+	model_options()->scheduling_defaults(&values, &scheduling);
+	if (scheduling.cold_wide_map) {
+		const struct model_split_support *const split =
+			&model_options()->splits[execution_placement];
+		if (pack == NULL || split->wide_map == NULL)
+			return 0;
+		if (!split->wide_map(pack)) {
+			/* The ordinary four-slot start passed with the pairs
+			 * alone. The 1,536 guard keeps its explicit switch. */
+			if (prefill_join_tail != 0)
+				return 0;
+			if (pairs_only != NULL)
+				*pairs_only = true;
+			return BATCH_TAIL_SLOTS;
+		}
+	}
+	return scheduling.cold_slots;
 }
 
 void model_chosen_resolve(int count, char **values)
@@ -1455,12 +1489,14 @@ bool parse_arguments_table(int argument_count, char **arguments, FILE *table)
 		{ "--prefill_cone_skip=", &prefill_cone_skip, 0,
 		  PREFILL_CONE_SKIP_MOST, 1,
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
+		{ "--prefill_pairs=", &prefill_pairs, 0, 1, 1, TAKEN_BY_SERVE },
 		{ "--prefill_tail_rows=", &prefill_tail_rows, 0,
 		  descriptor->exact.tail_most_rows, 1,
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--prefill_ladder_1024=", &prefill_ladder_1024, 0, 1, 1,
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
-		{ "--prefill_ladder_1536=", &prefill_ladder_1536, 0, 1, 1,
+		{ "--prefill_ladder_1536=", &prefill_ladder_1536, 0,
+		  PREFILL_LADDER_GUARDED, 1,
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--prefill_ladder_fine=", &prefill_ladder_fine, 0, 1, 1,
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
@@ -1468,8 +1504,8 @@ bool parse_arguments_table(int argument_count, char **arguments, FILE *table)
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--prefill_front_tail=", &prefill_front_tail, 0,
 		  FRONT_TAIL_ALL, 1, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
-		{ "--prefill_thin_tail=", &prefill_thin_tail, 0, 1, 1,
-		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
+		{ "--prefill_thin_tail=", &prefill_thin_tail, 0,
+		  PREFILL_BATCH_TAIL, 1, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--prefix_reuse=", &prefix_reuse, 0, 1, 1, TAKEN_BY_SERVE },
 		{ "--prefix_reuse_tokens=", &prefix_reuse_tokens, 0,
 		  descriptor->context_most, 1, TAKEN_BY_SERVE },
@@ -2074,6 +2110,13 @@ bool parse_arguments_table(int argument_count, char **arguments, FILE *table)
 	if (prefill_order == PREFILL_ORDER_AUTO)
 		prefill_order = selected_combination ? PREFILL_ORDER_SHORTEST :
 						       0u;
+	const bool batch_tail =
+		execution_placement == GPU_SPLIT_TP4_FITQ2 && bounded_batch &&
+		speculative == SPECULATIVE_DEVICE && prefill_join_tail == 0 &&
+		prefill_prefix_stable == 0;
+	batch_tail_optional = prefill_thin_tail == THIN_TAIL_AUTO &&
+			      batch_tail && prefill_tail_rows != 0 &&
+			      prefill_shared_chunks != 1u;
 	if (prefill_thin_tail == THIN_TAIL_AUTO)
 		prefill_thin_tail =
 			prefill_tail_rows != 0 && batch_rows[0] == 0 ? 1u : 0u;
@@ -2206,6 +2249,13 @@ bool parse_arguments_table(int argument_count, char **arguments, FILE *table)
 			   prefill_decode_rows > wide_rows),
 		  "--prefill_chunk_rows and --prefill_decode_rows",
 		  "whole full-cone granules up to --wide_rows, with --chunks_in_flight=1 and --prefill_fast_plan=0" },
+		{ prefill_pairs == 1u &&
+			  (!batch_tail || prefill_shared_chunks == 1u ||
+			   prefill_chunk_rows != 0 ||
+			   prefill_tail_rows !=
+				   descriptor->exact.tail_most_rows),
+		  "--prefill_pairs",
+		  "needs TP4_FITQ2 BATCH, separate uncapped chunks and the 448-row tail" },
 		{ prefill_tail_rows != 0 &&
 			  ((prefill_tail_rows != descriptor->exact.tail_rows &&
 			    prefill_tail_rows !=
@@ -2218,6 +2268,22 @@ bool parse_arguments_table(int argument_count, char **arguments, FILE *table)
 		  "steps, --wide_rows of 1024 or more, --exl3_tc_moe=1 and --tp_trunk_mma=1)" },
 		{ prefill_front_tail != 0 && prefill_tail_rows == 0,
 		  "--prefill_front_tail", "needs --prefill_tail_rows" },
+		{ prefill_ladder_1536 == PREFILL_LADDER_GUARDED &&
+			  (!batch_tail ||
+			   (wide_rows != AXIS_BATCH_WIDE_ROWS &&
+			    !large_front()) ||
+			   prefill_tail_rows !=
+				   descriptor->exact.tail_most_rows ||
+			   prefill_shared_chunks == 1u ||
+			   prefill_cone_skip == 0 || prefill_cone == 0),
+		  "--prefill_ladder_1536=2",
+		  "needs TP4_FITQ2 BATCH, 2048 or 4096 wide rows, 448 tail rows and the exact cone" },
+		{ prefill_thin_tail == PREFILL_BATCH_TAIL &&
+			  (!batch_tail || session_slots_max ||
+			   (session_slots != 1u &&
+			    session_slots != BATCH_TAIL_SLOTS)),
+		  "--prefill_thin_tail=2",
+		  "needs TP4_FITQ2 BATCH, one or four explicit slots, device drafts and the exact plan" },
 		{ prefill_thin_tail != 0 && prefill_tail_rows == 0,
 		  "--prefill_thin_tail", "needs --prefill_tail_rows" }
 	};

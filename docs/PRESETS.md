@@ -38,9 +38,9 @@ larger one is closer to the original weights and leaves room for fewer sessions.
 
 | Map | Preset | Sessions of 1M | Rows a prompt chunk, alone / beside users | Free on the fullest card, MiB |
 | --- | --- | ---: | ---: | ---: |
-| 2.60 | `tp4_fitq2` | 4 | 2,048 / 1,024 | 1,222 |
+| 2.60 | `tp4_fitq2` | 4 | 2,048 / 1,024 | 979\* |
 | 2.60 | `tp4_fitq2_fast` | 4 | 4,096 / 1,024 | 478 |
-| 2.60 | `tp4_fitq2_pro` | 4 | 4,096 / 1,024 | 664 |
+| 2.60 | `tp4_fitq2_pro` | 4 | 4,096 / 1,024 | 383\* |
 | 2.60 | `tp4_fitq2_pro_fast` | 4 | 4,096 / 1,024 | 472 |
 | 2.60 | `pp4_fitq2` | 10 | 1,024 | 476 |
 | 2.60 | `pp4_fitq2_fast` | 9 | 2,048 | 1,216 |
@@ -48,7 +48,7 @@ larger one is closer to the original weights and leaves room for fewer sessions.
 | 2.60 | `pp5_fitq2` | 18 | 1,024 | 1,050 |
 | 2.60 | `pp5_fitq2_fast` | 18 | 2,048 | 454 |
 | 2.60 | `pp5_fitq2_long` | 11 | 2,048 | 2,126 |
-| 3.25 | `tp4_fitq2` | 1 | 2,048 | 736 |
+| 3.25 | `tp4_fitq2` | 1 | 2,048 | 401\* |
 | 3.25 | `tp4_fitq2_fast` | 1 | 2,048 | 616 |
 | 3.25 | `tp4_fitq2_pro` | 1 | 2,048 | 740 |
 | 3.25 | `tp4_fitq2_pro_fast` | 1 | 2,048 | 628 |
@@ -58,6 +58,8 @@ larger one is closer to the original weights and leaves room for fewer sessions.
 | 3.25 | `pp5_fitq2` | 16 | 1,024 | 550 |
 | 3.25 | `pp5_fitq2_fast` | 15 | 2,048 | 1,792 |
 | 3.25 | `pp5_fitq2_long` | 8 | 2,048 | 2,068 |
+
+\* v0.0.27-beta, 1 January 2027, from the server's own log after its step graphs, which reads 17 to 19 MiB less than the way the other rows were read. These starts take the overlapping small steps of short prompts.
 
 <details>
 <summary>Setup: 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W; with the PRO and on PP5 also 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, PCIe Gen5 x16), limited to 400 W. Full commands, profiles, environment</summary>
@@ -198,23 +200,23 @@ What it gives and what it costs, usual -> fast:
 
 | Map | Split | First token of 2,000 tokens, ms (tok/s) | of 8,000 | of 60,000 | One user writes a story, tok/s | 28 long prompts: KL, same first choice | 54 others: KL, same first choice |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 2.60 | TP4_FITQ2, four cards | 709 (2,821) -> 767 (2,607) | 1,997 (4,005) -> 1,394 (5,740) | 9,724 (6,170) -> 8,041 (7,462) | 151.1 -> 151.2 | 0.0544 -> 0.0549, 92.44 -> 92.86 % | 0.0604 -> 0.0604, 92.11 -> 92.28 % |
-| 2.60 | TP4_FITQ2 with the PRO | 795 (2,516) -> 468 (4,271) | 1,982 (4,037) -> 1,052 (7,603) | 8,603 (6,975) -> 6,054 (9,911) | 151.1 -> 151.7 | 0.0544 -> 0.0554, 92.44 -> 92.66 % | 0.0604 -> 0.0608, 92.11 -> 92.15 % |
+| 2.60 | TP4_FITQ2, four cards | 692 (2,889) -> 662 (3,021) | 1,886 (4,242) -> 1,383 (5,785) | 9,496 (6,319) -> 7,918 (7,578) | 151.1 -> 151.2 | 0.0544 -> 0.0549, 92.44 -> 92.86 % | 0.0604 -> 0.0604, 92.11 -> 92.28 % |
+| 2.60 | TP4_FITQ2 with the PRO | 681 (2,937) -> 463 (4,320) | 1,866 (4,286) -> 1,033 (7,745) | 8,440 (7,109) -> 5,888 (10,191) | 151.1 -> 151.7 | 0.0544 -> 0.0554, 92.44 -> 92.66 % | 0.0604 -> 0.0608, 92.11 -> 92.15 % |
 | 2.60 | PP4_FITQ2 | 780 (2,565) -> 783 (2,554) | 2,196 (3,644) -> 2,067 (3,870) | 13,501 (4,444) -> 11,467 (5,233) | 94.1 -> 94.2 | 0.0546 -> 0.0548, 92.75 -> 92.69 % | 0.0602 -> 0.0614, 92.53 -> 92.19 % |
 | 2.60 | PP4_FITQ2, `_long` | 780 (2,565) -> 737 (2,713) | 2,196 (3,644) -> 1,470 (5,444) | 13,501 (4,444) -> 5,917 (10,140) | 94.1 -> 92.3 | 0.0546 -> 0.0548, 92.75 -> 92.69 % | 0.0602 -> 0.0614, 92.53 -> 92.19 % |
 | 2.60 | PP5_FITQ2 | 606 (3,298) -> 627 (3,190) | 1,785 (4,481) -> 1,743 (4,590) | 10,141 (5,916) -> 8,886 (6,752) | 106.8 -> 106.9 | 0.0409 -> 0.0415, 93.28 -> 93.00 % | 0.0474 -> 0.0489, 92.95 -> 92.59 % |
 | 2.60 | PP5_FITQ2, `_long` | 606 (3,298) -> 613 (3,262) | 1,785 (4,481) -> 1,512 (5,292) | 10,141 (5,916) -> 6,010 (9,984) | 106.8 -> 114.1 | 0.0409 -> 0.0549, 93.28 -> 92.61 % | 0.0474 -> 0.0617, 92.95 -> 92.02 % |
-| 3.25 | TP4_FITQ2, four cards | 737 (2,715) -> 783 (2,555) | 2,079 (3,847) -> 1,974 (4,053) | 10,024 (5,986) -> 9,062 (6,621) | 140.5 -> 140.7 | 0.0269 -> 0.0273, 95.26 -> 94.70 % | 0.0302 -> 0.0305, 94.48 -> 94.11 % |
-| 3.25 | TP4_FITQ2 with the PRO | 810 (2,468) -> 782 (2,558) | 2,029 (3,942) -> 1,889 (4,236) | 9,150 (6,558) -> 7,551 (7,946) | 140.6 -> 140.7 | 0.0269 -> 0.0272, 95.26 -> 94.78 % | 0.0302 -> 0.0305, 94.48 -> 94.18 % |
+| 3.25 | TP4_FITQ2, four cards | 712 (2,808) -> 701 (2,853) | 1,990 (4,021) -> 1,887 (4,239) | 9,894 (6,064) -> 8,948 (6,705) | 140.5 -> 140.7 | 0.0269 -> 0.0273, 95.26 -> 94.70 % | 0.0302 -> 0.0305, 94.48 -> 94.11 % |
+| 3.25 | TP4_FITQ2 with the PRO | 732 (2,733) -> 702 (2,850) | 1,949 (4,104) -> 1,805 (4,431) | 9,073 (6,613) -> 7,437 (8,067) | 140.6 -> 140.7 | 0.0269 -> 0.0272, 95.26 -> 94.78 % | 0.0302 -> 0.0305, 94.48 -> 94.18 % |
 | 3.25 | PP4_FITQ2 | 779 (2,568) -> 781 (2,560) | 2,117 (3,779) -> 2,025 (3,952) | 11,588 (5,178) -> 10,967 (5,471) | 98.2 -> 98.4 | 0.0290 -> 0.0285, 94.31 -> 94.34 % | 0.0314 -> 0.0322, 94.08 -> 93.99 % |
 | 3.25 | PP4_FITQ2, `_long` | 779 (2,568) -> 830 (2,410) | 2,117 (3,779) -> 1,780 (4,493) | 11,588 (5,178) -> 7,356 (8,157) | 98.2 -> 98.6 | 0.0290 -> 0.0285, 94.31 -> 94.34 % | 0.0314 -> 0.0322, 94.08 -> 93.99 % |
 | 3.25 | PP5_FITQ2 | 595 (3,360) -> 624 (3,206) | 1,805 (4,431) -> 1,774 (4,510) | 10,101 (5,940) -> 8,826 (6,798) | 104.8 -> 104.8 | 0.0289 -> 0.0286, 94.31 -> 94.67 % | 0.0313 -> 0.0323, 93.99 -> 93.99 % |
 | 3.25 | PP5_FITQ2, `_long` | 595 (3,360) -> 648 (3,087) | 1,805 (4,431) -> 1,552 (5,154) | 10,101 (5,940) -> 6,197 (9,683) | 104.8 -> 109.5 | 0.0289 -> 0.0284, 94.31 -> 94.56 % | 0.0313 -> 0.0322, 93.99 -> 93.93 % |
 
-On four cards the usual start now reads some lengths sooner than fast does, because since v0.0.26-beta it runs a prompt's step of
-448 rows in two pieces and fast runs it whole. 2.60 map: 1,000 tokens in 496 ms (2,017 tok/s) against 569 ms (1,758 tok/s), 2,000 in
-709 ms (2,821 tok/s) against 767 ms (2,607 tok/s). 3.25 map: 500 tokens in 338 ms (1,479 tok/s) against 412 ms (1,214 tok/s), 1,000 in
-535 ms (1,868 tok/s) against 601 ms (1,663 tok/s), 2,000 in 737 ms (2,715 tok/s) against 783 ms (2,555 tok/s). From 2,700 tokens on fast is the quicker one.
+On four cards the usual start reads some lengths sooner than fast does, because the overlapping small steps of v0.0.27-beta
+([`--prefill_pairs`](USAGE.md#knob-prefill_pairs), [`--prefill_thin_tail=2`](USAGE.md#knob-prefill_thin_tail)) are not on in these fast starts.
+2.60 map: 40 tokens in 43 ms (926 tok/s) against 55 ms (726 tok/s).
+3.25 map: 40 tokens in 43 ms (933 tok/s) against 78 ms (515 tok/s), 500 tokens in 288 ms (1,738 tok/s) against 335 ms (1,492 tok/s), 1,000 tokens in 498 ms (2,009 tok/s) against 521 ms (1,918 tok/s), 2,700 tokens in 997 ms (2,708 tok/s) against 1,068 ms (2,529 tok/s).
 
 ## Prompts of every length
 
@@ -224,23 +226,26 @@ One prompt alone that the server has not seen before, 1M of context. Millisecond
 
 | Prompt tokens, ms (tok/s) | `tp4_fitq2` | `tp4_fitq2_fast` | `tp4_fitq2_pro` | `tp4_fitq2_pro_fast` | `pp4_fitq2` | `pp4_fitq2_fast` | `pp4_fitq2_long` | `pp5_fitq2` | `pp5_fitq2_fast` | `pp5_fitq2_long` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 40 | 55 (727) | 55 (728) | 55 (726) | 55 (727) | 58 (694) | 57 (698) | 55 (726) | 48 (830) | 48 (837) | 49 (822) |
-| 500 | 293 (1,707) | 225 (2,223) | 375 (1,333) | 225 (2,222) | 370 (1,352) | 371 (1,349) | 348 (1,437) | 294 (1,701) | 294 (1,700) | 286 (1,751) |
-| 1,000 | 496 (2,017) | 569 (1,758) | 576 (1,735) | 298 (3,360) | 642 (1,557) | 645 (1,551) | 610 (1,639) | 489 (2,046) | 490 (2,042) | 503 (1,989) |
-| 2,000 | 709 (2,821) | 767 (2,607) | 795 (2,516) | 468 (4,271) | 780 (2,565) | 783 (2,554) | 737 (2,713) | 606 (3,298) | 627 (3,190) | 613 (3,262) |
-| 2,700 | 1,065 (2,535) | 690 (3,914) | 1,063 (2,540) | 618 (4,370) | 1,024 (2,636) | 927 (2,914) | 849 (3,181) | 802 (3,367) | 768 (3,515) | 764 (3,535) |
-| 4,000 | 1,365 (2,930) | 865 (4,626) | 1,350 (2,963) | 684 (5,849) | 1,474 (2,713) | 1,251 (3,198) | 978 (4,091) | 1,124 (3,559) | 1,042 (3,837) | 957 (4,182) |
-| 8,000 | 1,997 (4,005) | 1,394 (5,740) | 1,982 (4,037) | 1,052 (7,603) | 2,196 (3,644) | 2,067 (3,870) | 1,470 (5,444) | 1,785 (4,481) | 1,743 (4,590) | 1,512 (5,292) |
-| 16,000 | 3,161 (5,062) | 2,395 (6,682) | 3,003 (5,328) | 1,930 (8,288) | 3,919 (4,083) | 3,574 (4,476) | 2,457 (6,511) | 3,071 (5,210) | 2,985 (5,361) | 2,534 (6,315) |
-| 32,000 | 5,622 (5,692) | 4,450 (7,191) | 5,122 (6,247) | 3,365 (9,509) | 7,459 (4,290) | 6,432 (4,975) | 3,622 (8,836) | 5,678 (5,636) | 5,128 (6,240) | 3,697 (8,655) |
-| 60,000 | 9,724 (6,170) | 8,041 (7,462) | 8,603 (6,975) | 6,054 (9,911) | 13,501 (4,444) | 11,467 (5,233) | 5,917 (10,140) | 10,141 (5,916) | 8,886 (6,752) | 6,010 (9,984) |
+| 40 | 43 (926) | 55 (726) | 43 (931) | 55 (729) | 58 (694) | 57 (698) | 55 (726) | 48 (830) | 48 (837) | 49 (822) |
+| 500 | 267 (1,876) | 213 (2,351) | 266 (1,881) | 213 (2,350) | 370 (1,352) | 371 (1,349) | 348 (1,437) | 294 (1,701) | 294 (1,700) | 286 (1,751) |
+| 1,000 | 461 (2,171) | 464 (2,156) | 460 (2,175) | 297 (3,367) | 642 (1,557) | 645 (1,551) | 610 (1,639) | 489 (2,046) | 490 (2,042) | 503 (1,989) |
+| 2,000 | 692 (2,889) | 662 (3,021) | 681 (2,937) | 463 (4,320) | 780 (2,565) | 783 (2,554) | 737 (2,713) | 606 (3,298) | 627 (3,190) | 613 (3,262) |
+| 2,700 | 972 (2,778) | 694 (3,892) | 964 (2,801) | 618 (4,372) | 1,024 (2,636) | 927 (2,914) | 849 (3,181) | 802 (3,367) | 768 (3,515) | 764 (3,535) |
+| 4,000 | 1,353 (2,955) | 867 (4,615) | 1,335 (2,997) | 674 (5,938) | 1,474 (2,713) | 1,251 (3,198) | 978 (4,091) | 1,124 (3,559) | 1,042 (3,837) | 957 (4,182) |
+| 8,000 | 1,886 (4,242) | 1,383 (5,785) | 1,866 (4,286) | 1,033 (7,745) | 2,196 (3,644) | 2,067 (3,870) | 1,470 (5,444) | 1,785 (4,481) | 1,743 (4,590) | 1,512 (5,292) |
+| 16,000 | 3,033 (5,275) | 2,372 (6,744) | 2,877 (5,561) | 1,894 (8,447) | 3,919 (4,083) | 3,574 (4,476) | 2,457 (6,511) | 3,071 (5,210) | 2,985 (5,361) | 2,534 (6,315) |
+| 32,000 | 5,447 (5,875) | 4,370 (7,323) | 4,982 (6,423) | 3,294 (9,715) | 7,459 (4,290) | 6,432 (4,975) | 3,622 (8,836) | 5,678 (5,636) | 5,128 (6,240) | 3,697 (8,655) |
+| 60,000 | 9,496 (6,319) | 7,918 (7,578) | 8,440 (7,109) | 5,888 (10,191) | 13,501 (4,444) | 11,467 (5,233) | 5,917 (10,140) | 10,141 (5,916) | 8,886 (6,752) | 6,010 (9,984) |
+
+With `--prefill_row_owners=1` TP4_FITQ2 reads long prompts sooner, with the same answers: 8,000 tokens in 1,732 ms (4,618 tok/s), 16,000 in 2,429 ms (6,587 tok/s), 32,000 in
+3,944 ms (8,113 tok/s), 60,000 in 6,478 ms (9,262 tok/s). Short ones take longer with it ([when to use it](models/deepseek_v41_flash/SERVING.md#knob-prefill_row_owners)).
 
 <details>
 <summary>Setup: 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W; with the PRO and on PP5 also 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, PCIe Gen5 x16), limited to 400 W. Full commands, profiles, environment</summary>
 
 - **Cards:** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W; with the PRO and on PP5 also 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, PCIe Gen5 x16), limited to 400 W
 - **Host:** AMD EPYC 9J14 (96 cores), 503 GiB RAM, driver 615.71.09, CUDA 13.5.37
-- **Anemone:** v0.0.24-beta, SHA-256 `be38aacd…`, 1,048,576 tokens a session. Environment: `CUDA_DEVICE_ORDER=PCI_BUS_ID`. The engine reads no environment variable for its settings. TP4_FITQ2 on four cards at 500, 1,000 and 2,000 tokens: v0.0.26-beta, SHA-256 `a98d3d76…`, 1 January 2027, same commands; their profile has `--tp_split_least_rows=448`.
+- **Anemone:** v0.0.24-beta, SHA-256 `be38aacd…`, 1,048,576 tokens a session. Environment: `CUDA_DEVICE_ORDER=PCI_BUS_ID`. The engine reads no environment variable for its settings. The first tokens of TP4_FITQ2, with and without the PRO: v0.0.27-beta, SHA-256 `fdd7d76c…`, 1 January 2027, same commands; the usual starts have `--tp_split_least_rows=448` in place of 512.
 - **Paths:** examples, the rest of a command is as it ran. `/opt/anemone/data_1214` holds `tokenizer.bin` and `original.anemone`, `fitq2` is the 2.60 map
 
 | Preset | Full server command | Profile |
@@ -274,23 +279,23 @@ What each profile sets. A word of the command wins over its profile:
 
 | Prompt tokens, ms (tok/s) | `tp4_fitq2` | `tp4_fitq2_fast` | `tp4_fitq2_pro` | `tp4_fitq2_pro_fast` | `pp4_fitq2` | `pp4_fitq2_fast` | `pp4_fitq2_long` | `pp5_fitq2` | `pp5_fitq2_fast` | `pp5_fitq2_long` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 40 | 77 (517) | 78 (516) | 77 (517) | 77 (517) | 60 (667) | 60 (664) | 64 (627) | 48 (826) | 49 (822) | 53 (757) |
-| 500 | 338 (1,479) | 412 (1,214) | 413 (1,210) | 413 (1,212) | 374 (1,336) | 375 (1,335) | 390 (1,281) | 298 (1,680) | 299 (1,671) | 309 (1,620) |
-| 1,000 | 535 (1,868) | 601 (1,663) | 610 (1,641) | 601 (1,664) | 642 (1,559) | 643 (1,554) | 694 (1,441) | 500 (2,000) | 501 (1,995) | 528 (1,893) |
-| 2,000 | 737 (2,715) | 783 (2,555) | 810 (2,468) | 782 (2,558) | 779 (2,568) | 781 (2,560) | 830 (2,410) | 595 (3,360) | 624 (3,206) | 648 (3,087) |
-| 2,700 | 1,089 (2,479) | 1,071 (2,521) | 1,092 (2,472) | 1,072 (2,519) | 953 (2,832) | 920 (2,933) | 931 (2,900) | 801 (3,370) | 768 (3,514) | 790 (3,419) |
-| 4,000 | 1,403 (2,852) | 1,364 (2,932) | 1,390 (2,878) | 1,338 (2,989) | 1,296 (3,087) | 1,252 (3,195) | 1,159 (3,452) | 1,142 (3,502) | 1,074 (3,723) | 993 (4,029) |
-| 8,000 | 2,079 (3,847) | 1,974 (4,053) | 2,029 (3,942) | 1,889 (4,236) | 2,117 (3,779) | 2,025 (3,952) | 1,780 (4,493) | 1,805 (4,431) | 1,774 (4,510) | 1,552 (5,154) |
-| 16,000 | 3,280 (4,878) | 3,036 (5,270) | 3,101 (5,160) | 2,729 (5,862) | 3,651 (4,383) | 3,464 (4,619) | 2,695 (5,937) | 3,071 (5,210) | 3,003 (5,327) | 2,608 (6,134) |
-| 32,000 | 5,796 (5,521) | 5,305 (6,032) | 5,393 (5,933) | 4,570 (7,002) | 6,527 (4,903) | 6,168 (5,188) | 4,398 (7,276) | 5,651 (5,663) | 5,113 (6,259) | 3,819 (8,380) |
-| 60,000 | 10,024 (5,986) | 9,062 (6,621) | 9,150 (6,558) | 7,551 (7,946) | 11,588 (5,178) | 10,967 (5,471) | 7,356 (8,157) | 10,101 (5,940) | 8,826 (6,798) | 6,197 (9,683) |
+| 40 | 43 (933) | 78 (515) | 78 (516) | 77 (517) | 60 (667) | 60 (664) | 64 (627) | 48 (826) | 49 (822) | 53 (757) |
+| 500 | 288 (1,738) | 335 (1,492) | 335 (1,492) | 334 (1,499) | 374 (1,336) | 375 (1,335) | 390 (1,281) | 298 (1,680) | 299 (1,671) | 309 (1,620) |
+| 1,000 | 498 (2,009) | 521 (1,918) | 532 (1,879) | 523 (1,914) | 642 (1,559) | 643 (1,554) | 694 (1,441) | 500 (2,000) | 501 (1,995) | 528 (1,893) |
+| 2,000 | 712 (2,808) | 701 (2,853) | 732 (2,733) | 702 (2,850) | 779 (2,568) | 781 (2,560) | 830 (2,410) | 595 (3,360) | 624 (3,206) | 648 (3,087) |
+| 2,700 | 997 (2,708) | 1,068 (2,529) | 1,088 (2,482) | 1,069 (2,525) | 953 (2,832) | 920 (2,933) | 931 (2,900) | 801 (3,370) | 768 (3,514) | 790 (3,419) |
+| 4,000 | 1,401 (2,855) | 1,363 (2,936) | 1,383 (2,893) | 1,337 (2,991) | 1,296 (3,087) | 1,252 (3,195) | 1,159 (3,452) | 1,142 (3,502) | 1,074 (3,723) | 993 (4,029) |
+| 8,000 | 1,990 (4,021) | 1,887 (4,239) | 1,949 (4,104) | 1,805 (4,431) | 2,117 (3,779) | 2,025 (3,952) | 1,780 (4,493) | 1,805 (4,431) | 1,774 (4,510) | 1,552 (5,154) |
+| 16,000 | 3,182 (5,029) | 2,949 (5,426) | 3,020 (5,298) | 2,644 (6,051) | 3,651 (4,383) | 3,464 (4,619) | 2,695 (5,937) | 3,071 (5,210) | 3,003 (5,327) | 2,608 (6,134) |
+| 32,000 | 5,688 (5,626) | 5,207 (6,145) | 5,305 (6,032) | 4,477 (7,147) | 6,527 (4,903) | 6,168 (5,188) | 4,398 (7,276) | 5,651 (5,663) | 5,113 (6,259) | 3,819 (8,380) |
+| 60,000 | 9,894 (6,064) | 8,948 (6,705) | 9,073 (6,613) | 7,437 (8,067) | 11,588 (5,178) | 10,967 (5,471) | 7,356 (8,157) | 10,101 (5,940) | 8,826 (6,798) | 6,197 (9,683) |
 
 <details>
 <summary>Setup: 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W; with the PRO and on PP5 also 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, PCIe Gen5 x16), limited to 400 W. Full commands, profiles, environment</summary>
 
 - **Cards:** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W; with the PRO and on PP5 also 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, PCIe Gen5 x16), limited to 400 W
 - **Host:** AMD EPYC 9J14 (96 cores), 503 GiB RAM, driver 615.71.09, CUDA 13.5.37
-- **Anemone:** v0.0.24-beta, SHA-256 `be38aacd…`, 1,048,576 tokens a session. Environment: `CUDA_DEVICE_ORDER=PCI_BUS_ID`. The engine reads no environment variable for its settings. TP4_FITQ2 on four cards at 500, 1,000 and 2,000 tokens: v0.0.26-beta, SHA-256 `a98d3d76…`, 1 January 2027, same commands; their profile has `--tp_split_least_rows=448`.
+- **Anemone:** v0.0.24-beta, SHA-256 `be38aacd…`, 1,048,576 tokens a session. Environment: `CUDA_DEVICE_ORDER=PCI_BUS_ID`. The engine reads no environment variable for its settings. The first tokens of TP4_FITQ2, with and without the PRO: v0.0.27-beta, SHA-256 `fdd7d76c…`, 1 January 2027, same commands; the usual starts have `--tp_split_least_rows=448` in place of 512.
 - **Paths:** examples, the rest of a command is as it ran. `/opt/anemone/data_1214` holds `tokenizer.bin` and `original.anemone`, `fitq2_325` the 3.25 map
 
 | Preset | Full server command | Profile |
@@ -875,8 +880,8 @@ on the cards. The n-gram tables were in memory.
 - **Prompts of every length:** pieces of text no server had read, kept prefixes off, temperature 0, three prompts a
   length in each of two starts of the server. A figure is the mean of the two starts' medians; the two lie at most 3.0 % apart.
 - In brackets, the prompt's tokens a second are its own tokens divided by the wait for its first token. The "60K" prompt beside writers has 60,298 tokens in the first round and 62,167 in the second; its rate uses their mean.
-- **Of v0.0.26-beta,** SHA-256 `a98d3d76...`, on 1 January 2027: `tp4_fitq2` at 500, 1,000 and 2,000 tokens, with the same client, texts,
-  commands and number of starts.
+- **Of v0.0.27-beta,** SHA-256 `fdd7d76c...`, on 1 January 2027: the first tokens of `tp4_fitq2`, `_fast`, `_pro` and `_pro_fast` at all ten lengths,
+  with the same client, texts, commands and number of starts.
 - **Writing:** temperature 0, two starts, three for `tp4_fitq2` with the 2.60 map, one for the `_long` scripts. A story and a program have 256 tokens, the explanation
   400. The prompts of 2K, 8K and 60K tokens in the README come from this client; its texts and counts differ from the ones above.
 - **MIA and Fraser:** one start each. The clients ask for temperature 0.

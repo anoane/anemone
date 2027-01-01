@@ -52,6 +52,18 @@
 
 #include "models/deepseek_v41_flash/builder/ds41f_builder.h"
 #include "ds41f_sum_card.h"
+#include "ds41f_tp_row_front.h"
+
+/* One lower layer of a front (ds41f_tp_row_run.h) on the card that owns the selected WIDE step's rows,
+ * without its attention, which the caller runs between the two: the mixes of both halves, then their
+ * attention posts, the routed experts on all four cards and the last posts. ds41f_tp_row_record.c reads
+ * its launches from them. UNSUPPORTED for another step, exchange or arithmetic. */
+MUST_CHECK result_status ds41f_tp_row_mix(struct ds41f_builder *b,
+					  uint32_t layer);
+MUST_CHECK result_status ds41f_tp_row_finish(struct ds41f_builder *b,
+					     uint32_t layer);
+void ds41f_tp_half_select(struct ds41f_builder *b, uint32_t half,
+			  uint32_t chunk_rows);
 
 #define DS41F_TP2_PROGRAM_ROTATION_PAIRS 2u
 #define DS41F_TP2_PROGRAM_FRONT_PAIRS 1u

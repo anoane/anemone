@@ -752,6 +752,30 @@
     "commands": "TAKEN_BY_ALL"
   },
   {
+    "name": "prefill_row_owners",
+    "variable": "&ds41f_prefill_row_owners",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "prefill_row_waits",
+    "variable": "&ds41f_prefill_row_waits",
+    "least": "0",
+    "most": "DS41F_ROW_WAITS_STRIPED",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "prefill_row_heads",
+    "variable": "&ds41f_prefill_row_heads",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
     "name": "tp_embedding_in_host",
     "variable": "&ds41f_tp_embedding_in_host",
     "least": "0",

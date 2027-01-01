@@ -13,6 +13,9 @@
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_program.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_model.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_sum_card.h"
+#include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_row_run.h"
+#include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_row_front.h"
+#include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_row_overlap.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_plan.h"
 #include "models/model_tensor.h"
 #include "models/deepseek_v41_flash/head_offload/ds41f_head.h"
@@ -290,6 +293,10 @@ table_tensor_load(struct model_tensor *tensor,
 	return ds41f_tensor_load((void *)tensor, request);
 }
 
+/* The largest measured graph set took 652 MiB on a rank. The fit has
+ * already deducted the backend reserve from every card. */
+#define COLD_GRAPH_BYTES (656ull << 20u)
+
 static void table_tensor_facts(const struct model_tensor *tensor,
 			       struct model_tensor_facts *facts_out)
 {
@@ -311,6 +318,11 @@ static void table_tensor_facts(const struct model_tensor *tensor,
 		.image_card_free_bytes =
 			model->fit_free_bytes[model->description.image_card]
 	};
+	facts_out->cold_program_room = !model->description.embedding_in_host &&
+				       !model->description.index_key_shares;
+	for (uint32_t card = 0; card < model->canonical->card_count; card++)
+		if (model->fit_free_bytes[card] < COLD_GRAPH_BYTES)
+			facts_out->cold_program_room = false;
 	if (model->sum == NULL || model->stages[0] == NULL)
 		return;
 	_Static_assert(DS41F_SUM_WIDTHS <= MODEL_AUXILIARY_WIDTHS,
@@ -364,16 +376,15 @@ table_tensor_describe_lane(const struct model_tensor *tensor,
 	return status;
 }
 
-MUST_CHECK static result_status
-table_tensor_program_prepare(const struct model_tensor_programs *programs,
-			     const struct backend_operations *backend,
-			     struct device_card *const *cards,
-			     const struct card_description_record *descriptions,
-			     enum program_kind kind, uint32_t row_count,
-			     uint32_t verifiers, bool padded_full,
-			     bool solo_full,
-			     struct execution_program **program_out,
-			     struct step_companion_program *companions_out)
+MUST_CHECK static result_status table_tensor_program_prepare(
+	const struct model_tensor_programs *programs,
+	const struct backend_operations *backend,
+	struct device_card *const *cards,
+	const struct card_description_record *descriptions,
+	enum program_kind kind, uint32_t row_count, uint32_t verifiers,
+	bool padded_full, bool solo_full, bool guarded_full,
+	uint32_t pair_first, struct execution_program **program_out,
+	struct step_companion_program *companions_out)
 {
 	struct ds41f_tp2_program_description description;
 	memcpy(&description, programs->bytes, sizeof(description));
@@ -383,6 +394,11 @@ table_tensor_program_prepare(const struct model_tensor_programs *programs,
 		return STATUS_INVALID_ARGUMENT;
 	if (solo_full && (kind != PROGRAM_FULL || padded_full))
 		return STATUS_INVALID_ARGUMENT;
+	description.guarded_full = guarded_full;
+	if (pair_first != 0 &&
+	    (kind != PROGRAM_FULL || padded_full || solo_full || guarded_full))
+		return STATUS_INVALID_ARGUMENT;
+	description.pair_first = pair_first;
 	description.solo_full = solo_full;
 	description.padded_full = padded_full;
 	return kind == PROGRAM_THIN ?
@@ -413,6 +429,68 @@ MUST_CHECK static result_status table_tensor_image_program_prepare(
 						image_out, &companions);
 }
 
+#define ROW_STAGES (DS41F_CANDIDATE_SOURCE / DS41F_ROW_STAGE_LAYERS)
+_Static_assert(DS41F_ROW_MOVED_ROWS == STEP_FRONT_MOVED_ROWS,
+	       "the scheduler's front from any position is the model's");
+static MUST_CHECK result_status table_front_run(void *context,
+						uint32_t first_position,
+						uint32_t session_slot,
+						uint32_t stage, bool refresh,
+						uint32_t count)
+{
+	return ds41f_tp_row_stage(context, first_position, count, session_slot,
+				  stage, refresh);
+}
+
+static void table_front_destroy(void *context)
+{
+	ds41f_tp_row_destroy(context);
+}
+
+static MUST_CHECK result_status table_front_prepare(
+	const struct model_tensor *tensor,
+	const struct backend_operations *backend,
+	struct device_card *const *cards,
+	const struct card_description_record *descriptions,
+	const struct execution_program *wide, uint64_t wait_limit_nanoseconds,
+	struct step_front_program *program_out)
+{
+	const struct ds41f_tp2_model *const model = (const void *)tensor;
+	if (!model || !model->ready || !model->row_attention ||
+	    wide->row_count != DS41F_TP_SPLIT_MOST_ROWS ||
+	    wide->card_count != DS41F_ROW_OWNERS ||
+	    model->description.split_overlap != DS41F_SPLIT_PIPELINE ||
+	    model->description.split_least_rows > wide->row_count ||
+	    wide->limits.cmp_order != CMP_ORDER_REFERENCE)
+		return STATUS_UNSUPPORTED;
+	struct ds41f_tp_row_run *run = NULL;
+	uint32_t stages = 0, tables = 0;
+	const result_status status =
+		ds41f_tp_row_prepare(model, backend, cards, descriptions, wide,
+				     wait_limit_nanoseconds, &run, &stages);
+	if (status != STATUS_OK)
+		return status;
+	if (!run || stages != ROW_STAGES) {
+		ds41f_tp_row_destroy(run);
+		return STATUS_UNSUPPORTED;
+	}
+	for (uint32_t layer = 0; layer < DS41F_CANDIDATE_SOURCE; layer++)
+		if ((DS41F_ENGRAM_LAYERS & DS41F_BIT(layer)) != 0)
+			tables |= 1u << (layer / DS41F_ROW_STAGE_LAYERS);
+	*program_out =
+		(struct step_front_program){ .wide = wide,
+					     .context = run,
+					     .stages = stages,
+					     .table_stages = tables,
+					     .short_front = true,
+					     .moved_front = true,
+					     .supply = ds41f_tp_row_supply(run),
+					     .interleaved_halves = true,
+					     .run = table_front_run,
+					     .destroy = table_front_destroy };
+	return STATUS_OK;
+}
+
 static const struct model_tensor_operations ds41f_tensor_operations = {
 	.create = table_tensor_create,
 	.destroy = table_tensor_destroy,
@@ -421,6 +499,7 @@ static const struct model_tensor_operations ds41f_tensor_operations = {
 	.describe = table_tensor_describe,
 	.describe_lane = table_tensor_describe_lane,
 	.program_prepare = table_tensor_program_prepare,
+	.front_prepare = table_front_prepare,
 	.image_program_prepare = table_tensor_image_program_prepare,
 };
 

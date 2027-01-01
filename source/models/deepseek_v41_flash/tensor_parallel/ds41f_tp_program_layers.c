@@ -88,7 +88,8 @@ static bool split_applies(const struct ds41f_builder *b, uint32_t layer)
 	       b->made->program.kind != PROGRAM_BATCH &&
 	       b->half_rows > EXL3_TC_MOST_ROWS &&
 	       (b->split_tail || !ds41f_tail_program(b)) &&
-	       b->chunk_rows >= tensor->split_least_rows &&
+	       (b->made->program.pair_first != 0 ||
+		b->chunk_rows >= tensor->split_least_rows) &&
 	       b->chunk_rows - b->half_rows <=
 		       (b->plan->half_scratch ?
 				DS41F_TP_SPLIT_MOST_ROWS :
@@ -98,8 +99,8 @@ static bool split_applies(const struct ds41f_builder *b, uint32_t layer)
 /* Half h of the chunk (rows, slabs, view) for chunk_select, piece_select and slab_select; h ==
  * CHUNK_HALVES: the whole
  * again. */
-static void half_select(struct ds41f_builder *b, uint32_t half,
-			uint32_t chunk_rows)
+void ds41f_tp_half_select(struct ds41f_builder *b, uint32_t half,
+			  uint32_t chunk_rows)
 {
 	b->chunk_first = 0;
 	b->chunk_rows = chunk_rows;
@@ -121,11 +122,12 @@ static void half_select(struct ds41f_builder *b, uint32_t half,
  * (index_gather's copies do not apply) stays out of it: no ring may run beside another exchange. */
 static bool pipelined(const struct ds41f_builder *b, uint32_t layer)
 {
-	return split_applies(b, layer) &&
-	       b->tensor_layer->split_overlap >= DS41F_SPLIT_PIPELINE &&
-	       b->half_rows % DS41F_SPAN_ROWS == 0 &&
+	const struct ds41f_tp2_layer_plan *const tensor = b->tensor_layer;
+	return tensor != NULL &&
+	       tensor->split_overlap >= DS41F_SPLIT_PIPELINE &&
+	       split_applies(b, layer) && b->half_rows % DS41F_SPAN_ROWS == 0 &&
 	       (ds41f_key_share_of(&b->plan->cards[b->card], layer) == 0 ||
-		(b->tensor_layer->chunk_core && ds41f_copies_apply(b)));
+		(tensor->chunk_core && ds41f_copies_apply(b)));
 }
 
 /* Exact original attention deliberately clears tensor_layer: its products and query/core arrays retain all
@@ -401,7 +403,7 @@ MUST_CHECK static result_status split_part(struct ds41f_builder *b,
 					   uint32_t ffn, uint32_t branch)
 {
 	const uint32_t first = b->made->cards[b->card].launch_count;
-	half_select(b, half, chunk_rows);
+	ds41f_tp_half_select(b, half, chunk_rows);
 	result_status status =
 		ffn != 0 ? ds41f_exl3_wide_ffn_phases(b, layer, ffn) :
 		steps == HALF_ATTENTION ?
@@ -587,7 +589,7 @@ MUST_CHECK static result_status split_layer(struct ds41f_builder *b,
 			DS41F_FFN_POST, dead[1] ? LAUNCH_CHAIN : LAUNCH_JOIN));
 		b->ahead_layer[b->card] = status == DS41F_OK ? next + 1u : 0u;
 	}
-	half_select(b, DS41F_CHUNK_HALVES, chunk_rows);
+	ds41f_tp_half_select(b, DS41F_CHUNK_HALVES, chunk_rows);
 	return status;
 }
 
@@ -723,8 +725,24 @@ ds41f_tp2_program_layer_steps(struct ds41f_builder *build, uint32_t layer,
 	if (tensor != NULL && tensor->exact_output_shards &&
 	    !tensor->exact_dense)
 		build->tensor_layer = NULL;
-	const result_status status = tp2_program_layer_steps_inner(
-		build, layer, source, group, front);
+	const bool pair = build->made->program.pair_first != 0;
+	result_status status = pair && !pipelined(build, layer) ?
+				       STATUS_INVALID_ARGUMENT :
+				       DS41F_OK;
+	if (pair && front) {
+		/* Keep the state-producing visit on the same two views as the rest of the layer.
+		 * Both writes precede the scans, which use each row's causal limit. */
+		const uint32_t rows = build->chunk_rows;
+		for (uint32_t half = 0;
+		     half < DS41F_CHUNK_HALVES && status == DS41F_OK; half++) {
+			ds41f_tp_half_select(build, half, rows);
+			status = tp2_program_layer_steps_inner(
+				build, layer, source, group, true);
+		}
+		ds41f_tp_half_select(build, DS41F_CHUNK_HALVES, rows);
+	} else if (status == DS41F_OK)
+		status = tp2_program_layer_steps_inner(build, layer, source,
+						       group, front);
 	build->tensor_layer = tensor;
 	return status;
 }

@@ -53,6 +53,7 @@
 #include "models/deepseek_v41_flash/linear/ds41f_linear_records.h"
 #include "models/deepseek_v41_flash/linear/ds41f_prefill_math_records.h"
 #include "support/host_memory_backend.h"
+#include "models/deepseek_v41_flash/options/ds41f_splits.h"
 #include "models/deepseek_v41_flash/options/ds41f_options.h"
 #include "models/deepseek_v41_flash/support/ds41f_program_fit.h"
 #include "models/deepseek_v41_flash/support/ds41f_test_pack.h"
@@ -603,7 +604,8 @@ static bool is_swapped(uint32_t card, const struct kernel_launch *general,
 /* The program of a kind of so many rows and verifiers (0: as many as its rows are for) by a model, or NULL */
 static struct execution_program *
 step_program_form(struct ds41f_tp2_model *model, enum program_kind kind,
-		  uint32_t rows, uint32_t verifiers, bool solo)
+		  uint32_t rows, uint32_t verifiers, bool solo,
+		  uint32_t pair_first)
 {
 	struct ds41f_tp2_program_description build = { 0 };
 	struct step_companion_program companions = { 0 };
@@ -616,6 +618,7 @@ step_program_form(struct ds41f_tp2_model *model, enum program_kind kind,
 		    STATUS_OK;
 	build.batch_verifiers = verifiers;
 	build.solo_full = solo;
+	build.pair_first = pair_first;
 	build.padded_full = !solo && kind == PROGRAM_FULL &&
 			    (rows > CHUNK_MOST_ROWS ||
 			     (model->sum != NULL &&
@@ -634,7 +637,7 @@ static struct execution_program *step_program(struct ds41f_tp2_model *model,
 					      enum program_kind kind,
 					      uint32_t rows, uint32_t verifiers)
 {
-	return step_program_form(model, kind, rows, verifiers, false);
+	return step_program_form(model, kind, rows, verifiers, false, 0);
 }
 
 /* Only merged upper layers may send signed partials in both directions. */
@@ -1591,6 +1594,11 @@ static void check_sum_plan(struct ds41f_tp2_model *model)
 	model->sum = NULL;
 }
 
+static void check_tail_cut(struct ds41f_tp2_model *model,
+			   const struct execution_program *whole,
+			   const struct execution_program *second);
+static void check_pairs(struct ds41f_tp2_model *model);
+
 static void check_sum_graphs(struct ds41f_tp2_model *model,
 			     struct device_card *extra)
 {
@@ -1640,6 +1648,19 @@ static void check_sum_graphs(struct ds41f_tp2_model *model,
 		}
 	}
 	model->sum = &sum;
+	if (model->description.tail_sets &&
+	    (ds41f_prefill_fast_math == 0 ||
+	     ds41f_prefill_fast_math == DS41F_FAST_FITTED ||
+	     ds41f_prefill_fast_math == DS41F_FAST_ENABLED)) {
+		struct execution_program *const whole =
+			step_program(model, PROGRAM_FULL, TAIL_ROWS, 0);
+		if (whole != NULL)
+			check_tail_cut(model, whole, NULL);
+		check_pairs(model);
+		free(whole);
+		expect(sum.count == 0 && sum.program == NULL, title,
+		       "FULL 448 never posts to the fifth card");
+	}
 	if (rows == DS41F_TP_LARGE_ROWS &&
 	    (ds41f_prefill_fast_math & DS41F_FAST_UPPER) != 0) {
 		struct execution_program *const short_end =
@@ -2382,7 +2403,7 @@ static void check_large_front(void)
 				  CHUNK_MOST_ROWS };
 	for (size_t i = 0; made && i < sizeof(full) / sizeof(full[0]); i++) {
 		struct execution_program *const whole = step_program_form(
-			models[1], PROGRAM_FULL, full[i], 0, true);
+			models[1], PROGRAM_FULL, full[i], 0, true, 0);
 		struct execution_program *const slabs =
 			step_program(models[1], PROGRAM_FULL, full[i], 0);
 		made = whole != NULL && slabs != NULL && !whole->padded_full &&
@@ -2429,18 +2450,50 @@ static void check_large_front(void)
 	pack_close(pack);
 }
 
-/* FULL 448 keeps seven groups per product and sends every partial exactly once. */
+/* Compare both original product counts, the row ranges of every exchange
+ * and its phase. The ordinary 448 has just one unsplit reference. */
 static void check_tail_cut(struct ds41f_tp2_model *model,
-			   const struct execution_program *whole)
+			   const struct execution_program *whole,
+			   const struct execution_program *second)
 {
 	static const char title[] = "--tp_split_least_rows=448";
-	static const uint32_t rows[] = { STEP_FULL_GRANULE_ROWS,
-					 TAIL_ROWS - STEP_FULL_GRANULE_ROWS };
+	const uint32_t first = second != NULL ? whole->row_count : 0u;
+	const uint32_t total = second != NULL ? first + second->row_count :
+						TAIL_ROWS;
+	const uint32_t rows[] = {
+		first != 0 ? first : STEP_FULL_GRANULE_ROWS,
+		total - (first != 0 ? first : STEP_FULL_GRANULE_ROWS)
+	};
 	static const uint32_t phase[] = { 2, 4 };
+	const uint32_t gathers =
+		model->description.index_key_shares ?
+			(uint32_t)__builtin_popcountll(DS41F_KEY_SHARE_LAYERS) *
+				DS41F_HALF_VIEWS :
+			0u;
 	for (uint32_t rank = 0; rank < CARDS; rank++)
 		model->stages[rank]->description.split_least_rows = TAIL_ROWS;
 	struct execution_program *const split =
-		step_program(model, PROGRAM_FULL, TAIL_ROWS, 0);
+		step_program_form(model, PROGRAM_FULL, total, 0, false, first);
+	if (model->sum != NULL && split != NULL) {
+		struct ds41f_sum_card *const saved = model->sum;
+		model->sum = NULL;
+		struct execution_program *const local = step_program_form(
+			model, PROGRAM_FULL, total, 0, false, first);
+		model->sum = saved;
+		for (uint32_t rank = 0; local != NULL && rank < CARDS; rank++) {
+			const struct program_card_record
+				*const left = &split->cards[rank],
+				       *const right = &local->cards[rank];
+			expect(left->launch_count == right->launch_count &&
+				       memcmp(left->launches, right->launches,
+					      left->launch_count *
+						      sizeof(*left->launches)) ==
+					       0,
+			       title,
+			       "same launch records with and without the auxiliary");
+		}
+		free(local);
+	}
 	for (uint32_t rank = 0; rank < CARDS; rank++)
 		model->stages[rank]->description.split_least_rows =
 			SHORT_CHUNK_ROWS;
@@ -2452,23 +2505,34 @@ static void check_tail_cut(struct ds41f_tp2_model *model,
 		const struct program_card_record
 			*const own = &split->cards[rank],
 			       *const old = &whole->cards[rank];
-		const uint32_t slabs = TAIL_ROWS / LINEAR_MAXIMUM_ROWS;
+		const uint32_t slabs = total / LINEAR_MAXIMUM_ROWS;
 		expect(own->view_count == slabs + DS41F_HALF_VIEWS &&
-			       old->view_count == own->view_count &&
+			       split->pair_first == first &&
 			       memcmp(own->views, old->views,
-				      slabs * sizeof(*own->views)) == 0 &&
+				      (whole->row_count / LINEAR_MAXIMUM_ROWS) *
+					      sizeof(*own->views)) == 0 &&
 			       own->views[slabs].first_row == 0 &&
 			       own->views[slabs].row_limit == rows[0] &&
 			       own->views[slabs + 1].first_row == rows[0] &&
 			       own->views[slabs + 1].row_limit == rows[1],
-		       title, "same slabs followed by 256 and 192");
-		uint32_t sums = 0, forks = 0, groups = 0, original = 0;
+		       title, "same leading slabs and both selected views");
+		uint32_t sums = 0, forks = 0, groups = 0, original = 0,
+			 gathered = 0, merged = 0;
 		uint64_t bytes = 0;
 		bool valid = true;
-		for (uint32_t i = 0; i < old->launch_count; i++)
-			if (is_named(rank, &old->launches[i],
-				     TRUNK_MMA_WIDE_KERNEL))
-				original += old->launches[i].grid[1];
+		const struct program_card_record *originals[] = {
+			old, second != NULL ? &second->cards[rank] : NULL
+		};
+		for (uint32_t half = 0;
+		     half < DS41F_HALF_VIEWS && originals[half] != NULL;
+		     half++) {
+			const struct program_card_record *const part =
+				originals[half];
+			for (uint32_t i = 0; i < part->launch_count; i++)
+				if (is_named(rank, &part->launches[i],
+					     TRUNK_MMA_WIDE_KERNEL))
+					original += part->launches[i].grid[1];
+		}
 		for (uint32_t i = 0; i < own->launch_count; i++) {
 			const struct kernel_launch *const launch =
 				&own->launches[i];
@@ -2478,6 +2542,28 @@ static void check_tail_cut(struct ds41f_tp2_model *model,
 				if (copy.destination.address_word_offset !=
 				    EXCHANGE_OWN_ARENA)
 					bytes += copy.byte_count;
+			} else if (is_named(rank, launch,
+					    DS41F_KERNEL_INDEX_MERGE)) {
+				struct ds41f_index_merge_arguments merge;
+				memcpy(&merge, launch->argument, sizeof(merge));
+				const uint32_t half = merged % DS41F_HALF_VIEWS;
+				valid = valid &&
+					launch->grid[0] == rows[half] &&
+					gathered == merged + 1u &&
+					merge.picks_offset ==
+						model->stages[rank]
+								->key_picks
+								.byte_offset +
+							(uint64_t)half *
+								rows[0] *
+								DS41F_INDEX_PICKS_ROW_BYTES &&
+					merge.step_offset ==
+						own->views[slabs + half]
+							.block_offset;
+				merged++;
+			} else if (is_named(rank, launch,
+					    DS41F_KERNEL_INDEX_RING)) {
+				valid = false;
 			} else if (is_named(rank, launch,
 					    TRUNK_MMA_WIDE_KERNEL)) {
 				groups += launch->grid[1];
@@ -2489,6 +2575,20 @@ static void check_tail_cut(struct ds41f_tp2_model *model,
 				const uint32_t layer =
 					sums /
 					(DS41F_HALF_VIEWS * SUMS_PER_LAYER);
+				if (a.layer % DS41F_TP_EXCHANGE_LAYER_PHASES ==
+				    0) {
+					valid = valid &&
+						a.layer ==
+							layer * DS41F_TP_EXCHANGE_LAYER_PHASES &&
+						(DS41F_KEY_SHARE_LAYERS >>
+							 layer &
+						 1u) != 0 &&
+						a.collective.element_count ==
+							rows[half] *
+								DS41F_HIDDEN;
+					gathered++;
+					continue;
+				}
 				valid = valid &&
 					a.layer ==
 						layer * DS41F_TP_EXCHANGE_LAYER_PHASES +
@@ -2499,28 +2599,53 @@ static void check_tail_cut(struct ds41f_tp2_model *model,
 				sums++;
 			}
 		}
-		expect(valid &&
+		const uint64_t pick_bytes =
+			(uint64_t)(gathers / DS41F_HALF_VIEWS) * total *
+			DS41F_INDEX_PICKS_ROW_BYTES * (CARDS - 1u);
+		expect(valid && gathered == gathers && merged == gathers &&
 			       sums == DS41F_LAYERS * SUMS_PER_LAYER *
 					       DS41F_HALF_VIEWS &&
 			       forks == sums - (DS41F_LAYERS -
 						DS41F_DRAFT_FIRST_TAP_LAYER +
 						SUMS_PER_LAYER) &&
 			       groups == original && groups != 0 &&
-			       bytes == (uint64_t)TAIL_ROWS * DS41F_HIDDEN *
-						LINEAR_BFLOAT16_BYTES *
-						DS41F_LAYERS * SUMS_PER_LAYER *
-						(CARDS - 1u) * SUMS_PER_LAYER /
-						CARDS,
+			       bytes == pick_bytes +
+						(uint64_t)total * DS41F_HIDDEN *
+							LINEAR_BFLOAT16_BYTES *
+							DS41F_LAYERS *
+							SUMS_PER_LAYER *
+							(CARDS - 1u) *
+							SUMS_PER_LAYER / CARDS,
 		       title, "whole groups, phases, forks and peer volume");
 	}
 	free(split);
 }
 
+static void check_pairs(struct ds41f_tp2_model *model)
+{
+	static const uint32_t pairs[][DS41F_HALF_VIEWS] = {
+		{ DS41F_TAIL_PROGRAM_ROWS, DS41F_TAIL_PROGRAM_ROWS },
+		{ DS41F_TAIL_PROGRAM_ROWS, STEP_WIDE_LEAST_ROWS },
+		{ STEP_FULL_GRANULE_ROWS, DS41F_TAIL_PROGRAM_ROWS },
+		{ DS41F_TAIL_LONG_ROWS, STEP_WIDE_LEAST_ROWS }
+	};
+	for (size_t pair = 0; pair < sizeof(pairs) / sizeof(pairs[0]); pair++) {
+		struct execution_program *const left =
+			step_program(model, PROGRAM_FULL, pairs[pair][0], 0);
+		struct execution_program *const right =
+			step_program(model, PROGRAM_FULL, pairs[pair][1], 0);
+		if (left != NULL && right != NULL)
+			check_tail_cut(model, left, right);
+		free(right);
+		free(left);
+	}
+}
+
 /* One open per complete serving ladder. Closing between shapes hides
  * exhaustion of the per-card kernel table when BATCH and WIDE coexist. */
 #define KERNEL_RESERVE 32u
-static void check_ladder(uint32_t width, bool hub, uint32_t products,
-			 uint32_t fast, uint32_t shell)
+static void check_ladder_form(uint32_t width, bool hub, uint32_t products,
+			 uint32_t fast, uint32_t shell, bool owners)
 {
 	const char *const title = "TP4_FITQ2 prepared kernels";
 	const struct ds41f_test_model_v41_change change = {
@@ -2530,6 +2655,8 @@ static void check_ladder(uint32_t width, bool hub, uint32_t products,
 	struct ds41f_tp2_model_description d =
 		description_of(DS41F_CONTEXT_MOST, true, true);
 	d.limits.row_capacity = width;
+	d.index_key_shares = width == CHUNK_MOST_ROWS &&
+			     ds41f_prefill_fast_math == 0;
 	d.head_stream = true;
 	d.ring_column_owners = true;
 	d.split_least_rows = SHORT_CHUNK_ROWS;
@@ -2545,6 +2672,11 @@ static void check_ladder(uint32_t width, bool hub, uint32_t products,
 	d.tail_rows = TAIL_ROWS;
 	d.tail_overlay = true;
 	d.tail_sets = true;
+	if (owners) {
+		d.limits.session_capacity = SESSIONS;
+		d.embedding_in_host = true;
+		d.row_replicas = true;
+	}
 	ds41f_step_shell_kernels = shell;
 	ds41f_prompt_products = products;
 	ds41f_fitq2_fast = fast;
@@ -2640,7 +2772,9 @@ static void check_ladder(uint32_t width, bool hub, uint32_t products,
 					  320,
 					  TAIL_ROWS };
 	for (uint32_t full = 0; made && full <= 1u; full++)
-		for (size_t i = full || hub ? 1u : 0u;
+		for (size_t i = full || hub || width < DS41F_TP_LARGE_ROWS ?
+					1u :
+					0u;
 		     made && i < sizeof(sizes) / sizeof(sizes[0]); i++) {
 			struct execution_program *p = step_program(
 				model, full ? PROGRAM_FULL : PROGRAM_WIDE,
@@ -2650,8 +2784,12 @@ static void check_ladder(uint32_t width, bool hub, uint32_t products,
 				(void)printf("ladder failed full=%u rows=%u\n",
 					     full, sizes[i]);
 			if (made && full && !hub && sizes[i] == TAIL_ROWS &&
-			    ds41f_prefill_fast_math == 0)
-				check_tail_cut(model, p);
+			    (ds41f_prefill_fast_math == 0 ||
+			     (ds41f_prefill_fast_math & DS41F_FAST_ATTENTION) !=
+				     0)) {
+				check_tail_cut(model, p, NULL);
+				check_pairs(model);
+			}
 			free(p);
 		}
 	(void)printf("%s products=%u fast=%u shell=%u hub=%d limit=%d counts",
@@ -2676,6 +2814,12 @@ static void check_ladder(uint32_t width, bool hub, uint32_t products,
 	pack_close(pack);
 }
 
+static void check_ladder(uint32_t width, bool hub, uint32_t products,
+			 uint32_t fast, uint32_t shell)
+{
+	check_ladder_form(width, hub, products, fast, shell, false);
+}
+
 static void check_sum_modes(void)
 {
 	const uint32_t flags[] = { DS41F_FAST_EXPERTS, DS41F_FAST_SUMS,
@@ -2695,6 +2839,15 @@ static void check_sum_modes(void)
 	}
 	/* The loop above covered the five-card program with the shared area. */
 	ds41f_prefill_fast_math = DS41F_FAST_DENSE;
+	check_ladder(DS41F_TP_LARGE_ROWS, false,
+		     DS41F_PROMPT_MIX | DS41F_PROMPT_PAIR | DS41F_PROMPT_HALF,
+		     DS41F_FITQ2_FAST_ALL, DS41F_STEP_SHELL_EIGHT);
+	ds41f_prefill_fast_math = DS41F_FAST_DENSE | DS41F_FAST_ATTENTION;
+	check_ladder(CHUNK_MOST_ROWS, false,
+		     DS41F_PROMPT_MIX | DS41F_PROMPT_PAIR | DS41F_PROMPT_HALF,
+		     DS41F_FITQ2_FAST_ALL, DS41F_STEP_SHELL_EIGHT);
+	ds41f_prefill_fast_math = DS41F_FAST_DENSE | DS41F_FAST_ATTENTION |
+				  DS41F_FAST_UPPER;
 	check_ladder(DS41F_TP_LARGE_ROWS, false,
 		     DS41F_PROMPT_MIX | DS41F_PROMPT_PAIR | DS41F_PROMPT_HALF,
 		     DS41F_FITQ2_FAST_ALL, DS41F_STEP_SHELL_EIGHT);
@@ -2748,6 +2901,10 @@ int main(void)
 							    WAIT_NS);
 	const uint32_t products = DS41F_PROMPT_MIX | DS41F_PROMPT_PAIR |
 				  DS41F_PROMPT_HALF;
+	check_ladder_form(DS41F_TP_SPLIT_MOST_ROWS, false, products,
+			  DS41F_FITQ2_FAST_ALL, DS41F_STEP_SHELL_EIGHT, true);
+	check_ladder(CHUNK_MOST_ROWS, false, products, DS41F_FITQ2_FAST_ALL,
+		     DS41F_STEP_SHELL_EIGHT);
 	check_ladder(DS41F_TP_LARGE_ROWS, false, products, DS41F_FITQ2_FAST_ALL,
 		     DS41F_STEP_SHELL_EIGHT);
 	check_ladder(DS41F_TP_LARGE_ROWS, true, products, DS41F_FITQ2_FAST_ALL,

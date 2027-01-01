@@ -140,9 +140,11 @@ extern uint32_t ds41f_tp_full_split_overlap;
 #define DS41F_TP_CHUNK_SLICES 2u
 #define DS41F_TP_CHUNK_PRODUCTS 4u
 #define DS41F_TP_CHUNK_STATE 8u
-#define DS41F_TP_CHUNK_ALL                             \
-	(DS41F_TP_CHUNK_RANK | DS41F_TP_CHUNK_SLICES | \
-	 DS41F_TP_CHUNK_PRODUCTS | DS41F_TP_CHUNK_STATE)
+#define DS41F_TP_CHUNK_VECTOR_DOWN 16u
+#define DS41F_TP_CHUNK_ALL                                \
+	(DS41F_TP_CHUNK_RANK | DS41F_TP_CHUNK_SLICES |    \
+	 DS41F_TP_CHUNK_PRODUCTS | DS41F_TP_CHUNK_STATE | \
+	 DS41F_TP_CHUNK_VECTOR_DOWN)
 extern uint32_t ds41f_tp_chunk_kernels;
 extern uint32_t ds41f_tp_chunk_core;
 extern uint32_t ds41f_tp_replicated_embedding;
@@ -178,6 +180,12 @@ enum ds41f_session_saving {
 	DS41F_SAVING_ALWAYS,
 	DS41F_SAVING_FITTED
 };
+/* A long prompt's fronts of up to 8,192 rows over the four cards (ds41f_tp_row_run.h). The other two act on its graphs
+ * alone: how late a worker's rows leave, and whether two groups of heads share a launch. */
+extern uint32_t ds41f_prefill_row_owners;
+#define DS41F_ROW_WAITS_STRIPED 2u
+extern uint32_t ds41f_prefill_row_waits;
+extern uint32_t ds41f_prefill_row_heads;
 extern uint32_t ds41f_tp_embedding_in_host;
 extern uint32_t ds41f_tp_index_key_shares;
 extern uint32_t ds41f_prefill_tail_sets;
@@ -201,7 +209,7 @@ extern uint32_t ds41f_prefill_tail_sets;
 #define DS41F_PREFILL_SCHEDULING_WIDE_ROWS_MOST 2048u
 #define DS41F_TAIL_LEAST_WIDE_ROWS \
 	1024u /* the tail programs' least wide rows */
-#define DS41F_NUMBER_OPTIONS 131u /* its rows of the cli's number options */
+#define DS41F_NUMBER_OPTIONS 134u /* its rows of the cli's number options */
 extern const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS];
 #define DS41F_CORE_HEADS_STEP \
 	8u /* the attention core's tile of heads (ds41f_attention_core_records.h) */

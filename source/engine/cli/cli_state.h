@@ -379,6 +379,8 @@ enum serve_program_rule {
 	SERVE_TAIL, /* a TP split's --prefill_tail_rows and --prefill_front_tail */
 	SERVE_THIN_TAIL, /* a TP split's --prefill_thin_tail */
 	SERVE_PADDED_FULL, /* fitted steps ending at the draw */
+	SERVE_GUARDED_FULL,
+	SERVE_PAIRED_FULL, /* two adjacent FULL steps of one cold prompt */
 	SERVE_PROGRAM_RULES
 };
 struct serve_program {
@@ -386,6 +388,7 @@ struct serve_program {
 	uint32_t rows;
 	uint32_t verifiers; /* a BATCH program's, else 0 */
 	enum serve_program_rule rule;
+	uint32_t pair_first; /* first step of SERVE_PAIRED_FULL, otherwise zero */
 };
 struct serve_programs {
 	struct serve_program programs[MOST_PROGRAMS];
@@ -449,7 +452,7 @@ MUST_CHECK result_status plan_grown(struct model_plan *grown_plan);
 
 /* REUSE-IgnoreStart: the tag below is the printed notice's, not this file's */
 #define PROGRAM_ATTRIBUTION_NOTICE                                                               \
-	"Anemone v0.0.26-beta\nCopyright (C) 2026 Fabiano Anemone <fabiano.anemone@gmail.com>\n" \
+	"Anemone v0.0.27-beta\nCopyright (C) 2026 Fabiano Anemone <fabiano.anemone@gmail.com>\n" \
 	"SPDX-License-Identifier: AGPL-3.0-or-later\n" /* REUSE-IgnoreEnd */
 #define NANOSECONDS_PER_SECOND 1e9
 #define DECIMAL_BASE 10
@@ -460,6 +463,12 @@ MUST_CHECK result_status plan_grown(struct model_plan *grown_plan);
 #define DEFAULT_TP_LOAD_READS_PER_COPY TP_LOAD_READS_PER_COPY_DEFAULT
 #define MAP_READS_AUTO \
 	EXL3_READ_MODES /* --map_reads beyond the storage's modes: chosen by the copies found */
+#define BATCH_TAIL_SLOTS \
+	4u /* the measured BATCH menu with the two larger programs */
+#define PREFILL_LADDER_GUARDED \
+	2u /* an additional FULL program for a cold, long tail */
+#define PREFILL_BATCH_TAIL \
+	2u /* --prefill_thin_tail: keep larger BATCH programs for one cold prompt */
 #define FRONT_TAIL_ALL \
 	2u /* --prefill_front_tail=2: the front region's tail takes the full region's tail programs */
 #define DEFAULT_LOOKUP_NGRAM_MOST \
@@ -553,6 +562,7 @@ extern uint32_t prefill_chunk_rows;
 extern uint32_t engram_shared;
 extern uint32_t engram_ahead;
 extern uint32_t prefill_cone_skip;
+extern uint32_t prefill_pairs;
 extern uint32_t prefill_tail_rows;
 extern uint32_t prefill_ladder_1024;
 extern uint32_t prefill_ladder_fine;
@@ -560,6 +570,7 @@ extern uint32_t prefill_ladder_1536;
 extern uint32_t prefill_ladder_halves;
 extern uint32_t prefill_front_tail;
 extern uint32_t prefill_thin_tail;
+extern bool batch_tail_optional;
 extern uint32_t draft_start_economic;
 extern uint32_t generated_token_limit;
 extern uint32_t lookup_ngram_max;
@@ -655,6 +666,8 @@ struct engine_option_values engine_values(void);
 /* --prefill_tail_rows as a parse of the values as they stand resolves it: the command's own, else the model's default
  * at --wide_rows. A fit's trial of other wide rows plans its tail with it, the plan its rerun makes. */
 uint32_t tail_rows_resolved(void);
+/* Return the eligible slot count. If asked, report whether to omit the guarded program. */
+uint32_t cold_batch_slots(bool *pairs_only);
 uint32_t tensor_cards_drain(void);
 void load_section_apply(void);
 void storage_profile_apply(int argument_count, char **arguments);

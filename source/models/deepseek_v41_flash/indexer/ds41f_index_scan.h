@@ -85,8 +85,8 @@ struct ds41f_index_scan_kernels {
 	uint32_t candidates;
 	uint32_t split[DS41F_INDEX_SPLIT_LAUNCH_COUNT];
 	uint32_t scan_records; /* --index_keys_fp4's: ds41f_index_scan_records_prepare */
-	uint32_t picks,
-		merge; /* --tp_index_key_shares': ds41f_index_share_kernels_prepare */
+	uint32_t picks, merge,
+		ring; /* --tp_index_key_shares': ds41f_index_share_kernels_prepare */
 	uint32_t span_scan; /* --index_span_kernels': ds41f_index_span_kernels_prepare */
 	uint32_t span_split
 		[DS41F_INDEX_SPLIT_LAUNCH_COUNT]; /* likewise; the cuts are split's */

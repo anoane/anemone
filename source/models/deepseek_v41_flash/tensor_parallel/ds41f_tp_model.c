@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
+#include "ds41f_tp_row_weights.h"
 #include "ds41f_tp_model.h"
 #include "ds41f_tp_vision.h"
 #include "ds41f_sum_card.h"
@@ -720,6 +721,8 @@ ds41f_tp2_model_create(const struct pack_record *pack,
 			((uint64_t)description->exl3_product_order
 			 << DS41F_TP4_EXL3_ORDER_SHIFT);
 	result_status status = stages_create(pack, model);
+	if (status == STATUS_OK && description->row_replicas)
+		status = ds41f_tp_row_reserve(model);
 	if (status == STATUS_OK)
 		status = metadata_merge(model);
 	if (status == STATUS_OK)
@@ -749,6 +752,7 @@ static void model_ended(struct ds41f_tp2_model *model)
 	if (model->embedding_memory != NULL)
 		model->embedding_backend->exchange_free(
 			model->embedding_memory);
+	free(model->row_attention);
 	free(model->extent_offsets);
 	free(model->jobs);
 	free(model->canonical);
@@ -1520,6 +1524,8 @@ ds41f_tp2_model_load(struct ds41f_tp2_model *model,
 	TIMER_END(tp_model_lane_stream);
 	if (status == STATUS_OK && model->description.decode_lane)
 		status = lane_attach(model, request, output);
+	if (status == STATUS_OK && model->row_attention != NULL)
+		status = ds41f_tp_row_replicate(model, request);
 	TIMER_END(tp_model_initialise);
 	/* Every attempted card is drained even when a different card failed. Failed waits are not retirement. */
 	for (uint32_t card = 0; card < model->canonical->card_count; card++) {

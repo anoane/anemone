@@ -395,23 +395,23 @@ the mean of the medians of two starts with three prompts per length. The four-ca
 
 | Prompt tokens, ms (tok/s) | `tp4_fitq2`, 2.60 map | `tp4_fitq2_pro`, 2.60 map | `tp4_fitq2_pro_fast`, 2.60 map | `tp4_fitq2_fast`, 2.60 map |
 | --- | --- | --- | --- | --- |
-| 40 | 55 (727) | 55 (726) | 55 (727) | 55 (728) |
-| 500 | 293 (1,707) | 375 (1,333) | 225 (2,222) | 225 (2,223) |
-| 1,000 | 496 (2,017) | 576 (1,735) | 298 (3,360) | 569 (1,758) |
-| 2,000 | 709 (2,821) | 795 (2,516) | 468 (4,271) | 767 (2,607) |
-| 2,700 | 1,065 (2,535) | 1,063 (2,540) | 618 (4,370) | 690 (3,914) |
-| 4,000 | 1,365 (2,930) | 1,350 (2,963) | 684 (5,849) | 865 (4,626) |
-| 8,000 | 1,997 (4,005) | 1,982 (4,037) | 1,052 (7,603) | 1,394 (5,740) |
-| 16,000 | 3,161 (5,062) | 3,003 (5,328) | 1,930 (8,288) | 2,395 (6,682) |
-| 32,000 | 5,622 (5,692) | 5,122 (6,247) | 3,365 (9,509) | 4,450 (7,191) |
-| 60,000 | 9,724 (6,170) | 8,603 (6,975) | 6,054 (9,911) | 8,041 (7,462) |
+| 40 | 43 (926) | 43 (931) | 55 (729) | 55 (726) |
+| 500 | 267 (1,876) | 266 (1,881) | 213 (2,350) | 213 (2,351) |
+| 1,000 | 461 (2,171) | 460 (2,175) | 297 (3,367) | 464 (2,156) |
+| 2,000 | 692 (2,889) | 681 (2,937) | 463 (4,320) | 662 (3,021) |
+| 2,700 | 972 (2,778) | 964 (2,801) | 618 (4,372) | 694 (3,892) |
+| 4,000 | 1,353 (2,955) | 1,335 (2,997) | 674 (5,938) | 867 (4,615) |
+| 8,000 | 1,886 (4,242) | 1,866 (4,286) | 1,033 (7,745) | 1,383 (5,785) |
+| 16,000 | 3,033 (5,275) | 2,877 (5,561) | 1,894 (8,447) | 2,372 (6,744) |
+| 32,000 | 5,447 (5,875) | 4,982 (6,423) | 3,294 (9,715) | 4,370 (7,323) |
+| 60,000 | 9,496 (6,319) | 8,440 (7,109) | 5,888 (10,191) | 7,918 (7,578) |
 
 <details>
 <summary>Setup: 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W; with the PRO and on PP5 also 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, PCIe Gen5 x16), limited to 400 W. Full commands, profiles, environment</summary>
 
 - **Cards:** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W; with the PRO and on PP5 also 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, PCIe Gen5 x16), limited to 400 W
 - **Host:** AMD EPYC 9J14 (96 cores), 503 GiB RAM, driver 615.71.09, CUDA 13.5.37
-- **Anemone:** v0.0.24-beta, SHA-256 `be38aacd…`, 1,048,576 tokens a session. Environment: `CUDA_DEVICE_ORDER=PCI_BUS_ID`. The engine reads no environment variable for its settings. TP4_FITQ2 on four cards at 500, 1,000 and 2,000 tokens: v0.0.26-beta, SHA-256 `a98d3d76…`, 1 January 2027, same commands; their profile has `--tp_split_least_rows=448`.
+- **Anemone:** v0.0.24-beta, SHA-256 `be38aacd…`, 1,048,576 tokens a session. Environment: `CUDA_DEVICE_ORDER=PCI_BUS_ID`. The engine reads no environment variable for its settings. The first tokens of TP4_FITQ2, with and without the PRO: v0.0.27-beta, SHA-256 `fdd7d76c…`, 1 January 2027, same commands; the usual starts have `--tp_split_least_rows=448` in place of 512.
 
 | Preset | Full server command | Profile |
 | --- | --- | --- |
@@ -437,7 +437,9 @@ With three users writing beside a cold 60K prompt, measured separately by the wr
 | Three users together during the prompt, tok/s | 89.0 | 89.7 | 88.9 | 88.7 |
 | Longest wait between pieces of text, ms | 371 | 370 | 347 | 348 |
 | Sessions of 1M | 4 | 4 | 4 | 4 |
-| Least free on a card, MiB | 1222 | 664 | 472 | 478 |
+| Least free on a card, MiB | 979\* | 383\* | 472 | 478 |
+
+\* v0.0.27-beta, 1 January 2027, from the server's own log after its step graphs, which reads 17 to 19 MiB less than the way the other columns were read. These starts take the overlapping small steps of short prompts.
 
 <details>
 <summary>Setup: 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W; with the PRO and on PP5 also 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, PCIe Gen5 x16), limited to 400 W. Full commands, profiles, environment</summary>
@@ -1731,15 +1733,15 @@ Use this when changing the planned chunk/tail path; compare cold-prefill and TTF
 
 #### `--prefill_ladder_1536`
 
-**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 1. **Commands:** generate, serve. **Placement:** all placements/recipes.
+**Type/range:** unsigned32 decimal scalar; parser 0..2; semantic values: 0..2. **Default:** 2 on the starts of [`--prefill_pairs`](#knob-prefill_pairs) except four sessions at 2,048 rows; 1 otherwise. **Commands:** generate, serve. **Placement:** all placements/recipes; 2 on a TP4_FITQ2 BATCH serve.
 
-**Mechanics.** Add 1536-row programs below larger wide programs.
+**Mechanics.** 1 adds 1536-row programs below larger wide programs. 2 also prepares a second program of 1,536 rows that leaves out what no later row reads. Only the first chunk of a lone cold text prompt with enough such rows takes it. It needs 2,048 or 4,096 wide rows and a 448-row tail, and the room of one more set of graphs. 0 leaves the 1,536-row programs out.
 
 **Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0.
 
 Use this when changing the planned chunk/tail path; compare cold-prefill and TTFT receipts and check the additional prepared-memory cost.
 
-**Precision class:** same bits. **Four-axis mapping:** Category: content independent within supported text/vision gates. Exactness: use the entry's same-bits/order qualification. Concurrency: prepared THIN or BATCH geometry. Focus: prefill and TTFT; memory/decoder pauses interact. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+**Precision class:** same bits. **Four-axis mapping:** Category: content independent within supported text/vision gates. Exactness: use the entry's same-bits/order qualification. Concurrency: prepared THIN or BATCH geometry. Focus: prefill and TTFT; memory/decoder pauses interact. No axis sets this control; the start chooses 2 by itself as described under Default.
 
 **Measured effect.** ri06 1905-token prompt -84 ms; same bits (R&D log, 4 Nov 2026).\* Source: `source/engine/cli/cli_options.c` and shipped knob catalog.
 
@@ -1803,9 +1805,9 @@ Native help describes the selected path as: `--prefill_front_tail=0|1|2 (default
 
 #### `--prefill_thin_tail`
 
-**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 1 with a tail and no BATCH;0 otherwise. **Commands:** generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+**Type/range:** unsigned32 decimal scalar; parser 0..2; semantic values: 0..2. **Default:** 2 on a TP4_FITQ2 BATCH serve with four sessions and on the one-session starts of [`--prefill_pairs`](#knob-prefill_pairs) where the graphs fit; 1 with a tail and no BATCH; 0 otherwise. **Commands:** generate, serve. **Placement:** TP4_EXL3 THIN/BATCH, TP4_FITQ2 BATCH for 2.
 
-**Mechanics.** Use 16..56-row programs for rows below a 64-row tail.
+**Mechanics.** With 1, 16..56-row programs take the rows below a 64-row tail. With 2 a lone cold text prompt ends in a step of 32 or 48 rows; beside a session that writes, and behind a reused prefix, the ordinary steps stay.
 
 **Use and interactions.** Nonzero requires a tail program; automatic default only without BATCH. Admission: G0; T; F.
 
@@ -1814,6 +1816,34 @@ Native help describes the selected path as: `--prefill_front_tail=0|1|2 (default
 **Measured effect.** rk09y/z 2K1.144 ->1.117s (-27ms),1905token1.141 ->1.075s (-66ms),same bits after final fixes; earlier rejected versions must not be reused (R&D log, 4 Nov 2026).\* Source: `source/engine/cli/cli_options.c` and shipped knob catalog.
 
 \* outdated: measured with the development builds identified above (4 November 2026, checkpoint 1017).
+
+
+<a id="knob-prefill_pairs"></a>
+
+#### `--prefill_pairs`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1. **Default:** 1 on the starts of TP4_FITQ2 named below where the graphs fit, otherwise 0. **Commands:** serve. **Placement:** TP4_FITQ2 BATCH.
+
+**Mechanics.** The end of a prompt is read in small steps, 256, 128, 64 rows. With 1 two of them that follow each other run as a pair: the sums of one travel between the cards while the cards compute the other. The pairs are 128 + 64, 128 + 128, 256 + 128 and 320 + 64 rows. The prompt is cut in the same places as before.
+
+**Use and interactions.** For a lone short prompt; beside a session that writes the steps run one after the other, as with 0. It is the default with contexts of 1M, drafts on the cards, step graphs and 656 MiB free on each card beyond the reserve, on these starts: the 2.60 map on four cards with four sessions and chunks of 2,048 rows; the same map with the PRO and chunks of 4,096; a map of 3 bits and more on four cards with the one session that fits; and `--prefill_fast_math=17` with `--session_slots=1` on four cards with chunks of 2,048. The other fast starts, and a map of 3 bits and more with the PRO, keep the steps one after the other. With `--prefill_row_owners=1`, a limit on the chunks, `--prefill_shared_chunks=1` or a reserve set with `--card_memory_kept_free_mib` it is 0. Admission: G0.
+
+**Precision class:** same bits. **Four-axis mapping:** none.
+
+**Measured effect.** First token of one cold prompt, four CMP cards at 150 W, contexts of 1M. v0.0.26-beta has neither the pairs nor the last step of 32 or 48 rows
+([`--prefill_thin_tail=2`](#knob-prefill_thin_tail)); the table shows both together.
+
+| Prompt tokens, ms (tok/s) | 2.60 map, v0.0.26-beta | 2.60 map, now | 3.25 map, v0.0.26-beta | 3.25 map, now |
+| --- | ---: | ---: | ---: | ---: |
+| 40 | 53 (750) | 43 (936) | 77 (516) | 43 (937) |
+| 100 | 120 (833) | 110 (910) | 146 (685) | 111 (897) |
+| 200 | 205 (977) | 144 (1,386) | 205 (974) | 146 (1,373) |
+| 300 | 298 (1,007) | 203 (1,479) | 327 (916) | 202 (1,483) |
+| 500 | 279 (1,790) | 254 (1,970) | 325 (1,541) | 271 (1,843) |
+| 700 | 549 (1,275) | 446 (1,569) | 602 (1,162) | 461 (1,517) |
+| 1,000 | 472 (2,117) | 431 (2,320) | 507 (1,971) | 468 (2,138) |
+| 2,000 | 671 (2,981) | 653 (3,061) | 690 (2,899) | 667 (3,000) |
+| 2,700 | 1,035 (2,608) | 941 (2,870) | 1,056 (2,557) | 955 (2,826) |
 
 
 <a id="knob-prefill_cone"></a>
@@ -2401,9 +2431,9 @@ Serve on PP5 and PP5_FITQ2. The default 0 keeps the usual order. With 1, use `--
 
 #### `--tp_chunk_kernels`
 
-**Values** 0..15, default 15, 0 the general launches of v0.0.22-beta. **Commands** load, generate, serve. **Placement** TP4_FITQ2.
+**Values** 0..31, default 31, 15 the kernels of v0.0.26-beta, 0 the general launches of v0.0.22-beta. **Commands** load, generate, serve. **Placement** TP4_FITQ2.
 
-Add the bits to select chunk kernels, with the same bits in every result. 1 uses the rank attention core for pooled wide halves from 512 rows. 2 selects expert slices at 512 rows and narrow downs at 1024. 4 selects paired query and key products, packed conversions, the staged router and atomic expert masks. 8 groups the rotations and layer 20 state writes of wide chunks from 512 rows on. The rank form needs --core_row_blocks and --core_softmax_once enabled. Other shapes keep the general launches. Measured with the 2.60 bpw map (28 Dec 2026, 4 sessions of 1M, comparisons and not release speeds), 0 -> 7: a cold 60K prompt alone 5,149 -> 5,274 tok/s, beside three users 3,844 -> 4,024 tok/s, its first token after 16.29 -> 15.56 s; the users as fast; every text the same.\*
+Add the bits to select chunk kernels, with the same bits in every result. 1 uses the rank attention core for pooled wide halves from 512 rows. 2 selects expert slices at 512 rows and narrow downs at 1024. 4 selects paired query and key products, packed conversions, the staged router and atomic expert masks. 8 groups the rotations and layer 20 state writes of wide chunks from 512 rows on. 16 writes four neighbouring FP32 results of the held down projections with one vector store. It needs bit 2 and runs on the CMPs at 192, 256, 768, 1,024 and 2,048 rows. Measured with the 2.60 bpw map (1 Jan 2027, four CMP 170HX at 150 W, 2,048 wide rows): at 1,024 and 2,048 rows it saves 96 ms of a prompt of 60,000 tokens. The three smaller sizes save a further 27 ms of a prompt of 2,000 tokens and 16 ms of one of 500. The logits are the same. The rank form needs --core_row_blocks and --core_softmax_once enabled. Other shapes keep the general launches. Measured with the 2.60 bpw map (28 Dec 2026, 4 sessions of 1M, comparisons and not release speeds), 0 -> 7: a cold 60K prompt alone 5,149 -> 5,274 tok/s, beside three users 3,844 -> 4,024 tok/s, its first token after 16.29 -> 15.56 s; the users as fast; every text the same.\*
 
 \* outdated: measured with Anemone v0.0.22-beta on 28 December 2026 (checkpoint 1214).
 
@@ -4805,8 +4835,12 @@ do not establish full agent, tool, reasoning or stored-response compatibility.
 | [`--prefill_margin`](#knob-prefill_margin) | main CLI | main |
 | [`--prefill_order_wait`](#knob-prefill_order_wait) | main CLI | main |
 | [`--prefill_order`](#knob-prefill_order) | main CLI | main |
+| [`--prefill_pairs`](#knob-prefill_pairs) | main CLI | main |
 | [`--prefill_prefix_stable`](#knob-prefill_prefix_stable) | main CLI | main |
 | [`--prefill_prompt_chunks`](#knob-prefill_prompt_chunks) | main CLI | main |
+| [`--prefill_row_heads`](models/deepseek_v41_flash/SERVING.md#knob-prefill_row_heads) | main CLI | main |
+| [`--prefill_row_owners`](models/deepseek_v41_flash/SERVING.md#knob-prefill_row_owners) | main CLI | main |
+| [`--prefill_row_waits`](models/deepseek_v41_flash/SERVING.md#knob-prefill_row_waits) | main CLI | main |
 | [`--prefill_small_copy_rows`](#knob-prefill_small_copy_rows) | main CLI | branch, not in main yet |
 | [`--prefill_tail_overlay`](models/deepseek_v41_flash/SERVING.md#knob-prefill_tail_overlay) | main CLI | main |
 | [`--prefill_shared_chunks`](#knob-prefill_shared_chunks) | main CLI | main |

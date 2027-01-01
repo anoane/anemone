@@ -16,10 +16,13 @@
  * the geometry's on), and the PRO's own kernels */
 #define NARROW_TALL_ROWS 1024u
 #define PRO_ROWS 1024u
+#define SHORT_SLICE_ROWS 192u /* the second part of a 448-row step */
+#define MID_SLICE_ROWS 768u /* one half of a 1,536-row prompt step */
 /* the rows from which long_runs hold */
 #define QUARTER_CHUNK_ROWS 1024u
 #define HALF_CHUNK_ROWS 2048u
 #define FULL_CHUNK_ROWS 4096u
+#define NARROWER_SLICE 512u
 #define WIDER_SLICE 640u /* of a tensor split's two */
 
 struct chunk_set {
@@ -208,6 +211,39 @@ static const char *prompt_kernel_of(const struct chunk_set *set,
 	return NULL;
 }
 
+/* Only complete prompt code sets on the two tensor widths. Keep the same tile masks, grids and workspace. */
+static struct chunk_product
+down_stores_of(const struct fitq2_moe_description *description,
+	       struct chunk_product product)
+{
+	const uint32_t rows = description->row_count;
+	const bool short_slice = rows == SHORT_SLICE_ROWS ||
+				 rows == FITQ2_CHUNK_FEW_ROWS;
+	if (!description->vector_down || !description->slice_kernels ||
+	    !description->short_tiles ||
+	    description->arithmetic_class != ARITHMETIC_CLASS_SM_80 ||
+	    (!short_slice && rows != MID_SLICE_ROWS &&
+	     rows != QUARTER_CHUNK_ROWS && rows != HALF_CHUNK_ROWS) ||
+	    (description->intermediate != NARROWER_SLICE &&
+	     description->intermediate != WIDER_SLICE) ||
+	    product.form != FITQ2_CHUNK_DOWN_HELD ||
+	    (!short_slice && product.groups != FITQ2_CHUNK_GROUPS &&
+	     product.groups != FITQ2_TALL_RUN))
+		return product;
+#define VECTOR_DOWN(suffix, mask)                                              \
+	if (description->down_codes == (mask)) {                               \
+		if (short_slice)                                               \
+			product.groups = FITQ2_CHUNK_GROUPS;                   \
+		product.name =                                                 \
+			product.groups == FITQ2_TALL_RUN ?                     \
+				"fitq2_chunk_down_held_vector_tall_" #suffix : \
+				"fitq2_chunk_down_held_vector_" #suffix;       \
+	}
+	FITQ2_PROMPT_SETS(VECTOR_DOWN)
+#undef VECTOR_DOWN
+	return product;
+}
+
 static struct chunk_product
 product_of(const struct fitq2_moe_description *description,
 	   const struct fitq2_moe_geometry *geometry,
@@ -271,7 +307,7 @@ product_of(const struct fitq2_moe_description *description,
 		name = prompt_kernel_of(set, &product, rows);
 	if (name != NULL)
 		product.name = name;
-	return product;
+	return down_stores_of(description, product);
 }
 
 static struct chunk_product
@@ -290,11 +326,13 @@ long_product_of(const struct fitq2_moe_description *description,
 		return (struct chunk_product){ run->down, FITQ2_CHUNK_DOWN,
 					       FITQ2_TALL_RUN, hidden,
 					       FITQ2_CHUNK_THREADS };
-	return (struct chunk_product){ run->held_down, FITQ2_CHUNK_DOWN_HELD,
-				       FITQ2_TALL_RUN,
-				       (hidden + FITQ2_CHUNK_HELD_CELLS - 1u) /
-					       FITQ2_CHUNK_HELD_CELLS,
-				       FITQ2_CHUNK_THREADS };
+	return down_stores_of(
+		description,
+		(struct chunk_product){ run->held_down, FITQ2_CHUNK_DOWN_HELD,
+					FITQ2_TALL_RUN,
+					(hidden + FITQ2_CHUNK_HELD_CELLS - 1u) /
+						FITQ2_CHUNK_HELD_CELLS,
+					FITQ2_CHUNK_THREADS });
 }
 
 /* The wide step's kernels (fitq2_chunk_records.h) by the codes they take */

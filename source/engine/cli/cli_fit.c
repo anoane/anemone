@@ -173,6 +173,7 @@ tensor_plan_tried(const struct program_limits *limits, uint64_t kept_free_bytes,
 	/* the elastic pool's budget (cli_engine_start.c's pool_attached): every slot's first step, STEP_POOL_SAFETY_MIB
 	 * more kept free on each card and the split's least on the first */
 	const bool elastic = session_pool != 0;
+	const struct model_tensor_operations *const tensor = model_tensor();
 	const struct model_tensor_request request = {
 		.pack = pack,
 		.descriptions = descriptions,
@@ -188,6 +189,8 @@ tensor_plan_tried(const struct program_limits *limits, uint64_t kept_free_bytes,
 		.elastic_sessions = elastic,
 		.without_images = without_images,
 		.step_graphs = step_graphs != 0,
+		.front_programs = tensor != NULL &&
+				  tensor->front_prepare != NULL,
 		.second_thin = second_thin,
 		.second_optional = second_optional,
 		.elastic_floor_tokens =
@@ -202,7 +205,6 @@ tensor_plan_tried(const struct program_limits *limits, uint64_t kept_free_bytes,
 					  BYTES_PER_MIB :
 				  0
 	};
-	const struct model_tensor_operations *const tensor = model_tensor();
 	struct model_tensor *made = NULL;
 	struct model_plan *canonical = NULL;
 	const result_status status =
@@ -706,7 +708,10 @@ static uint32_t batch_menu_kept(uint32_t sessions,
 			       price = prices[index];
 		const uint32_t own =
 			given != 0 ? (given < sessions ? given : sessions) : 0u;
-		bool dropped = holds || own_rows == 0;
+		/* A lone prompt can still fill the programs above the decode limit. */
+		bool dropped =
+			(holds && prefill_thin_tail != PREFILL_BATCH_TAIL) ||
+			own_rows == 0;
 		for (uint32_t other = 0; other < kept; other++)
 			dropped = dropped || (rows[other] == own_rows &&
 					      walks[other] == own);
@@ -843,6 +848,38 @@ static uint32_t narrower_sessions(const struct slot_fit *fit,
 	return refusal == STATUS_OK ? most : 0u;
 }
 
+/* Fit the session count with the decode menu first. The two extra programs
+ * for a lone prompt cost up to 90 MiB a card at four slots. A default must
+ * never cost a session. Trimming again only drops the larger programs. */
+MUST_CHECK static result_status
+tensor_plan_menu(const struct program_limits *limits, uint64_t kept_free_bytes,
+		 uint32_t *unit_homes)
+{
+	const uint32_t sessions = limits->session_capacity;
+	const bool extra = batch_tail_optional &&
+			   (sessions == BATCH_TAIL_SLOTS ||
+			    (sessions == 1u && cold_batch_slots(NULL) == 1u));
+	if (extra)
+		prefill_thin_tail = PREFILL_BATCH_TAIL;
+	batch_menu_trim(sessions);
+	result_status status =
+		tensor_plan_prepare(limits, kept_free_bytes, unit_homes);
+	/* A larger one-slot batch has its own graphs. If only the normal
+	 * reserve fits, throw away the trial arena before the second plan. */
+	if (extra && sessions == 1u && status == STATUS_OK &&
+	    !tensor_facts().cold_program_room) {
+		tensor_plan_drop();
+		status = STATUS_OUT_OF_MEMORY;
+	}
+	if (extra && status == STATUS_OUT_OF_MEMORY) {
+		prefill_thin_tail = 0;
+		batch_menu_trim(sessions);
+		status = tensor_plan_prepare(limits, kept_free_bytes,
+					     unit_homes);
+	}
+	return status;
+}
+
 /* The TP plan of limits' sessions. For --session_slots=max the most sessions its cards hold (slots_most), at most
  * served (tensor_served_sessions; UINT32_MAX: the memory alone), then their plan; limits' session_capacity is that
  * count, or 1 with STATUS_OUT_OF_MEMORY when not even one fits (or one session's own refusal). A count given above
@@ -863,10 +900,8 @@ MUST_CHECK result_status tensor_plan_fit(struct program_limits *limits,
 			served);
 		return STATUS_UNSUPPORTED;
 	}
-	if (!session_slots_max) {
-		batch_menu_trim(limits->session_capacity);
-		return tensor_plan_prepare(limits, kept_free_bytes, unit_homes);
-	}
+	if (!session_slots_max)
+		return tensor_plan_menu(limits, kept_free_bytes, unit_homes);
 	const struct slot_fit fit = { NULL, kept_free_bytes, unit_homes,
 				      false };
 	result_status refusal = STATUS_OK;
@@ -879,13 +914,11 @@ MUST_CHECK result_status tensor_plan_fit(struct program_limits *limits,
 		most = served;
 	}
 	limits->session_capacity = most != 0 ? most : 1u;
-	if (most != 0)
-		batch_menu_trim(most);
 	return refusal != STATUS_OK ?
 		       refusal :
 	       most == 0 ?
 		       STATUS_OUT_OF_MEMORY :
-		       tensor_plan_prepare(limits, kept_free_bytes, unit_homes);
+		       tensor_plan_menu(limits, kept_free_bytes, unit_homes);
 }
 
 /* A TP pipeline's queue depth, once the session count is known (single_session_defaults may set it). */

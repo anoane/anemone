@@ -21,7 +21,7 @@ On this page:
 stories together reach 243.3 tokens a second instead of 206.1. One user there writes no faster
 (94.1 in both); with the 3.25 map one user gets 102.0 instead of 98.2.
 
-**On TP4_FITQ2 the gain is smaller:** 8,803 ms (6,816 tok/s) instead of 9,724 ms (6,170 tok/s) for 60,000 tokens, 156.9 tokens a second instead of 151.1 for one story.
+**On TP4_FITQ2 the gain is smaller:** 8,803 ms (6,816 tok/s) instead of 9,724 ms (6,170 tok/s) for 60,000 tokens (both v0.0.24-beta), 156.9 tokens a second instead of 151.1 for one story.
 
 **The fastest of these presets for a long prompt** is PP4_FITQ2 for long prompts: 5,175 ms (11,593 tok/s) at 250 W, 5,917 ms (10,140 tok/s) at 150 W.
 
@@ -35,19 +35,19 @@ Cold prompts, first token in ms (tok/s), 150 W → 250 W:
 
 | Preset, map | 2,000 tokens | 8,000 tokens | 60,000 tokens |
 | --- | ---: | ---: | ---: |
-| TP4_FITQ2, 2.60 | 794 (2,519)\* → 761 (2,627) | 1,997 (4,005) → 1,887 (4,240) | 9,724 (6,170) → 8,803 (6,816) |
-| TP4_FITQ2, fast, 2.60 | 767 (2,607) → 747 (2,677) | 1,394 (5,740) → 1,335 (5,995) | 8,041 (7,462) → 7,731 (7,761) |
+| TP4_FITQ2, 2.60 | 794 (2,519)\* → 761 (2,627) | 1,997 (4,005)\* → 1,887 (4,240) | 9,724 (6,170)\* → 8,803 (6,816) |
+| TP4_FITQ2, fast, 2.60 | 767 (2,607)\* → 747 (2,677) | 1,394 (5,740)\* → 1,335 (5,995) | 8,041 (7,462)\* → 7,731 (7,761) |
 | PP4_FITQ2, 2.60 | 780 (2,565) → 667 (2,999) | 2,196 (3,644) → 1,842 (4,342) | 13,501 (4,444) → 11,282 (5,318) |
 | PP4_FITQ2, fast, 2.60 | 783 (2,554) → 666 (3,004) | 2,067 (3,870) → 1,728 (4,630) | 11,467 (5,233) → 9,605 (6,247) |
 | PP4_FITQ2, long prompts, 2.60 | 737 (2,713) → 673 (2,972) | 1,470 (5,444) → 1,298 (6,164) | 5,917 (10,140) → 5,175 (11,593) |
-| TP4_FITQ2, 3.25 | 812 (2,464)\* → 772 (2,591) | 2,079 (3,847) → 1,955 (4,091) | 10,024 (5,986) → 9,007 (6,662) |
-| TP4_FITQ2, fast, 3.25 | 783 (2,555) → 758 (2,640) | 1,974 (4,053) → 1,882 (4,251) | 9,062 (6,621) → 8,343 (7,192) |
+| TP4_FITQ2, 3.25 | 812 (2,464)\* → 772 (2,591) | 2,079 (3,847)\* → 1,955 (4,091) | 10,024 (5,986)\* → 9,007 (6,662) |
+| TP4_FITQ2, fast, 3.25 | 783 (2,555)\* → 758 (2,640) | 1,974 (4,053)\* → 1,882 (4,251) | 9,062 (6,621)\* → 8,343 (7,192) |
 | PP4_FITQ2, 3.25 | 779 (2,568) → 648 (3,087) | 2,117 (3,779) → 1,777 (4,502) | 11,588 (5,178) → 9,717 (6,175) |
 | PP4_FITQ2, fast, 3.25 | 781 (2,560) → 649 (3,083) | 2,025 (3,952) → 1,695 (4,719) | 10,967 (5,471) → 9,183 (6,534) |
 | PP4_FITQ2, long prompts, 3.25 | 830 (2,410) → 744 (2,687) | 1,780 (4,493) → 1,521 (5,260) | 7,356 (8,157) → 6,291 (9,537) |
 | TP4_EXL3, 2.9 | 1,447 (1,382) → 1,369 (1,461) | 3,239 (2,470) → 2,961 (2,702) | 16,391 (3,660) → 14,508 (4,136) |
 
-\* outdated: v0.0.24-beta, as the 250 W figure beside it. v0.0.26-beta takes 709 (2,821) with the 2.60 map and 737 (2,715) with the 3.25 map at 150 W; not measured at 250 W.
+\* outdated: v0.0.24-beta, as the 250 W figure beside it. v0.0.27-beta at 150 W takes for 2,000 and 60,000 tokens 692 (2,889) and 9,496 (6,319), fast 662 (3,021) and 7,918 (7,578) with the 2.60 map, 712 (2,808) and 9,894 (6,064), fast 701 (2,853) and 8,948 (6,705) with the 3.25 map; not measured at 250 W.
 
 Writing, tokens a second, 150 W → 250 W:
 

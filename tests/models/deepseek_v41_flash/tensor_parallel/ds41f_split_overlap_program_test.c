@@ -415,11 +415,21 @@ static void picks_launch(struct key_shares_walk *walk, const char *function,
 				   picks_row(walk, own.picks_offset, rank,
 					     eight),
 			   launch->grid[0], PICKS_NONE, PICKS_WRITTEN);
-	} else if (strcmp(function, KERNEL_EXACT_RING) == 0) {
-		struct exact_ring_arguments ring;
-		memcpy(&ring, launch->argument, sizeof(ring));
-		if (ring.bank_offset != walk->stage->key_picks_bank.byte_offset)
-			return;
+	} else if (strcmp(function, DS41F_KERNEL_INDEX_RING) == 0) {
+		struct ds41f_index_ring_arguments arguments;
+		memcpy(&arguments, launch->argument, sizeof(arguments));
+		const struct exact_ring_arguments ring = arguments.ring;
+		const uint32_t rows = launch->grid[0] / DS41F_INDEX_RING_PARTS;
+		walk->ordered =
+			walk->ordered &&
+			ring.bank_offset ==
+				walk->stage->key_picks_bank.byte_offset &&
+			arguments.picks.key_share == rank + 1u &&
+			arguments.picks.picks_offset ==
+				ring.input_offset + rank * eight &&
+			rows > 0 && rows <= LINEAR_MAXIMUM_ROWS &&
+			rows * DS41F_INDEX_RING_PARTS == launch->grid[0];
+		picks_move(walk, 0, rows, PICKS_NONE, PICKS_WRITTEN);
 		walk->rings++;
 		walk->apart = walk->apart && !side_open;
 		walk->ordered = walk->ordered &&

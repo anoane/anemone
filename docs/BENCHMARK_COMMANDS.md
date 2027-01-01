@@ -8,6 +8,289 @@ The cards are counted in PCI order (`CUDA_DEVICE_ORDER=PCI_BUS_ID`): 0, 1, 3 and
 
 Program: v0.0.24-beta, SHA-256 `be38aacd00067341c73c6b437d3ef022b76929eef7100783f1c76de3572f066a`.
 
+## v0.0.27-beta
+
+Program: v0.0.27-beta, SHA-256 `fdd7d76cab7ee4c137b211f1e53ac73ed42d3021ecb5a58536d5d3593a9cf424`. The first tokens of TP4_FITQ2, ten prompt lengths, one prompt at a time, nothing reused. Two starts each with the same command.
+
+### v0.0.27-beta, TP4_FITQ2, 2.60-bit map, usual
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=8477 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --context_tokens=1048576 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### v0.0.27-beta, TP4_FITQ2, 2.60-bit map, usual, `--prefill_row_owners=1`
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=8477 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --context_tokens=1048576 \
+    --prefill_row_owners=1 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### v0.0.27-beta, TP4_FITQ2, 2.60-bit map with the PRO 6000 adding up, usual
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=8477 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --context_tokens=1048576 \
+    --tp_sum_card=2 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### v0.0.27-beta, TP4_FITQ2, 2.60-bit map, fast
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=8477 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --context_tokens=1048576 \
+    --exactness=fast \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### v0.0.27-beta, TP4_FITQ2, 2.60-bit map with the PRO 6000 adding up, fast
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=8477 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --context_tokens=1048576 \
+    --tp_sum_card=2 \
+    --exactness=fast \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### v0.0.27-beta, TP4_FITQ2, 3.25-bit map, usual
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_325 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=8477 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --context_tokens=1048576 \
+    --concurrency=multiple \
+    --wide_rows=2048 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### v0.0.27-beta, TP4_FITQ2, 3.25-bit map with the PRO 6000 adding up, usual
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_325 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=8477 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --context_tokens=1048576 \
+    --concurrency=multiple \
+    --wide_rows=2048 \
+    --tp_sum_card=2 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### v0.0.27-beta, TP4_FITQ2, 3.25-bit map, fast
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_325 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=8477 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --context_tokens=1048576 \
+    --concurrency=multiple \
+    --wide_rows=2048 \
+    --exactness=fast \
+    --prefill_join_tail=0 \
+    --prefill_fast_math=17 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### v0.0.27-beta, TP4_FITQ2, 3.25-bit map with the PRO 6000 adding up, fast
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_325 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=8477 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --context_tokens=1048576 \
+    --concurrency=multiple \
+    --wide_rows=2048 \
+    --tp_sum_card=2 \
+    --exactness=fast \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+The comparison with v0.0.26-beta, SHA-256 `a98d3d76ad8a6e2f2043e2763607b4ccd617993c6a13f3e7b30e24940651948b`, and the checks of every row of logits. Both programs ran with the same commands; for the rows they were linked with a routine that writes them to files.
+
+### v0.0.27-beta against v0.0.26-beta, TP4_FITQ2, 2.60-bit map
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2 \
+    --session_slots=4 \
+    --concurrency=multiple \
+    --context_tokens=1048576 \
+    --wide_rows=2048 \
+    --tp_engram_split=1 \
+    --step_graphs=1 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=55091 \
+    --prefix_reuse=0 \
+    --chat_render=1 \
+    --temperature=0 \
+    --top_p=1 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### v0.0.27-beta against v0.0.26-beta, TP4_FITQ2, 2.60-bit map, `--prefill_row_owners=1`
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2 \
+    --session_slots=4 \
+    --concurrency=multiple \
+    --context_tokens=1048576 \
+    --wide_rows=2048 \
+    --tp_engram_split=1 \
+    --step_graphs=1 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=43477 \
+    --prefix_reuse=0 \
+    --chat_render=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefill_row_owners=1 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### v0.0.27-beta against v0.0.26-beta, TP4_FITQ2, 3.25-bit map
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_325 \
+    --session_slots=max \
+    --concurrency=multiple \
+    --context_tokens=1048576 \
+    --wide_rows=2048 \
+    --tp_engram_split=1 \
+    --step_graphs=1 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=50859 \
+    --prefix_reuse=0 \
+    --chat_render=1 \
+    --temperature=0 \
+    --top_p=1 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### v0.0.27-beta against v0.0.26-beta, TP4_FITQ2, 2.60-bit map, conversations
+
+With and without `--prefill_row_owners=1`.
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2 \
+    --session_slots=4 \
+    --concurrency=multiple \
+    --context_tokens=1048576 \
+    --wide_rows=2048 \
+    --tp_engram_split=1 \
+    --step_graphs=1 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=50465 \
+    --prefix_reuse=1 \
+    --chat_render=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefill_row_owners=1 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
 ## First tokens
 
 Ten prompt lengths, one prompt at a time, nothing reused (`--prefix_reuse=0`).

@@ -116,7 +116,7 @@
 #define DUMP_STEP_FLOOR \
 	0x1p-7f /* a FITQ 2.0 layer's least activation step, a power of two */
 #define DUMP_MOST_PROGRAMS 96u
-#define DUMP_MOST_CASES 192u /* the axis cases and the knob cases, with room */
+#define DUMP_MOST_CASES 208u /* the axis cases and the knob cases, with room */
 #define DUMP_NO_CARD UINT32_MAX
 #define DUMP_CASE_OPTION "--case="
 #define DUMP_BATCH_SLOTS \
@@ -599,6 +599,46 @@ static const struct fitq2_map {
 	  "--placement=tp4_fitq2",
 	  { "--concurrency=multiple", "--context_tokens=1048576",
 	    "--wide_rows=2048", "--tp_split_least_rows=448" },
+	  DS41F_TEST_FITQ2_EVERY_PAIR,
+	  false,
+	  DUMP_FOLDS_REFUSED },
+	{ "tp4_fitq2_large_guarded",
+	  "--placement=tp4_fitq2",
+	  { "--concurrency=multiple", "--context_tokens=1048576",
+	    "--wide_rows=4096", "--session_slots=4", "--prefill_thin_tail=2",
+	    "--prefill_ladder_1536=2", "--prefill_pairs=1" },
+	  DS41F_TEST_FITQ2_EVERY_PAIR,
+	  false,
+	  DUMP_FOLDS_REFUSED },
+	{ "tp4_fitq2_guarded",
+	  "--placement=tp4_fitq2",
+	  { "--concurrency=multiple", "--context_tokens=1048576",
+	    "--wide_rows=2048", "--session_slots=4", "--prefill_thin_tail=2",
+	    "--prefill_ladder_1536=2", "--prefill_pairs=1" },
+	  DS41F_TEST_FITQ2_EVERY_PAIR,
+	  false,
+	  DUMP_FOLDS_REFUSED },
+	{ "tp4_fitq2_pairs",
+	  "--placement=tp4_fitq2",
+	  { "--concurrency=multiple", "--context_tokens=1048576",
+	    "--wide_rows=2048", "--session_slots=4", "--prefill_pairs=1" },
+	  DS41F_TEST_FITQ2_EVERY_PAIR,
+	  false,
+	  DUMP_FOLDS_REFUSED },
+	{ "tp4_fitq2_one_tail",
+	  "--placement=tp4_fitq2",
+	  { "--concurrency=multiple", "--context_tokens=1048576",
+	    "--wide_rows=2048", "--session_slots=1", "--prefill_thin_tail=2",
+	    "--exactness=fast", "--prefill_fast_math=17",
+	    "--prefill_join_tail=0", "--prefill_pairs=1",
+	    "--prefill_ladder_1536=2" },
+	  DS41F_TEST_FITQ2_EVERY_PAIR,
+	  false,
+	  DUMP_FOLDS_REFUSED },
+	{ "tp4_fitq2_batch_tail",
+	  "--placement=tp4_fitq2",
+	  { "--concurrency=multiple", "--context_tokens=1048576",
+	    "--wide_rows=2048", "--session_slots=4", "--prefill_thin_tail=2" },
 	  DS41F_TEST_FITQ2_EVERY_PAIR,
 	  false,
 	  DUMP_FOLDS_REFUSED },
@@ -1440,7 +1480,7 @@ static void grid_add(struct prepared *made,
 			program_add(made, target,
 				    &(const struct serve_program){
 					    PROGRAM_THIN, rows, 0,
-					    SERVE_PROGRAM_RULES },
+					    SERVE_PROGRAM_RULES, 0 },
 				    true);
 	for (uint32_t kind = PROGRAM_WIDE; kind <= PROGRAM_FULL; kind++)
 		for (uint32_t index = 0;
@@ -1454,7 +1494,7 @@ static void grid_add(struct prepared *made,
 					&(const struct serve_program){
 						(enum program_kind)kind,
 						chunk_rows[index], 0,
-						SERVE_PROGRAM_RULES },
+						SERVE_PROGRAM_RULES, 0 },
 					chunk_rows[index] ==
 							STEP_WIDE_LEAST_ROWS ||
 						chunk_rows[index] ==
@@ -1915,6 +1955,8 @@ static bool case_run(const struct dump_case *own_case)
 	}
 	if (session_slots_max)
 		session_slots = DUMP_SESSIONS;
+	if (prefill_thin_tail == PREFILL_BATCH_TAIL)
+		batch_menu_trim(session_slots);
 	result_status status =
 		ds41f_tp_images != 0 ?
 			ds41f_test_model_v41_tower_pack_open(change, &pack) :
@@ -2011,7 +2053,8 @@ static bool case_run(const struct dump_case *own_case)
 			     registered, made.images[index], NULL);
 		if (registered != STATUS_OK)
 			failed("an image program", registered);
-		else if (text->padded_full ?
+		else if (text->padded_full || text->guarded.layers != 0 ||
+					 text->pair_first != 0 ?
 				 made.images[index] != NULL :
 				 tensor && (made.images[index] == NULL ||
 					    !segments_equal(made.images[index],

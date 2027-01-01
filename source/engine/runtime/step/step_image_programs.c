@@ -114,7 +114,8 @@ step_image_programs_attach(struct step_driver *driver,
 		const struct execution_program *const text =
 			driver->programs[index];
 		if (programs[index] == NULL &&
-		    (text->draft_sessions > 1u || text->padded_full))
+		    (text->draft_sessions > 1u || text->padded_full ||
+		     text->guarded.layers != 0 || text->pair_first != 0))
 			continue;
 		status = THEN(variant_checked(driver, programs[index], text));
 	}
@@ -168,6 +169,11 @@ result_status step_beside_programs_attach(
 			       (size_t)program_count * sizeof(*prepared));
 	driver->beside_programs = prepared;
 	return STATUS_OK;
+}
+
+void step_cold_full_take(struct step_driver *driver, bool takes)
+{
+	driver->takes_cold_full = driver->has_guarded_full && takes;
 }
 
 void step_beside_programs_take(struct step_driver *driver, bool takes)
@@ -269,6 +275,27 @@ bool step_padded_full_ready(const struct step_driver *driver, uint32_t capacity)
 	return capacity == 0;
 }
 
+/* The last live decoder layer has the tightest bound. Any other row flag, missing
+ * cone, second session or non-contiguous position sends the whole call to ordinary FULL. */
+static bool guarded_rows(const struct step_row_record *rows, uint32_t count,
+			 struct program_cone cone)
+{
+	const uint32_t allowed = STEP_ROW_CONE | STEP_ROW_CONE_TRUNKS |
+				 (STEP_ROW_CONE_MASK << STEP_ROW_CONE_SHIFT);
+	for (uint32_t row = 0; row < count; row++) {
+		const uint32_t flags = rows[row].flags;
+		const uint32_t layers = STEP_ROW_CONE_LAYERS(flags);
+		if (rows[row].session_slot != rows[0].session_slot ||
+		    rows[row].position != (int32_t)row ||
+		    (flags & ~allowed) != 0 || (flags & STEP_ROW_CONE) == 0 ||
+		    layers > cone.layers ||
+		    (layers != 0 &&
+		     row < program_cone_first(cone, layers - 1u)))
+			return false;
+	}
+	return true;
+}
+
 const struct execution_program *
 step_program_for_rows(const struct step_driver *driver,
 		      const struct step_row_record *rows, uint32_t row_count,
@@ -346,6 +373,24 @@ step_program_for_rows(const struct step_driver *driver,
 		base = drafting_program_of(driver, row_count, drafts,
 					   run_graphs_out);
 	}
+	/* Never substitute an ordinary FULL for a paired submission of the
+	 * same size. In particular its cone may omit live tail rows. */
+	if (driver->pair_first != 0) {
+		*run_graphs_out = NULL;
+		if (driver->takes_beside || front || padded || draws ||
+		    !step_rounds_is_batch(driver))
+			return NULL;
+		const uint32_t allowed =
+			STEP_ROW_CONE | STEP_ROW_CONE_TRUNKS |
+			(STEP_ROW_CONE_MASK << STEP_ROW_CONE_SHIFT);
+		for (uint32_t i = 0; i < row_count; i++)
+			if ((rows[i].flags & ~allowed) != 0 ||
+			    rows[i].session_slot != rows[0].session_slot ||
+			    (int64_t)rows[i].position !=
+				    (int64_t)rows[0].position + i)
+				return NULL;
+		base = NULL;
+	}
 	/* A headless exact-size FULL chunk avoids preparing unused BATCH heads. */
 	if (!draws && !front && step_rounds_is_batch(driver)) {
 		size_t graph_base = 0;
@@ -353,15 +398,23 @@ step_program_for_rows(const struct step_driver *driver,
 		     index++) {
 			const struct execution_program *const candidate =
 				driver->programs[index];
+			const bool guarded = candidate->guarded.layers != 0;
 			if (candidate->kind == PROGRAM_FULL &&
+			    candidate->pair_first == driver->pair_first &&
 			    !candidate->padded_full &&
-			    candidate->row_count == row_count) {
+			    candidate->row_count == row_count &&
+			    (!guarded || (driver->takes_cold_full &&
+					  !driver->takes_beside &&
+					  guarded_rows(rows, row_count,
+						       candidate->guarded)))) {
 				base = candidate;
 				*run_graphs_out = driver->run_graphs != NULL ?
 							  driver->run_graphs +
 								  graph_base :
 							  NULL;
-				break;
+				if (guarded || !driver->takes_cold_full ||
+				    driver->takes_beside)
+					break;
 			}
 			graph_base += candidate->segment_count;
 		}

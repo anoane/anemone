@@ -25,6 +25,7 @@
 #include "models/deepseek_v41_flash/hyper_connection/ds41f_hyper_connection_records.h"
 #include "models/deepseek_v41_flash/hyper_connection/ds41f_site_front_records.h"
 #include "models/deepseek_v41_flash/indexer/ds41f_index_scan_records.h"
+#include "models/deepseek_v41_flash/linear/ds41f_prefill_math_records.h"
 #include "models/deepseek_v41_flash/linear/ds41f_linear_records.h"
 #include "models/deepseek_v41_flash/support/ds41f_attention_flow.h"
 #include "models/deepseek_v41_flash/support/ds41f_span_names.h"
@@ -208,6 +209,18 @@ static const struct flow_access {
 		  false),
 	FLOW_CORE(DS41F_KERNEL_ATTENTION_CORE_WEIGHTED_VALUES, output_offset,
 		  true),
+	FLOW_CORE(DS41F_KERNEL_ATTENTION_CORE_RANK_ONLINE, queries_offset,
+		  false),
+	FLOW_CORE(DS41F_KERNEL_ATTENTION_CORE_RANK_ONLINE, output_offset, true),
+	/* The conversion carries the input rows to the next product. */
+	{ DS41F_MATH_VALUES, FLOW_AT(ds41f_projection_arguments, input),
+	  FLOW_AT(ds41f_projection_arguments, rows), false, 0 },
+	{ DS41F_MATH_VALUES, FLOW_AT(ds41f_projection_arguments, converted),
+	  FLOW_AT(ds41f_projection_arguments, rows), true, 0 },
+	{ DS41F_MATH_PROJECT, FLOW_AT(ds41f_projection_arguments, converted),
+	  FLOW_AT(ds41f_projection_arguments, rows), false, 0 },
+	{ DS41F_MATH_PROJECT, FLOW_AT(ds41f_projection_arguments, output),
+	  FLOW_AT(ds41f_projection_arguments, rows), true, 0 },
 	FLOW_CORE(DS41F_KERNEL_ATTENTION_CORE_RANK_SCORES, queries_offset,
 		  false),
 	FLOW_CORE(DS41F_KERNEL_ATTENTION_CORE_RANK_SCORES, scores_offset, true),
@@ -345,6 +358,11 @@ static const struct flow_idle {
      * record. Only the next launch accesses it. */
 	{ DS41F_KERNEL_GROUPS_HALF,
 	  FLOW_AT(trunk_relaxed_bfloat16_arguments, output_offset) },
+	/* Expansion touches only weights. Conversion and projection share the record. */
+	{ DS41F_MATH_WEIGHTS, FLOW_AT(ds41f_projection_arguments, input) },
+	{ DS41F_MATH_WEIGHTS, FLOW_AT(ds41f_projection_arguments, output) },
+	{ DS41F_MATH_VALUES, FLOW_AT(ds41f_projection_arguments, output) },
+	{ DS41F_MATH_PROJECT, FLOW_AT(ds41f_projection_arguments, input) },
 	FLOW_IDLE(FLOW_SCORES_STEM, output_offset),
 	FLOW_IDLE(DS41F_KERNEL_ATTENTION_CORE_SOFTMAX, queries_offset),
 	FLOW_IDLE(DS41F_KERNEL_ATTENTION_CORE_SOFTMAX, output_offset),

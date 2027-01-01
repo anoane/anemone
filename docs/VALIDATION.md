@@ -1,6 +1,86 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Validation and evidence boundaries
 
+## v0.0.27-beta
+
+Built and tested on 1 January 2027. The changes concern prompts on TP4_FITQ2; the other placements run the code of v0.0.26-beta.
+
+- Build: `make release` with GCC 14.2.0 for `znver4`, all warnings as errors, from an empty build folder. The executable, the same from two build folders, has SHA256
+  `fdd7d76cab7ee4c137b211f1e53ac73ed42d3021ecb5a58536d5d3593a9cf424`. `make header_check`, `make check_generated` and `make release_audit` passed.
+- Logits and texts, four CMP cards at 150 W, contexts of 1M, chunks of 2,048 rows, temperature 0: v0.0.26-beta's executable
+  (`a98d3d76…`), this one, and this one with `--prefill_row_owners=1` on the 2.60 map with four sessions; the first two on the 3.25 map with its one session.
+  Both programs were linked with an added routine that writes each drawn row of logits to a file.
+  - 24 written prompts of 40 to 60,000 tokens, among them four that arrive together: 396 rows a start, 1,188 compared. Every byte is
+    the same, and so are the texts. Planted faults (the first and the last bit, a short row, a wrong text, a wrong count) were found.
+  - 50 pieces of source code, five each of ten lengths from 40 to 60,000 tokens: 300 rows a start, 900 compared. Every byte and every text is the same.
+  - With the switch every prompt above 6,381 tokens used the larger chunks, 21 in the first set and 75 in the second.
+  - 2.60 map, prefix reuse on: six conversations of three turns on four sessions, four prompts with a shared beginning, four prompts of 60,000 tokens whose client leaves after 0.35 to 3.1 s and which are then sent again,
+    and ten prompts two or three at a time, some beside a session that writes: 39 requests and 856 rows a start, the same texts and bytes in all three starts. 102 of the rows are also the same as those of the prompt alone.
+- First token of one cold prompt, the client and texts of v0.0.24-beta's and v0.0.26-beta's tables, two starts with three prompts a length, mean of the two
+  medians, in ms (tok/s). `+ fronts` is `--prefill_row_owners=1`:
+
+  | Prompt tokens, ms (tok/s) | 2.60 map | 2.60 map + fronts | 2.60 map with the PRO | 3.25 map | 3.25 map with the PRO |
+  | --- | ---: | ---: | ---: | ---: | ---: |
+  | 40 | 43 (926) | 43 (932) | 43 (931) | 43 (933) | 78 (516) |
+  | 500 | 267 (1,876) | 270 (1,853) | 266 (1,881) | 288 (1,738) | 335 (1,492) |
+  | 1,000 | 461 (2,171) | 467 (2,143) | 460 (2,175) | 498 (2,009) | 532 (1,879) |
+  | 2,000 | 692 (2,889) | 704 (2,842) | 681 (2,937) | 712 (2,808) | 732 (2,733) |
+  | 2,700 | 972 (2,778) | 1,074 (2,514) | 964 (2,801) | 997 (2,708) | 1,088 (2,482) |
+  | 4,000 | 1,353 (2,955) | 1,374 (2,910) | 1,335 (2,997) | 1,401 (2,855) | 1,383 (2,893) |
+  | 8,000 | 1,886 (4,242) | 1,732 (4,618) | 1,866 (4,286) | 1,990 (4,021) | 1,949 (4,104) |
+  | 16,000 | 3,033 (5,275) | 2,429 (6,587) | 2,877 (5,561) | 3,182 (5,029) | 3,020 (5,298) |
+  | 32,000 | 5,447 (5,875) | 3,944 (8,113) | 4,982 (6,423) | 5,688 (5,626) | 5,305 (6,032) |
+  | 60,000 | 9,496 (6,319) | 6,478 (9,262) | 8,440 (7,109) | 9,894 (6,064) | 9,073 (6,613) |
+
+  | Prompt tokens, ms (tok/s), fast | 2.60 map | 2.60 map with the PRO | 3.25 map | 3.25 map with the PRO |
+  | --- | ---: | ---: | ---: | ---: |
+  | 40 | 55 (726) | 55 (729) | 78 (515) | 77 (517) |
+  | 500 | 213 (2,351) | 213 (2,350) | 335 (1,492) | 334 (1,499) |
+  | 1,000 | 464 (2,156) | 297 (3,367) | 521 (1,918) | 523 (1,914) |
+  | 2,000 | 662 (3,021) | 463 (4,320) | 701 (2,853) | 702 (2,850) |
+  | 2,700 | 694 (3,892) | 618 (4,372) | 1,068 (2,529) | 1,069 (2,525) |
+  | 4,000 | 867 (4,615) | 674 (5,938) | 1,363 (2,936) | 1,337 (2,991) |
+  | 8,000 | 1,383 (5,785) | 1,033 (7,745) | 1,887 (4,239) | 1,805 (4,431) |
+  | 16,000 | 2,372 (6,744) | 1,894 (8,447) | 2,949 (5,426) | 2,644 (6,051) |
+  | 32,000 | 4,370 (7,323) | 3,294 (9,715) | 5,207 (6,145) | 4,477 (7,147) |
+  | 60,000 | 7,918 (7,578) | 5,888 (10,191) | 8,948 (6,705) | 7,437 (8,067) |
+
+- The same against v0.0.26-beta in one session of measurements, other texts, two starts with three visits a length, in the order old, new, switch, switch, new, old (3.25 map: old, new, new, old):
+
+  | Prompt tokens, ms (tok/s) | 2.60 map, v0.0.26-beta | 2.60 map, now | now + fronts | 3.25 map, v0.0.26-beta | 3.25 map, now |
+  | --- | ---: | ---: | ---: | ---: | ---: |
+  | 40 | 53 (750) | 43 (936) | 43 (940) | 77 (516) | 43 (937) |
+  | 100 | 120 (833) | 110 (910) | 110 (908) | 146 (685) | 111 (897) |
+  | 200 | 205 (977) | 144 (1,386) | 206 (971) | 205 (974) | 146 (1,373) |
+  | 300 | 298 (1,007) | 203 (1,479) | 283 (1,061) | 327 (916) | 202 (1,483) |
+  | 400 | 314 (1,276) | 225 (1,777) | 314 (1,275) | 324 (1,234) | 230 (1,740) |
+  | 500 | 279 (1,790) | 254 (1,970) | 256 (1,951) | 325 (1,541) | 271 (1,843) |
+  | 700 | 549 (1,275) | 446 (1,569) | 536 (1,306) | 602 (1,162) | 461 (1,517) |
+  | 1,000 | 472 (2,117) | 431 (2,320) | 438 (2,283) | 507 (1,971) | 468 (2,138) |
+  | 2,000 | 671 (2,981) | 653 (3,061) | 660 (3,032) | 690 (2,899) | 667 (3,000) |
+  | 2,700 | 1,035 (2,608) | 941 (2,870) | 1,035 (2,608) | 1,056 (2,557) | 955 (2,826) |
+  | 4,000 | 1,315 (3,043) | 1,309 (3,055) | 1,322 (3,027) | 1,347 (2,969) | 1,343 (2,978) |
+  | 8,000 | 1,815 (4,408) | 1,784 (4,483) | 1,653 (4,841) | 1,891 (4,230) | 1,877 (4,263) |
+  | 8,192 | 1,798 (4,557) | 1,767 (4,637) | 1,632 (5,018) | 1,868 (4,386) | 1,860 (4,404) |
+  | 10,477 | 2,171 (4,827) | 2,130 (4,918) | 2,009 (5,216) | 2,229 (4,700) | 2,218 (4,723) |
+  | 12,288 | 2,379 (5,164) | 2,344 (5,243) | 2,077 (5,916) | 2,462 (4,991) | 2,446 (5,024) |
+  | 16,000 | 2,918 (5,484) | 2,878 (5,559) | 2,335 (6,853) | 2,999 (5,335) | 2,981 (5,368) |
+  | 16,384 | 2,952 (5,551) | 2,919 (5,613) | 2,371 (6,911) | 3,034 (5,401) | 3,023 (5,420) |
+  | 32,000 | 5,248 (6,098) | 5,192 (6,163) | 3,780 (8,465) | 5,361 (5,969) | 5,337 (5,995) |
+  | 60,000 | 9,126 (6,574) | 9,045 (6,633) | 6,221 (9,645) | 9,286 (6,461) | 9,245 (6,490) |
+
+- One session that writes 64 tokens after a prompt of 192 tokens, tokens a second: 2.60 map 366.5 with v0.0.26-beta, 365.3 now, 364.4 with the switch; 3.25 map 353.7 and 353.0.
+- Four prompts of 208 to 256 tokens that arrive within a millisecond, 64 tokens each, 2.60 map: mean first token after 867 ms with v0.0.26-beta, 829 now, 871 with the switch; all four answers complete
+  after 1,314, 1,339 and 1,312 ms; longest wait for a token 32, 81 and 32 ms. On the 3.25 map, which has one session, they wait for each other: mean first token 919 ms and 688 now,
+  all complete after 1,789 and 1,422 ms.
+- Free memory of a card after the step graphs, in MiB: 2.60 map 1,301, 1,205, 1,325 and 1,205 with v0.0.26-beta, 1,075, 979, 1,101 and 979 now, 1,219, 1,119, 1,239 and 1,119 with the switch; 3.25 map 773, 719, 797 and 719 with v0.0.26-beta, 455, 401, 477 and 401 now. As many sessions fit as before, four and one.
+- Host tests: all 257 programs in the release, profile, thread-checker and debug builds, the debug build with the address and undefined-behaviour checkers. All passed.
+- The rest of `make check`: the lints, the Python tests (without the cases that need a pack on a second disk or the official client library), cppcheck and
+  clang-tidy with no finding, the build without models, the second model's build and the self-test of the GPU checks.
+- Not run: `make card_tests`, the quality sets with their references (equal logits make them those of v0.0.26-beta), 250 W, several users' tables (MIA, Fraser) and
+  prompts with images on the new steps, which do not use them.
+- The server command of every start is in [BENCHMARK_COMMANDS.md](BENCHMARK_COMMANDS.md#v0027-beta).
+
 ## v0.0.26-beta
 
 Built and tested on 31 December 2026 and 1 January 2027. The change is one step of a prompt on TP4_FITQ2; no kernel source differs from

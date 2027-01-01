@@ -11,6 +11,11 @@
 #include "step_rounds.h"
 
 struct engram_step;
+MUST_CHECK result_status step_front_transfers_open(struct step_driver *driver,
+						   struct step_front *front);
+void step_front_transfers_close(struct step_driver *driver,
+				struct step_front *front, bool drained);
+void step_front_transfers_reset(struct step_front *front);
 
 #define STEP_PAUSE_REGIONS \
 	2u /* per expert pause: its jobs in the block, its experts' copies */
@@ -150,6 +155,10 @@ struct step_driver {
 	bool round_domain_attached;
 	bool batch_eager_started; /* cold depth-one declaration; never starts queued workers */
 	bool sessions_changed, graphs_attempted, has_finished;
+	bool has_guarded_full; /* a FULL alternative checks the actual cone */
+	bool takes_cold_full; /* scheduler has a lone cold text owner on this submission */
+	bool has_pairs;
+	uint32_t pair_first; /* first FULL cut for this submission, or zero */
 	bool takes_beside; /* step_beside_programs_take: the next steps take beside_programs' entries */
 	/* those that ride on the next step submitted (step_checkpoint_ride) */
 	struct step_checkpoint riding[STEP_CHECKPOINTS_RIDING];
@@ -174,6 +183,8 @@ struct step_driver {
 		lane; /* step_lane_attach's, whose histories and counts are this driver's; NULL: none */
 	struct step_driver *
 		lane_of; /* a lane's: the driver that owns it, whose elastic pool holds its sessions' growth */
+	struct step_front
+		*front; /* a private continuation. NULL for ordinary steps */
 };
 
 /* step_pool.c: what a step's rows reach held before it is queued (OK without a pool), and the pool's end. */
@@ -291,10 +302,9 @@ void step_live_cards(struct step_driver *driver,
 
 /* step_snapshot.c, under step.h's session moves, whose arguments the caller has checked: of the ranges the elastic pool
  * grows alone when is_growing_only. No step is in flight at a begin, nor at an advance; stop is the driver's end. */
-MUST_CHECK result_status
-step_snapshot_begin(struct step_driver *driver,
-		    const struct step_move_request *request,
-		    bool is_growing_only, struct step_move **move_out);
+MUST_CHECK result_status step_snapshot_begin(
+	struct step_driver *driver, const struct step_move_request *request,
+	bool is_growing_only, struct step_move **move_out);
 MUST_CHECK result_status step_snapshot_advance(struct step_driver *driver,
 					       struct step_move *move,
 					       uint64_t stay_ns);

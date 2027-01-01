@@ -26,6 +26,7 @@ struct storage_operations_record;
 struct storage_reader;
 struct execution_program;
 struct step_companion_program;
+struct step_front_program;
 
 /* The granule the elastic fit rounds a slot's growing range to (the cards' own at open: the start re-checks with it) */
 #define MODEL_TENSOR_POOL_FIT_GRANULE_BYTES (2ull << 20u)
@@ -49,6 +50,7 @@ struct model_tensor_request {
 	/* --step_graphs=1: the fit keeps the model's measured step graphs too, which take an elastic pool's budget
 	 * (a model may leave a static fit's to run eager where they find no room) */
 	bool step_graphs;
+	bool front_programs; /* the model has a front adapter in this build */
 	/* second_thin is answered without that program where it finds no room: the split moves nothing to hold it */
 	bool second_optional;
 	bool second_thin; /* --rows=R,R: the kept step graphs hold the second THIN program's too */
@@ -108,6 +110,7 @@ struct model_tensor_facts {
 	struct device_card *auxiliary_card;
 	struct model_auxiliary_programs auxiliary[MODEL_AUXILIARY_WIDTHS];
 	bool fitted_auxiliary;
+	bool cold_program_room; /* the ordinary arenas leave room for the extra cold prompt graphs */
 	bool packed_upper;
 };
 
@@ -150,16 +153,27 @@ struct model_tensor_operations {
 	/* A program of kind and row_count on the split's cards, THIN by the TP2 composition and any other kind by the
 	 * TP form, a BATCH one with verifiers (its draft walks; 0: rows / (draft positions + 1)), and the companions
 	 * its steps take. padded_full selects a FULL program for one padded prompt (program_records.h).
-	 * solo_full marks a regular FULL width excluded by the limit beside a decoder. */
+	 * solo_full marks a regular FULL width excluded by the limit beside a decoder. guarded_full
+	 * asks for a cold FULL with a stronger bound checked at submission. */
 	MUST_CHECK result_status (*program_prepare)(
 		const struct model_tensor_programs *programs,
 		const struct backend_operations *backend,
 		struct device_card *const *cards,
 		const struct card_description_record *descriptions,
 		enum program_kind kind, uint32_t row_count, uint32_t verifiers,
-		bool padded_full, bool solo_full,
-		struct execution_program **program_out,
+		bool padded_full, bool solo_full, bool guarded_full,
+		uint32_t pair_first, struct execution_program **program_out,
 		struct step_companion_program *companions_out);
+	/* Optional, on the largest WIDE program after ordinary graph preparation. UNSUPPORTED
+	 * leaves the whole ordinary step ladder usable. */
+	MUST_CHECK result_status (*front_prepare)(
+		const struct model_tensor *tensor,
+		const struct backend_operations *backend,
+		struct device_card *const *cards,
+		const struct card_description_record *descriptions,
+		const struct execution_program *wide,
+		uint64_t wait_limit_nanoseconds,
+		struct step_front_program *program_out);
 	/* The image variant of program_prepare's program of kind and row_count, for a split planned with images: the
 	 * same segments and companions, its launches reading the steps' image rows; UNSUPPORTED for a BATCH one */
 	MUST_CHECK result_status (*image_program_prepare)(

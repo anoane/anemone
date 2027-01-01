@@ -223,6 +223,8 @@ struct engine_scheduling {
 	uint32_t prefill_tail_rows, prefill_decode_rows, prefill_decode_rounds,
 		prefill_decode_waiters, prefill_decode_share;
 	bool tail_applies, bounded_batch;
+	bool cold_wide_map; /* this default also requires the split's wide map */
+	uint32_t cold_slots; /* fitted sessions required for the cold prompt defaults, or zero */
 };
 
 /* An option word of a split's own beside the axis rows it takes from another split (model_split_support.axis_words) */

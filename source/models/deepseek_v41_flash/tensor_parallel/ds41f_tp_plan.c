@@ -2,6 +2,8 @@
 /*
  * ds41f_tp_plan.c: the TP plan's preparation and its cards' load.
  */
+#include "ds41f_tp_row_weights.h"
+#include "models/deepseek_v41_flash/options/ds41f_splits.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <float.h>
@@ -173,6 +175,16 @@ ds41f_tensor_create(const struct model_tensor_request *request,
 		    (exl3 ? DS41F_TP4_RANKS : DS41F_TP2_PROGRAM_CARDS) ||
 	    unit_homes == NULL)
 		return STATUS_UNSUPPORTED;
+	if (values->split == GPU_SPLIT_TP4_FITQ2 &&
+	    ds41f_prefill_row_owners != 0 &&
+	    ds41f_map_expert_millibits(request->pack) >=
+		    DS41F_FITQ2_WIDE_MILLIBITS) {
+		(void)fprintf(
+			stderr,
+			"--prefill_row_owners=1 takes the 2.60 map, this one's experts are wider: "
+			"start it with --prefill_row_owners=0\n");
+		return STATUS_UNSUPPORTED;
+	}
 	struct ds41f_tp2_model_description description = {
 		.limits = *request->limits,
 		.kept_free_bytes = request->kept_free_bytes,
@@ -357,9 +369,36 @@ ds41f_tensor_create(const struct model_tensor_request *request,
 						  request->reader,
 						  &description.layer_scales);
 	struct ds41f_tp2_model *model = NULL;
-	status = status != STATUS_OK ?
-			 status :
-			 savings_planned(request, &description, &model);
+	/* Try B at the ordinary count and context. A failed trial must not feed its placement
+	 * choices into the ordinary ladder or cost a session. */
+	if (status == STATUS_OK && ds41f_prefill_row_owners != 0 &&
+	    request->front_programs && request->step_graphs &&
+	    values->is_serving &&
+	    description.split_overlap == DS41F_SPLIT_PIPELINE &&
+	    description.split_least_rows <= description.limits.row_capacity &&
+	    values->split == GPU_SPLIT_TP4_FITQ2 && description.batch &&
+	    description.limits.session_capacity == DS41F_ROW_OWNERS &&
+	    description.limits.row_capacity == DS41F_TP_SPLIT_MOST_ROWS &&
+	    description.limits.context_token_limit == DS41F_CONTEXT_MOST &&
+	    !description.elastic_sessions && !description.sum_card &&
+	    !ds41f_tp_images && description.replicated_embedding &&
+	    description.engram_split && key_shares_apply(&description) &&
+	    ds41f_tp_embedding_in_host != DS41F_SAVING_NEVER &&
+	    ds41f_tp_index_key_shares != DS41F_SAVING_NEVER &&
+	    !ds41f_prefill_fast_math && !ds41f_fitq2_dense &&
+	    description.wide_exchange == DS41F_TP_EXCHANGE_CE_RINGS &&
+	    values->chunks_in_flight == 1u) {
+		struct ds41f_tp2_model_description trial = description;
+		trial.embedding_in_host = true;
+		trial.index_key_shares = true;
+		trial.row_replicas = true;
+		status = ds41f_tp2_model_create(request->pack, &trial, &model);
+		if (status == STATUS_OUT_OF_MEMORY ||
+		    status == STATUS_UNSUPPORTED)
+			status = STATUS_OK;
+	}
+	if (status == STATUS_OK && model == NULL)
+		status = savings_planned(request, &description, &model);
 	if (status == STATUS_OK && exl3 && ds41f_tp_images != 0)
 		status = images_planned(request, &description, &model);
 	if (status != STATUS_OK)
@@ -511,6 +550,13 @@ ds41f_tensor_load(struct ds41f_tp2_model *model,
 			" MiB in page-locked host memory, which every card reads over the bus\n",
 			model->embedding_result.requested_bytes /
 				BYTES_PER_MIB);
+	if (status == STATUS_OK && ds41f_prefill_row_owners != 0)
+		(void)fprintf(
+			request->out, "TP prompt fronts: %s\n",
+			model->row_attention != NULL ?
+				"every card holds all attention weights of the lower layers" :
+				"not in this start, which needs a serve of four 1M sessions with --wide_rows=2048, "
+				"without images, and room on every card: ordinary prompt chunks");
 	if (status == STATUS_OK && model->description.index_key_shares)
 		(void)fprintf(
 			request->out,

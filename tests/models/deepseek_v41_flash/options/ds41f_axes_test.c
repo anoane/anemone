@@ -5476,8 +5476,43 @@ static bool focus_knob_cases(void)
 				 "--concurrency=multiple",
 				 &ds41f_tp_chunk_kernels, DS41F_TP_CHUNK_ALL,
 				 false) &&
+		 focus_knob_case("tp4_fitq2", FITQ2_FOLDER, NULL,
+				 &ds41f_prefill_row_owners, 0, false) &&
 		 focus_knob_case("tp4_fitq2", FITQ2_FOLDER,
-				 "--tp_chunk_kernels=15",
+				 "--prefill_row_owners=1",
+				 &ds41f_prefill_row_owners, 1, false) &&
+		 focus_knob_case("tp4_fitq2", FITQ2_FOLDER,
+				 "--prefill_row_owners=2",
+				 &ds41f_prefill_row_owners, 0, true) &&
+		 focus_knob_case("pp5_fitq2", FITQ2_FOLDER,
+				 "--prefill_row_owners=1",
+				 &ds41f_prefill_row_owners, 0, true) &&
+		 focus_knob_case("tp4_pro", NULL, "--prefill_row_owners=1",
+				 &ds41f_prefill_row_owners, 0, true) &&
+		 focus_knob_case("tp4_fitq2", FITQ2_FOLDER, NULL,
+				 &ds41f_prefill_row_heads, 1, false) &&
+		 focus_knob_case("tp4_fitq2", FITQ2_FOLDER,
+				 "--prefill_row_heads=0",
+				 &ds41f_prefill_row_heads, 0, false) &&
+		 focus_knob_case("tp4_fitq2", FITQ2_FOLDER,
+				 "--prefill_row_heads=2",
+				 &ds41f_prefill_row_heads, 0, true) &&
+		 focus_knob_case("tp4_fitq2", FITQ2_FOLDER, NULL,
+				 &ds41f_prefill_row_waits,
+				 DS41F_ROW_WAITS_STRIPED, false) &&
+		 focus_knob_case("tp4_fitq2", FITQ2_FOLDER,
+				 "--prefill_row_waits=0",
+				 &ds41f_prefill_row_waits, 0, false) &&
+		 focus_knob_case("tp4_fitq2", FITQ2_FOLDER,
+				 "--prefill_row_waits=3",
+				 &ds41f_prefill_row_waits, 0, true) &&
+		 focus_knob_case(
+			 "tp4_fitq2", FITQ2_FOLDER, "--tp_chunk_kernels=15",
+			 &ds41f_tp_chunk_kernels,
+			 DS41F_TP_CHUNK_ALL & ~DS41F_TP_CHUNK_VECTOR_DOWN,
+			 false) &&
+		 focus_knob_case("tp4_fitq2", FITQ2_FOLDER,
+				 "--tp_chunk_kernels=31",
 				 &ds41f_tp_chunk_kernels, DS41F_TP_CHUNK_ALL,
 				 false) &&
 		 focus_knob_case("tp4_fitq2", FITQ2_FOLDER,

@@ -322,11 +322,12 @@ ring_output(uint32_t packs, uint32_t vectors, uint4 *output, uint32_t owner,
  * generation broadcast synchronizes a block. There is no inter-rank phase barrier.
  * All blocks must be resident; prepared grids are capped below physical SM count.
  * active_packs: the packs of an owner that a BF16 sum carries, its first ones, maximum_packs for all; a gather carries
- * all. The slots of the others stay as they are: cleared.
+ * [gather_first, active_packs) with a block per fixed range when gather_first is given, else all. Each such block
+ * may stand down as a whole on all ranks, keeping its own generation. Unused slots stay cleared.
  */
 __device__ static __forceinline__ void
 cut_through_execute(const struct bb_cut_through arguments,
-		    uint32_t active_packs)
+		    uint32_t active_packs, uint32_t gather_first = UINT32_MAX)
 {
 	__shared__ uint32_t generation;
 	const uint64_t start = clock64();
@@ -342,13 +343,16 @@ cut_through_execute(const struct bb_cut_through arguments,
 	__syncthreads();
 	if (generation == 0)
 		return;
-	const uint32_t first = blockIdx.x * blockDim.x + threadIdx.x;
+	const uint32_t first = (gather_first == UINT32_MAX ?
+					blockIdx.x * blockDim.x :
+					gather_first) +
+			       threadIdx.x;
 	const uint32_t stride = gridDim.x * blockDim.x;
 	const uint4 *input = (const uint4 *)arguments.input;
 	uint4 *output = (uint4 *)arguments.output;
 	const uint32_t rank = arguments.rank;
 	if (arguments.mode != BB_RING_BF16_SUM) {
-		for (uint32_t pack = first; pack < arguments.maximum_packs;
+		for (uint32_t pack = first; pack < active_packs;
 		     pack += stride) {
 			const uint4 value =
 				input[(rank * arguments.maximum_packs) + pack];
@@ -363,8 +367,8 @@ cut_through_execute(const struct bb_cut_through arguments,
 			const uint32_t owner =
 				(rank + TP_GROUP_MOST_RANKS - 1u - hop) %
 				TP_GROUP_MOST_RANKS;
-			for (uint32_t pack = first;
-			     pack < arguments.maximum_packs; pack += stride) {
+			for (uint32_t pack = first; pack < active_packs;
+			     pack += stride) {
 				uint4 value;
 				if (!ring_receive(arguments, hop, pack,
 						  generation, &value, start))

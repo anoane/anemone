@@ -1392,6 +1392,14 @@ MUST_CHECK static result_status pool_given_back(struct inference_engine *engine,
 	return status;
 }
 
+/* Only one continuation owns the extra workspace. It can yield to ordinary steps of
+ * any other slot, but no ordinary step may see this slot's partially written windows. */
+static bool front_pending(const struct inference_engine *engine, uint32_t slot)
+{
+	return engine->front != NULL && engine->front->stage != 0 &&
+	       engine->front->rows[0].session_slot == slot;
+}
+
 /* The worker stops reading the borrowed prompt BEFORE publishing final. Taking
  * final permits a new command, but never revives a failed shared driver. */
 static void command_finished(struct inference_engine *engine,
@@ -1399,6 +1407,18 @@ static void command_finished(struct inference_engine *engine,
 {
 	const uint32_t session_slot = cursor->command.session_slot;
 	cursor->is_ready = false;
+	const bool interrupted = front_pending(engine, session_slot);
+	if (interrupted) {
+		engine->front->stage = 0;
+		cursor->position = 0;
+		const result_status cut = step_history_truncate(
+			engine->driver, session_slot, 0, false);
+		if (cut != OK) {
+			engine_driver_failed(engine, cut);
+			cursor->status = cut;
+			kind = GENERATION_EVENT_FAILED;
+		}
+	}
 	/* A command that ends before its first step (cancelled or failed; its sampler never set, so nothing of its slot
 	 * took off) gives back here what its slot holds past the prefix it keeps, the one reserve published below. One
 	 * that was refused memory leaves no tokens and gives back all of it: the others may need just that. */
@@ -1450,6 +1470,13 @@ static void command_finished(struct inference_engine *engine,
 		   held < *reserve		    ? held :
 						      *reserve;
 	engine->slots[session_slot].statistics = cursor->statistics;
+	if (interrupted) {
+		struct slot *const slot = engine->slots + session_slot;
+		slot->reach_count = 0;
+		slot->decoder_from = 0;
+		slot->thin_count = 0;
+		slot->checkpoint_count = 0;
+	}
 	draft_statistics_add(&engine->statistics, &cursor->statistics);
 	if (cursor->command.constraint != NULL) {
 		engine->live.constraint_redraws +=
@@ -2060,6 +2087,22 @@ static bool cold_text(const struct inference_engine *engine,
 	       cursor->front_end == 0 && lone_session(engine);
 }
 
+/* The wide plan has already taken its chunks. Fuse only the last short
+ * run, before the first draw. Other owners, later turns and kept prefixes
+ * keep the decode limit. */
+uint32_t engine_prompt_batch_limit(const struct inference_engine *engine,
+				   const struct command_cursor *cursor)
+{
+	const uint32_t capacity = engine->description.cold_batch_rows;
+	if (capacity <= engine->most_rows || !cold_text(engine, cursor))
+		return engine->most_rows;
+	const uint32_t position = cursor->position + cursor->in_flight;
+	const uint32_t end = command_end(&cursor->command);
+	return position < end && end - position <= STEP_WIDE_LEAST_ROWS ?
+		       capacity :
+		       engine->most_rows;
+}
+
 /* Only the planned FULL step immediately before the drawing row may use the
  * tighter exchange bounds. As in full_chunk_of, count the rows of a front
  * already submitted to the driver, even before that front lands. */
@@ -2247,6 +2290,27 @@ static bool wide_flight_taken(struct inference_engine *engine,
 	return true;
 }
 
+/* Ask the ordinary planner for both cuts. Prefix planning still sees each
+ * boundary. Never hold a writer through a second step or include a draw. */
+uint32_t engine_pair_second(const struct inference_engine *engine,
+			    const struct command_cursor *cursor, uint32_t first)
+{
+	if (!engine->is_batch || first == 0 ||
+	    first > engine->model.exact_tail_long_rows ||
+	    engine->prefill_chunk_limit != 0 ||
+	    cursor->command.whole_prompt_count != 0 ||
+	    !cold_text(engine, cursor))
+		return 0;
+	const uint32_t position = cursor->position + cursor->in_flight;
+	const uint32_t end = command_end(&cursor->command);
+	if (end <= position || first >= end - position)
+		return 0;
+	const uint32_t second = chunk_rows_of(
+		engine, PROGRAM_FULL, end - position - first - 1u, true);
+	return step_full_pair_ready(engine->driver, first, second) ? second :
+								     0u;
+}
+
 /* A full step (model_program.h) for the owner at first_slot, the one whose turn it is: its next rows, as many as
  * full_chunk_of gives, when it is ready and they are all rows of its prompt that are neither front rows nor rows
  * of logits (a full program has no head: the prompt's last row, which draws the first token, goes in a thin step).
@@ -2256,7 +2320,9 @@ static bool full_flight_taken(struct inference_engine *engine,
 {
 	struct command_cursor *const cursor = engine->cursors + first_slot;
 	const uint32_t position = cursor->position + cursor->in_flight;
-	const uint32_t full = full_chunk_of(engine, cursor);
+	const uint32_t first = full_chunk_of(engine, cursor);
+	const uint32_t second = engine_pair_second(engine, cursor, first);
+	const uint32_t full = first + second;
 	bool is_full = full != 0 && cursor->is_ready &&
 		       !cursor->images_pending && !cursor->awaits_token &&
 		       cursor->status == OK &&
@@ -2271,6 +2337,7 @@ static bool full_flight_taken(struct inference_engine *engine,
 	}
 	flight->owner_count = 1;
 	flight->owners[0] = first_slot;
+	flight->pair_first = second != 0 ? first : 0u;
 	flight->taken[0] = full;
 #if CHECKING_HOOKS_ENABLED
 	const uint32_t cone_end =
@@ -2288,9 +2355,9 @@ static bool full_flight_taken(struct inference_engine *engine,
 				engine->description.prefill_margin,
 				engine->description.prefill_cone_skip);
 	ASSERT_TEXT(
-		least_behind == 0 || full % STEP_FULL_GRANULE_ROWS != 0 ||
+		least_behind == 0 || first % STEP_FULL_GRANULE_ROWS != 0 ||
 			cone_end == 0 ||
-			cone_end - 1u >= position + full - 1u + least_behind,
+			cone_end - 1u >= position + first - 1u + least_behind,
 		"least_behind == 0 || full % ANEMONE_MODEL_FULL_CONE_LEAST_ROWS != 0 || cone_end == 0 || "
 		"cone_end - 1u >= position + full - 1u + least_behind"); /* whole granules: no tail chunk */
 #endif
@@ -2368,8 +2435,9 @@ static uint32_t shared_run_rows(const struct inference_engine *engine,
 	const uint32_t position = cursor->position + cursor->in_flight,
 		       mask = engine_kept_mask(engine);
 	const uint32_t end = chunk_region_end(cursor, region);
-	return !cursor->is_ready || cursor->images_pending ||
-			       cursor->awaits_token || cursor->status != OK ||
+	return front_pending(engine, session_slot) || !cursor->is_ready ||
+			       cursor->images_pending || cursor->awaits_token ||
+			       cursor->status != OK ||
 			       cursor->session.operation != 0 ||
 			       next_chunk_kind(cursor) != region ||
 			       position >= end || (position & mask) != 0 ||
@@ -3352,10 +3420,91 @@ uint32_t engine_batch_shared_chunk(struct inference_engine *engine,
 	return rows;
 }
 
+/* Use only complete WIDE steps in the ordinary plan. In particular, a
+ * reference tail can sit inside the front region, before the granules
+ * moved there by prefill_margin. Never step across that tail. */
+static uint32_t front_rows_at(struct inference_engine *engine, uint32_t slot,
+			      uint32_t first)
+{
+	const struct step_front *const front = engine->front;
+	const struct command_cursor *const cursor = engine->cursors + slot;
+	const uint32_t width = front->program.wide->row_count;
+	const uint32_t kept = cursor->command.kept_token_count;
+	const uint32_t least = front->program.short_front ?
+				       front->capacity / ROUNDING_HALVES :
+				       front->capacity;
+	if (!least || !width || cursor->command.images || cursor->upper_tail ||
+	    cursor->session.operation || first < kept ||
+	    first >= cursor->front_end || kept % least ||
+	    decoding_owner(engine, slot, true))
+		return 0;
+	struct command_cursor plan = *cursor;
+	plan.position = first;
+	uint32_t rows = 0;
+	/* The moved region begins after the reference tail, even when
+	 * that ends with thin steps. Preserve those steps and start the
+	 * slab phase again at their exact successor. The last granule
+	 * is private scratch with real inputs from the following FULL. */
+	if (front->program.moved_front && kept == 0 && first &&
+	    first == cursor->front_tail_end &&
+	    !engine->description.prefill_fast_plan &&
+	    !engine->description.prefill_prefix_stable &&
+	    cursor->front_end - first == STEP_FRONT_MOVED_ROWS &&
+	    first < command_end(&cursor->command) &&
+	    command_end(&cursor->command) - first > least) {
+		/* Keep the actual WIDE cuts. The ordinary ladder uses 1536
+		 * between 2048 and 256, or 1024 then 512 without that rung. */
+		plan.in_flight = 0;
+		if (wide_chunk_of(engine, &plan) != width)
+			return 0;
+		plan.in_flight = width;
+		const uint32_t middle =
+			STEP_FRONT_MOVED_ROWS - width - EXACT_PLAN_GRANULE;
+		const uint32_t next = wide_chunk_of(engine, &plan);
+		if (next != middle) {
+			if (next != width / ROUNDING_HALVES)
+				return 0;
+			plan.in_flight += next;
+			if (wide_chunk_of(engine, &plan) != middle - next)
+				return 0;
+		}
+		plan.in_flight = width + middle;
+		return wide_chunk_of(engine, &plan) == EXACT_PLAN_GRANULE ?
+			       STEP_FRONT_MOVED_ROWS :
+			       0;
+	}
+	if (cursor->front_end - first < least || first % least)
+		return 0;
+	while (rows < front->capacity) {
+		plan.in_flight = rows;
+		if (wide_chunk_of(engine, &plan) != width)
+			break;
+		rows += width;
+	}
+	if (rows && rows == front->capacity && !(first % rows) &&
+	    !(kept % rows))
+		return rows;
+	return rows >= least ? least : 0;
+}
+
 /* The chunk of the owner at first_slot, the one whose turn it is: shared, wide or full; false: none. */
 static bool chunk_flight_taken(struct inference_engine *engine,
 			       uint32_t first_slot, struct flight *flight)
 {
+	flight->pair_first = 0;
+	/* One continuation fits. If another complete front wins a chunk,
+	 * finish the active one a stage at a time instead of consuming
+	 * the contender's first WIDE and losing its alignment. Draws,
+	 * capped chunks and ordinary arrivals keep their turns. */
+	if (engine->front && engine->front->stage &&
+	    !front_pending(engine, first_slot) &&
+	    reads_prompt(engine, first_slot) &&
+	    front_rows_at(engine, first_slot,
+			  engine->cursors[first_slot].position)) {
+		const uint32_t active = engine->front->rows[0].session_slot;
+		if (wide_flight_taken(engine, active, flight))
+			return true;
+	}
 	if (engine->is_batch &&
 	    engine->description.prefill_shared_chunks != 0) {
 		if (engine_batch_shared_chunk(engine, first_slot, flight,
@@ -4095,7 +4244,10 @@ static void flight_submitted(struct inference_engine *engine,
 		uint32_t *const own = &taken[flight->owners[turn]];
 		const uint32_t anchor =
 			cursor->position + cursor->in_flight + *own - 1u;
-		const uint32_t rows_left = engine->most_rows - row_count;
+		const uint32_t rows_left =
+			row_count < engine->most_rows ?
+				engine->most_rows - row_count :
+				0u;
 		const bool step_planned = engine->is_batch &&
 					  caps[turn] != UINT32_MAX &&
 					  flight->owner_count > 1u;
@@ -4195,6 +4347,12 @@ static void flight_submitted(struct inference_engine *engine,
 			status = step_checkpoint_ride(
 				queue->driver, flight->owners[turn], boundary);
 	}
+	step_cold_full_take(
+		queue->driver,
+		is_wide && flight->owner_count == 1u &&
+			flight->rows[0].position == 0 &&
+			cold_text(engine, engine->cursors + flight->owners[0]));
+	step_full_pair_take(queue->driver, is_wide ? flight->pair_first : 0u);
 	/* a chunk's form: it keeps the one it is submitted in */
 	if (is_wide)
 		step_beside_programs_take(queue->driver, chunk_yields(engine));
@@ -4434,7 +4592,8 @@ static bool owner_waits(struct inference_engine *engine, uint32_t session_slot,
 		next_chunk_rows(engine, cursor) == 0;
 	/* prefill_prompt_chunks: a prompt whose chunk goes in a step of its own */
 	*chunk_ready_out = is_prompt && !is_decode_step &&
-			   engine->description.prefill_prompt_chunks != 0 &&
+			   (engine->description.prefill_prompt_chunks != 0 ||
+			    front_pending(engine, session_slot)) &&
 			   prompt_chunk_ready(engine, session_slot);
 	return !cursor->is_ready || cursor->images_pending ||
 	       cursor->awaits_token || (!is_prompt && turn->prompts_alone) ||
@@ -4566,10 +4725,16 @@ static void next_chunk_named(struct inference_engine *engine,
 				return;
 			}
 		}
-		chunk_rows_fill(engine, next_chunk_kind(cursor), slot,
-				cursor->position + cursor->in_flight, rows,
+		const enum program_kind kind = next_chunk_kind(cursor);
+		const uint32_t count =
+			rows +
+			(kind == PROGRAM_FULL ?
+				 engine_pair_second(engine, cursor, rows) :
+				 0u);
+		chunk_rows_fill(engine, kind, slot,
+				cursor->position + cursor->in_flight, count,
 				engine->expected_rows);
-		step_chunk_expected(driver, engine->expected_rows, rows);
+		step_chunk_expected(driver, engine->expected_rows, count);
 		return;
 	}
 }
@@ -4888,7 +5053,9 @@ static bool flight_taken_off(struct inference_engine *engine,
 			engine->cursors + flight->owners[turn];
 		uint32_t *const own = &taken[flight->owners[turn]];
 		const uint32_t next = cursor->position + cursor->in_flight;
-		while (row_count < engine->most_rows &&
+		const uint32_t limit =
+			engine_prompt_batch_limit(engine, cursor);
+		while (row_count < limit &&
 		       next + *own <
 			       images_bound(cursor,
 					    command_end(&cursor->command)) &&
@@ -5309,6 +5476,95 @@ static void step_time_kept(struct inference_engine *engine,
 	engine->landed_ns = now;
 }
 
+/* The first chunk has won its ordinary turn. Test the rest against that same plan,
+ * including its tail and the decoder's current cap. Never splice pieces across a cut.
+ * A later change of cap governs turns, not the shape of an already started front. */
+static bool front_turn(struct inference_engine *engine,
+		       const struct flight *flight, bool *refresh)
+{
+	struct step_front *const front = engine->front;
+	const uint32_t slot = flight->owners[0];
+	if (front->stage)
+		return front_pending(engine, slot);
+	const struct command_cursor *const cursor = engine->cursors + slot;
+	const uint32_t width = front->program.wide->row_count;
+	const uint32_t first = cursor->position;
+	if (flight->owner_count != 1u || flight->row_count != width ||
+	    flight->rows[0].flags != STEP_ROW_FRONT)
+		return false;
+	const uint32_t count = front_rows_at(engine, slot, first);
+	if (!count)
+		return false;
+	const bool moved = count == STEP_FRONT_MOVED_ROWS &&
+			   front->program.moved_front;
+	const uint32_t input = count + (moved ? EXACT_PLAN_GRANULE : 0u);
+	for (uint32_t row = width; row < input; row++)
+		if (!row_is_valid(engine, cursor, first + row))
+			return false;
+	*refresh = moved || front->admission != cursor->admitted ||
+		   first == 0 || front->rows[0].session_slot != slot ||
+		   (uint32_t)front->rows[0].position + front->count != first ||
+		   first == cursor->command.kept_token_count;
+	front->admission = cursor->admitted;
+	front->count = count;
+	chunk_rows_fill(engine, PROGRAM_WIDE, slot, first, input, front->rows);
+	for (uint32_t row = count; row < input; row++)
+		front->rows[row].flags = STEP_ROW_FRONT;
+	/* A forecast is immutable prompt data only. It never advances the
+     * cursor or grants a future turn. Admission is checked again then. */
+	front->lookahead = 0;
+	if (front->transfers && !moved) {
+		const uint32_t next = first + count;
+		const uint32_t length = front_rows_at(engine, slot, next);
+		/* A shifted front refreshes the boundary tiles and stages a
+		 * padded granule. Its 3840 live rows alone are not a forecast. */
+		if (front->program.moved_front &&
+		    length == STEP_FRONT_MOVED_ROWS)
+			return true;
+		for (uint32_t row = 0; row < length; row++)
+			if (!row_is_valid(engine, cursor, next + row))
+				return true;
+		if (length) {
+			chunk_rows_fill(engine, PROGRAM_WIDE, slot, next,
+					length, front->rows + count);
+			front->lookahead = length;
+		}
+	}
+	return true;
+}
+
+/* A stage is one non-drawing chunk turn. Its actual elapsed time prices the next
+ * burst. The whole front retires together after its final state handback. */
+static void front_landed(struct inference_engine *engine,
+			 struct flight_queue *queue,
+			 const struct flight *flight, bool refresh)
+{
+	struct step_front *const front = engine->front;
+	struct command_cursor *const cursor =
+		engine->cursors + flight->owners[0];
+	const result_status status = step_front_run(queue->driver, refresh);
+	queue->first = (queue->first + 1u) % queue->depth;
+	queue->count--;
+	queue->is_barred = false;
+	cursor->in_flight -= flight->taken[0];
+	if (status != OK) {
+		cursor->status = status;
+		engine_driver_failed(engine, status);
+		return;
+	}
+	if (engine->description.prefill_decode_share)
+		step_time_kept(engine, queue, flight);
+	if (!front->stage) {
+		rows_run(engine, front->rows, front->count);
+		engine_live_step(engine, front->rows, front->count,
+				 flight->submitted_ns);
+		cursor->position += front->count;
+	} else {
+		/* Count the completed WIDE turn and its duration, with no new tokens yet. */
+		engine_live_step(engine, front->rows, 0, flight->submitted_ns);
+	}
+}
+
 /* The oldest flight back: the whole batch is checked before any token is published (no successful row retires
  * shared failed work), then each owner's rows join its position and the owner of a row with logits takes its token:
  * a verifier, its anchor's draw and, while each draw is the proposal of the row behind it and no end token, that
@@ -5324,6 +5580,12 @@ void engine_flight_landed(struct inference_engine *engine,
 	struct step_row_result *const results = engine->results;
 	memset(results, 0, engine->row_capacity * sizeof(*results));
 	struct flight *const flight = &queue->flights[queue->first];
+	bool refresh = false;
+	if (engine->front && queue == &engine->steps && engine->depth == 1u &&
+	    front_turn(engine, flight, &refresh)) {
+		front_landed(engine, queue, flight, refresh);
+		return;
+	}
 	result_status status =
 		engine->depth > 1 ? step_finish(queue->driver, results) :
 				    step_run_entry(queue->driver, flight->rows,
@@ -6155,6 +6417,10 @@ result_status engine_create(struct step_driver *driver,
 						     1u) *
 						     model->cone_window_behind) ||
 	    most_rows == 0 || most_rows > decode_capacity ||
+	    (description->cold_batch_rows != 0 &&
+	     (!is_batch || description->cold_batch_rows > decode_capacity ||
+	      description->cold_batch_rows > STEP_BATCH_MAXIMUM_ROWS ||
+	      description->cold_batch_rows > description->wide_rows)) ||
 	    (is_batch &&
 	     (most_rows > STEP_BATCH_MAXIMUM_ROWS ||
 	      step_pipeline_depth(driver) != 1u ||
@@ -6402,6 +6668,7 @@ result_status engine_create(struct step_driver *driver,
 	}
 	engine->driver = driver;
 	engine->is_batch = is_batch;
+	engine->front = step_front_of(driver);
 	engine->batch_step_sessions = step_sessions;
 	engine->batch_cost_count = cost_count;
 	engine->worker_live.batch_program_count = cost_count;
@@ -6424,8 +6691,8 @@ result_status engine_create(struct step_driver *driver,
 	engine_cone_layers_fill(model, engine->cone_layers_of_behind);
 	engine->live.started_ns = engine_now_ns();
 	engine->live.report_slabs = has_slabs;
-	engine->live.report_lone_rounds =
-		description->draft_lone_rounds == DRAFT_LONE_ROUNDS;
+	engine->live.report_lone_rounds = description->draft_lone_rounds ==
+					  DRAFT_LONE_ROUNDS;
 	engine->live.speculation_mode =
 		description->speculative_depth == 0 ? STATS_SPECULATION_OFF :
 		description->hybrid_lookup_min != 0 ? STATS_SPECULATION_HYBRID :

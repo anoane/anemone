@@ -305,7 +305,7 @@ static uint32_t speculative_wrong_row(const struct step_driver *driver,
 	return row_count;
 }
 
-/* The first row that breaks step.h's rules, or row_count; 0 for a count above every program's. Changes nothing. */
+/* The first row that breaks step.h's rules, or row_count. Caller bounded the buffer. */
 static uint32_t first_wrong_row(struct step_driver *driver,
 				const struct step_row_record *rows,
 				uint32_t row_count)
@@ -328,8 +328,7 @@ static uint32_t first_wrong_row(struct step_driver *driver,
 	for (uint32_t slot = 0; slot < limits->session_capacity; slot++) {
 		driver->next_positions[slot] = NO_ROW_YET;
 	}
-	for (; row < row_count && row_count <= driver->largest_row_count;
-	     row++) {
+	for (; row < row_count; row++) {
 		const struct step_row_record *const step_row = &rows[row];
 		const uint32_t slot = step_row->session_slot,
 			       position = (uint32_t)step_row->position,
@@ -511,7 +510,7 @@ static bool row_is_staged(const struct step_driver *driver,
 MUST_CHECK static result_status
 card_tables(struct step_driver *driver, struct engram_step *engram_step,
 	    unsigned char *block, const uint64_t *row_ids, uint32_t row_count,
-	    uint32_t card, bool gathers, bool goes_up)
+	    uint32_t card, bool gathers, bool goes_up, bool private_rows)
 {
 	const struct program_card_record *const area =
 		&driver->programs[0]->cards[card];
@@ -520,8 +519,8 @@ card_tables(struct step_driver *driver, struct engram_step *engram_step,
 	const uint64_t table_bytes =
 		(uint64_t)driver->rows_per_token * driver->engram_row_bytes;
 	uint32_t source_card = card;
-	for (uint32_t prior = 0; driver->engram_shared && prior < card;
-	     prior++) {
+	for (uint32_t prior = 0;
+	     !private_rows && driver->engram_shared && prior < card; prior++) {
 		if (driver->programs[0]->cards[prior].engram_tables ==
 		    area->engram_tables) {
 			source_card = prior;
@@ -531,7 +530,8 @@ card_tables(struct step_driver *driver, struct engram_step *engram_step,
 	/* Only serialized TP card visits may share. The source remains immutable until every card retires. */
 	gathers = gathers && source_card == card;
 	const uint64_t *const staged =
-		block == driver->staging ? driver->staged_ids : NULL;
+		!private_rows && block == driver->staging ? driver->staged_ids :
+							    NULL;
 	uint64_t staging = driver->engram_staging[source_card],
 		 arena = area->engram_rows_offset;
 	result_status status = OK;
@@ -600,7 +600,7 @@ result_status step_card_gather(struct step_driver *driver,
 			       uint32_t row_count, uint32_t card)
 {
 	return card_tables(driver, engram_step, block, row_ids, row_count, card,
-			   true, false);
+			   true, false, false);
 }
 
 result_status step_card_begin(struct step_driver *driver,
@@ -620,7 +620,7 @@ result_status step_card_begin(struct step_driver *driver,
 							STEP_ROW_BYTES_VALUE,
 					false);
 	return THEN(card_tables(driver, engram_step, block, row_ids, row_count,
-				card, gathers, true));
+				card, gathers, true, false));
 }
 
 void step_block_write(unsigned char *block, uint64_t sequence,
@@ -959,6 +959,10 @@ result_status step_result_take(struct step_driver *driver,
 /* The driver's own memory; its engram step record was destroyed first (it writes into the staging). */
 static void driver_free(struct step_driver *driver)
 {
+	if (driver->front != NULL) {
+		driver->front->program.destroy(driver->front->program.context);
+		free(driver->front);
+	}
 	step_pool_destroy(driver); /* its holds go with the cards */
 	free((void *)driver->programs);
 	free((void *)driver->image_programs);
@@ -1202,12 +1206,23 @@ step_driver_create(const struct backend_operations *backend,
 	     index++) {
 		problem = step_program_problem(programs[index], programs[0],
 					       cards, engram, &is_unsupported);
+		bool ordinary = false;
 		/* a step's rows find one program: a wide program takes front rows, a full one other rows of its
 		 * exact count, the thin ones the rest, so two programs of one kind and row count would compete; BATCH
 		 * programs of one row count are told apart by their verifiers (step_batch_verifiers_attach), a thin
-		 * one of several drafting sessions by them, a padded FULL by its dedicated flag */
+		 * one of several drafting sessions by them, a padded or guarded FULL by its dedicated flag */
 		for (uint32_t other = 0; other < index && problem == NULL;
 		     other++) {
+			if (programs[index]->guarded.layers != 0 &&
+			    programs[other]->kind == PROGRAM_FULL &&
+			    !programs[other]->padded_full &&
+			    programs[other]->pair_first == 0 &&
+			    programs[other]->guarded.layers == 0 &&
+			    programs[other]->row_count ==
+				    programs[index]->row_count) {
+				ordinary = true;
+				continue;
+			}
 			problem =
 				programs[other]->row_count ==
 							programs[index]
@@ -1216,6 +1231,9 @@ step_driver_create(const struct backend_operations *backend,
 							programs[index]->kind &&
 						programs[index]->kind !=
 							PROGRAM_BATCH &&
+						programs[other]->pair_first ==
+							programs[index]
+								->pair_first &&
 						programs[other]->padded_full ==
 							programs[index]
 								->padded_full &&
@@ -1226,6 +1244,10 @@ step_driver_create(const struct backend_operations *backend,
 					"two programs of one kind and row count" :
 					NULL;
 		}
+		if (problem == NULL && programs[index]->guarded.layers != 0 &&
+		    !ordinary)
+			problem =
+				"a guarded FULL needs an earlier ordinary FULL";
 		largest = problem == NULL &&
 					  programs[index]->row_count > largest ?
 				  programs[index]->row_count :
@@ -1349,6 +1371,10 @@ step_driver_create(const struct backend_operations *backend,
 		&first->cards[first->result_card];
 	uint64_t round_bytes = 0; /* the most a program's rounds take */
 	for (uint32_t index = 0; index < program_count; index++) {
+		driver->has_guarded_full = driver->has_guarded_full ||
+					   programs[index]->guarded.layers != 0;
+		driver->has_pairs = driver->has_pairs ||
+				    programs[index]->pair_first != 0;
 		driver->fit_padded_full = driver->fit_padded_full ||
 					  programs[index]->padded_full;
 		const uint64_t bytes = step_round_bytes(programs[index]);
@@ -1475,6 +1501,9 @@ static void driver_ended(struct step_driver *driver)
 	 * read that did not return keeps the staging allocated (a retire would reclaim it from a CPU writer too). */
 	const bool engram_drained = engram_step_destroy(driver->engram_step);
 	driver->engram_step = NULL;
+	if (driver->front)
+		step_front_transfers_close(driver, driver->front,
+					   engram_drained);
 	step_pipeline_free(driver, staging_is_read);
 	step_images_free(driver, staging_is_read);
 	step_pool_host_free(driver, staging_is_read);
@@ -1590,7 +1619,8 @@ result_status step_rows_check(struct step_driver *driver,
 			      uint32_t row_count, bool has_results)
 {
 	const uint32_t wrong_row =
-		driver != NULL && rows != NULL ?
+		driver != NULL && rows != NULL &&
+				row_count <= driver->largest_row_count ?
 			first_wrong_row(driver, rows, row_count) :
 			0;
 	const uint32_t *run_graphs = NULL;
@@ -1640,7 +1670,9 @@ step_program_of(const struct step_driver *driver, uint32_t row_count,
 			driver->programs[index];
 		const bool holds =
 			index + 1u == driver->left_out_program ||
-					candidate->padded_full ?
+					candidate->pair_first != 0 ||
+					candidate->padded_full ||
+					candidate->guarded.layers != 0 ?
 				false :
 			candidate->kind == PROGRAM_WIDE ?
 				is_front && candidate->row_count == row_count :
@@ -1675,12 +1707,34 @@ uint32_t step_chunk_rows(const struct step_driver *driver,
 		const struct execution_program *const program =
 			driver->programs[index];
 		rows = program->kind == kind && !program->padded_full &&
+				       program->guarded.layers == 0 &&
+				       program->pair_first == 0 &&
 				       program->row_count <= most_rows &&
 				       program->row_count > rows ?
 			       program->row_count :
 			       rows;
 	}
 	return rows;
+}
+
+bool step_full_pair_ready(const struct step_driver *driver, uint32_t first,
+			  uint32_t second)
+{
+	if (!driver->has_pairs || first == 0 || second == 0)
+		return false;
+	for (uint32_t i = 0; i < driver->program_count; i++) {
+		const struct execution_program *const p = driver->programs[i];
+		if (p->pair_first == first && p->row_count > first &&
+		    p->row_count - first == second &&
+		    i + 1u != driver->left_out_program)
+			return true;
+	}
+	return false;
+}
+
+void step_full_pair_take(struct step_driver *driver, uint32_t first)
+{
+	driver->pair_first = first;
 }
 
 uint32_t step_cone_rows(const struct step_driver *driver)
@@ -1819,6 +1873,194 @@ result_status step_history_truncate(struct step_driver *driver,
 		return STATUS_INVALID_ARGUMENT;
 	}
 	driver->token_counts[session_slot] = token_count;
+	return OK;
+}
+
+struct step_front *step_front_of(struct step_driver *driver)
+{
+	return driver != NULL ? driver->front : NULL;
+}
+
+#define FRONT_HALVES 2u
+#define FRONT_STAGE_BITS 32u
+result_status step_front_attach(struct step_driver *driver,
+				const struct step_front_program *program)
+{
+	if (!driver || !program || !program->wide || !program->run ||
+	    !program->destroy || driver->front || driver->sequence ||
+	    !step_rounds_is_batch(driver) || driver->pipeline || driver->lane ||
+	    driver->pool || driver->images || driver->mirror_cards ||
+	    program->stages <= 1u || program->stages > FRONT_STAGE_BITS ||
+	    (program->table_stages >> (program->stages - 1u)) > 1u)
+		return STATUS_INVALID_ARGUMENT;
+	const uint32_t *graphs = NULL;
+	const struct execution_program *const wide =
+		step_program_of(driver, step_wide_rows(driver), true, &graphs);
+	if (!wide || wide != program->wide || wide->kind != PROGRAM_WIDE ||
+	    wide->hand_off_count || wide->host_expert_count ||
+	    (program->moved_front &&
+	     (!program->short_front ||
+	      (uint64_t)wide->row_count * wide->card_count !=
+		      (uint64_t)FRONT_HALVES * (STEP_FRONT_MOVED_ROWS +
+						STEP_FULL_GRANULE_ROWS))) ||
+	    (program->short_front && (!program->interleaved_halves ||
+				      wide->card_count % FRONT_HALVES)) ||
+	    (program->interleaved_halves && wide->row_count % FRONT_HALVES) ||
+	    wide->card_count <= 1u ||
+	    wide->row_count >
+		    wide->limits.context_token_limit / wide->card_count)
+		return STATUS_INVALID_ARGUMENT;
+	for (uint32_t card = 0; card < wide->card_count; card++)
+		if (wide->cards[card].step_offset == NOWHERE ||
+		    wide->cards[card].engram_tables !=
+			    wide->cards[0].engram_tables)
+			return STATUS_UNSUPPORTED;
+	const uint32_t count = wide->row_count * wide->card_count;
+	const size_t capacity =
+		program->interleaved_halves ?
+			size_add(size_multiply(FRONT_HALVES, count),
+				 wide->row_count) :
+			count;
+	const size_t bytes = size_add(
+		sizeof(struct step_front),
+		size_multiply(capacity, sizeof(struct step_row_record)));
+	struct step_front *const front =
+		FAULT_POINT(step_driver_memory) ? NULL : calloc(1, bytes);
+	if (!front)
+		return STATUS_OUT_OF_MEMORY;
+	front->program = *program;
+	front->capacity = count;
+	front->count = count;
+	if (program->supply) {
+		const result_status status =
+			step_front_transfers_open(driver, front);
+		if (status != OK) {
+			step_front_transfers_close(driver, front, true);
+			free(front);
+			return status;
+		}
+	}
+	driver->front = front;
+	return OK;
+}
+
+/* Rank-local rows share the ordinary staging, never its repeated-row cache. Keep the entire front
+ * visible to step_row_ids so the first row of each later rank sees its neighbours across the cut. */
+static MUST_CHECK result_status front_upload(struct step_driver *driver,
+					     struct step_front *front,
+					     uint32_t card, bool tables)
+{
+	const struct execution_program *const wide = front->program.wide;
+	const bool halves = front->program.interleaved_halves;
+	const uint32_t count = wide->row_count,
+		       span = halves ? count / FRONT_HALVES : count;
+	const uint32_t first = card * span,
+		       second = front->count == front->capacity ?
+					first + front->count / FRONT_HALVES :
+					first;
+	const struct step_row_record *rows = front->rows + first;
+	if (halves) {
+		/* Mirror A in unused views. No read beyond the active rows. */
+		struct step_row_record *const local =
+			front->rows + (size_t)FRONT_HALVES * front->capacity;
+		memcpy(local, rows, span * sizeof(*local));
+		memcpy(local + span, front->rows + second,
+		       span * sizeof(*local));
+		rows = local;
+	}
+	unsigned char *const block = driver->staging;
+	step_block_write(block, driver->sequence, rows, count);
+	step_views_write(driver, wide, block, driver->sequence, rows, count);
+	result_status status = step_copy_begin(
+		driver, card, wide->cards[card].step_offset, block,
+		STEP_BLOCK_BYTES_VALUE + (uint64_t)count * STEP_ROW_BYTES_VALUE,
+		false);
+	status = THEN(step_views_begin(driver, wide, block, card));
+	if (tables && driver->engram) {
+		status = THEN(step_row_ids(driver, front->rows, first, span,
+					   driver->row_ids));
+		if (halves) {
+			const size_t ids = (size_t)span * driver->table_count *
+					   driver->rows_per_token;
+			status =
+				THEN(step_row_ids(driver, front->rows, second,
+						  span, driver->row_ids + ids));
+		}
+		status = THEN(step_engram_issue(driver, driver->engram_step,
+						block, driver->row_ids, count));
+		status = THEN(card_tables(driver, driver->engram_step, block,
+					  driver->row_ids, count, card, true,
+					  true, true));
+	}
+	const result_status waited = card_wait(driver, card);
+	return status == OK ? waited : status;
+}
+
+result_status step_front_run(struct step_driver *driver, bool refresh)
+{
+	struct step_front *const front = step_front_of(driver);
+	if (!front || !driver->round_domain_attached || driver->pipeline ||
+	    driver->lane || driver->pool ||
+	    (front->count != front->capacity &&
+	     (!front->program.short_front ||
+	      (front->count != front->capacity / FRONT_HALVES &&
+	       (!front->program.moved_front ||
+		front->count != STEP_FRONT_MOVED_ROWS)))) ||
+	    front->stage >= front->program.stages)
+		return STATUS_INVALID_ARGUMENT;
+	if (driver->failure != OK)
+		return driver->failure;
+	const struct step_row_record *const rows = front->rows;
+	const uint32_t slot = rows[0].session_slot,
+		       first = (uint32_t)rows[0].position;
+	if (!front->stage) {
+		const bool moved = front->program.moved_front &&
+				   front->count == STEP_FRONT_MOVED_ROWS;
+		const uint32_t input =
+			front->count + (moved ? STEP_FULL_GRANULE_ROWS : 0u);
+		if ((moved ? !refresh || front->lookahead :
+			     first % front->count != 0u) ||
+		    first_wrong_row(driver, rows, input) != input)
+			return STATUS_INVALID_ARGUMENT;
+		for (uint32_t row = 0; row < input; row++)
+			if (rows[row].session_slot != slot ||
+			    rows[row].flags != STEP_ROW_FRONT)
+				return STATUS_INVALID_ARGUMENT;
+	}
+	const struct execution_program *const wide = front->program.wide;
+	if (!front->stage && refresh)
+		step_front_transfers_reset(front);
+	const bool tables =
+		!front->transfers &&
+		(front->program.table_stages >> front->stage & 1u) != 0;
+	driver->expected_count = 0;
+	driver->sequence++;
+	result_status status = OK;
+	for (uint32_t card = 0; card < wide->card_count && status == OK; card++)
+		status = front_upload(driver, front, card, tables);
+	if (tables && driver->staged_ids)
+		memset(driver->staged_ids, -1,
+		       (size_t)wide->row_count * driver->table_count *
+			       driver->rows_per_token *
+			       sizeof(*driver->staged_ids));
+	status = THEN(front->program.run(front->program.context, first, slot,
+					 front->stage, refresh, front->count));
+	if (status != OK) {
+		driver->failure = status;
+		return status;
+	}
+	for (uint32_t card = 0; card < wide->card_count; card++) {
+		driver->live_visits[card]++;
+		driver->live_steps[card]++;
+	}
+	if (++front->stage == front->program.stages) {
+		step_history_commit(driver, rows, front->count);
+		driver->last_rounds = (struct step_round_table){ 0 };
+		driver->last_round =
+			(struct step_round){ .session_slot = STEP_NO_SESSION };
+		driver->has_finished = true;
+		front->stage = 0;
+	}
 	return OK;
 }
 

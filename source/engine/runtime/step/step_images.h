@@ -87,6 +87,9 @@ MUST_CHECK result_status step_beside_programs_attach(
  * all runs only second forms eager; step_graph_full_cards then names it. OK, and nothing captured, without second forms
  * or without the base programs' graphs. */
 MUST_CHECK result_status step_beside_graphs_prepare(struct step_driver *driver);
+/* Reset for every flight, including non-chunk steps. The driver also verifies all actual row flags. */
+void step_cold_full_take(struct step_driver *driver, bool takes);
+
 /* Whether the steps taken from here on run their second forms (at first: no). The thread that submits. */
 void step_beside_programs_take(struct step_driver *driver, bool takes);
 

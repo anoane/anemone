@@ -451,6 +451,8 @@ TP4_EXL3 ran with LibertAIDAI's 2.9 bpw map.
 | TP4_EXL3, 2.9 bpw | `anemone serve --placement=tp4_exl3 --exl3_unrated_map=1 --model_alias=anemone --bind_address=127.0.0.1 --port=8437 --metrics=1 --temperature=0 --top_p=1 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/model.exl3map` | 15 |
 
 The profiles are v0.0.24-beta's. Since v0.0.26-beta `tp4_fitq2` sets `--tp_split_least_rows=448` where they have 512.
+Since v0.0.27-beta TP4_FITQ2 also starts with `--tp_chunk_kernels=31` in place of 15, and its usual starts with
+[`--prefill_pairs=1`](../../USAGE.md#knob-prefill_pairs) and [`--prefill_thin_tail=2`](../../USAGE.md#knob-prefill_thin_tail) where the cards have the room. The answers are the same.
 
 What each profile sets. A word of the command wins over its profile:
 
@@ -865,13 +867,13 @@ serve takes `--session_slots=max` and 1M context when they are omitted.
 | [--prefill_cone_skip](../../USAGE.md#knob-prefill_cone_skip): 0 none;1 dead rows of the decoder's attention cores, of a CMP card's wide trunks and of the routed experts;2 last-row cone;3 mode1 with every trunk. Skip dead cone work; modes two/three extend the retained optimization. | 1 | 1 (I) | 1 | 1 |
 | [--prefill_tail_rows](../../USAGE.md#knob-prefill_tail_rows): 0,128,320,448. Prepare 128/320/448-row full tail programs; zero disables them. | 0 | 0 (I) | 0 (I) | 128 |
 | [--prefill_ladder_1024](../../USAGE.md#knob-prefill_ladder_1024): 0..1. Add 1024-row programs below larger wide programs. | 1 | 1 (I) | 1 | 1 |
-| [--prefill_ladder_1536](../../USAGE.md#knob-prefill_ladder_1536): 0..1. Add 1536-row programs below larger wide programs. | 1 | 1 (I) | 1 | 1 |
+| [--prefill_ladder_1536](../../USAGE.md#knob-prefill_ladder_1536): 0..2. Add 1536-row programs below larger wide programs; two also prepares a second one for a lone cold prompt. | 1 | 1 (I) | 1 | 1 |
 | [--prefill_ladder_fine](../../USAGE.md#knob-prefill_ladder_fine): 0..1. Add 1792/1280/768-row exact-plan programs. | 0 | 0 (I) | 0 | 0 |
 | [--prefill_ladder_halves](../../USAGE.md#knob-prefill_ladder_halves): 0..1. Add 512-row and 128-row chunks to a ladder of 1,024, 256 and 64 rows. | 0 | 0 (I) | 0 | 0 |
 | [--prefill_front_tail](../../USAGE.md#knob-prefill_front_tail): 0..2. Use tail programs for the front region; two also uses the longer full tails. | 0 | 0 (I) | 0 (I) | 1 |
 | [--prefill_tail_overlay](SERVING.md#knob-prefill_tail_overlay): 0..1. Overlay tail TC MoE workspace on prefill workspace. | 1 | 1 (I) | 1 (I) | 1 |
 | [--prefill_tail_sets](SERVING.md#knob-prefill_tail_sets): 0..1. Run tail trunk products over their 64-row groups in one launch. | 1 | 1 (I) | 1 (I) | 1 |
-| [--prefill_thin_tail](../../USAGE.md#knob-prefill_thin_tail): 0..1. Use 16..56-row programs for rows below a 64-row tail. | 0 | 0 (I, R) | 0 (I, R) | 0 |
+| [--prefill_thin_tail](../../USAGE.md#knob-prefill_thin_tail): 0..2. Use 16..56-row programs for rows below a 64-row tail; two keeps 32 and 48 rows for a lone cold prompt. | 0 | 0 (I, R) | 0 (I, R) | 0 |
 | [--prefill_dead_halves](SERVING.md#knob-prefill_dead_halves): 0..2. Trim cone-dead sums; mode two also trims dead copies. | 2 | 2 (I) | 2 (I) | 2 |
 | [--prefill_cone](../../USAGE.md#knob-prefill_cone): 0..1. Use a bounded front region with a prepared prefill cone. | 0 | 0 (I) | 1 (R) | 1 (R) |
 

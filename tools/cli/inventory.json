@@ -544,6 +544,14 @@
     "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
   },
   {
+    "name": "prefill_pairs",
+    "variable": "&prefill_pairs",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_SERVE"
+  },
+  {
     "name": "prefill_tail_rows",
     "variable": "&prefill_tail_rows",
     "least": "0",
@@ -563,7 +571,7 @@
     "name": "prefill_ladder_1536",
     "variable": "&prefill_ladder_1536",
     "least": "0",
-    "most": "1",
+    "most": "PREFILL_LADDER_GUARDED",
     "count": "1",
     "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
   },
@@ -595,7 +603,7 @@
     "name": "prefill_thin_tail",
     "variable": "&prefill_thin_tail",
     "least": "0",
-    "most": "1",
+    "most": "PREFILL_BATCH_TAIL",
     "count": "1",
     "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
   },

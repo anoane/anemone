@@ -335,7 +335,20 @@ const char *step_program_problem(const struct execution_program *program,
 	const bool is_batch = program->kind == PROGRAM_BATCH;
 	const bool has_draft = program->draft_segment_first <
 			       program->segment_count;
-	if ((program->padded_full &&
+	if ((program->guarded.layers != 0 &&
+	     (!is_full || program->padded_full || program->pair_first != 0 ||
+	      first->kind != PROGRAM_BATCH ||
+	      program->row_count % STEP_FULL_GRANULE_ROWS != 0 ||
+	      program->guarded.layers > STEP_ROW_CONE_MASK ||
+	      program->guarded.window_behind == 0 ||
+	      program->guarded.end_row < program->row_count)) ||
+	    (program->pair_first != 0 &&
+	     (!is_full || program->padded_full ||
+	      first->kind != PROGRAM_BATCH ||
+	      program->pair_first >= program->row_count ||
+	      program->pair_first % STEP_WIDE_LEAST_ROWS != 0 ||
+	      program->row_count % STEP_WIDE_LEAST_ROWS != 0)) ||
+	    (program->padded_full &&
 	     (!is_full || program->row_count % STEP_FULL_GRANULE_ROWS != 0)) ||
 	    (program->kind != PROGRAM_THIN && !is_batch && !is_chunked) ||
 	    (!is_chunked && is_batch != (first->kind == PROGRAM_BATCH)) ||

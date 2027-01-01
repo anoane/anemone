@@ -249,6 +249,9 @@ uint32_t ds41f_tp_compact_scratch; /* the chunks' expert workspaces over the att
 /* full index scans two rows a rank, gathered: 1 a thin step's; 2 a BATCH step's too; 3 of them those of 8 rows for four
  * sessions or more */
 uint32_t ds41f_tp_index_share;
+uint32_t ds41f_prefill_row_owners;
+uint32_t ds41f_prefill_row_waits = DS41F_ROW_WAITS_STRIPED;
+uint32_t ds41f_prefill_row_heads = 1;
 /* embed.weight of a TP4 split of a map: a copy a card, or one in page-locked host memory (always, or where the cards
  * have no room for the sessions asked for with it) */
 uint32_t ds41f_tp_embedding_in_host = DS41F_SAVING_FITTED;
@@ -541,6 +544,12 @@ const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS] = {
 	{ "--tp_index_share=", &ds41f_tp_index_share, 0,
 	  DS41F_INDEX_SHARE_VERIFIERS, 1, TAKEN_BY_ALL },
 	{ "--tp_engram_split=", &ds41f_tp_engram_split, 0, 1, 1, TAKEN_BY_ALL },
+	{ "--prefill_row_owners=", &ds41f_prefill_row_owners, 0, 1, 1,
+	  TAKEN_BY_ALL },
+	{ "--prefill_row_waits=", &ds41f_prefill_row_waits, 0,
+	  DS41F_ROW_WAITS_STRIPED, 1, TAKEN_BY_ALL },
+	{ "--prefill_row_heads=", &ds41f_prefill_row_heads, 0, 1, 1,
+	  TAKEN_BY_ALL },
 	{ "--tp_embedding_in_host=", &ds41f_tp_embedding_in_host, 0,
 	  DS41F_SAVING_FITTED, 1, TAKEN_BY_ALL },
 	{ "--tp_index_key_shares=", &ds41f_tp_index_key_shares, 0,
@@ -1228,6 +1237,9 @@ uint32_t ds41f_tile_refusals(const struct engine_option_values *values,
 		{ tp_chunk_kernels_given &&
 			  values->split != GPU_SPLIT_TP4_FITQ2,
 		  "--tp_chunk_kernels", "only on TP4_FITQ2" },
+		{ ds41f_prefill_row_owners != 0 &&
+			  values->split != GPU_SPLIT_TP4_FITQ2,
+		  "--prefill_row_owners", "only on TP4_FITQ2" },
 		{ ds41f_core_row_blocks == DS41F_CORE_ROW_BLOCKS_BESIDE &&
 			  !is_pipeline(values),
 		  "--core_row_blocks", "4 requires a pipeline" },
@@ -1804,6 +1816,39 @@ static void scheduling_defaults(const struct engine_option_values *values,
 		 (values->split == GPU_SPLIT_TP4_FITQ2 &&
 		  values->wide_rows == DS41F_TP_LARGE_ROWS)) &&
 		bounded_batch_recipe(values);
+	/* These BATCH menus were replayed with the ordinary split at
+	 * 448 rows. Check the actual session count and graph room after fit. */
+	scheduling->cold_slots = 0;
+	scheduling->cold_wide_map = false;
+	if (scheduling->bounded_batch && values->split == GPU_SPLIT_TP4_FITQ2 &&
+	    values->context_tokens == DS41F_CONTEXT_MOST &&
+	    ds41f_tp_split_least_rows == DS41F_TAIL_WIDEST_ROWS &&
+	    ds41f_tp_split_overlap == DS41F_SPLIT_PIPELINE &&
+	    ds41f_tp_full_split_overlap == 0 && ds41f_prefill_tail_sets != 0 &&
+	    ds41f_tp_wide_exchange == DS41F_TP_EXCHANGE_CE_RINGS &&
+	    ds41f_prefill_dead_halves == DS41F_DEAD_ROWS_TRIMMED &&
+	    !ds41f_tp_images &&
+	    ds41f_tp_index_key_shares != DS41F_SAVING_ALWAYS &&
+	    ds41f_tp_embedding_in_host != DS41F_SAVING_ALWAYS) {
+		if (values->wide_rows == DS41F_TP_LARGE_ROWS &&
+		    ds41f_tp_sum_card != UINT32_MAX &&
+		    ds41f_prefill_fast_math == 0)
+			scheduling->cold_slots = DS41F_TP4_RANKS;
+		else if (values->wide_rows == DS41F_TP_SPLIT_MOST_ROWS &&
+			 ds41f_tp_sum_card == UINT32_MAX) {
+			/* The ordinary wide map qualifies at one fitted slot,
+			 * including max. Fast was measured at one explicit slot. */
+			if (ds41f_prefill_fast_math == 0) {
+				scheduling->cold_slots = 1u;
+				scheduling->cold_wide_map = true;
+			} else if (!values->session_slots_max &&
+				   values->session_slots == 1u &&
+				   ds41f_prefill_fast_math ==
+					   (DS41F_FAST_DENSE |
+					    DS41F_FAST_ATTENTION))
+				scheduling->cold_slots = 1u;
+		}
+	}
 	if (scheduling->prefill_decode_rows == MODEL_DEFAULT_AUTO)
 		scheduling->prefill_decode_rows =
 			scheduling->bounded_batch ?

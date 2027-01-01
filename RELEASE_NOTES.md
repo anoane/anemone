@@ -1,6 +1,74 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Release notes
 
+## v0.0.27-beta
+
+Prompts are read sooner on TP4_FITQ2: short ones by themselves, long ones with one new switch. The answers are the same in
+every bit. Packs, maps and folders are unchanged, and so are the other placements.
+
+### New
+
+- **`--prefill_row_owners=1` reads long prompts in larger chunks that the four cards share out.** Until now all four cards worked
+  on every row of a chunk and added up their parts after each product. With the switch a chunk has 8,192 rows, and each
+  card computes the attention of its own 2,048 alone; the experts stay spread over the cards. First token of one cold prompt on four
+  CMP cards at 150 W with the 2.60 map:
+
+  | Prompt tokens, ms (tok/s) | usual start | with the switch |
+  | --- | ---: | ---: |
+  | 4,000 | 1,353 (2,955) | 1,374 (2,910) |
+  | 8,000 | 1,886 (4,242) | 1,732 (4,618) |
+  | 16,000 | 3,033 (5,275) | 2,429 (6,587) |
+  | 32,000 | 5,447 (5,875) | 3,944 (8,113) |
+  | 60,000 | 9,496 (6,319) | 6,478 (9,262) |
+
+  It is off by default, for these reasons:
+  - Short prompts are slower with it than without: 300 tokens 283 ms (1,061 tok/s) in place of 203 ms (1,479 tok/s).
+  - It gains only where no one else writes when a chunk begins. Beside a session that writes, a prompt is read in ordinary
+    chunks as before.
+  - It needs the 2.60 map, four sessions of 1M, chunks of 2,048 rows and four cards without the PRO: the usual start of that map. The 3.25
+    map leaves no room for it and refuses it.
+
+  [How it works and when to use it](docs/models/deepseek_v41_flash/SERVING.md#knob-prefill_row_owners).
+
+### Changed
+
+- **Short prompts are read sooner on the usual starts.** Two small steps at a prompt's end that follow each other overlap: the sums
+  of one travel between the cards while the cards compute the other. A prompt's very last rows take a step of 32 or 48
+  rows in place of several of 8, and some launches of the experts write in fewer pieces. First token of one cold prompt, the
+  usual start, v0.0.26-beta and now (measured side by side, with other texts than the first-token tables of the README):
+
+  | Prompt tokens, ms (tok/s) | 2.60 map, v0.0.26-beta | 2.60 map, now | 3.25 map, v0.0.26-beta | 3.25 map, now |
+  | --- | ---: | ---: | ---: | ---: |
+  | 40 | 53 (750) | 43 (936) | 77 (516) | 43 (937) |
+  | 100 | 120 (833) | 110 (910) | 146 (685) | 111 (897) |
+  | 200 | 205 (977) | 144 (1,386) | 205 (974) | 146 (1,373) |
+  | 300 | 298 (1,007) | 203 (1,479) | 327 (916) | 202 (1,483) |
+  | 500 | 279 (1,790) | 254 (1,970) | 325 (1,541) | 271 (1,843) |
+  | 700 | 549 (1,275) | 446 (1,569) | 602 (1,162) | 461 (1,517) |
+  | 1,000 | 472 (2,117) | 431 (2,320) | 507 (1,971) | 468 (2,138) |
+  | 2,000 | 671 (2,981) | 653 (3,061) | 690 (2,899) | 667 (3,000) |
+  | 2,700 | 1,035 (2,608) | 941 (2,870) | 1,056 (2,557) | 955 (2,826) |
+
+  The small steps are for a prompt that is alone when its step begins; beside other requests they are the former ones. When
+  four prompts of 208 to 256 tokens arrive within a millisecond, the first one taken up is still alone: with the
+  2.60 map the mean first token comes after 829 ms in place of 867, the last of the four answers ends after 1,339 ms in place of 1,314,
+  and the longest wait between two tokens of an answer is 81 ms in place of 32.
+
+  The overlapping steps are on by default with both maps on four cards, and with the 2.60 map and the PRO. The fast starts and the
+  3.25 map with the PRO keep the former steps.
+
+  `--prefill_pairs=0`, `--prefill_thin_tail=0` and `--tp_chunk_kernels=15` give the former steps. The three cost
+  226 (2.60 map) or 318 (3.25 map) MiB a card. On the fullest card 979 and 401 MiB stay free, with the 2.60 map and the PRO 383; as many sessions
+  fit as before. Sessions that write are as fast as before.
+
+### Checks
+
+- On the cards, this executable beside v0.0.26-beta's with both maps: 24 prompts of 40 to 60,000 tokens, all texts and all 1,188 compared rows
+  of logits are the same in every bit, with and without the new switch.
+- Conversations of three turns with prefix reuse, prompts with a shared beginning, prompts whose client leaves in the middle, and several prompts together: 39 requests, 856 rows, the same
+  texts and bits with v0.0.26-beta, with this version and with the new switch.
+- The host tests in four builds, static analysis and lints. What ran and what did not: [docs/VALIDATION.md](docs/VALIDATION.md).
+
 ## v0.0.26-beta
 
 Short prompts are read sooner on TP4_FITQ2, with the same answers in every bit. Packs, maps and folders are unchanged,

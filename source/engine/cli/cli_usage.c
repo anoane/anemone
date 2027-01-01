@@ -125,8 +125,8 @@ void wrong_usage(void)
 		stderr);
 	model_usage_piece(MODEL_USAGE_AFTER_PLAN_TIES);
 	(void)fputs(
-		" [--prefill_ladder_1536=0|1 (default 1; with --wide_rows above 1536:"
-		" programs of 1536 rows in the ladder too, the exact plan's same bits in fewer steps)]"
+		" [--prefill_ladder_1536=0|1|2 (1 adds 1536 rows below larger widths,"
+		" 2 adds a guarded cold FULL. Default 2 on automatic pair menus except four slots at 2048, else 1)]"
 		" [--prefill_ladder_fine=0|1 (default 1 with --wide_rows=2048 and no BATCH; 1792, 1280 and 768"
 		" rows alike)]",
 		stderr);
@@ -351,6 +351,10 @@ void wrong_usage(void)
 		" [--session_directory_mib=N (default 262144: the snapshots' most MiB, the least needed go)]\n",
 		stderr);
 	(void)fputs(
+		"       serve: [--prefill_pairs=0|1 (pair small FULL steps of a lone cold prompt. Default 1 for"
+		" TP4_FITQ2 BATCH at 1M with 448 split and graph room, four slots at 4096 rows with a sum card"
+		" or at 2048 without it, four fitted slots on a narrow map, one on a wide map,"
+		" or one explicit slot with fast math 17. Default 0 elsewhere)]\n"
 		"       generate and serve, the exact plan's tail: [--prefill_tail_rows=0|128|320|448"
 		" (default 128, 448 with --wide_rows=2048 and no BATCH and on tp4_fitq2's BATCH, where it"
 		" applies: tp4_exl3, --chunks_in_flight=1, --wide_rows of 1024 or more, --exl3_tc_moe=1,"
@@ -364,9 +368,14 @@ void wrong_usage(void)
 		stderr);
 	model_usage_piece(MODEL_USAGE_AFTER_FRONT_TAIL);
 	(void)fputs(
-		" [--prefill_thin_tail=0|1 (default 1 with the tail program and no BATCH: full programs of 16"
+		" [--prefill_thin_tail=0|1|2 (default 1 with the tail program and no BATCH: full programs of 16"
 		" to 56 rows take the tail's"
-		" rows short of a 64-row chunk in one step, each row in a thin step's forms)]",
+		" rows short of a 64-row chunk in one step, each row in a thin step's forms. 2 keeps the"
+		" larger BATCH programs for one cold prompt with one or four explicit slots."
+		" Default 2 on TP4_FITQ2 BATCH with four fitted"
+		" slots or the one-slot menus of --prefill_pairs, with device drafts, separate chunks"
+		" and the ordinary plan when space permits. 0 keeps"
+		" the decode menu)]",
 		stderr);
 	model_usage_piece(MODEL_USAGE_AFTER_THIN_TAIL);
 	(void)fputs(

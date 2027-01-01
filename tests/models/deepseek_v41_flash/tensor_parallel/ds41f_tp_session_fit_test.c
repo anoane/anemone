@@ -3033,6 +3033,62 @@ static bool front_start(const char *slots, bool full, bool tight,
 	       front_sessions_refused() == tight;
 }
 
+/* The extra prompt programs are optional at the four-session memory edge.
+ * Price the full menu, then take one byte away on each card. */
+#define TAIL_MENU_ROWS 48u
+#define DECODE_MENU_ROWS 24u
+static bool batch_tail_start(const char *slots, bool tight, bool off,
+			     bool single)
+{
+	const char *const knobs[] = { slots,
+				      "--fitq2_dir=folder",
+				      "--concurrency=multiple",
+				      "--wide_rows=2048",
+				      off    ? "--prefill_thin_tail=0" :
+				      single ? "--prefill_thin_tail=2" :
+					       NULL,
+				      NULL };
+	if (!tables_open("--placement=tp4_fitq2", knobs, DS41F_TP4_RANKS, false,
+			 DS41F_TEST_MODEL_V41_CHANGE_FITQ2))
+		return false;
+	uint32_t *const homes =
+		calloc(pack_header_of(pack)->unit_count, sizeof(*homes));
+	if (homes == NULL)
+		return false;
+	struct card_parts parts[BACKEND_MAXIMUM_CARDS];
+	struct program_limits limits = options_limits();
+	const uint64_t kept =
+		(uint64_t)card_memory_kept_free_mib * BYTES_PER_MIB;
+	const bool extra = !tight && !off;
+	const uint32_t count = single ? 1u : FLOOR_SESSIONS;
+	bool passed = parts_at(count, homes, parts);
+	if (passed) {
+		for (uint32_t card = 0; card < card_count; card++)
+			free_bytes_of_card[card] = parts[card].arena +
+						   fit_reserved_bytes() + kept -
+						   (tight ? 1u : 0u);
+		cards_describe(free_bytes_of_card);
+		passed = tensor_plan_fit(&limits, kept, homes, UINT32_MAX) ==
+				 STATUS_OK &&
+			 limits.session_capacity == count &&
+			 prefill_thin_tail == (extra ? PREFILL_BATCH_TAIL : 0u);
+		uint32_t last = 0;
+		for (uint32_t i = 0;
+		     i < PROGRAM_BATCH_COSTS && batch_rows[i] != 0; i++) {
+			if (single)
+				passed = passed && batch_verifiers[i] == 1u &&
+					 batch_rows[i] > last;
+			last = batch_rows[i];
+		}
+		passed = passed && last == (extra  ? TAIL_MENU_ROWS :
+					    single ? LINEAR_MAXIMUM_ROWS :
+						     DECODE_MENU_ROWS);
+		plan_release();
+	}
+	free(homes);
+	return passed;
+}
+
 static bool floor_starts(void)
 {
 	static const char *const slots[] = { "--session_slots=max",
@@ -3045,6 +3101,30 @@ static bool floor_starts(void)
 	bool passed = true;
 	for (size_t index = 0; index < sizeof(slots) / sizeof(slots[0]);
 	     index++) {
+		enum { ROOM, EDGE, OFF };
+		for (unsigned run = ROOM; run <= OFF; run++) {
+			const pid_t child = fork();
+			if (child == 0)
+				_exit(batch_tail_start(slots[index],
+						       run == EDGE, run == OFF,
+						       false) ?
+					      0 :
+					      1);
+			if (!child_passed(child)) {
+				(void)fprintf(stderr,
+					      "failed BATCH tail %s case %u\n",
+					      slots[index], run);
+				passed = false;
+			}
+		}
+		const pid_t one = fork();
+		if (one == 0)
+			_exit(batch_tail_start("--session_slots=1", false,
+					       index == 0, true) ?
+				      0 :
+				      1);
+		if (!child_passed(one))
+			passed = false;
 		enum { LONG, SHORT, TIGHT };
 		for (unsigned start = LONG; start <= TIGHT; start++) {
 			const pid_t child = fork();
@@ -3347,6 +3427,139 @@ static bool tie_run_passed(const struct tie_case *test, enum tie_run run,
 		plan_release();
 	}
 	free(homes);
+	return passed;
+}
+
+#define COLD_ROOM (656ull * BYTES_PER_MIB)
+#define COLD_PAIRS 4u /* 128+64, 128+128, 256+128 and 320+64 */
+
+/* Exercise the measured menus and a narrow-map control through the ordinary flag parser and fit.
+ * A tight rank must keep the original graph set even if its peers have room. */
+enum cold_menu {
+	COLD_PRO,
+	COLD_FAST,
+	COLD_WIDE,
+	COLD_MAX,
+	COLD_NARROW,
+	COLD_FOUR,
+	COLD_FOUR_MAX,
+	COLD_COUNT
+};
+static bool cold_start(enum cold_menu menu, bool off)
+{
+	const bool pro = menu == COLD_PRO;
+	const bool fast = menu == COLD_FAST;
+	const bool wide = menu == COLD_WIDE || menu == COLD_MAX;
+	const uint32_t served = menu == COLD_MAX ? 1u : FLOOR_SESSIONS;
+	const bool active = !off && menu != COLD_NARROW;
+	const bool four = menu == COLD_FOUR || menu == COLD_FOUR_MAX;
+	const char *const knobs[] = {
+		"--fitq2_dir=folder",
+		"--concurrency=multiple",
+		"--context_tokens=1048576",
+		"--tp_split_least_rows=448",
+		"--prefix_reuse=1",
+		pro ? "--wide_rows=4096" : "--wide_rows=2048",
+		pro || menu == COLD_MAX || menu == COLD_FOUR_MAX ?
+			"--session_slots=max" :
+		four ? "--session_slots=4" :
+		       "--session_slots=1",
+		pro  ? "--tp_sum_card=2" :
+		fast ? "--exactness=fast" :
+		       "--step_graphs=1",
+		fast ? "--prefill_fast_math=17" : "--prefill_fast_math=0",
+		"--prefill_join_tail=0",
+		off ? "--prefill_pairs=0" : NULL,
+		four ? NULL : "--prefill_ladder_1536=1",
+		pro || four ? NULL : "--prefill_thin_tail=0",
+		NULL
+	};
+	const struct ds41f_test_model_v41_change change = {
+		.kind = DS41F_TEST_MODEL_V41_CHANGE_FITQ2,
+		.value = wide ? EXL3_FITQ2_FQ3P5 : EXL3_FITQ2_FQ2P5
+	};
+	if (!tables_open_change("--placement=tp4_fitq2", knobs, DS41F_TP4_RANKS,
+				false, change))
+		return false;
+	for (uint32_t card = 0; card < card_count; card++)
+		free_bytes_of_card[card] = FIT_ROOMY_BYTES;
+	cards_describe(free_bytes_of_card);
+	uint32_t *const homes =
+		calloc(pack_header_of(pack)->unit_count, sizeof(*homes));
+	if (homes == NULL)
+		return false;
+	struct program_limits limits = options_limits();
+	const uint64_t kept =
+		(uint64_t)card_memory_kept_free_mib * BYTES_PER_MIB;
+	bool passed = tensor_plan_fit(&limits, kept, homes, served) ==
+		      STATUS_OK;
+	if (passed) {
+		session_slots = limits.session_capacity;
+		passed = session_slots == (pro || four ? FLOOR_SESSIONS : 1u) &&
+			 prefill_thin_tail == ((pro || four || active) ?
+						       PREFILL_BATCH_TAIL :
+						       0u);
+		struct ds41f_tp2_model *const model = (void *)tensor_model;
+		for (uint32_t tight = 0; tight <= 1u; tight++) {
+			/* Only the last rank straddles the graph threshold. */
+			model->fit_free_bytes[card_count - 1u] =
+				COLD_ROOM - tight;
+			struct serve_programs chosen;
+			serve_programs_choose(true, &chosen);
+			uint32_t pairs = 0, guarded = 0;
+			for (uint32_t i = 0; i < chosen.count; i++) {
+				pairs += chosen.programs[i].rule ==
+					 SERVE_PAIRED_FULL;
+				guarded += chosen.programs[i].rule ==
+					   SERVE_GUARDED_FULL;
+			}
+			const bool extra = active && tight == 0;
+			passed = passed && pairs == (extra ? COLD_PAIRS : 0u) &&
+				 guarded == (extra && !four ? 1u : 0u);
+			if (!passed)
+				(void)fprintf(
+					stderr,
+					"cold start menu=%u off=%d tight=%u slots=%u tail=%u pairs=%u guarded=%u\n",
+					(unsigned int)menu, off, tight,
+					session_slots, prefill_thin_tail, pairs,
+					guarded);
+		}
+		/* Enough space for the ordinary graph reserve, but not the
+		 * additional graphs. Planning again must drop the larger
+		 * automatic tail too, without losing the session. */
+		const uint32_t last = card_count - 1u;
+		free_bytes_of_card[last] =
+			model->stages[last]->model->cards[last].arena_byte_count +
+			fit_reserved_bytes() + kept;
+		plan_release();
+		if (passed && !pro && !four && active) {
+			cards_describe(free_bytes_of_card);
+			passed = tensor_plan_fit(&limits, kept, homes,
+						 served) == STATUS_OK &&
+				 prefill_thin_tail == 0 &&
+				 limits.session_capacity == 1u;
+			if (!passed)
+				(void)fprintf(
+					stderr,
+					"tight cold start retained tail %u\n",
+					prefill_thin_tail);
+			plan_release();
+		}
+	}
+	free(homes);
+	return passed;
+}
+
+static bool cold_starts(void)
+{
+	bool passed = true;
+	for (enum cold_menu menu = COLD_PRO; menu < COLD_COUNT; menu++)
+		for (uint32_t off = 0; off <= 1u; off++) {
+			const pid_t child = fork();
+			if (child == 0)
+				_exit(cold_start(menu, off != 0) ? 0 : 1);
+			passed = child_passed(child) && passed;
+		}
 	return passed;
 }
 
@@ -3855,7 +4068,7 @@ int main(int argument_count, char **arguments)
 		ds41f_tp_embedding_in_host = DS41F_SAVING_NEVER;
 		ds41f_tp_index_key_shares = DS41F_SAVING_NEVER;
 		const bool passed =
-			tie_cases() &&
+			cold_starts() && tie_cases() &&
 			saving_case(DS41F_SAVING_NEVER, DS41F_SAVING_NEVER) &&
 			saving_case(DS41F_SAVING_FITTED, DS41F_SAVING_NEVER) &&
 			saving_case(DS41F_SAVING_NEVER, DS41F_SAVING_FITTED) &&

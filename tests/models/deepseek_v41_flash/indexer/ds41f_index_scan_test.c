@@ -70,7 +70,7 @@
 #define SPAN_SHARED_BYTES \
 	(3u * 4u * DS41F_TILE_BYTES) /* three stages of four key tiles */
 #define SHARES DS41F_KEY_SHARES
-#define SHARE_KERNELS 2u /* the picks', the merge's */
+#define SHARE_KERNELS 3u /* picks, merge and ring */
 #define SHARE_COUNTED_ENTRIES \
 	200u /* counts up to here by hand: six turns of the cards and a part */
 #define SHARE_SCORE_FIRST \
@@ -82,6 +82,7 @@
 #define SHARE_FIRST_ROW 3u
 #define KEY_RECORD_BYTES 68u /* an index key's FP4 record (--index_keys_fp4) */
 #define KEY_FORMS 2u
+#define SCORES_PER_WORD 2u
 #define DEEP_SPLIT_MIDDLE_ROWS 16u
 #define WIDE_LEGACY_ROWS 64u
 #define CARD_MEMORY_BYTES 4096u
@@ -317,8 +318,12 @@ static void test_kernels_prepare(void)
 		   strcmp(kernels_asked[1].function_name,
 			  DS41F_KERNEL_INDEX_MERGE) == 0 &&
 		   kernels_asked[1].argument_byte_count ==
-			   sizeof(struct ds41f_index_merge_arguments),
-	   "the shares' two kernels are asked with their records");
+			   sizeof(struct ds41f_index_merge_arguments) &&
+		   strcmp(kernels_asked[SHARE_KERNELS - 1u].function_name,
+			  DS41F_KERNEL_INDEX_RING) == 0 &&
+		   kernels_asked[SHARE_KERNELS - 1u].argument_byte_count ==
+			   sizeof(struct ds41f_index_ring_arguments),
+	   "the shares' kernels are asked with their records");
     asked_count = 0;
     expect(ds41f_index_scan_records_prepare(&recording, card,
 					    ARITHMETIC_CLASS_SM_120_NATIVE,
@@ -1356,29 +1361,98 @@ static bool share_selection_is_whole(const struct share_scores *scores,
 {
 	int32_t whole[SELECTED], merged[SELECTED], places[SELECTED];
 	uint32_t picked = 0;
+	const uint32_t parts = ds41f_index_ring_parts(count);
+	const uint32_t packs = ds41f_index_ring_packs(count);
 	for (uint32_t entry = 0; entry < count; entry++)
 		scores->whole[entry] = (uint16_t)(SHARE_SCORE_FIRST +
 						  (entry * SHARE_HASH_FACTOR >>
 						   SHARE_HASH_SHIFT) %
 							  SHARE_SCORES);
+	ds41f_test_index_select(scores->whole, count, false, whole);
+	if (parts == 0) {
+		for (uint32_t pick = 0; pick < SELECTED; pick++)
+			merged[pick] = pick < count ? (int32_t)pick :
+						      DS41F_INDEX_NO_POSITION;
+		return packs == 0 && count <= SELECTED &&
+		       memcmp(whole, merged, sizeof(whole)) == 0;
+	}
+	if (parts == 1u) {
+		struct ds41f_index_picks packed[SHARES] = { 0 };
+		if (count <= SELECTED || count > SHARES * SELECTED ||
+		    packs * DS41F_KEYS_PER_TILE <
+			    ds41f_key_share_entries(count, 0) ||
+		    (packs - 1u) * DS41F_KEYS_PER_TILE >=
+			    ds41f_key_share_entries(count, 0))
+			return false;
+		for (uint32_t entry = 0; entry < count; entry++) {
+			const uint32_t share =
+				entry / DS41F_KEYS_PER_TILE % SHARES;
+			const uint32_t place = ds41f_key_share_place(entry);
+			packed[share].picks[place / SCORES_PER_WORD] |=
+				(uint32_t)scores->whole[entry]
+				<< (place % SCORES_PER_WORD *
+				    DS41F_INDEX_PICK_SCORE_SHIFT);
+		}
+		for (uint32_t share = 0; share < SHARES; share++) {
+			for (uint32_t place = 0;
+			     place < ds41f_key_share_entries(count, share);
+			     place++) {
+				const uint32_t word =
+					packed[share]
+						.picks[place / SCORES_PER_WORD];
+				scores->own[ds41f_key_share_entry(place, share)] =
+					(uint16_t)(word >>
+						   (place % SCORES_PER_WORD *
+						    DS41F_INDEX_PICK_SCORE_SHIFT));
+			}
+		}
+		ds41f_test_index_select(scores->own, count, false, merged);
+		return memcmp(whole, merged, sizeof(whole)) == 0;
+	}
 	for (uint32_t share = 0; share < SHARES; share++) {
 		const uint32_t held = ds41f_key_share_entries(count, share);
+		if (parts != DS41F_INDEX_RING_PARTS || held < SELECTED ||
+		    (size_t)packs * EXACT_RING_PACK_BYTES !=
+			    SELECTED * sizeof(uint32_t) +
+				    (ds41f_key_share_entries(
+					     count,
+					     0) > DS41F_INDEX_PICK_PLACE_MASK +
+							     1u ?
+					     EXACT_RING_PACK_BYTES :
+					     0u))
+			return false;
 		for (uint32_t place = 0; place < held; place++)
 			scores->own[place] =
 				scores->whole[ds41f_key_share_entry(place,
 								    share)];
 		ds41f_test_index_select(scores->own, held, false, places);
-		for (uint32_t pick = 0; pick < SELECTED && places[pick] >= 0;
-		     pick++)
-			scores->is_picked[ds41f_key_share_entry(
-				(uint32_t)places[pick], share)] = true;
+		uint32_t start = 0, end = SELECTED;
+		while (start < end) {
+			const uint32_t mid = (start + end) >> 1u;
+			if ((uint32_t)places[mid] <=
+			    DS41F_INDEX_PICK_PLACE_MASK)
+				start = mid + 1u;
+			else
+				end = mid;
+		}
+		for (uint32_t pick = 0; pick < SELECTED; pick++) {
+			const uint32_t place = (uint32_t)places[pick];
+			const uint32_t restored =
+				(place & DS41F_INDEX_PICK_PLACE_MASK) +
+				(pick < start ?
+					 0u :
+					 DS41F_INDEX_PICK_PLACE_MASK + 1u);
+			if (restored != place || place >= held)
+				return false;
+			scores->is_picked[ds41f_key_share_entry(restored,
+								share)] = true;
+		}
 	}
 	for (uint32_t entry = 0; entry < count; entry++)
 		if (scores->is_picked[entry]) {
 			scores->entries[picked] = entry;
 			scores->best[picked++] = scores->whole[entry];
 		}
-	ds41f_test_index_select(scores->whole, count, false, whole);
 	ds41f_test_index_select(scores->best, picked, false, merged);
 	for (uint32_t pick = 0; pick < SELECTED && merged[pick] >= 0; pick++)
 		merged[pick] = (int32_t)scores->entries[merged[pick]];
@@ -1518,6 +1592,16 @@ static void test_share_refused(void)
 	kernels.picks = BACKEND_NO_KERNEL;
 	share_refused(&valid, arena, &kernels, false, RULE_KERNEL,
 		      "the picks' kernel is not prepared");
+	own.ratio = DS41F_DIRECT_RATIO;
+	own.context_token_limit =
+		DS41F_CONTEXT_MOST / DS41F_POOLED_RATIO + DS41F_CONTEXT_GRANULE;
+	own.scores.byte_count =
+		(uint64_t)SHARE_ROWS * DS41F_INDEX_SCORE_BYTES *
+		ds41f_key_entries_held(own.context_token_limit, own.key_share);
+	share_refused(&own, own.scores.byte_offset + own.scores.byte_count,
+		      &made_up_kernels, true, RULE_SHARES,
+		      "the first tile beyond the high bit of a pick");
+	own = valid;
 	own.key_share = 0;
 	share_refused(&own, arena, &made_up_kernels, true, RULE_SHARES,
 		      "no share");
@@ -1557,10 +1641,15 @@ static void test_key_shares(void)
 		1,
 		DS41F_KEYS_PER_TILE,
 		DS41F_KEY_SHARE_TURN_ENTRIES + 1u,
+		SELECTED - 1u,
 		SELECTED,
 		SELECTED + 1u,
 		SHARES * SELECTED - 1u,
+		SHARES * SELECTED,
+		SHARES * SELECTED + 1u,
 		SHARES * SELECTED + DS41F_KEYS_PER_TILE,
+		DS41F_INDEX_LOW_ENTRIES,
+		DS41F_INDEX_LOW_ENTRIES + 1u,
 		LARGEST_CONTEXT,
 		DS41F_CONTEXT_MOST / DS41F_POOLED_RATIO
 	};

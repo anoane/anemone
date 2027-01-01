@@ -545,6 +545,11 @@ ds41f_trunk_mma_wide(struct ds41f_builder *b, struct kernel_launch *launch,
  * group, one decode TC MoE call over them and no split halves */
 bool ds41f_tail_program(const struct ds41f_builder *b)
 {
+	/* The view has its old arithmetic, even where the pair totals a granule.
+	 * A 256-row first view stays on the ordinary whole-granule products. */
+	if (b->made->program.pair_first != 0)
+		return b->chunk_rows > TRUNK_MMA_WIDE_MOST_ROWS &&
+		       b->chunk_rows != STEP_FULL_GRANULE_ROWS;
 	const uint32_t tail = b->tp_description != NULL ?
 				      b->tp_description->stages[b->card]
 					      ->description.tail_rows :

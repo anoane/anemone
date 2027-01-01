@@ -41,6 +41,10 @@
 	5u /* the downs' codes: other ones than gate's and up's */
 #define DOWN_CODE_FIRST 3u
 #define HELD_COLUMNS 8u /* of cells a block of the held form takes */
+#define HALF_CHUNK_ROWS 2048u
+#define SHORT_SLICE_ROWS 192u
+#define MID_SLICE_ROWS 768u
+#define SPLIT_DOWN_GRIDS 2u /* one each for short and long tiles */
 #define DOWN_FROM_END 2u /* the last down, in front of the combine */
 #define ACTIVATION_LIMIT 10.0f
 #define STEP_FLOOR 0x1p-7f
@@ -634,6 +638,104 @@ static const struct wide_sample wide_samples[] = {
 	  { "fitq2_rows_wide_gate", "fitq2_rows_wide_down" } },
 };
 
+/* Only complete prompt sets on a tensor slice opt in. Both grids of a split keep their original masks. */
+static void check_vector_down(void)
+{
+	static const struct {
+		uint32_t rows, inner, first;
+		bool enabled, slices;
+		uint32_t expected;
+	} samples[] = { { FITQ2_TALL_SLICE_ROWS, DS41F_FITQ2_NARROW_SLICE,
+			  FITQ2_FQ2, true, true, 1 },
+			{ SHORT_SLICE_ROWS - 1u, DS41F_FITQ2_NARROW_SLICE,
+			  FITQ2_FQ2, true, true, 0 },
+			{ SHORT_SLICE_ROWS + 1u, DS41F_FITQ2_NARROW_SLICE,
+			  FITQ2_FQ2, true, true, 0 },
+			{ FITQ2_CHUNK_FEW_ROWS - 1u, DS41F_FITQ2_WIDE_SLICE,
+			  FITQ2_FQ2P5, true, true, 0 },
+			{ FITQ2_CHUNK_FEW_ROWS + 1u, DS41F_FITQ2_WIDE_SLICE,
+			  FITQ2_FQ2P5, true, true, 0 },
+			{ MID_SLICE_ROWS - 1u, DS41F_FITQ2_NARROW_SLICE,
+			  FITQ2_FQ2, true, true, 0 },
+			{ MID_SLICE_ROWS + 1u, DS41F_FITQ2_WIDE_SLICE,
+			  FITQ2_FQ2P5, true, true, 0 },
+			{ SHORT_SLICE_ROWS, DS41F_FITQ2_NARROW_SLICE, FITQ2_FQ2,
+			  true, true, 1 },
+			{ FITQ2_CHUNK_FEW_ROWS, DS41F_FITQ2_WIDE_SLICE,
+			  FITQ2_FQ2P5, true, true, 1 },
+			{ SHORT_SLICE_ROWS, DS41F_FITQ2_NARROW_SLICE, FITQ2_FQ2,
+			  false, true, 0 },
+			{ FITQ2_CHUNK_FEW_ROWS, DS41F_FITQ2_WIDE_SLICE,
+			  FITQ2_FQ3, true, true, 0 },
+			{ MID_SLICE_ROWS, DS41F_FITQ2_NARROW_SLICE, FITQ2_FQ2,
+			  true, true, 1 },
+			{ MID_SLICE_ROWS, DS41F_FITQ2_WIDE_SLICE, FITQ2_FQ2P5,
+			  true, true, 1 },
+			{ MID_SLICE_ROWS, DS41F_FITQ2_WIDE_SLICE, FITQ2_FQ2P5,
+			  false, true, 0 },
+			{ MID_SLICE_ROWS, DS41F_FITQ2_NARROW_SLICE, FITQ2_FQ2,
+			  true, false, 0 },
+			{ HALF_CHUNK_ROWS, DS41F_FITQ2_WIDE_SLICE, FITQ2_FQ2P5,
+			  true, true, SPLIT_DOWN_GRIDS },
+			{ HALF_CHUNK_ROWS, DS41F_FITQ2_WIDE_SLICE, FITQ2_FQ2P5,
+			  false, true, 0 },
+			{ HALF_CHUNK_ROWS, DS41F_FITQ2_NARROW_SLICE, FITQ2_FQ2,
+			  true, false, 0 },
+			{ FITQ2_SLICE_ROWS, DS41F_FITQ2_WIDE_SLICE, FITQ2_FQ2,
+			  true, true, 0 },
+			{ FITQ2_TALL_SLICE_ROWS, DS41F_FITQ2_FULL_SLICE,
+			  FITQ2_FQ2, true, true, 0 },
+			{ HALF_CHUNK_ROWS, DS41F_FITQ2_WIDE_SLICE, FITQ2_FQ3,
+			  true, true, 0 } };
+	const struct fitq2_moe_geometry geometry = DS41F_FITQ2_MOE_GEOMETRY;
+	for (size_t i = 0; i < sizeof(samples) / sizeof(samples[0]); i++) {
+		const struct call call = { .card = CMP_CARD,
+					   .inner = samples[i].inner,
+					   .rows = samples[i].rows,
+					   .codes = FITQ2_THREE_CODES(
+						   samples[i].first),
+					   .tall_rows = DS41F_FITQ2_TALL_ROWS,
+					   .kind = CALL_CHUNK,
+					   .is_even = true };
+		struct fitq2_moe_description description =
+			description_of(&call, &geometry);
+		description.short_tiles = true;
+		description.slice_kernels = samples[i].slices;
+		description.vector_down = samples[i].enabled;
+		struct kernel_launch launches[FITQ2_MOE_LAUNCHES];
+		uint32_t count = 0, found = 0;
+		bool ok = fitq2_moe_prepare(&description, &geometry,
+					    ARENA_BYTES,
+					    &test_host_memory_backend,
+					    cards[call.card], launches,
+					    &count) == STATUS_OK;
+		if (ok)
+			check_passes(&call, &description, launches, count);
+		for (uint32_t j = 0; ok && j < count; j++) {
+			struct test_host_memory_backend_kernel kernel;
+			ok = test_host_memory_backend_kernel_of(
+				call.card, launches[j].kernel, &kernel);
+			if (ok && strstr(kernel.function_name,
+					 "down_held_vector_") != NULL) {
+				const uint32_t groups =
+					strstr(kernel.function_name,
+					       "_vector_tall_") != NULL ?
+						FITQ2_TALL_RUN :
+						FITQ2_CHUNK_GROUPS;
+				const struct fitq2_chunk_shared shared =
+					fitq2_chunk_held_shared_of(
+						groups, call.inner / FITQ2_BLOCK);
+				expect(launches[j].dynamic_shared_byte_count ==
+					       shared.byte_count,
+				       &call, "held vector shared memory");
+				found++;
+			}
+		}
+		expect(ok && found == samples[i].expected, &call,
+		       "vector stores only on selected down grids");
+	}
+}
+
 static void check_wide_steps(void)
 {
 	const struct fitq2_moe_geometry geometry = DS41F_FITQ2_MOE_GEOMETRY;
@@ -856,6 +958,7 @@ int main(void)
 	if (is_open) {
 		check_forms();
 		check_map_layers();
+		check_vector_down();
 		check_wide_steps();
 		check_jobs();
 		check_planted();

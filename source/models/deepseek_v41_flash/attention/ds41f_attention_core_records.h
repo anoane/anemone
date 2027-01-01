@@ -150,6 +150,10 @@
 	"attention_core_row_joined_values_entry"
 #define DS41F_KERNEL_ATTENTION_CORE_SPAN_SCORES \
 	"attention_core_span_scores_entry"
+#define DS41F_KERNEL_ATTENTION_CORE_PAIR_SCORES \
+	"attention_core_pair_scores_entry"
+#define DS41F_KERNEL_ATTENTION_CORE_PAIR_VALUES \
+	"attention_core_pair_values_entry"
 #define DS41F_KERNEL_ATTENTION_CORE_RANK_SCORES \
 	"attention_core_rank_scores_entry"
 #define DS41F_KERNEL_ATTENTION_CORE_RANK_ONLINE \
@@ -250,6 +254,14 @@
 #define DS41F_ATTENTION_CORE_ROW_JOINED_STAGES 4u /* with its own softmax */
 #define DS41F_ATTENTION_CORE_ROW_JOINED_SHARED_BYTES \
 	152832u /* the same with the longer rings */
+/* Two adjacent tensor ranks in a single row-owner block. The scores
+ * retain the four slice handoffs. The value block keeps two groups
+ * in flight and uses each staged key for four tiles of eight heads. */
+#define DS41F_ATTENTION_PAIR_HEADS (2u * DS41F_STEP_CORE_HEADS)
+#define DS41F_ATTENTION_PAIR_VALUE_THREADS 256u
+#define DS41F_ATTENTION_PAIR_VALUE_STAGES 2u
+#define DS41F_ATTENTION_PAIR_SCORES_BYTES 50176u
+#define DS41F_ATTENTION_PAIR_VALUES_BYTES 78976u
 #define DS41F_ATTENTION_CORE_RANK_SCORES_SHARED_BYTES \
 	44032u /* a rank's row form: the stages, slice sums and key pointers */
 #define DS41F_ATTENTION_CORE_ONLINE_THREADS 256u
@@ -297,6 +309,13 @@ struct ds41f_attention_core_arguments_record {
 	uint32_t cone_layer; /* 0, or a decoder layer: its rows that step_records.h's
                                                    STEP_ROW_CONE_SKIPS leaves alone run no block */
 	uint32_t step_row_first; /* the step's row that the launch's row 0 is; every other array begins at row 0 */
+};
+
+/* Values stay as two independent [row][16][512] arrays for the
+ * original projections. Scores use the ordinary 64-head stride. */
+struct ds41f_attention_pair_arguments {
+	struct ds41f_attention_core_arguments_record core;
+	uint64_t second_output_offset;
 };
 
 RECORD_HOLDS(sizeof(struct ds41f_attention_core_arguments_record) ==

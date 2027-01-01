@@ -171,6 +171,7 @@ struct ds41f_tp2_model_description {
 			(ds41f_tp_vision.h) */
 	bool image_graphs; /* with images and --step_graphs=1: a static fit keeps the thin step graphs too */
 	bool decode_lane; /* --decode_lane: every stage with a decode lane's areas (ds41f_tp_stage.h) */
+	bool row_replicas; /* the optional second placement trial */
 	bool sum_card; /* --tp_sum_card: a further card adds the prompt steps' sums */
 	bool engram_split; /* --tp_engram_split (ds41f_tp_stage.h) */
 	bool index_key_shares; /* --tp_index_key_shares (ds41f_tp_stage.h); not with decode_lane */
@@ -198,6 +199,7 @@ struct ds41f_tp2_model_load_request {
 };
 
 struct ds41f_tp2_model {
+	struct ds41f_tp_row_attention *row_attention;
 	struct ds41f_sum_card *sum;
 	struct ds41f_tp2_model_description description;
 	struct ds41f_tp2_stage_plan *stages[DS41F_TP2_PROGRAM_CARDS];

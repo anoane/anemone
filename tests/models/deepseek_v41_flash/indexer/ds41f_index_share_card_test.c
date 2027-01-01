@@ -64,7 +64,8 @@ static const struct share_shape shapes[] = {
 static const uint32_t contexts[] = { DS41F_CONTEXT_WITHOUT_CANDIDATES,
 				     DS41F_CONTEXT_MOST };
 /* tokens before the context's end (from_end) or from its start: the entries are half of them */
-static const uint32_t token_counts[] = { 0, 2, 16, 66, 1024, 1028, 4160 };
+static const uint32_t token_counts[] = { 0,    2,    16,   66,	 1022, 1024,
+					 1026, 1028, 4094, 4096, 4098, 4160 };
 static const uint32_t tokens_from_end[] = { 0, 1, 17, 66, 1030, 5000 };
 
 struct share_ranges {

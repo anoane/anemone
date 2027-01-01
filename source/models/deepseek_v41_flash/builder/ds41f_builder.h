@@ -451,6 +451,8 @@ enum ds41f_layer_step {
 #define DS41F_FFN_DOWN_FIRST \
 	64u /* its first half's down operands, down GEMM and combine */
 #define DS41F_FFN_DOWN_SECOND 128u /* its second half's */
+#define DS41F_FFN_SEND \
+	256u /* select without quantizing the worker's shared input */
 #define DS41F_FFN_COMPUTE \
 	(DS41F_FFN_FRONT | DS41F_FFN_EXPERTS | DS41F_FFN_SHARED)
 /* The bytes of a row of a copied array: an entry of the plan's pool or keys, else the array's row */
@@ -498,6 +500,15 @@ MUST_CHECK result_status ds41f_ffn_launches(struct ds41f_builder *b,
 					    uint32_t *first_launch);
 MUST_CHECK result_status ds41f_wide_ffn_launches(struct ds41f_builder *b,
 						 uint32_t layer);
+/* A FITQ2 worker's original products from the owners' normalized rows and ordered picks. */
+struct ds41f_worker_rows {
+	struct linear_range hidden, picks;
+};
+MUST_CHECK result_status
+ds41f_worker_experts(struct ds41f_builder *b, uint32_t layer,
+		     const struct ds41f_worker_rows *worker);
+MUST_CHECK result_status ds41f_put(struct ds41f_builder *b,
+				   const struct kernel_launch *launch);
 MUST_CHECK result_status ds41f_exl3_wide_ffn_phases(struct ds41f_builder *b,
 						    uint32_t layer,
 						    uint32_t phases);

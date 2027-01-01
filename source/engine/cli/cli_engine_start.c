@@ -118,7 +118,7 @@ void serve_programs_choose(bool tensor, struct serve_programs *chosen)
 	     index++) {
 		chosen->programs[chosen->count++] = (struct serve_program){
 			PROGRAM_BATCH, batch_rows[index],
-			batch_verifiers[index], SERVE_BATCH_ROWS
+			batch_verifiers[index], SERVE_BATCH_ROWS, 0
 		};
 		chosen->verifiers_given = chosen->verifiers_given &&
 					  batch_verifiers[index] != 0;
@@ -133,7 +133,7 @@ void serve_programs_choose(bool tensor, struct serve_programs *chosen)
 		before = thin_rows[thin];
 		chosen->programs[chosen->count++] =
 			(struct serve_program){ PROGRAM_THIN, before, 0,
-						SERVE_THIN_ROWS };
+						SERVE_THIN_ROWS, 0 };
 	}
 	chosen->first_count = chosen->count;
 	chosen->most_rows = most_rows;
@@ -155,7 +155,7 @@ void serve_programs_choose(bool tensor, struct serve_programs *chosen)
 	if (large)
 		chosen->programs[chosen->count++] =
 			(struct serve_program){ PROGRAM_WIDE, wide_rows, 0,
-						SERVE_CHUNK_LADDER };
+						SERVE_CHUNK_LADDER, 0 };
 	for (uint32_t rows = large ? wide_rows / LADDER_HALVING : wide_rows;
 	     rows >= STEP_WIDE_LEAST_ROWS &&
 			     chunk_count<MOST_CHUNK_PROGRAMS; rows = rows>
@@ -243,7 +243,7 @@ void serve_programs_choose(bool tensor, struct serve_programs *chosen)
 			chosen->programs[chosen->count++] =
 				(struct serve_program){ chunk_kinds[kind],
 							chunk_rows[step], 0,
-							SERVE_CHUNK_LADDER };
+							SERVE_CHUNK_LADDER, 0 };
 	/* Only the full kind can join a tail or taper. Keep the wide ladder unchanged. */
 	if ((prefill_join_tail != 0 &&
 	     prefill_join_tail < PREFILL_JOIN_UPPER) ||
@@ -261,7 +261,7 @@ void serve_programs_choose(bool tensor, struct serve_programs *chosen)
 			chosen->programs[chosen->count++] =
 				(struct serve_program){ PROGRAM_FULL,
 							cold[index], 0,
-							SERVE_CHUNK_LADDER };
+							SERVE_CHUNK_LADDER, 0 };
 	}
 	/* --prefill_tail_rows: a full program of the exact plan's tail, two 64-row chunks a step in their forms (and
 	 * with 320 one of five, with 448 one of five and one of seven); --prefill_front_tail: a wide one of two for the
@@ -291,7 +291,7 @@ void serve_programs_choose(bool tensor, struct serve_programs *chosen)
 			chosen->programs[chosen->count++] =
 				(struct serve_program){ tails[tail].kind,
 							tails[tail].rows, 0,
-							SERVE_TAIL };
+							SERVE_TAIL, 0 };
 	/* --prefill_thin_tail: full programs of 16 to 56 rows, 8 apart: the tail's rows short of a 64-row chunk but its
 	 * row of logits in one step, each row in a thin step's forms; with --prefill_front_tail=2 wide ones too */
 	for (uint32_t kind = 0;
@@ -299,14 +299,39 @@ void serve_programs_choose(bool tensor, struct serve_programs *chosen)
 	     (prefill_front_tail == FRONT_TAIL_ALL ? THIN_TAIL_KINDS : 1u);
 	     kind++)
 		for (uint32_t rows = THIN_TAIL_LEAST_ROWS;
-		     prefill_thin_tail != 0 && rows < STEP_WIDE_LEAST_ROWS &&
+		     prefill_thin_tail == 1u && rows < STEP_WIDE_LEAST_ROWS &&
 		     tensor && chosen->count < MOST_PROGRAMS;
 		     rows += LINEAR_MAXIMUM_ROWS)
 			chosen->programs[chosen->count++] =
 				(struct serve_program){
 					kind == 0 ? PROGRAM_FULL : PROGRAM_WIDE,
-					rows, 0, SERVE_THIN_TAIL
+					rows, 0, SERVE_THIN_TAIL, 0
 				};
+	/* The same total can represent a different cut. Keep both views explicit. */
+	bool pairs_only = false;
+	const bool automatic = tensor && chosen->batch &&
+			       prefill_thin_tail == PREFILL_BATCH_TAIL &&
+			       session_slots != 0 &&
+			       session_slots == cold_batch_slots(&pairs_only) &&
+			       tensor_facts().cold_program_room;
+	if (chosen->batch &&
+	    (prefill_pairs == 1u ||
+	     (prefill_pairs == MODEL_DEFAULT_AUTO && automatic))) {
+		const uint32_t pairs[][LADDER_HALVING] = {
+			{ exact->tail_rows, exact->tail_rows },
+			{ exact->tail_rows, STEP_WIDE_LEAST_ROWS },
+			{ STEP_FULL_GRANULE_ROWS, exact->tail_rows },
+			{ exact->tail_long_rows, STEP_WIDE_LEAST_ROWS }
+		};
+		for (size_t i = 0; i < sizeof(pairs) / sizeof(pairs[0]) &&
+				   chosen->count < MOST_PROGRAMS;
+		     i++)
+			chosen->programs[chosen->count++] =
+				(struct serve_program){
+					PROGRAM_FULL, pairs[i][0] + pairs[i][1],
+					0, SERVE_PAIRED_FULL, pairs[i][0]
+				};
+	}
 	/* Append after ordinary programs so graph capture keeps their priority. */
 	if (tensor && prefill_join_tail == PREFILL_JOIN_UPPER) {
 		const uint32_t ordinary[] = { PREFILL_UPPER_SHORT_ROWS,
@@ -322,7 +347,7 @@ void serve_programs_choose(bool tensor, struct serve_programs *chosen)
 			chosen->programs[chosen->count++] =
 				(struct serve_program){ PROGRAM_FULL,
 							PROGRAM_EIGHTH_ROWS, 0,
-							SERVE_PADDED_FULL };
+							SERVE_PADDED_FULL, 0 };
 		const uint32_t *const sizes = extra ? fitted : ordinary;
 		const size_t count =
 			extra ? sizeof(fitted) / sizeof(fitted[0]) :
@@ -331,7 +356,8 @@ void serve_programs_choose(bool tensor, struct serve_programs *chosen)
 		     i++)
 			chosen->programs[chosen->count++] =
 				(struct serve_program){ PROGRAM_FULL, sizes[i],
-							0, SERVE_PADDED_FULL };
+							0, SERVE_PADDED_FULL,
+							0 };
 	}
 	if (tensor && prefill_join_tail == PREFILL_JOIN_PADDED)
 		for (uint32_t rows = STEP_FULL_GRANULE_ROWS;
@@ -339,7 +365,17 @@ void serve_programs_choose(bool tensor, struct serve_programs *chosen)
 		     rows += STEP_FULL_GRANULE_ROWS)
 			chosen->programs[chosen->count++] =
 				(struct serve_program){ PROGRAM_FULL, rows, 0,
-							SERVE_PADDED_FULL };
+							SERVE_PADDED_FULL, 0 };
+	if ((prefill_ladder_1536 == PREFILL_LADDER_GUARDED ||
+	     (prefill_ladder_1536 == MODEL_DEFAULT_AUTO && automatic &&
+	      !pairs_only)) &&
+	    chosen->batch && full_steps != 0 && chunk_count > 1u &&
+	    chunk_rows[0] > schedule->ladder_1536_rows &&
+	    chosen->count < MOST_PROGRAMS)
+		chosen->programs[chosen->count++] =
+			(struct serve_program){ PROGRAM_FULL,
+						schedule->ladder_1536_rows, 0,
+						SERVE_GUARDED_FULL, 0 };
 }
 
 bool serve_half_chunk_is_made(void)
@@ -358,9 +394,14 @@ bool serve_half_chunk_is_made(void)
 static const char *serve_program_step(const struct serve_program *own)
 {
 	static const char *const steps[SERVE_PROGRAM_RULES] = {
-		"prepare a BATCH program",     "prepare a program",
-		"prepare a wide program",      "prepare a tail program",
-		"prepare a thin-tail program", "prepare a padded full program"
+		"prepare a BATCH program",
+		"prepare a program",
+		"prepare a wide program",
+		"prepare a tail program",
+		"prepare a thin-tail program",
+		"prepare a padded full program",
+		"prepare a guarded full program",
+		"prepare a paired full program"
 	};
 	return own->rule == SERVE_CHUNK_LADDER && own->kind == PROGRAM_FULL ?
 		       "prepare a full program" :
@@ -390,7 +431,8 @@ MUST_CHECK result_status serve_program_prepare(
 	return model_tensor()->program_prepare(
 		target->tensor_programs, target->backend, target->cards,
 		target->descriptions, own->kind, own->rows, own->verifiers,
-		own->rule == SERVE_PADDED_FULL, solo_full, program_out,
+		own->rule == SERVE_PADDED_FULL, solo_full,
+		own->rule == SERVE_GUARDED_FULL, own->pair_first, program_out,
 		companions_out);
 }
 
@@ -400,7 +442,8 @@ serve_image_program_prepare(const struct serve_program_target *target,
 			    const struct execution_program *text,
 			    struct execution_program **image_out)
 {
-	if (text->padded_full) {
+	if (text->padded_full || text->guarded.layers != 0 ||
+	    text->pair_first != 0) {
 		*image_out = NULL;
 		return STATUS_OK;
 	}
@@ -1059,6 +1102,41 @@ decode_lane_failed(const struct serve_program_target *target,
 	return failed;
 }
 
+/* Bind only after the ordinary graph ladder is complete. An unsupported front must
+ * leave every ordinary program available. No fall back once a stage has started. */
+static MUST_CHECK result_status
+fronts_attached(const struct serve_program_target *target)
+{
+	if (!tensor_model || !model_tensor()->front_prepare || !batch_rows[0] ||
+	    !step_graphs || step_graph_full_cards(driver))
+		return STATUS_OK;
+	for (uint32_t index = 0; index < program_count; index++) {
+		const struct execution_program *const wide = programs[index];
+		if (wide->kind != PROGRAM_WIDE ||
+		    wide->row_count != step_wide_rows(driver))
+			continue;
+		struct step_front_program front = { 0 };
+		result_status status = model_tensor()->front_prepare(
+			tensor_model, target->backend, target->cards,
+			target->descriptions, wide, CARD_WAIT_LIMIT_NANOSECONDS,
+			&front);
+		if (status == STATUS_OK) {
+			status = step_front_attach(driver, &front);
+			if (status != STATUS_OK)
+				front.destroy(front.context);
+			else
+				(void)fprintf(stderr,
+					      "TP prompt fronts ready, %" PRIu32
+					      " rows in %" PRIu32 " stages\n",
+					      wide->row_count *
+						      wide->card_count,
+					      front.stages);
+		}
+		return status == STATUS_UNSUPPORTED ? STATUS_OK : status;
+	}
+	return STATUS_OK;
+}
+
 /* The plan's image encoder, if it has one, on the cards' own queues, or with --image_queue on queues of its own: a
  * layer split's, whose encoder shares a card with one stage of the pipeline. A TP split's steps take every card at
  * once, so there its images keep their turns between them. */
@@ -1164,6 +1242,17 @@ engine_failed_to_start(struct engine_description_record *description)
 		model_images_are_enabled(instance.operations, plan);
 	struct serve_programs chosen;
 	serve_programs_choose(tensor_model != NULL, &chosen);
+	if (prefill_thin_tail == PREFILL_BATCH_TAIL) {
+		/* Retain the usual bound everywhere except while filling a lone prompt. */
+		const uint32_t decode =
+			session_slots == 1u ?
+				batch_rows[0] :
+				session_slots * (draft_positions + 1u);
+		if (chosen.most_rows > decode) {
+			description->cold_batch_rows = chosen.most_rows;
+			chosen.most_rows = decode;
+		}
+	}
 	result_status status =
 		engram != NULL ?
 			STATUS_OK :
@@ -1408,6 +1497,9 @@ engine_failed_to_start(struct engine_description_record *description)
 			    STATUS_INVALID_ARGUMENT)) ||
 	       (step_graphs != 0 &&
 		step_failed("prepare step graphs", graphs_prepared())) ||
+	       (!image_programs_enabled &&
+		step_failed("prepare prompt fronts",
+			    fronts_attached(&target))) ||
 	       (large_front() &&
 		step_failed("keep the large front's reserve", front_room())) ||
 	       /* eager TP segments need a launcher a card: one thread enqueueing card after card blocks on a full

@@ -183,6 +183,14 @@ anemone serve --placement=tp4_fitq2 --concurrency=multiple --wide_rows=2048 --fi
 anemone serve --placement=tp4_fitq2 --concurrency=multiple --exactness=fast --wide_rows=2048 --prefill_join_tail=0 --prefill_fast_math=17 --fitq2_dir=/opt/anemone/data_1214/fitq2_325 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone
 ```
 
+For long prompts on the four CMPs with the 2.60 map add [`--prefill_row_owners=1`](#knob-prefill_row_owners). The answers
+are the same in every bit. 60,000 tokens have their first token after 6,478 ms (9,262 tok/s) in place of 9,496 ms (6,319 tok/s); 300 tokens
+take 283 ms (1,061 tok/s) in place of 203 ms (1,479 tok/s).
+
+```sh
+anemone serve --placement=tp4_fitq2 --prefill_row_owners=1 --fitq2_dir=/opt/anemone/data_1214/fitq2 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=0 --top_p=1 --context_tokens=1048576 /opt/anemone/data_1214/tokenizer.bin /opt/anemone/data_1214/original.anemone
+```
+
 With the idle PRO, `--tp_sum_card=2` moves sums and some of the first 20 layers' work to that card.
 Use a text-only plan. See [the fifth card](../../USAGE.md#four-cmp-170hx-and-an-rtx-pro-6000-the-fastest-start)
 for the first-token and quality comparisons and [the ten presets](../../PRESETS.md) for all commands.
@@ -489,6 +497,53 @@ Use this when changing the planned chunk/tail path; compare cold-prefill and TTF
 **Measured effect.** ri01 mode1 Fraser -76ms,30K -68ms; joint mode7+pool+dead2 Fraser -117ms/30K -276ms; same bits (R&D log, 4 Nov 2026).\* Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
 
 \* outdated: measured with the development builds identified above (4 November 2026, checkpoint 1017).
+
+
+<a id="knob-prefill_row_owners"></a>
+
+#### `--prefill_row_owners`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1. **Default:** 0. **Commands:** load, generate, serve; it works in a serve. **Placement:** TP4_FITQ2 with the 2.60 map, four sessions of 1M, `--wide_rows=2048`, step graphs, text only and without the PRO: the usual start of this map.
+
+**What it does.** Long prompts get their first token sooner. In an ordinary chunk of 2,048 rows all four cards work on every row and add up their parts after each product. With 1 a chunk has 8,192 rows and each card computes the attention of its own 2,048 alone. For that it keeps a copy of the other cards' attention weights of layers 0 to 19. The routed experts stay spread over the cards: rows go to them and their results come back while the next layer's attention runs. What is left of the prompt is read in chunks of 4,096 and 3,840 rows, and the last 2,541 tokens as always. A chunk runs in five stages of four layers.
+
+**When to use it.** For a server whose prompts mostly have more than 8,000 tokens. Prompts of up to 6,381 tokens do not use the larger chunks, and short ones take longer than without the switch, because [`--prefill_pairs`](../../USAGE.md#knob-prefill_pairs) stays off. While another session writes, a prompt is read in ordinary chunks too: a larger chunk that has begun is finished, with the other session's steps between its stages, and the rest of the prompt takes ordinary ones. A prompt whose client leaves in the middle of a larger chunk leaves nothing for a later request to reuse, and its text is read anew; without the switch the part already read can be reused.
+
+**Memory.** The token embedding moves to page-locked host memory and the cards share the index keys ([`--tp_embedding_in_host`](#knob-tp_embedding_in_host), [`--tp_index_key_shares`](#knob-tp_index_key_shares)), which makes the room for the copies. Where a card still lacks it, the server starts as without the switch. The start's log says `TP prompt fronts ready, 8192 rows in 5 stages` or why they are not. The 3.25 map and the other splits refuse the switch: their cards have no room for the copies. Admission: G0; T.
+
+**Precision class:** same bits. **Four-axis mapping:** none; give it by hand.
+
+**Measured effect.** First token of one cold prompt, four CMP cards at 150 W, 2.60 map, v0.0.27-beta ([how it was measured](../../VALIDATION.md#v0027-beta)).
+
+| Prompt tokens, ms (tok/s) | usual start | with the switch |
+| --- | ---: | ---: |
+| 4,000 | 1,353 (2,955) | 1,374 (2,910) |
+| 8,000 | 1,886 (4,242) | 1,732 (4,618) |
+| 16,000 | 3,033 (5,275) | 2,429 (6,587) |
+| 32,000 | 5,447 (5,875) | 3,944 (8,113) |
+| 60,000 | 9,496 (6,319) | 6,478 (9,262) |
+
+
+<a id="knob-prefill_row_waits"></a>
+
+#### `--prefill_row_waits`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..2. **Default:** 2. **Commands:** load, generate, serve. **Placement:** TP4_FITQ2 with `--prefill_row_owners=1`; without it nothing changes.
+
+**Mechanics.** When the experts' results go back to the cards that own the rows. With 0 a card sends a quarter of a chunk once all cards have computed it. With 1 a card waits for its own results alone, and the last quarter lies in a range of its own, so that it need not wait for the one before to be read. With 2 the third quarter also goes in two pieces, and the next layer's attention starts between them. The sum still waits for every card.
+
+**Precision class:** same bits. **Four-axis mapping:** none. 0 is for finding a fault.
+
+
+<a id="knob-prefill_row_heads"></a>
+
+#### `--prefill_row_heads`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1. **Default:** 1. **Commands:** load, generate, serve. **Placement:** TP4_FITQ2 with `--prefill_row_owners=1`; without it nothing changes.
+
+**Mechanics.** With 1 one launch computes two groups of sixteen heads and reads the selected keys and values once for both; with 0 each group has its own launch. The four output products and the order in which they are added stay.
+
+**Precision class:** same bits. **Four-axis mapping:** none. 0 is for finding a fault.
 
 
 ### 8.4. Decode and scheduling
@@ -1443,7 +1498,7 @@ On TP4_FITQ2, `--wide_rows=4096` enables an experimental front program with two 
 **Mechanics.** Run chunks below this row count whole instead of split.
 
 **TP4_FITQ2, since v0.0.26-beta.** Its settings for several users have 448 in place of 512: a prompt's step of 448 rows runs in two pieces, 256 and 192,
-with the same bits. 512 runs it whole. [Release notes](../../../RELEASE_NOTES.md#v0026-beta).
+with the same bits. With shared index keys the two pieces gather their picks separately. This needs the chunk core, ordinary math and no sum card. 512 runs it whole. [Release notes](../../../RELEASE_NOTES.md#v0026-beta).
 
 Native help describes the selected path as: `--tp_split_least_rows=N (default 0; fewer rows unsplit)`. Evaluated defaults/ranges above take precedence where this prose is build-dependent.
 
@@ -1652,7 +1707,7 @@ Source: `source/models/deepseek_v41_flash/builder/ds41f_program_gathers.c`, `sou
 
 **Type/range:** unsigned32 decimal scalar; parser 0..2; semantic values: 0..2. **Default:** 2. **Commands:** load, generate, serve. **Placement:** TP4_EXL3, TP4_FITQ2 with the BF16 wire, at least eight rows of program capacity, no `--decode_lane` and `--official_reference=0`. Capacity takes the largest of the step, wide, BATCH and device draft widths.
 
-**Mechanics.** With 0 every card holds every index key of a session. With 1 the key tiles (8 keys) of layers 2, 8 and 14, which keep a key for every second token, go round the four cards: a card writes, keeps and scans a quarter of them. It selects its best 512 of each row, the cards exchange these picks (2 KiB a row and card), and every card merges them into the selection it would have made of all the keys: the 512 best of a row are each among the 512 best of the card that holds them, and equal scores go by position as before. A chunk's halves exchange by the copy engines, every other step by a lossless ring, eight rows at a time. With 2 every start keeps every key on every card, but for a serve whose given `--session_slots=N` fits in no form so: it runs again, and a form that still does not fit is planned with the token embedding in host memory first (`--tp_embedding_in_host=2`), then with both.
+**Mechanics.** With 0 every card holds every index key of a session. With 1 the key tiles (8 keys) of layers 2, 8 and 14, which keep a key for every second token, go round the four cards: a card writes, keeps and scans a quarter of them. Up to 512 causal entries each card lists them locally. Above 512 through 2,048 the cards exchange the original FP16 scores in tile order. Beyond that each sends its best 512 places and scores. The result is the selection over all keys, since the 512 best of a row are each among the 512 best of the card that holds them, and equal scores go by position as before. Split chunks keep fixed copy-engine ranges, including unused bytes. The lossless ring of other steps sends only active rows with more than 512 entries. With 2 every start keeps every key on every card, but for a serve whose given `--session_slots=N` fits in no form so: it runs again, and a form that still does not fit is planned with the token embedding in host memory first (`--tp_embedding_in_host=2`), then with both.
 
 **Use and interactions.** Frees 288 MiB a card for a session of 1M tokens and takes 8 MiB a card at 1,024 prepared rows, 16 at 2,048. A scan covers a quarter of a layer's keys for every row, where `--tp_index_share` covers all of them for a quarter of the rows; layer 20 keeps the latter. 1 is refused on the other splits, with a decode lane, under the official reference or with capacity below eight rows; 2 does nothing there. A program of `--rows` that the start leaves out where it does not fit never takes it. Admission: G0; T.
 
@@ -2950,14 +3005,18 @@ Copy32, snapshot v5, TP5/M25 and pending O query/dense-shard controls are branch
 - [`--prefill_cone_skip`](../../USAGE.md#knob-prefill_cone_skip) — **Default:** 1. **Meaning:** Skip dead cone work; modes two/three extend the retained optimization. Check: `knob_prefill_cone_skip` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
 - [`--prefill_tail_rows`](../../USAGE.md#knob-prefill_tail_rows) — **Default:** 0 when ineligible;128 with eligible wide1024 or BATCH;448 with eligible wide2048+ THIN and with TP4_FITQ2 BATCH. Other BATCH retains128. **Meaning:** Prepare 128/320/448-row full tail programs; zero disables them. Check: `knob_prefill_tail_rows` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
 - [`--prefill_ladder_1024`](../../USAGE.md#knob-prefill_ladder_1024) — **Default:** 1. **Meaning:** Add 1024-row programs below larger wide programs. Check: `knob_prefill_ladder_1024` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
-- [`--prefill_ladder_1536`](../../USAGE.md#knob-prefill_ladder_1536) — **Default:** 1. **Meaning:** Add 1536-row programs below larger wide programs. Check: `knob_prefill_ladder_1536` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--prefill_ladder_1536`](../../USAGE.md#knob-prefill_ladder_1536) — **Default:** 2 on the starts of [`--prefill_pairs`](../../USAGE.md#knob-prefill_pairs) except four sessions at 2,048 rows; 1 otherwise. **Meaning:** Add 1536-row programs below larger wide programs; 2 also prepares a second one for a lone cold prompt. Check: `knob_prefill_ladder_1536` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
 - [`--prefill_ladder_fine`](../../USAGE.md#knob-prefill_ladder_fine) — **Default:** 1 for wide2048+ THIN;0 for BATCH or smaller wide programs. **Meaning:** Add 1792/1280/768-row exact-plan programs. Check: `knob_prefill_ladder_fine` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
 - [`--prefill_ladder_halves`](../../USAGE.md#knob-prefill_ladder_halves) — **Default:** 0. **Meaning:** Add chunks of 512 and 128 rows between those of 1,024, 256 and 64 (PP5 and PP5_FITQ2 with shared chunks): the same bits, a prompt's end in fewer chunks.
 - [`--prefill_front_tail`](../../USAGE.md#knob-prefill_front_tail) — **Default:** 0 without tail;1 with other tails;2 with tail448. **Meaning:** Use tail programs for the front region; two also uses the longer full tails. Check: `knob_prefill_front_tail` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
 - [`--prefill_tail_overlay`](#knob-prefill_tail_overlay) — **Default:** 1. **Meaning:** Overlay tail TC MoE workspace on prefill workspace. Check: `knob_prefill_tail_overlay` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
 - [`--prefill_tail_sets`](#knob-prefill_tail_sets) — **Default:** 1. **Meaning:** Run tail trunk products over their 64-row groups in one launch. Check: `knob_prefill_tail_sets` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
-- [`--prefill_thin_tail`](../../USAGE.md#knob-prefill_thin_tail) — **Default:** 1 with a tail and no BATCH;0 otherwise. **Meaning:** Use 16..56-row programs for rows below a 64-row tail. Check: `knob_prefill_thin_tail` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--prefill_thin_tail`](../../USAGE.md#knob-prefill_thin_tail) — **Default:** 2 on the usual TP4_FITQ2 starts where the graphs fit; 1 with a tail and no BATCH; 0 otherwise. **Meaning:** Use 16..56-row programs for rows below a 64-row tail; 2 keeps the 32- and 48-row ones for a lone cold prompt. Check: `knob_prefill_thin_tail` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
 - [`--prefill_dead_halves`](#knob-prefill_dead_halves) — **Default:** 2. **Meaning:** Trim cone-dead sums; mode two also trims dead copies. Check: `knob_prefill_dead_halves` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--prefill_row_owners`](#knob-prefill_row_owners) — **Default:** 0. **Meaning:** 1 reads long prompts on TP4_FITQ2 with the 2.60 map in chunks of 8,192 rows that the four cards share out: the same bits, a sooner first token from about 8,000 tokens, a later one for short prompts.
+- [`--prefill_row_waits`](#knob-prefill_row_waits) — **Default:** 2. **Meaning:** When the experts' results of these chunks go back; 0 waits for every card.
+- [`--prefill_row_heads`](#knob-prefill_row_heads) — **Default:** 1. **Meaning:** One launch for two groups of sixteen heads in these chunks.
+- [`--prefill_pairs`](../../USAGE.md#knob-prefill_pairs) — **Default:** 1 where it is measured and fits, otherwise 0. **Meaning:** Two small steps of a lone short prompt overlap: the same bits, a sooner first token.
 - [`--prefill_cone`](../../USAGE.md#knob-prefill_cone) — **Default:** 0. **Meaning:** Use a bounded front region with a prepared prefill cone. Check: `knob_prefill_cone` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
 - [`--prefill_prefix_stable`](../../USAGE.md#knob-prefill_prefix_stable) — **Default:** 0. **Meaning:** Use fixed-capacity prefill forms with closed eight-row prefixes. Check: `stable_prefix` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
 ### Decode and scheduling

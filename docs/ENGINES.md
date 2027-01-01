@@ -26,7 +26,8 @@ On this page:
 ### Four cards: TensorFold and Anemone
 
 **TensorFold reads prompts faster.** From 500 tokens on its first token comes sooner than that of every Anemone start on four cards. A
-prompt of 8,000 tokens takes it 1,031 ms (7,757 tok/s), against 1,997 ms (4,005 tok/s) on TP4_FITQ2 and 1,394 ms (5,740 tok/s) with fast. At
+prompt of 8,000 tokens takes it 1,031 ms (7,757 tok/s), against 1,886 ms (4,242 tok/s) on TP4_FITQ2, 1,732 ms (4,618 tok/s) with
+`--prefill_row_owners=1` and 1,383 ms (5,785 tok/s) with fast. At
 60,000 tokens it is 5,599 ms (10,715 tok/s); PP4_FITQ2 for long prompts is close with 5,917 ms (10,140 tok/s). It also takes more
 users: 16 writing at once reach 574.1 tokens a second.
 
@@ -60,7 +61,7 @@ equally fast (365.3 against 369.3). With a FITQ 2.0 map PP5_FITQ2 takes 18 users
 26.1 on MoNaiZi-170HX, which has the prompt ready sooner: 14.09 s (4,346 tok/s) against 16.55 s (3,700 tok/s).
 
 **With the smaller 2.60 map and fast, TP4_FITQ2 with the PRO reads faster than MoNaiZi-170HX from 500 tokens on** and writes faster for one to four users.
-8,000 tokens take it 1,052 ms (7,603 tok/s) against 1,138 ms (7,028 tok/s), 60,000 take 6,054 ms (9,911 tok/s) against 6,385 ms (9,397 tok/s). That comparison is not
+8,000 tokens take it 1,033 ms (7,745 tok/s) against 1,138 ms (7,028 tok/s), 60,000 take 5,888 ms (10,191 tok/s) against 6,385 ms (9,397 tok/s). That comparison is not
 like for like: the map loses some quality, 0.1031 against 0.0918 on the short prompts, where the original has 0.0859.
 
 ## What differs
@@ -95,23 +96,26 @@ One prompt alone that the server has not seen before. Milliseconds, in brackets 
 
 | Prompt tokens, ms (tok/s) | TP4_FITQ2 | TP4_FITQ2, fast | PP4_FITQ2 | PP4_FITQ2, fast | PP4_FITQ2, long prompts | TensorFold |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 40 | 55 (727) | **55 (728)** | 58 (694) | 57 (698) | 55 (726) | 75 (535) |
-| 500 | 293 (1,707) | 225 (2,223) | 370 (1,352) | 371 (1,349) | 348 (1,437) | **187 (2,670)** |
-| 1,000 | 496 (2,017) | 569 (1,758) | 642 (1,557) | 645 (1,551) | 610 (1,639) | **268 (3,728)** |
-| 2,000 | 709 (2,821) | 767 (2,607) | 780 (2,565) | 783 (2,554) | 737 (2,713) | **381 (5,245)** |
-| 2,700 | 1,065 (2,535) | 690 (3,914) | 1,024 (2,636) | 927 (2,914) | 849 (3,181) | **454 (5,948)** |
-| 4,000 | 1,365 (2,930) | 865 (4,626) | 1,474 (2,713) | 1,251 (3,198) | 978 (4,091) | **600 (6,664)** |
-| 8,000 | 1,997 (4,005) | 1,394 (5,740) | 2,196 (3,644) | 2,067 (3,870) | 1,470 (5,444) | **1,031 (7,757)** |
-| 16,000 | 3,161 (5,062) | 2,395 (6,682) | 3,919 (4,083) | 3,574 (4,476) | 2,457 (6,511) | **1,859 (8,608)** |
-| 32,000 | 5,622 (5,692) | 4,450 (7,191) | 7,459 (4,290) | 6,432 (4,975) | 3,622 (8,836) | **3,251 (9,842)** |
-| 60,000 | 9,724 (6,170) | 8,041 (7,462) | 13,501 (4,444) | 11,467 (5,233) | 5,917 (10,140) | **5,599 (10,715)** |
+| 40 | **43 (926)** | 55 (726) | 58 (694) | 57 (698) | 55 (726) | 75 (535) |
+| 500 | 267 (1,876) | 213 (2,351) | 370 (1,352) | 371 (1,349) | 348 (1,437) | **187 (2,670)** |
+| 1,000 | 461 (2,171) | 464 (2,156) | 642 (1,557) | 645 (1,551) | 610 (1,639) | **268 (3,728)** |
+| 2,000 | 692 (2,889) | 662 (3,021) | 780 (2,565) | 783 (2,554) | 737 (2,713) | **381 (5,245)** |
+| 2,700 | 972 (2,778) | 694 (3,892) | 1,024 (2,636) | 927 (2,914) | 849 (3,181) | **454 (5,948)** |
+| 4,000 | 1,353 (2,955) | 867 (4,615) | 1,474 (2,713) | 1,251 (3,198) | 978 (4,091) | **600 (6,664)** |
+| 8,000 | 1,886 (4,242) | 1,383 (5,785) | 2,196 (3,644) | 2,067 (3,870) | 1,470 (5,444) | **1,031 (7,757)** |
+| 16,000 | 3,033 (5,275) | 2,372 (6,744) | 3,919 (4,083) | 3,574 (4,476) | 2,457 (6,511) | **1,859 (8,608)** |
+| 32,000 | 5,447 (5,875) | 4,370 (7,323) | 7,459 (4,290) | 6,432 (4,975) | 3,622 (8,836) | **3,251 (9,842)** |
+| 60,000 | 9,496 (6,319) | 7,918 (7,578) | 13,501 (4,444) | 11,467 (5,233) | 5,917 (10,140) | **5,599 (10,715)** |
+
+With `--prefill_row_owners=1` TP4_FITQ2 reads long prompts sooner, with the same answers: 8,000 tokens in 1,732 ms (4,618 tok/s), 16,000 in 2,429 ms (6,587 tok/s), 32,000 in
+3,944 ms (8,113 tok/s), 60,000 in 6,478 ms (9,262 tok/s). Short ones take longer with it ([when to use it](models/deepseek_v41_flash/SERVING.md#knob-prefill_row_owners)).
 
 <details>
 <summary>Setup: 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W. Full commands, profiles, environment</summary>
 
 - **Cards:** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W
 - **Host:** AMD EPYC 9J14 (96 cores), 503 GiB RAM, driver 615.71.09, CUDA 13.5.37
-- **Anemone:** v0.0.24-beta, SHA-256 `be38aacd…`, 1,048,576 tokens a session. Environment: `CUDA_DEVICE_ORDER=PCI_BUS_ID`. The engine reads no environment variable for its settings. TP4_FITQ2 on four cards at 500, 1,000 and 2,000 tokens: v0.0.26-beta, SHA-256 `a98d3d76…`, 1 January 2027, same commands; their profile has `--tp_split_least_rows=448`.
+- **Anemone:** v0.0.24-beta, SHA-256 `be38aacd…`, 1,048,576 tokens a session. Environment: `CUDA_DEVICE_ORDER=PCI_BUS_ID`. The engine reads no environment variable for its settings. The first tokens of TP4_FITQ2, with and without the PRO: v0.0.27-beta, SHA-256 `fdd7d76c…`, 1 January 2027, same commands; the usual starts have `--tp_split_least_rows=448` in place of 512.
 - **TensorFold:** recipe `507a1358` on TensorFold `ccce693d`, 1,048,576 tokens a request, 16 sessions that share 3,145,728 tokens, 2.60 map. Its command and environment are below the profiles
 - **Paths:** examples, the rest of a command is as it ran. `/opt/anemone/data_1214` holds `tokenizer.bin` and `original.anemone`, `fitq2` is the 2.60 map. TensorFold ran in a container: `/model` is the 2.60 map there, `/recipe` its recipe
 
@@ -689,16 +693,16 @@ One prompt alone that the server has not seen before. Milliseconds, in brackets 
 
 | Prompt tokens, ms (tok/s) | MoNaiZi-170HX | PP5, original weights | PP5, original weights, fast | TP4_FITQ2 + PRO | TP4_FITQ2 + PRO, fast | PP5_FITQ2 | PP5_FITQ2, fast | PP5_FITQ2, long prompts |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 40 | 50 (800) | 55 (725) | 55 (726) | 55 (726) | 55 (727) | 48 (830) | **48 (837)** | 49 (822) |
-| 500 | 269 (1,861) | 317 (1,577) | 316 (1,583) | 375 (1,333) | **225 (2,222)** | 294 (1,701) | 294 (1,700) | 286 (1,751) |
-| 1,000 | 388 (2,580) | 526 (1,902) | 527 (1,898) | 576 (1,735) | **298 (3,360)** | 489 (2,046) | 490 (2,042) | 503 (1,989) |
-| 2,000 | 573 (3,488) | 661 (3,027) | 686 (2,914) | 795 (2,516) | **468 (4,271)** | 606 (3,298) | 627 (3,190) | 613 (3,262) |
-| 2,700 | 638 (4,230) | 868 (3,112) | 826 (3,270) | 1,063 (2,540) | **618 (4,370)** | 802 (3,367) | 768 (3,515) | 764 (3,535) |
-| 4,000 | 771 (5,189) | 1,246 (3,211) | 1,251 (3,198) | 1,350 (2,963) | **684 (5,849)** | 1,124 (3,559) | 1,042 (3,837) | 957 (4,182) |
-| 8,000 | 1,138 (7,028) | 2,082 (3,842) | 1,984 (4,033) | 1,982 (4,037) | **1,052 (7,603)** | 1,785 (4,481) | 1,743 (4,590) | 1,512 (5,292) |
-| 16,000 | 1,941 (8,243) | 3,331 (4,804) | 3,243 (4,934) | 3,003 (5,328) | **1,930 (8,288)** | 3,071 (5,210) | 2,985 (5,361) | 2,534 (6,315) |
-| 32,000 | 3,606 (8,875) | 5,933 (5,394) | 5,356 (5,975) | 5,122 (6,247) | **3,365 (9,509)** | 5,678 (5,636) | 5,128 (6,240) | 3,697 (8,655) |
-| 60,000 | 6,385 (9,397) | 10,288 (5,832) | 9,075 (6,611) | 8,603 (6,975) | 6,054 (9,911) | 10,141 (5,916) | 8,886 (6,752) | **6,010 (9,984)** |
+| 40 | 50 (800) | 55 (725) | 55 (726) | **43 (931)** | 55 (729) | 48 (830) | 48 (837) | 49 (822) |
+| 500 | 269 (1,861) | 317 (1,577) | 316 (1,583) | 266 (1,881) | **213 (2,350)** | 294 (1,701) | 294 (1,700) | 286 (1,751) |
+| 1,000 | 388 (2,580) | 526 (1,902) | 527 (1,898) | 460 (2,175) | **297 (3,367)** | 489 (2,046) | 490 (2,042) | 503 (1,989) |
+| 2,000 | 573 (3,488) | 661 (3,027) | 686 (2,914) | 681 (2,937) | **463 (4,320)** | 606 (3,298) | 627 (3,190) | 613 (3,262) |
+| 2,700 | 638 (4,230) | 868 (3,112) | 826 (3,270) | 964 (2,801) | **618 (4,372)** | 802 (3,367) | 768 (3,515) | 764 (3,535) |
+| 4,000 | 771 (5,189) | 1,246 (3,211) | 1,251 (3,198) | 1,335 (2,997) | **674 (5,938)** | 1,124 (3,559) | 1,042 (3,837) | 957 (4,182) |
+| 8,000 | 1,138 (7,028) | 2,082 (3,842) | 1,984 (4,033) | 1,866 (4,286) | **1,033 (7,745)** | 1,785 (4,481) | 1,743 (4,590) | 1,512 (5,292) |
+| 16,000 | 1,941 (8,243) | 3,331 (4,804) | 3,243 (4,934) | 2,877 (5,561) | **1,894 (8,447)** | 3,071 (5,210) | 2,985 (5,361) | 2,534 (6,315) |
+| 32,000 | 3,606 (8,875) | 5,933 (5,394) | 5,356 (5,975) | 4,982 (6,423) | **3,294 (9,715)** | 5,678 (5,636) | 5,128 (6,240) | 3,697 (8,655) |
+| 60,000 | 6,385 (9,397) | 10,288 (5,832) | 9,075 (6,611) | 8,440 (7,109) | **5,888 (10,191)** | 10,141 (5,916) | 8,886 (6,752) | 6,010 (9,984) |
 
 MoNaiZi-170HX with `--exact-fp8-act`, which computes the experts' inputs exactly and reads in smaller steps, took 620 ms (3,224 tok/s) for 2,000 tokens, 1,583 ms (5,054 tok/s) for 8,000 and 9,674 ms (6,202 tok/s) for 60,000 (one start). To see what our patch costs it, one start ran on the four CMP 170HX alone, with its step graphs on and experts that share memory, so its answers are wrong and only its speed counts: 480 ms (4,168 tok/s), 1,045 ms (7,652 tok/s) and 6,283 ms (9,549 tok/s).
 
@@ -707,7 +711,7 @@ MoNaiZi-170HX with `--exact-fp8-act`, which computes the experts' inputs exactly
 
 - **Cards:** 4 × NVIDIA CMP 170HX 64 GB (74 SM cores each, x16 cap mod only, PCIe Gen2 x16), each limited to 150 W + 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB (188 SM cores, PCIe Gen5 x16), limited to 400 W
 - **Host:** AMD EPYC 9J14 (96 cores), 503 GiB RAM, driver 615.71.09, CUDA 13.5.37
-- **Anemone:** v0.0.24-beta, SHA-256 `be38aacd…`, 1,048,576 tokens a session. Environment: `CUDA_DEVICE_ORDER=PCI_BUS_ID`. The engine reads no environment variable for its settings
+- **Anemone:** v0.0.24-beta, SHA-256 `be38aacd…`, 1,048,576 tokens a session. Environment: `CUDA_DEVICE_ORDER=PCI_BUS_ID`. The engine reads no environment variable for its settings. The first tokens of TP4_FITQ2, with and without the PRO: v0.0.27-beta, SHA-256 `fdd7d76c…`, 1 January 2027, same commands; the usual starts have `--tp_split_least_rows=448` in place of 512.
 - **MoNaiZi-170HX:** `05327f93` with our patches (part of the experts on the PRO), DeepSeek's original weights, 16 sessions of up to 1,048,576 tokens. Its command and environment are below the profiles
 - **Paths:** examples, the rest of a command is as it ran. `/opt/anemone/data_1214` holds `tokenizer.bin` and `original.anemone`, `fitq2` is the 2.60 map. MoNaiZi-170HX ran in a container: `/model` holds DeepSeek's original files there, `/out/state` is an empty folder
 

@@ -19,7 +19,7 @@
 #include "engine/backend/backend_seam.h"
 #include "engine/program/arena_range.h"
 
-/* picks and merge into kernels, which ds41f_index_scan_kernels_prepare leaves BACKEND_NO_KERNEL. */
+/* picks, merge and ring into kernels, which ds41f_index_scan_kernels_prepare leaves BACKEND_NO_KERNEL. */
 MUST_CHECK result_status ds41f_index_share_kernels_prepare(
 	const struct backend_operations *backend, struct device_card *card,
 	uint32_t arithmetic_class, struct ds41f_index_scan_kernels *kernels);

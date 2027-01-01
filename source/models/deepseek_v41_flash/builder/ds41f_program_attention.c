@@ -152,11 +152,11 @@ key_shares_selection(struct ds41f_builder *b,
 		own.picks.byte_count =
 			(DS41F_KEY_SHARES - 1u) * own.share_stride +
 			(uint64_t)own.row_count * DS41F_INDEX_PICKS_ROW_BYTES;
-		if ((steps & DS41F_SCAN_MERGE) == 0)
+		if (!apart)
+			status = ds41f_key_picks_gather(b, &own);
+		else if ((steps & DS41F_SCAN_MERGE) == 0)
 			status = ds41f_index_picks_prepare(
 				&own, b->arena, &b->scan, ds41f_slots(b, 1));
-		if (!apart)
-			status = DS41F_THEN(ds41f_key_picks_gather(b));
 		if ((steps & DS41F_SCAN_PICKS) == 0)
 			status = DS41F_THEN(ds41f_index_merge_prepare(
 				&own, b->arena, &b->scan, ds41f_slots(b, 1)));

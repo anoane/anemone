@@ -352,6 +352,28 @@ static_assert(
 		CORE_SLICE_KEY_BYTES % CORE_LINE_BYTES == 0,
 	"the row form: the record header's sizes; its queries pass below the row's keys' rows; its epilogue stages "
 	"over the weights; its keys' chunks whole lines");
+#define CORE_PAIR_KEYS_OFFSET    \
+	(CORE_RANK_KEYS_OFFSET + \
+	 (CORE_SLICES - 1u) * CORE_HOP_PLACES * CORE_RANK_HOP_BYTES)
+static_assert(
+	CORE_PAIR_KEYS_OFFSET + CORE_VALUE_ROWS_BYTES ==
+			DS41F_ATTENTION_PAIR_SCORES_BYTES &&
+		CORE_SLICES * DS41F_ATTENTION_PAIR_HEADS *
+				CORE_SLICE_QUERY_BYTES <=
+			CORE_PAIR_KEYS_OFFSET &&
+		DS41F_ATTENTION_PAIR_HEADS * (CORE_WEIGHTS_HEAD_BYTES +
+					      sizeof(float)) +
+				CORE_VALUE_ROWS_BYTES +
+				DS41F_ATTENTION_PAIR_VALUE_STAGES *
+					CORE_GROUP_KEYS * DS41F_HEAD_DIMS *
+					sizeof(uint16_t) ==
+			DS41F_ATTENTION_PAIR_VALUES_BYTES &&
+		DS41F_ATTENTION_PAIR_HEADS * (CORE_GROUPS + 1u) *
+				sizeof(float) <=
+			DS41F_ATTENTION_PAIR_VALUE_STAGES * CORE_GROUP_KEYS *
+				DS41F_HEAD_DIMS * sizeof(uint16_t) &&
+		DS41F_ATTENTION_PAIR_VALUE_STAGES >= CORE_VALUE_AHEAD,
+	"paired heads: queries clear the key pointers, softmax fits over the value rings");
 static_assert(
 	CORE_RANK_KEYS_OFFSET + CORE_VALUE_ROWS_BYTES ==
 			DS41F_ATTENTION_CORE_RANK_SCORES_SHARED_BYTES &&
@@ -1723,14 +1745,16 @@ core_row_scores_store(float4 sum, const unsigned char *const *key_rows,
  * The next copy barrier also protects the terms from being overwritten. split: each block of the grid's z takes a part
  * of the row's groups, one behind the other; a score's chain never crosses blocks. is_rank: a rank's heads from
  * first_head on, a warp a slice and the sums from warp to warp. */
-template <bool split, bool is_rank = false>
+template <bool split, bool is_rank = false, bool paired = false>
 __device__ static __forceinline__ void core_row_form_scores(
 	const struct ds41f_attention_core_arguments_record arguments,
 	unsigned char *arena, unsigned char *shared)
 {
 	constexpr uint32_t
 		threads = is_rank ? CORE_THREADS : CORE_SCORE_THREADS,
-		heads = is_rank ? DS41F_STEP_CORE_HEADS : DS41F_HEADS_VALUE,
+		heads = paired	? DS41F_ATTENTION_PAIR_HEADS :
+			is_rank ? DS41F_STEP_CORE_HEADS :
+				  DS41F_HEADS_VALUE,
 		stages = is_rank ? CORE_RANK_SCORE_STAGES : CORE_SCORE_STAGES,
 		slice_threads = threads / CORE_SLICES,
 		siblings = slice_threads / THREADS_PER_WARP,
@@ -1738,7 +1762,8 @@ __device__ static __forceinline__ void core_row_form_scores(
 		row_tiles = heads / CORE_HEADS,
 		hop_bytes = row_tiles * THREADS_PER_WARP * CORE_CHUNK_BYTES,
 		hops_at = CORE_WARPS * stages * CORE_SLICE_STAGE_BYTES,
-		keys_at = is_rank ? CORE_RANK_KEYS_OFFSET :
+		keys_at = paired  ? CORE_PAIR_KEYS_OFFSET :
+			  is_rank ? CORE_RANK_KEYS_OFFSET :
 				    CORE_ROW_KEYS_OFFSET;
 	const uint32_t first = is_rank ? arguments.first_head : 0u;
 	struct core_row row;
@@ -2440,13 +2465,16 @@ core_joined_softmax(const float *row_scores, const float *sinks,
 /* The values in one block a row (ds41f_attention_core_records.h: the row form), of core_row_softmax's weights or, with
  * is_joined, of its own: core_tile_values's weighted form of all heads, or, is_rank, of a rank's from first_head on.
  * Keys and weights are read once, each group's weights once a warp for its CORE_ROW_DIM_STEPS steps of 16 dims. */
-template <bool is_joined, bool is_rank = false>
+template <bool is_joined, bool is_rank = false, bool paired = false>
 __device__ static __forceinline__ void core_row_form_values(
 	const struct ds41f_attention_core_arguments_record arguments,
-	unsigned char *arena, unsigned char *shared)
+	unsigned char *arena, unsigned char *shared, uint64_t second_output = 0)
 {
-	constexpr uint32_t threads = CORE_ROW_VALUE_THREADS,
-			   heads = is_rank ? DS41F_STEP_CORE_HEADS :
+	constexpr uint32_t threads =
+				   paired ? DS41F_ATTENTION_PAIR_VALUE_THREADS :
+					    CORE_ROW_VALUE_THREADS,
+			   heads = paired  ? DS41F_ATTENTION_PAIR_HEADS :
+				   is_rank ? DS41F_STEP_CORE_HEADS :
 					     DS41F_HEADS_VALUE,
 			   tiles = heads / CORE_HEADS,
 			   warps = threads / THREADS_PER_WARP,
@@ -2465,6 +2493,7 @@ __device__ static __forceinline__ void core_row_form_values(
 			    first + heads <= DS41F_HEADS_VALUE &&
 			    arguments.heads_per_block == heads);
 	constexpr uint32_t stages =
+		paired		      ? DS41F_ATTENTION_PAIR_VALUE_STAGES :
 		is_joined && !is_rank ? DS41F_ATTENTION_CORE_ROW_JOINED_STAGES :
 					CORE_ROW_VALUE_STAGES;
 	const uint32_t warp = threadIdx.x / THREADS_PER_WARP,
@@ -2598,9 +2627,14 @@ __device__ static __forceinline__ void core_row_form_values(
 	for (uint32_t piece = lane; piece < heads * chunks;
 	     piece += THREADS_PER_WARP) {
 		const uint32_t head = piece / chunks, chunk = piece % chunks;
-		*(uint4 *)((uint16_t *)(arena + arguments.output_offset) +
+		const bool upper = paired && head >= DS41F_STEP_CORE_HEADS;
+		const uint64_t base = upper ? second_output :
+					      arguments.output_offset;
+		const uint32_t local = upper ? head - DS41F_STEP_CORE_HEADS :
+					       head;
+		*(uint4 *)((uint16_t *)(arena + base) +
 			   core_output_head(arguments, blockIdx.x,
-					    first + head) *
+					    first + local) *
 				   DS41F_HEAD_DIMS +
 			   warp_dim + chunk * CORE_CHUNK_HALVES) =
 			*(const uint4 *)(staged + head * warp_dims +
@@ -3317,6 +3351,23 @@ __launch_bounds__(DS41F_ATTENTION_CORE_ONLINE_THREADS, CORE_ONLINE_BLOCKS)
 		output[(head * DS41F_HEAD_DIMS + warp_dim) / CORE_CHUNK_HALVES +
 		       piece % chunks] = ((const uint4 *)strip)[piece];
 	}
+}
+
+extern "C" __global__ void attention_core_pair_scores_entry(
+	struct ds41f_attention_core_arguments_record arguments, unsigned char *arena)
+{
+	extern __shared__ __align__(CORE_CHUNK_BYTES) unsigned char core_shared[];
+	core_row_form_scores<true, true, true>(arguments, arena, core_shared);
+}
+
+extern "C" __global__ void attention_core_pair_values_entry(
+	struct ds41f_attention_pair_arguments arguments, unsigned char *arena)
+{
+	extern __shared__ __align__(
+		CORE_CHUNK_BYTES) unsigned char core_shared[];
+	core_row_form_values<true, true, true>(arguments.core, arena,
+					       core_shared,
+					       arguments.second_output_offset);
 }
 
 extern "C" __global__ void attention_core_rank_scores_entry(

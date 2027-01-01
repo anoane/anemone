@@ -569,7 +569,8 @@ constexpr bool fitq2_chunk_sum_is_wide =
 
 /* A lane's sums of a row of cells as its outputs from `output` of the 128 on, for the rows from `column` of its groups,
  * a tile's beside each other, four of a segment at a time: gate's or up's to `values`, down's to their pairs' */
-template <uint32_t code, uint32_t own_groups, bool is_gate_up, typename whole>
+template <uint32_t code, uint32_t own_groups, bool is_gate_up,
+	  bool vector_store = false, typename whole>
 __device__ __forceinline__ void fitq2_chunk_outputs(
 	const struct fitq2_chunk_call &call,
 	const whole (
@@ -622,7 +623,21 @@ __device__ __forceinline__ void fitq2_chunk_outputs(
 				if constexpr (is_gate_up)
 					values[row * FITQ2_ROW_VALUES +
 					       at / FITQ2_LANE_VALUES] = made;
-				else
+				else if constexpr (vector_store) {
+					/* Each cell is aligned and at is a multiple of four.
+					 * A float4 assignment here can become four scalar stores. */
+					float *const dest =
+						call.w.down_outputs +
+						(uint64_t)(first + row) *
+							FITQ2_MOE_HIDDEN +
+						row_of_cells * FITQ2_BLOCK + at;
+					asm volatile(
+						"st.global.v4.f32 [%0], {%1,%2,%3,%4};" ::
+							"l"(dest),
+						"f"(made.x), "f"(made.y),
+						"f"(made.z), "f"(made.w)
+						: "memory");
+				} else
 					*(float4 *)(call.w.down_outputs +
 						    (uint64_t)(first + row) *
 							    FITQ2_MOE_HIDDEN +
@@ -803,7 +818,7 @@ fitq2_chunk_product(const struct fitq2_chunk_call &call,
 
 /* A run of `count` rows from pair `first` on through down's rows of cells first_cells to end_cells. The rows' codes
  * come once and stay for all of them; a row's first cell is asked for in the last pass of the one before it */
-template <uint32_t code, uint32_t groups, bool is_slice>
+template <uint32_t code, uint32_t groups, bool is_slice, bool vector_store>
 __device__ __forceinline__ void
 fitq2_chunk_held(const struct fitq2_chunk_call &call,
 		 const struct fitq2_chunk_rows<groups> &rows, uint32_t first,
@@ -951,7 +966,7 @@ fitq2_chunk_held(const struct fitq2_chunk_call &call,
 				}
 			}
 		}
-		fitq2_chunk_outputs<code, own_groups, false>(
+		fitq2_chunk_outputs<code, own_groups, false, vector_store>(
 			call, sums, row_scales + cells * FITQ2_BLOCK, first,
 			count, first_group, column,
 			tile * FITQ2_TILE + segment * of::pairs * FITQ2_PAIR,
@@ -961,7 +976,7 @@ fitq2_chunk_held(const struct fitq2_chunk_call &call,
 }
 
 /* A tile's pairs through its down matrix, the rows' codes held */
-template <uint32_t code, uint32_t groups, bool is_slice>
+template <uint32_t code, uint32_t groups, bool is_slice, bool vector_store>
 __device__ __forceinline__ void
 fitq2_chunk_held_tile(const struct fitq2_chunk_call &call)
 {
@@ -982,7 +997,7 @@ fitq2_chunk_held_tile(const struct fitq2_chunk_call &call)
 		struct fitq2_chunk_rows<groups> rows;
 		fitq2_chunk_rows_of<groups, false, false>(rows, call, first,
 							  count);
-		fitq2_chunk_held<code, groups, is_slice>(
+		fitq2_chunk_held<code, groups, is_slice, vector_store>(
 			call, rows, first, count, first_cells, end_cells);
 		if constexpr (is_one_run)
 			break;
@@ -1094,7 +1109,7 @@ fitq2_chunk_routes(const struct fitq2_moe_record &record,
 
 /* is_slice selects short tiles and the narrow codes' division of work on class 80. */
 template <uint32_t set, uint32_t groups, enum fitq2_chunk_form form,
-	  bool is_slice = false>
+	  bool is_slice = false, bool vector_store = false>
 __device__ __forceinline__ void
 fitq2_chunk_block(const struct fitq2_moe_record &record, unsigned char *arena,
 		  char *shared)
@@ -1145,7 +1160,9 @@ fitq2_chunk_block(const struct fitq2_moe_record &record, unsigned char *arena,
 					decltype(of_groups)::value;
 				if constexpr (form == FITQ2_CHUNK_DOWN_HELD)
 					fitq2_chunk_held_tile<which, own,
-							      is_slice>(call);
+							      is_slice,
+							      vector_store>(
+						call);
 				else
 					fitq2_chunk_tile<
 						which, own, is_gate_up,
@@ -1295,6 +1312,17 @@ FITQ2_ONCE_CODES(FITQ2_ONCE_DOWN)
 	FITQ2_SLICE_KERNEL(fitq2_slice_down_##name, set, down_groups,   \
 			   resident, FITQ2_CHUNK_DOWN_HELD)
 FITQ2_SLICE_SETS(FITQ2_SLICE_DOWN)
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ != FITQ2_PRO_ARCHITECTURE
+#define FITQ2_VECTOR_DOWN(name, set)                                      \
+	FITQ2_CHUNK_KERNEL(fitq2_chunk_down_held_vector_##name, set,      \
+			   FITQ2_CHUNK_GROUPS, FITQ2_THREE_BLOCKS,        \
+			   FITQ2_CHUNK_DOWN_HELD, true, true)             \
+	FITQ2_CHUNK_KERNEL(fitq2_chunk_down_held_vector_tall_##name, set, \
+			   FITQ2_TALL_RUN, FITQ2_TALL_RESIDENT,           \
+			   FITQ2_CHUNK_DOWN_HELD, false, true)
+FITQ2_PROMPT_SETS(FITQ2_VECTOR_DOWN)
+#undef FITQ2_VECTOR_DOWN
+#endif
 #define FITQ2_TALL_SLICE_DOWN(name, set, resident)            \
 	FITQ2_SLICE_KERNEL(fitq2_slice_down_tall_##name, set, \
 			   FITQ2_CHUNK_GROUPS, resident,      \

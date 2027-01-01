@@ -334,6 +334,21 @@ struct visit_lease {
 	uint32_t last_segment; /* of a later visit of card */
 };
 
+struct program_cone {
+	uint32_t end_row; /* inclusive, relative to the first row of the step */
+	uint32_t window_behind;
+	uint32_t layers; /* zero for an ordinary program */
+};
+
+/* Earliest output the cone can read at a decoder layer, numbered from zero. */
+static inline uint32_t program_cone_first(struct program_cone cone,
+					  uint32_t layer)
+{
+	const uint64_t reach =
+		(uint64_t)(cone.layers - 1u - layer) * cone.window_behind;
+	return cone.end_row > reach ? cone.end_row - (uint32_t)reach : 0u;
+}
+
 struct execution_program {
 	const struct program_card_record
 		*cards; /* card_count, numbered as the layout's */
@@ -373,6 +388,9 @@ struct execution_program {
 	 * program_full_padding(row_count, fitted_padding) inactive rows. Sums and gathers rely on both bounds. */
 	bool padded_full;
 	bool fitted_padding;
+	struct program_cone
+		guarded; /* alternative FULL, requires the live flags of every prompt row */
+	uint32_t pair_first; /* Two consecutive FULL steps. Zero on every ordinary ladder entry. */
 };
 
 /* The sessions that draw in one step of a pipeline which several share (draft_sessions of a thin program) */

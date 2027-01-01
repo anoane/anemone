@@ -2,6 +2,7 @@
 /*
  * ds41f_tp_stage_plan.c: the TP2 stage plans.
  */
+#include "ds41f_tp_row_weights.h"
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
 #include "models/deepseek_v41_flash/options/ds41f_options.h"
 #include "models/deepseek_v41_flash/official/ds41f_official_hc.h"
@@ -284,6 +285,12 @@ stage_areas_end(struct ds41f_tp2_stage_plan *stage, uint64_t next,
 	for (uint32_t index = 0; index < stage->channel_count; index++)
 		stage->channels[index].collective.arena_byte_count = next;
 	return STATUS_OK;
+}
+
+result_status ds41f_tp_row_stage_end(struct ds41f_tp2_stage_plan *stage,
+				     uint64_t end)
+{
+	return stage_areas_end(stage, end, false);
 }
 
 result_status ds41f_tp2_stage_sum_room(struct ds41f_tp2_stage_plan *stage)
@@ -1414,6 +1421,8 @@ result_status ds41f_tp2_stage_plan_create(
 			(ds41f_tp_chunk_kernels & DS41F_TP_CHUNK_PRODUCTS) != 0;
 		model->slice_kernels =
 			(ds41f_tp_chunk_kernels & DS41F_TP_CHUNK_SLICES) != 0;
+		model->vector_down = (ds41f_tp_chunk_kernels &
+				      DS41F_TP_CHUNK_VECTOR_DOWN) != 0;
 		model->chunk_state =
 			(ds41f_tp_chunk_kernels & DS41F_TP_CHUNK_STATE) != 0;
 		model->core_rank_joined =

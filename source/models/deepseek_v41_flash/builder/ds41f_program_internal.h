@@ -146,8 +146,6 @@ bool ds41f_step_shell_scan(const struct ds41f_builder *b);
 MUST_CHECK result_status ds41f_trunk_mma_wide_rows(
 	struct ds41f_builder *b, struct kernel_launch *launch,
 	const struct linear_trunk_bfloat16_description *product);
-MUST_CHECK result_status ds41f_put(struct ds41f_builder *b,
-				   const struct kernel_launch *launch);
 MUST_CHECK result_status ds41f_official_norm(struct ds41f_builder *b,
 					     struct linear_range input,
 					     struct linear_range weight,
@@ -283,7 +281,10 @@ MUST_CHECK result_status ds41f_exact_gather(struct ds41f_builder *b,
 					    struct linear_range input,
 					    struct linear_range output,
 					    uint32_t bytes, uint32_t vectors);
-MUST_CHECK result_status ds41f_key_picks_gather(struct ds41f_builder *b);
+struct ds41f_index_share_description;
+MUST_CHECK result_status
+ds41f_key_picks_gather(struct ds41f_builder *b,
+		       const struct ds41f_index_share_description *own);
 MUST_CHECK result_status ds41f_index_share_gather(struct ds41f_builder *b,
 						  uint64_t bank,
 						  uint64_t offset,

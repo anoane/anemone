@@ -574,26 +574,50 @@ result_status ds41f_tp4_graph_ranges_merge(struct ds41f_made_program *made,
 
 /* The usual 512 minimum and the old unrestricted setting (0) both keep the tail whole.
  * At an explicit 448, give A four groups and B three. The ordinary midpoint would split
- * a product group. Both views keep the tail's arithmetic and the original slab boundaries. */
+ * a product group. Both views keep the tail's arithmetic and the original slab boundaries.
+ * Shared keys need chunk_core: each half then gathers just its picks on the other sum channel.
+ * Pool and router products stay local (ds41f_gathers_apply). */
 static bool
 split_tail_applies(const struct ds41f_tp2_program_description *description)
 {
 	const struct ds41f_tp2_stage_description *const stage =
 		&description->stages[0]->description;
+	/* At 448 the fast products have not started. The fifth card's two
+	 * options only affect its own sums, and bit 32 needs a padded FULL. */
+	const uint32_t math = description->canonical->prefill_fast_math;
+	const uint32_t fast = DS41F_FAST_DENSE | DS41F_FAST_ATTENTION;
+	const bool preset = math == 0 || math == fast ||
+			    math == (fast | DS41F_FAST_UPPER) ||
+			    math == DS41F_FAST_FITTED ||
+			    math == DS41F_FAST_ENABLED;
 	if (stage->split_least_rows != DS41F_TAIL_WIDEST_ROWS ||
 	    stage->tail_rows != DS41F_TAIL_WIDEST_ROWS || !stage->tail_sets ||
 	    stage->split_overlap != DS41F_SPLIT_PIPELINE ||
 	    stage->full_split_overlap != 0 ||
 	    stage->wide_exchange != DS41F_TP_EXCHANGE_CE_RINGS ||
-	    stage->rank_count != DS41F_TP4_RANKS || stage->index_key_shares ||
-	    description->sum != NULL || description->images ||
-	    description->padded_full ||
-	    description->canonical->prefill_fast_math != 0)
+	    stage->rank_count != DS41F_TP4_RANKS ||
+	    (stage->index_key_shares &&
+	     (!stage->chunk_core || description->sum != NULL || math != 0)) ||
+	    description->images || description->padded_full || !preset)
 		return false;
 	for (uint32_t layer = 0; layer < DS41F_LAYERS; layer++)
 		if (!ds41f_fitq2_layer(description->canonical, layer))
 			return false;
 	return true;
+}
+
+/* A step of one granule followed by a tail uses different products in its two views.
+ * The two possible cuts at 384 rows must remain distinct. */
+static bool pair_fits(uint32_t first, uint32_t rows)
+{
+	const uint32_t second = rows > first ? rows - first : 0u;
+	return (first == DS41F_TAIL_PROGRAM_ROWS &&
+		(second == STEP_WIDE_LEAST_ROWS ||
+		 second == DS41F_TAIL_PROGRAM_ROWS)) ||
+	       (first == DS41F_TAIL_LONG_ROWS &&
+		second == STEP_WIDE_LEAST_ROWS) ||
+	       (first == STEP_FULL_GRANULE_ROWS &&
+		second == DS41F_TAIL_PROGRAM_ROWS);
 }
 
 result_status ds41f_tp_program_prepare(
@@ -609,7 +633,20 @@ result_status ds41f_tp_program_prepare(
 	    !ds41f_tp2_program_is_valid(description, backend, cards,
 					card_descriptions, kind, row_count))
 		return STATUS_INVALID_ARGUMENT;
+	const uint32_t pair_first = description->pair_first;
+	if (pair_first != 0 &&
+	    (kind != PROGRAM_FULL || !pair_fits(pair_first, row_count) ||
+	     !split_tail_applies(description)))
+		return STATUS_INVALID_ARGUMENT;
 	const struct ds41f_plan *const canonical = description->canonical;
+	if (description->guarded_full &&
+	    (kind != PROGRAM_FULL || row_count != DS41F_LADDER_1536_ROWS ||
+	     description->padded_full || description->solo_full ||
+	     description->images ||
+	     !description->stages[0]->description.split_overlap ||
+	     !description->stages[0]->description.dead_rows_trimmed ||
+	     description->stages[0]->description.full_cone_behind == 0))
+		return STATUS_INVALID_ARGUMENT;
 	const bool batch = kind == PROGRAM_BATCH;
 	/* a BATCH program of 8 rows or fewer walks as a thin one: no views (step_validation.c) */
 	const bool chunked = kind != PROGRAM_THIN &&
@@ -825,10 +862,14 @@ result_status ds41f_tp_program_prepare(
 		       "both sets of views fit the reserved range");
 	const bool upper = description->padded_full &&
 			   row_count > DS41F_TP_SPLIT_MOST_ROWS;
-	const bool split_tail = kind == PROGRAM_FULL &&
-				row_count == DS41F_TAIL_WIDEST_ROWS &&
-				split_tail_applies(description);
+	/* Test the auxiliary selected for this program, not the whole start. */
+	const bool split_tail =
+		kind == PROGRAM_FULL && sum == NULL &&
+		(pair_first != 0 || row_count == DS41F_TAIL_WIDEST_ROWS) &&
+		split_tail_applies(description);
 	const uint32_t half_rows =
+		pair_first != 0 ?
+			pair_first :
 		split_tail ?
 			STEP_FULL_GRANULE_ROWS :
 			row_count / (DS41F_CHUNK_HALVES * LINEAR_MAXIMUM_ROWS) *
@@ -859,6 +900,14 @@ result_status ds41f_tp_program_prepare(
 		.head_stream_kernel = BACKEND_NO_KERNEL
 	};
 	made->program.kind = kind;
+	if (description->guarded_full)
+		made->program.guarded = (struct program_cone){
+			.end_row = row_count - 1u + DS41F_TAIL_WIDEST_ROWS -
+				   DS41F_WINDOW_BEHIND,
+			.window_behind = DS41F_WINDOW_BEHIND,
+			.layers = DS41F_LAYERS - DS41F_DECODER_FIRST_LAYER
+		};
+	made->program.pair_first = pair_first;
 	made->program.padded_full = description->padded_full;
 	made->program.fitted_padding =
 		joined && sum != NULL &&
@@ -1045,7 +1094,9 @@ result_status ds41f_tp_program_prepare(
 				.host_expert_count = 0,
 				.kind = kind,
 				.padded_full = description->padded_full,
+				.pair_first = pair_first,
 				.fitted_padding = made->program.fitted_padding,
+				.guarded = made->program.guarded,
 				.lease_count = 0,
 				.session_ranges = made->session_ranges,
 				.session_range_count = ds41f_session_ranges_make(

@@ -82,6 +82,7 @@ ds41f_index_scan_kernels_prepare(const struct backend_operations *backend,
 	    .scan_records = BACKEND_NO_KERNEL,
 	    .picks = BACKEND_NO_KERNEL,
 	    .merge = BACKEND_NO_KERNEL,
+	    .ring = BACKEND_NO_KERNEL,
 	    .span_scan = BACKEND_NO_KERNEL
     };
     for (uint32_t stage = 0; stage < DS41F_INDEX_SPLIT_LAUNCH_COUNT; stage++) {

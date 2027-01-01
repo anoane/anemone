@@ -16,6 +16,11 @@
 #include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
 
 static const char what[] = "the index picks of the cards";
+/* Each place has a low word and a single high bit. */
+#define DS41F_INDEX_MOST_ENTRIES (DS41F_INDEX_LOW_ENTRIES << 1u)
+_Static_assert(DS41F_CONTEXT_MOST / DS41F_POOLED_RATIO <=
+		       DS41F_INDEX_MOST_ENTRIES,
+	       "every pooled key has a representable place");
 #define DS41F_INDEX_SHARE_MOST_STRIDE \
 	((uint64_t)STEP_WIDE_MOST_ROWS * DS41F_INDEX_PICKS_ROW_BYTES)
 
@@ -39,6 +44,10 @@ result_status ds41f_index_share_kernels_prepare(
 		status = backend->kernel_prepare(
 			card, file_name, DS41F_KERNEL_INDEX_MERGE,
 			DS41F_INDEX_MERGE_ARGUMENT_BYTES, &kernels->merge);
+	if (status == STATUS_OK)
+		status = backend->kernel_prepare(
+			card, file_name, DS41F_KERNEL_INDEX_RING,
+			DS41F_INDEX_RING_ARGUMENT_BYTES, &kernels->ring);
 	if (status != STATUS_OK)
 		LOG_ERROR("%s: a kernel is not prepared: %s", what,
 			  status_text(status));
@@ -58,6 +67,7 @@ static bool share_is_valid(const struct ds41f_index_share_description *own,
 	    own->context_token_limit == 0 ||
 	    own->context_token_limit % DS41F_CONTEXT_GRANULE != 0 ||
 	    own->context_token_limit > DS41F_CONTEXT_MOST ||
+	    own->context_token_limit / own->ratio > DS41F_INDEX_MOST_ENTRIES ||
 	    stride % DS41F_ARRAY_ALIGNMENT_BYTES != 0 ||
 	    stride < rows * DS41F_INDEX_PICKS_ROW_BYTES ||
 	    stride > DS41F_INDEX_SHARE_MOST_STRIDE) {
@@ -66,13 +76,13 @@ static bool share_is_valid(const struct ds41f_index_share_description *own,
 			", ratio %" PRIu32 ", %" PRIu32
 			" tokens, key share %" PRIu32 ", %" PRIu64
 			" bytes a share: 1 to %u rows; ratio %u or %u; whole granules of %u tokens, at most "
-			"%u; a share of 1 to %u; a multiple of %u bytes that holds the rows of %u",
+			"%u, at most %u entries; a share of 1 to %u; a multiple of %u bytes that holds the rows of %u",
 			what, rows, own->step_row_first, own->ratio,
 			own->context_token_limit, own->key_share, stride,
 			STEP_WIDE_MOST_ROWS, DS41F_DIRECT_RATIO,
 			DS41F_POOLED_RATIO, DS41F_CONTEXT_GRANULE,
-			DS41F_CONTEXT_MOST, DS41F_KEY_SHARES,
-			(uint32_t)DS41F_ARRAY_ALIGNMENT_BYTES,
+			DS41F_CONTEXT_MOST, DS41F_INDEX_MOST_ENTRIES,
+			DS41F_KEY_SHARES, (uint32_t)DS41F_ARRAY_ALIGNMENT_BYTES,
 			DS41F_INDEX_PICKS_ROW_BYTES);
 		return false;
 	}

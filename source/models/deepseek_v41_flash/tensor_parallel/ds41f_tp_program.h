@@ -74,6 +74,8 @@ struct ds41f_tp2_program_description {
 	uint32_t batch_verifiers; /* the next BATCH program's verifiers (draft walks); 0: rows / (draft positions +
 				     1) */
 	bool padded_full; /* one cold prompt, program_full_padding inactive rows at most */
+	bool guarded_full; /* first FULL with a proved longer tail */
+	uint32_t pair_first; /* Rows in the first of two consecutive FULL steps. */
 	bool solo_full; /* regular FULL outside the decoder cap */
 	bool images; /* the next program an image variant: of a split with images (ds41f_tp_vision.h), no BATCH one */
 };

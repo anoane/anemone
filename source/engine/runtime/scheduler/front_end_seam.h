@@ -375,6 +375,7 @@ struct engine_description_record {
 	/* 0, or the rows of a full program that takes the exact plan's 64-row tail chunks in their forms (64 a group):
 	 * the tail's 64-row chunks go in steps of so many rows (scheduler.c's exact plan), each row the same bits */
 	uint32_t prefill_tail_rows;
+	uint32_t cold_batch_rows; /* 0 or the larger BATCH capacity for a lone cold text prompt */
 	uint32_t speculative_depth; /* 0: no speculation; else the most proposals a round verifies, below most_rows */
 	uint32_t lookup_ngram_most; /* host lookup's longest suffix, including hybrid mode */
 	uint32_t lookup_ngram_least; /* and its shortest, at least 1 */

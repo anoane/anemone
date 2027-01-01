@@ -376,6 +376,7 @@ struct ds41f_plan {
 				  * blocks a row (--core_row_blocks=4) */
 	bool chunk_products; /* paired projections, staged router and atomic masks */
 	bool slice_kernels; /* TP4_FITQ2 halves only */
+	bool vector_down; /* aligned output stores on selected prompt slices */
 	bool chunk_state; /* TP4_FITQ2 wide fronts on class 80, one rotation and one set of layer 20 writes */
 	bool core_rank_joined; /* a TP stage's: a wide chunk's pooled halves of a FITQ 2.0 map take a rank's row form
 				* (any --core_row_blocks but 0) */

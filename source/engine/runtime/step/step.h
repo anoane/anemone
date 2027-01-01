@@ -102,6 +102,25 @@ MUST_CHECK result_status step_driver_create(
 	struct step_driver **driver_out);
 void step_driver_destroy(struct step_driver *driver); /* accepts NULL */
 
+/* Optional synchronous BATCH prefill. The scheduler fills count consecutive original front
+ * rows once. Each call consumes one turn. Stage zero on return means the whole front landed.
+ * Until then the scheduler keeps this slot out of every other step. On cancellation it must
+ * invalidate the slot, since device windows can already have wrapped. */
+struct step_front {
+	struct step_front_program program;
+	uint32_t capacity, count, stage;
+	uint64_t admission;
+	uint32_t lookahead; /* consecutive rows forecast after count */
+	struct step_front_transfers *transfers;
+	struct step_row_record
+		rows[]; /* chronological rows, lookahead and interleaved packing */
+};
+MUST_CHECK result_status step_front_attach(
+	struct step_driver *driver, const struct step_front_program *program);
+struct step_front *step_front_of(struct step_driver *driver);
+MUST_CHECK result_status step_front_run(struct step_driver *driver,
+					bool refresh);
+
 /* Startup-only immutable alternatives, indexed by the actual pipeline ring slot. Bank0 names exactly the
  * driver's current ordinary/image tables. Every bank preserves their areas, topology, state, views and leases;
  * launch records may name separately owned transient planes. Programs outlive the driver; caller tables do not.
@@ -421,10 +440,9 @@ uint64_t step_session_bytes(const struct step_driver *driver,
 /* The block of the next move page-locked now, tens of milliseconds, and not at its begin: before the driver's first
  * step, for a front end that will move sessions. */
 MUST_CHECK result_status step_session_moves_ready(struct step_driver *driver);
-MUST_CHECK result_status
-step_session_move_begin(struct step_driver *driver,
-			const struct step_move_request *request,
-			struct step_move **move_out);
+MUST_CHECK result_status step_session_move_begin(
+	struct step_driver *driver, const struct step_move_request *request,
+	struct step_move **move_out);
 bool step_session_move_is_ready(struct step_move *move);
 MUST_CHECK result_status step_session_move_advance(struct step_driver *driver,
 						   struct step_move *move,
@@ -636,6 +654,11 @@ bool step_padded_full_ready(const struct step_driver *driver,
  * logits, runs that and answers no token (a full program has no head, the model's builder). */
 uint32_t step_chunk_rows(const struct step_driver *driver,
 			 enum program_kind kind, uint32_t most_rows);
+/* The scheduler may submit two consecutive FULL cuts together only when
+ * the driver has their exact pair. Clear the selection after submission. */
+bool step_full_pair_ready(const struct step_driver *driver, uint32_t first,
+			  uint32_t second);
+void step_full_pair_take(struct step_driver *driver, uint32_t first);
 /* The committed token at position of a session, for its submitter's thread (a cone run again, front_end_seam.h);
  * position below the session's committed count. */
 uint32_t step_history_token(const struct step_driver *driver,

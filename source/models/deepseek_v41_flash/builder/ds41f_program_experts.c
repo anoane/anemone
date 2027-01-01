@@ -1055,6 +1055,7 @@ fitq2_routed_launches(struct ds41f_builder *b, uint32_t layer,
 				      ds41f_no_range,
 		.row_count = b->rows,
 		.slice_kernels = b->plan->slice_kernels,
+		.vector_down = b->plan->vector_down,
 		.short_tiles = (b->plan->fitq2_fast &
 				DS41F_FITQ2_FAST_SHORT_TILES) != 0 &&
 			       (tensor == NULL || b->plan->slice_kernels),
@@ -2657,9 +2658,9 @@ wide_router_launches(struct ds41f_builder *b, uint32_t layer,
 }
 
 #define FFN_PHASES (DS41F_FFN_COMPUTE | DS41F_FFN_SUM | DS41F_FFN_POST)
-MUST_CHECK result_status ds41f_exl3_wide_ffn_phases(struct ds41f_builder *b,
-						    uint32_t layer,
-						    uint32_t phases)
+MUST_CHECK static result_status
+wide_ffn_phases(struct ds41f_builder *b, uint32_t layer, uint32_t phases,
+		const struct ds41f_worker_rows *worker)
 {
 	const struct ds41f_tensor *const weights =
 		b->plan->layer_tensors[layer];
@@ -2696,6 +2697,10 @@ MUST_CHECK result_status ds41f_exl3_wide_ffn_phases(struct ds41f_builder *b,
 	}
 	b->ffn_cone_layer = 0;
 	ds41f_chunk_select(b);
+	if (worker != NULL) {
+		DS41F_ARRAY(HIDDEN) = worker->hidden;
+		DS41F_ARRAY(ROUTER_PICKS) = worker->picks;
+	}
 	/* a BATCH step on the TC MoE: with graph_branches the shared expert first as a side branch
 	 * (ffn_launches');
      * without, and launches_untrimmed off, first in the chain where its one ring takes the step (the combine then adds
@@ -2776,7 +2781,7 @@ MUST_CHECK result_status ds41f_exl3_wide_ffn_phases(struct ds41f_builder *b,
 			 (phases & DS41F_FFN_EXPERTS) != 0))
 		status = DS41F_THEN(
 			wide_router_launches(b, layer, &select, phases));
-	if (is_front) {
+	if (worker != NULL || (is_front && (phases & DS41F_FFN_SEND) == 0)) {
 		/* a BATCH step whose routed experts take the TC MoE (BF16 rows) and whose shared expert
 		 * the _64 form (BF16
          * rows) reads no quantized rows: no quantization (the same bits, a launch a layer fewer) */
@@ -2928,6 +2933,25 @@ MUST_CHECK result_status ds41f_exl3_wide_ffn_phases(struct ds41f_builder *b,
 	}
 	ds41f_chunk_select(b);
 	return status;
+}
+
+MUST_CHECK result_status ds41f_exl3_wide_ffn_phases(struct ds41f_builder *b,
+						    uint32_t layer,
+						    uint32_t phases)
+{
+	return wide_ffn_phases(b, layer, phases, NULL);
+}
+
+MUST_CHECK result_status
+ds41f_worker_experts(struct ds41f_builder *b, uint32_t layer,
+		     const struct ds41f_worker_rows *worker)
+{
+	if (!worker || !ds41f_fitq2_layer(b->plan, layer) ||
+	    ds41f_fitq2_matrix(
+		    &b->plan->layer_tensors[layer][DS41F_TENSOR_SHARED_GATE]))
+		return STATUS_UNSUPPORTED;
+	return wide_ffn_phases(b, layer, DS41F_FFN_EXPERTS | DS41F_FFN_SHARED,
+			       worker);
 }
 
 MUST_CHECK static result_status exl3_wide_ffn_launches(struct ds41f_builder *b,
