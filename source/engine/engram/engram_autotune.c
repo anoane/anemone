@@ -6,21 +6,21 @@
  * flip), the pack and copy identity reader and matcher every stage's section holds, the drives' temperature reader and
  * the clock helpers (storage_autotune.h).
  *
- * It tunes serving's step I/O itself (engram_step.h over storage_flight.h): threads a copy, the completion spin window
+ * It tunes serving's step I/O (engram_step.h over storage_flight.h), the method, threads a copy, spin
  * and pinning, over the copies serving's disk store would read: the source, then the receipted replicas that open
  * beside it, each admitted by its medium and its physical device as serving admits it. The store opens as serving's
  * does, with no RAM share and no cache, so every block is read from a drive: the worst case, whose per-read path a
  * store with a RAM share runs for fewer reads. Each point opens a flight of serving's shape (engram_steps_start:
  * the autotune context's steps of ENGRAM_STEP_SLOTS, the read limit within its card wait) and replays
- * real prompts (--tokens) at seven levels (level_names): decode streams of ENGRAM_TUNE_DECODE_ROWS consecutive tokens a
- * step, prefill streams of chunks of ENGRAM_TUNE_PREFILL_ROWS, and decode beside a prefill. Every stream replays the
- * trace once from its own first case; a level stops at ENGRAM_TUNE_LEVEL_SECONDS_MOST. A step records the time to its
+ * the sample or prompts (--tokens) at eight levels. Decode takes ENGRAM_TUNE_DECODE_ROWS a step, prefill
+ * ENGRAM_TUNE_PREFILL_ROWS, both together at M. F reads a front's four cards and two tables. Every stream replays
+ * the trace from its own first case. A level stops at ENGRAM_TUNE_LEVEL_SECONDS_MOST. A step records time to its
  * first table's rows (the wait serving exposes: table 0 is read at layer 1) and to every table's. Point k reads the
  * trace moved by k * ENGRAM_TUNE_ROTATION_BLOCKS whole blocks, the real dedupe and spread kept. After its levels every
  * point gathers rows of each level again through the per-row path (engram_disk_gather) and compares them with the
  * step path's, byte for byte: a difference refuses the run.
  *
- * The grid's 32 arms run in an order seeded by the trace's identity; a disturbed point (a retired ring, a failed read,
+ * Each method has 32 arms. The trace seeds their shuffle. A disturbed point (a retired ring, a failed read,
  * a copy left failed, a drive over ENGRAM_TUNE_DRIVE_MILLICELSIUS_MOST) is measured again after the grid, and an arm
  * disturbed twice is out (the run is refused when it is the default's). Then the fastest other arm runs A D D A
  * against serving's default (2 threads a copy, 200 us, pinned) and autotune_engram_verdict decides
@@ -59,7 +59,15 @@
 _Static_assert(
 	AUTOTUNE_TOKENS_MOST <= AUTOTUNE_ENGRAM_TRACES_MOST,
 	"every --tokens file the run without --stage passes is one of the stage's traces");
-#define ENGRAM_TUNE_STATE_SCHEMA 1u
+#define ENGRAM_TUNE_STATE_SCHEMA 2u
+#define SAMPLE_LETTERS 3u
+#define SAMPLE_RUN 3u /* contiguous triples keep short repeats in the sample */
+#define FRONT_LEVEL (AUTOTUNE_ENGRAM_LEVELS - 1u)
+#define FRONT_CARDS 4u
+#define FRONT_TABLES 2u
+#define FRONT_RECORDS (FRONT_CARDS * FRONT_TABLES)
+#define CARD_ROWS (AUTOTUNE_ENGRAM_FRONT_ROWS / FRONT_CARDS)
+#define HALF_ROWS (CARD_ROWS / 2u)
 #define ENGRAM_TUNE_TOKENS_MOST \
 	(1u << 18u) /* every --tokens file together: 1 MiB of ids */
 #define ENGRAM_TUNE_DECODE_ROWS \
@@ -117,11 +125,11 @@ _Static_assert(ABBA_ARMS *ABBA_POINTS_PER_ARM == AUTOTUNE_ENGRAM_ABBA_POINTS,
 /* The levels: decode streams of ENGRAM_TUNE_DECODE_ROWS, prefill streams of ENGRAM_TUNE_PREFILL_ROWS; the decode
  * streams' steps are recorded when there are any, else the prefill streams'. */
 static const char *const level_names[] = { "D1", "D2", "D4", "D8",
-					   "P1", "P2", "M" };
+					   "P1", "P2", "M",  "F" };
 static const uint32_t level_decode[AUTOTUNE_ENGRAM_LEVELS] = { 1, 2, 4, 8,
-							       0, 0, 4 };
+							       0, 0, 4, 0 };
 static const uint32_t level_prefill[AUTOTUNE_ENGRAM_LEVELS] = { 0, 0, 0, 0,
-								1, 2, 1 };
+								1, 2, 1, 1 };
 #define PREFILL_CHECK_LEVEL \
 	5u /* P2: its last stream's first chunk is the check's prefill chunk */
 static const char *const phase_names[AUTOTUNE_ENGRAM_PHASES] = {
@@ -141,6 +149,7 @@ static void engram_signal(int signal_number)
 void autotune_engram_arm_of(uint32_t arm_index, struct autotune_engram_arm *arm)
 {
 	arm->threads_per_copy = threads_options[arm_index % THREADS_OPTIONS];
+	arm->method = arm_index / AUTOTUNE_ENGRAM_GRID_POINTS;
 	arm->spin_us =
 		spin_us_options[arm_index / THREADS_OPTIONS % SPIN_OPTIONS];
 	arm->pin = pin_options[arm_index / THREADS_OPTIONS / SPIN_OPTIONS %
@@ -298,6 +307,55 @@ static int compare_words(const void *left, const void *right)
 	return first < second ? -1 : first > second ? 1 : 0;
 }
 
+static const char engram_usage[] =
+	"usage: anemone autotune PACK --stage=engram [--tokens=TOKEN_IDS_U32 (at most 16)] "
+	"[--profile=ABSOLUTE] [--seconds=1..1650 (1650)] [--points_per_run=N (0: all)] [--replica_external=0|1] "
+	"[--plan] [--qualify]\n"
+	"The Engram stage tunes serving's step I/O (method, threads a copy, spin, pin) over the copies it "
+	"reads, replaying the sample or token ids (one case per file), writing the profile's \"engram\" section as a "
+	"candidate. --qualify enables it. Repeat the same command after exit 75 to resume.\n";
+
+static uint64_t mix_next(uint64_t *seed)
+{
+	*seed += SPLITMIX_INCREMENT;
+	uint64_t mixed = *seed;
+	mixed = (mixed ^ (mixed >> SPLITMIX_FIRST_SHIFT)) *
+		SPLITMIX_FIRST_MULTIPLIER;
+	mixed = (mixed ^ (mixed >> SPLITMIX_SECOND_SHIFT)) *
+		SPLITMIX_SECOND_MULTIPLIER;
+	mixed ^= mixed >> SPLITMIX_THIRD_SHIFT;
+	return mixed;
+}
+
+/* A pack binds its tokenizer by digest but has no encoder. Draw overlapping
+ * letter triples from the command's help and map them into this vocabulary.
+ * The sample is synthetic. --tokens keeps a real prompt's exact repetitions. */
+static uint32_t *sample_trace(uint32_t vocabulary, uint32_t *count)
+{
+	uint32_t *const tokens =
+		malloc(AUTOTUNE_ENGRAM_FRONT_ROWS * sizeof(*tokens));
+	if (!tokens || !vocabulary) {
+		free(tokens);
+		return NULL;
+	}
+	uint64_t seed = 0;
+	size_t at = 0;
+	for (uint32_t index = 0; index < AUTOTUNE_ENGRAM_FRONT_ROWS; index++) {
+		if (index % SAMPLE_RUN == 0)
+			at = mix_next(&seed) %
+			     (sizeof(engram_usage) - SAMPLE_LETTERS -
+			      SAMPLE_RUN + 1u);
+		uint32_t word = 0;
+		for (uint32_t letter = 0; letter < SAMPLE_LETTERS; letter++)
+			word = word * (UINT8_MAX + 1u) +
+			       (unsigned char)engram_usage[at + letter];
+		tokens[index] = word % vocabulary;
+		at++;
+	}
+	*count = AUTOTUNE_ENGRAM_FRONT_ROWS;
+	return tokens;
+}
+
 /* One --tokens file's ids, read whole: a regular file (no link) of whole uint32 ids, within the trace's room. */
 static uint32_t *tokens_read(const char *path, uint32_t room, uint32_t *count)
 {
@@ -339,9 +397,13 @@ result_status autotune_engram_trace_open(const char *const *paths,
 {
 	const struct engram_description *const description =
 		engram_description_of(ngrams);
-	if (paths == NULL || description == NULL || trace == NULL ||
-	    failed == NULL || count == 0 || count > AUTOTUNE_ENGRAM_TRACES_MOST)
+	if ((paths == NULL && count != 0) || description == NULL ||
+	    trace == NULL || failed == NULL ||
+	    count > AUTOTUNE_ENGRAM_TRACES_MOST)
 		return STATUS_INVALID_ARGUMENT;
+	const bool sample = count == 0;
+	if (sample)
+		count = 1;
 	*failed = count;
 	memset(trace, 0, sizeof(*trace));
 	trace->references_per_token =
@@ -353,9 +415,13 @@ result_status autotune_engram_trace_open(const char *const *paths,
 	for (uint32_t index = 0; status == STATUS_OK && index < count;
 	     index++) {
 		uint32_t tokens = 0;
-		cases[index] = tokens_read(
-			paths[index], ENGRAM_TUNE_TOKENS_MOST - trace->tokens,
-			&tokens);
+		cases[index] =
+			sample ? sample_trace(description->vocabulary_size,
+					      &tokens) :
+				 tokens_read(paths[index],
+					     ENGRAM_TUNE_TOKENS_MOST -
+						     trace->tokens,
+					     &tokens);
 		status = cases[index] == NULL ?
 				 STATUS_INVALID_ARGUMENT :
 				 prepare_hash(cases[index],
@@ -428,7 +494,7 @@ void autotune_engram_trace_close(struct autotune_engram_trace *trace)
 
 /* One stream of a level: its step record, its walk, its rows' rotation, and its steps' times. */
 struct stream {
-	struct engram_step *step;
+	struct engram_step *step, *front[FRONT_RECORDS];
 	const struct autotune_engram_trace *trace;
 	const struct engram_description *description;
 	struct autotune_engram_walk walk;
@@ -438,19 +504,83 @@ struct stream {
 	result_status status;
 };
 
-/* rows tokens' row ids from first_token on, each moved by the stream's shift, into the stream's buffer. */
-static void rows_rotated(const struct stream *stream, uint32_t first_token,
-			 uint32_t rows)
+/* Card order is the two stripes of card zero, then the two of card one,
+ * and so on. A short tail cycles within its case to fill the front. */
+static uint32_t rows_rotated(const struct stream *stream, uint32_t first_token,
+			     uint32_t rows)
 {
 	const uint32_t per_token = stream->trace->references_per_token,
 		       per_table = stream->description->rows_per_token;
-	const uint64_t *const source =
-		stream->trace->row_ids + (size_t)first_token * per_token;
-	for (size_t index = 0; index < (size_t)rows * per_token; index++)
-		stream->row_ids[index] = autotune_engram_rotated(
-			source[index], stream->shift_blocks,
-			stream->description
-				->row_count[index % per_token / per_table]);
+	const bool front = stream->walk.rows_per_step ==
+			   AUTOTUNE_ENGRAM_FRONT_ROWS;
+	const uint32_t total = front ? AUTOTUNE_ENGRAM_FRONT_ROWS : rows;
+	for (uint32_t row = 0; row < total; row++) {
+		const uint32_t source =
+			front ? (row / CARD_ROWS * HALF_ROWS + row % HALF_ROWS +
+				 (row % CARD_ROWS / HALF_ROWS) * FRONT_CARDS *
+					 HALF_ROWS) %
+					rows :
+				row;
+		for (uint32_t index = 0; index < per_token; index++)
+			stream->row_ids[(size_t)row * per_token + index] =
+				autotune_engram_rotated(
+					stream->trace
+						->row_ids[(size_t)(first_token +
+								   source) *
+								  per_token +
+							  index],
+					stream->shift_blocks,
+					stream->description
+						->row_count[index / per_table]);
+	}
+	return total;
+}
+
+MUST_CHECK static result_status records_open(struct engram_steps *steps,
+					     struct stream *stream, bool front)
+{
+	if (!front)
+		return engram_step_create(steps, &stream->step);
+	if (stream->description->table_count != FRONT_TABLES)
+		return STATUS_UNSUPPORTED;
+	result_status status = STATUS_OK;
+	for (uint32_t index = 0; status == STATUS_OK && index < FRONT_RECORDS;
+	     index++)
+		status = engram_step_create_front(steps, &stream->front[index]);
+	return status;
+}
+
+static bool records_close(const struct stream *stream)
+{
+	bool drained = engram_step_destroy(stream->step);
+	struct counted_wait wait = { 0 };
+	for (uint32_t index = 0; index < FRONT_RECORDS; index++)
+		if (!engram_step_destroy_within(stream->front[index], &wait))
+			drained = false;
+	return drained;
+}
+
+/* One record a card and table. All eight go out before the first wait. */
+MUST_CHECK static result_status front_issue(struct stream *stream)
+{
+	result_status status = STATUS_OK;
+	for (uint32_t index = 0; status == STATUS_OK && index < FRONT_RECORDS;
+	     index++) {
+		const uint32_t table = index / FRONT_CARDS,
+			       first = index % FRONT_CARDS * CARD_ROWS;
+		unsigned char *dest[ENGRAM_MAXIMUM_TABLES] = { NULL };
+		dest[table] = stream->destinations[table] +
+			      (size_t)first *
+				      stream->description->rows_per_token *
+				      ENGRAM_ROW_BYTES;
+		status = engram_step_issue(
+			stream->front[index],
+			stream->row_ids +
+				(size_t)first *
+					stream->trace->references_per_token,
+			CARD_ROWS, dest);
+	}
+	return status;
 }
 
 /* Issues one step and waits for every table, the first first: its times, when times is true. */
@@ -458,13 +588,25 @@ MUST_CHECK static result_status step_run(struct stream *stream, uint32_t rows,
 					 bool times)
 {
 	const uint64_t begin = autotune_now_nanoseconds();
-	result_status status = engram_step_issue(stream->step, stream->row_ids,
-						 rows, stream->destinations);
+	const bool front = rows == AUTOTUNE_ENGRAM_FRONT_ROWS;
+	result_status status = front ? front_issue(stream) :
+				       engram_step_issue(stream->step,
+							 stream->row_ids, rows,
+							 stream->destinations);
 	uint64_t first = 0;
 	for (uint32_t table = 0;
 	     status == STATUS_OK && table < stream->description->table_count;
 	     table++) {
-		status = engram_step_wait(stream->step, table);
+		struct counted_wait wait = { 0 };
+		if (front) {
+			for (uint32_t card = 0;
+			     status == STATUS_OK && card < FRONT_CARDS; card++)
+				status = engram_step_wait_within(
+					stream->front[table * FRONT_CARDS +
+						      card],
+					table, &wait);
+		} else
+			status = engram_step_wait(stream->step, table);
 		first = table == 0 ? autotune_now_nanoseconds() : first;
 	}
 	if (status == STATUS_OK && times && stream->count < stream->capacity) {
@@ -484,7 +626,7 @@ static void *stream_run(void *argument)
 	       autotune_now_nanoseconds() < stream->deadline_ns &&
 	       autotune_engram_walk_next(stream->trace, &stream->walk,
 					 &first_token, &rows)) {
-		rows_rotated(stream, first_token, rows);
+		rows = rows_rotated(stream, first_token, rows);
 		stream->status = step_run(stream, rows, true);
 	}
 	return NULL;
@@ -566,9 +708,10 @@ level_run(struct engram_steps *steps, struct engram_disk *disk,
 	     index++) {
 		struct stream *const stream = &streams[index];
 		const bool recorded = decode == 0 || index < decode;
-		const uint32_t rows_per_step = index < decode ?
-						       ENGRAM_TUNE_DECODE_ROWS :
-						       ENGRAM_TUNE_PREFILL_ROWS;
+		const uint32_t rows_per_step =
+			level == FRONT_LEVEL ? AUTOTUNE_ENGRAM_FRONT_ROWS :
+			index < decode	     ? ENGRAM_TUNE_DECODE_ROWS :
+					       ENGRAM_TUNE_PREFILL_ROWS;
 		stream->trace = trace;
 		stream->description = engram_disk_description(disk);
 		stream->walk = (struct autotune_engram_walk){
@@ -581,7 +724,8 @@ level_run(struct engram_steps *steps, struct engram_disk *disk,
 			stream, rows_per_step,
 			recorded ? trace_steps(trace, rows_per_step) : 0);
 		if (status == STATUS_OK)
-			status = engram_step_create(steps, &stream->step);
+			status = records_open(steps, stream,
+					      level == FRONT_LEVEL);
 		created += status == STATUS_OK ? 1u : 0u;
 	}
 	const uint64_t begin = autotune_now_nanoseconds();
@@ -616,8 +760,7 @@ level_run(struct engram_steps *steps, struct engram_disk *disk,
 			kept += (uint32_t)stream->count;
 			record->rows += stream->rows;
 		}
-		const bool destroyed = stream->step == NULL ||
-				       engram_step_destroy(stream->step);
+		const bool destroyed = records_close(stream);
 		if (!destroyed && status == STATUS_OK)
 			status = STATUS_TIMED_OUT;
 		stream_release(&streams[index], !destroyed);
@@ -646,7 +789,7 @@ level_run(struct engram_steps *steps, struct engram_disk *disk,
 }
 
 /* The identity check: each level's last stream's first ENGRAM_TUNE_CHECK_STEPS steps, then P2's last stream's first
- * chunk, read again through the step path and gathered through the per-row path; the bytes must be the same. */
+ * chunk. Compare both ends of each front stripe and every other level's full rows to per-row gathers. */
 MUST_CHECK static result_status
 identity_check(struct engram_steps *steps, struct engram_disk *disk,
 	       const struct autotune_engram_trace *trace, uint64_t shift_blocks,
@@ -658,15 +801,16 @@ identity_check(struct engram_steps *steps, struct engram_disk *disk,
 				 .description = description,
 				 .shift_blocks = shift_blocks };
 	result_status status =
-		stream_allocate(&stream, ENGRAM_TUNE_PREFILL_ROWS, 0);
-	const size_t table_bytes = (size_t)ENGRAM_TUNE_PREFILL_ROWS *
-				   description->rows_per_token *
-				   ENGRAM_ROW_BYTES;
+		stream_allocate(&stream, AUTOTUNE_ENGRAM_FRONT_ROWS, 0);
+	const size_t table_bytes =
+		(size_t)description->rows_per_token * ENGRAM_ROW_BYTES;
 	unsigned char *const gathered = malloc(table_bytes);
 	if (status == STATUS_OK && gathered == NULL)
 		status = STATUS_OUT_OF_MEMORY;
 	if (status == STATUS_OK)
-		status = engram_step_create(steps, &stream.step);
+		status = records_open(steps, &stream, false);
+	if (status == STATUS_OK)
+		status = records_open(steps, &stream, true);
 	for (uint32_t level = 0;
 	     status == STATUS_OK && level <= AUTOTUNE_ENGRAM_LEVELS; level++) {
 		const bool chunk = level == AUTOTUNE_ENGRAM_LEVELS;
@@ -677,7 +821,9 @@ identity_check(struct engram_steps *steps, struct engram_disk *disk,
 			(chunk || decode == 0 ? streams_count : decode) - 1u;
 		stream.walk = (struct autotune_engram_walk){
 			.first_case = last * trace->cases / streams_count,
-			.rows_per_step = last < decode ?
+			.rows_per_step = shape == FRONT_LEVEL ?
+						 AUTOTUNE_ENGRAM_FRONT_ROWS :
+					 last < decode ?
 						 ENGRAM_TUNE_DECODE_ROWS :
 						 ENGRAM_TUNE_PREFILL_ROWS
 		};
@@ -688,7 +834,7 @@ identity_check(struct engram_steps *steps, struct engram_disk *disk,
 		     autotune_engram_walk_next(trace, &stream.walk,
 					       &first_token, &rows);
 		     step++) {
-			rows_rotated(&stream, first_token, rows);
+			rows = rows_rotated(&stream, first_token, rows);
 			status = step_run(&stream, rows, false);
 			for (uint32_t table = 0;
 			     status == STATUS_OK &&
@@ -696,10 +842,26 @@ identity_check(struct engram_steps *steps, struct engram_disk *disk,
 			     table++) {
 				const uint32_t per_table =
 					description->rows_per_token;
-				/* a token's rows of the table a call, as serving's per-row path asks for them (step.c):
-				 * engram_disk_gather refuses more than ENGRAM_MAXIMUM_ROWS_PER_TOKEN rows a call */
+				/* Compare every ordinary row and both edges of each front
+				 * stripe. A full serial front would dominate every grid point. */
+				bool equal = true;
+				/* a checking build's fault point: one byte of the step path's rows changed */
+				if (FAULT_POINT(engram_tune_compare) ||
+				    (shape == FRONT_LEVEL &&
+				     FAULT_POINT(engram_tune_front_compare)))
+					stream.destinations[table][0] =
+						(unsigned char)(stream.destinations
+									[table]
+									[0] ^
+								1u);
 				for (uint32_t row = 0;
-				     status == STATUS_OK && row < rows; row++)
+				     status == STATUS_OK && row < rows; row++) {
+					if (shape == FRONT_LEVEL &&
+					    row % HALF_ROWS != 0 &&
+					    (row + 1u) % HALF_ROWS != 0)
+						continue;
+					const size_t bytes = (size_t)per_table *
+							     ENGRAM_ROW_BYTES;
 					status = engram_disk_gather(
 						disk, table,
 						stream.row_ids +
@@ -708,23 +870,14 @@ identity_check(struct engram_steps *steps, struct engram_disk *disk,
 									 ->table_count +
 							 table) *
 								per_table,
-						per_table,
-						gathered +
-							(size_t)row *
-								per_table *
-								ENGRAM_ROW_BYTES);
-				const size_t bytes = (size_t)rows * per_table *
-						     ENGRAM_ROW_BYTES;
-				/* a checking build's fault point: one byte of the step path's rows changed */
-				if (FAULT_POINT(engram_tune_compare))
-					stream.destinations[table][0] =
-						(unsigned char)(stream.destinations
-									[table]
-									[0] ^
-								1u);
-				if (status == STATUS_OK &&
-				    memcmp(stream.destinations[table], gathered,
-					   bytes) != 0) {
+						per_table, gathered);
+					if (status == STATUS_OK &&
+					    memcmp(stream.destinations[table] +
+							   (size_t)row * bytes,
+						   gathered, bytes) != 0)
+						equal = false;
+				}
+				if (status == STATUS_OK && !equal) {
 					(void)fprintf(
 						stderr,
 						"autotune: refused: the step path's rows differ from the "
@@ -741,8 +894,7 @@ identity_check(struct engram_steps *steps, struct engram_disk *disk,
 			}
 		}
 	}
-	const bool destroyed = stream.step == NULL ||
-			       engram_step_destroy(stream.step);
+	const bool destroyed = records_close(&stream);
 	if (!destroyed && status == STATUS_OK)
 		status = STATUS_TIMED_OUT;
 	stream_release(&stream, !destroyed);
@@ -765,10 +917,11 @@ result_status autotune_engram_point_measure(
 					store_copies :
 					STORAGE_MAXIMUM_COPIES;
 	struct engram_steps_options options = {
+		.method = point->arm.method,
 		.threads_per_copy = point->arm.threads_per_copy,
 		.steps = autotune->flight_steps,
 		.slots_per_step = ENGRAM_STEP_SLOTS,
-		.rows_most = ENGRAM_TUNE_PREFILL_ROWS,
+		.rows_most = CARD_ROWS,
 		.spin_nanoseconds = (uint64_t)point->arm.spin_us *
 				    (uint64_t)NANOSECONDS_PER_MICROSECOND,
 		.read_limit_nanoseconds = engram_steps_read_limit_within(
@@ -781,8 +934,9 @@ result_status autotune_engram_point_measure(
 		     thread < STORAGE_FLIGHT_THREADS_PER_COPY_MOST; thread++)
 			options.cpus[copy][thread] =
 				point->arm.pin != 0 && copy < copies ?
-					storage_flight_queue_cpu(copies_reader,
-								 copy, thread) :
+					storage_flight_queue_cpu(
+						copies_reader, copy, thread,
+						options.threads_per_copy) :
 					STORAGE_FLIGHT_CPU_FREE;
 	/* every copy starts unfailed, so one point's failure does not steer the next one's copies */
 	for (uint32_t copy = 0; copy < copies; copy++)
@@ -845,21 +999,31 @@ static double point_cost(const struct autotune_engram_point *point)
 	return exp(sum / (double)AUTOTUNE_ENGRAM_LEVELS);
 }
 
-/* The grid's order: the arms shuffled (Fisher and Yates) by splitmix64 from the state's seed. */
-static void grid_order(uint64_t order_seed,
-		       uint32_t order[AUTOTUNE_ENGRAM_GRID_POINTS])
+static uint32_t grid_count(const struct autotune_engram_state *state)
 {
-	for (uint32_t index = 0; index < AUTOTUNE_ENGRAM_GRID_POINTS; index++)
+	return state->methods == ((1u << STORAGE_FLIGHT_METHODS) - 1u) ?
+		       AUTOTUNE_ENGRAM_GRID_MOST :
+		       AUTOTUNE_ENGRAM_GRID_POINTS;
+}
+
+/* With just AIO the default and the whole grid use it. With both
+ * methods the first half, including the default, stays on io_uring. */
+static void state_arm(const struct autotune_engram_state *state, uint32_t index,
+		      struct autotune_engram_arm *arm)
+{
+	autotune_engram_arm_of(index, arm);
+	if (state->methods == (1u << STORAGE_FLIGHT_AIO))
+		arm->method = STORAGE_FLIGHT_AIO;
+}
+
+/* The grid's order: the arms shuffled (Fisher and Yates) by splitmix64 from the state's seed. */
+static void grid_order(uint64_t order_seed, uint32_t count,
+		       uint32_t order[AUTOTUNE_ENGRAM_GRID_MOST])
+{
+	for (uint32_t index = 0; index < count; index++)
 		order[index] = index;
-	for (uint32_t index = AUTOTUNE_ENGRAM_GRID_POINTS - 1u; index > 0;
-	     index--) {
-		order_seed += SPLITMIX_INCREMENT;
-		uint64_t mixed = order_seed;
-		mixed = (mixed ^ (mixed >> SPLITMIX_FIRST_SHIFT)) *
-			SPLITMIX_FIRST_MULTIPLIER;
-		mixed = (mixed ^ (mixed >> SPLITMIX_SECOND_SHIFT)) *
-			SPLITMIX_SECOND_MULTIPLIER;
-		mixed ^= mixed >> SPLITMIX_THIRD_SHIFT;
+	for (uint32_t index = count - 1u; index > 0; index--) {
+		const uint64_t mixed = mix_next(&order_seed);
 		const uint32_t other = (uint32_t)(mixed % (index + 1u));
 		const uint32_t held = order[index];
 		order[index] = order[other];
@@ -869,12 +1033,11 @@ static void grid_order(uint64_t order_seed,
 
 /* The grid's disturbed points in order: their count, and with a list their indices. */
 static uint32_t disturbed_grid(const struct autotune_engram_state *state,
-			       uint32_t list[AUTOTUNE_ENGRAM_GRID_POINTS])
+			       uint32_t list[AUTOTUNE_ENGRAM_GRID_MOST])
 {
 	uint32_t count = 0;
 	for (uint32_t index = 0;
-	     index < AUTOTUNE_ENGRAM_GRID_POINTS && index < state->point_count;
-	     index++)
+	     index < grid_count(state) && index < state->point_count; index++)
 		if (state->points[index].disturbance != AUTOTUNE_ENGRAM_QUIET)
 			list[count++] = index;
 	return count;
@@ -904,8 +1067,8 @@ static bool arms_ranked(const struct autotune_engram_state *state,
 		return false;
 	}
 	double best = HUGE_VAL;
-	*challenger = AUTOTUNE_ENGRAM_GRID_POINTS;
-	for (uint32_t arm = 0; arm < AUTOTUNE_ENGRAM_GRID_POINTS; arm++) {
+	*challenger = grid_count(state);
+	for (uint32_t arm = 0; arm < grid_count(state); arm++) {
 		const struct autotune_engram_point *const point =
 			arm_quiet(state, arm, measured);
 		if (arm == default_arm() || point == NULL ||
@@ -914,7 +1077,7 @@ static bool arms_ranked(const struct autotune_engram_state *state,
 		best = point_cost(point);
 		*challenger = arm;
 	}
-	if (*challenger == AUTOTUNE_ENGRAM_GRID_POINTS) {
+	if (*challenger == grid_count(state)) {
 		*refusal =
 			"every other arm was disturbed twice: not quiet, or a drive is failing";
 		return false;
@@ -952,20 +1115,19 @@ bool autotune_engram_next(const struct autotune_engram_state *state,
 {
 	*refusal = NULL;
 	const uint32_t done = state->point_count;
-	if (done < AUTOTUNE_ENGRAM_GRID_POINTS) {
-		uint32_t order[AUTOTUNE_ENGRAM_GRID_POINTS];
-		grid_order(state->seed, order);
+	if (done < grid_count(state)) {
+		uint32_t order[AUTOTUNE_ENGRAM_GRID_MOST];
+		grid_order(state->seed, grid_count(state), order);
 		*arm_index = order[done];
 		*phase = AUTOTUNE_ENGRAM_GRID;
 		return true;
 	}
-	uint32_t list[AUTOTUNE_ENGRAM_GRID_POINTS];
+	uint32_t list[AUTOTUNE_ENGRAM_GRID_MOST];
 	const uint32_t disturbed = disturbed_grid(state, list);
-	const uint32_t measured = AUTOTUNE_ENGRAM_GRID_POINTS + disturbed;
+	const uint32_t measured = grid_count(state) + disturbed;
 	if (done < measured) {
 		*arm_index =
-			state->points[list[done - AUTOTUNE_ENGRAM_GRID_POINTS]]
-				.arm_index;
+			state->points[list[done - grid_count(state)]].arm_index;
 		*phase = AUTOTUNE_ENGRAM_REMEASURE;
 		return true;
 	}
@@ -986,9 +1148,8 @@ bool autotune_engram_select(const struct autotune_engram_state *state,
 {
 	*refusal = NULL;
 	memset(selection, 0, sizeof(*selection));
-	uint32_t list[AUTOTUNE_ENGRAM_GRID_POINTS], arm = 0, phase = 0;
-	selection->measured =
-		AUTOTUNE_ENGRAM_GRID_POINTS + disturbed_grid(state, list);
+	uint32_t list[AUTOTUNE_ENGRAM_GRID_MOST], arm = 0, phase = 0;
+	selection->measured = grid_count(state) + disturbed_grid(state, list);
 	if (state->point_count < selection->measured ||
 	    autotune_engram_next(state, &arm, &phase, refusal) ||
 	    !arms_ranked(state, selection->measured, &selection->challenger,
@@ -1024,6 +1185,7 @@ static bool state_identity(const struct autotune_engram_state *first,
 			   const struct autotune_engram_state *second)
 {
 	return first->schema == second->schema &&
+	       first->methods == second->methods &&
 	       first->copy_count == second->copy_count &&
 	       first->steps == second->steps && first->slots == second->slots &&
 	       first->file_byte_count == second->file_byte_count &&
@@ -1069,6 +1231,10 @@ void autotune_engram_state_resume(const char *path,
 			&prior->points[index];
 		valid = autotune_engram_next(prior, &arm, &phase, &refusal) &&
 			point->arm_index == arm && point->phase == phase &&
+			point->arm.method ==
+				(prior->methods == (1u << STORAGE_FLIGHT_AIO) ?
+					 STORAGE_FLIGHT_AIO :
+					 arm / AUTOTUNE_ENGRAM_GRID_POINTS) &&
 			point->rotation == index &&
 			point->disturbance < AUTOTUNE_ENGRAM_DISTURBANCES &&
 			point->before.count <= AUTOTUNE_DRIVES_MOST &&
@@ -1078,6 +1244,10 @@ void autotune_engram_state_resume(const char *path,
 		prior->point_count = points;
 		*state = *prior;
 	}
+	if (!valid && descriptor >= 0)
+		(void)fputs(
+			"storage: stale or invalid Engram state, starting a new grid\n",
+			stderr);
 	free(prior);
 	if (descriptor >= 0)
 		(void)close(descriptor);
@@ -1249,13 +1419,43 @@ static void context_close(struct engram_context *context)
 		storage_direct.reader_close(context->reader);
 }
 
+/* Probe the same open, including its filtered system calls, before
+ * resuming a schedule. No data are submitted or buffers handed off. */
+static void probe_completed(void *context, struct storage_flight_read *read)
+{
+	(void)context;
+	(void)read;
+}
+
+static uint32_t methods_available(const struct storage_reader *reader)
+{
+	uint32_t methods = 0;
+	struct storage_flight_options options = { .threads_per_copy = 1,
+						  .slots = ENGRAM_STEP_SLOTS,
+						  .ring_entries =
+							  ENGRAM_STEP_SLOTS };
+	for (uint32_t copy = 0; copy < STORAGE_MAXIMUM_COPIES; copy++)
+		options.cpus[copy][0] = STORAGE_FLIGHT_CPU_FREE;
+	for (uint32_t method = 0; method < STORAGE_FLIGHT_METHODS; method++) {
+		struct storage_flight *flight = NULL;
+		options.method = method;
+		if (storage_flight_open(reader, &options, probe_completed, NULL,
+					&flight) == STATUS_OK) {
+			methods |= 1u << method;
+			storage_flight_close(flight);
+		}
+	}
+	return methods;
+}
+
 static void point_line(const struct autotune_engram_point *point,
 		       uint32_t index, result_status status)
 {
 	(void)fprintf(stderr,
-		      "storage: engram point %" PRIu32 " (%s) threads %" PRIu32
-		      " spin %" PRIu32 " us pin %" PRIu32 ": first table p50",
-		      index, phase_names[point->phase],
+		      "storage: engram point %" PRIu32
+		      " (%s) method %u threads %" PRIu32 " spin %" PRIu32
+		      " us pin %" PRIu32 ": first table p50",
+		      index, phase_names[point->phase], point->arm.method + 1u,
 		      point->arm.threads_per_copy, point->arm.spin_us,
 		      point->arm.pin);
 	for (uint32_t level = 0; level < AUTOTUNE_ENGRAM_LEVELS; level++)
@@ -1314,7 +1514,7 @@ points_run(struct engram_context *context,
 			struct autotune_engram_point *const warmup =
 				&state->warmups[side];
 			memset(warmup, 0, sizeof(*warmup));
-			autotune_engram_arm_of(default_arm(), &warmup->arm);
+			state_arm(state, default_arm(), &warmup->arm);
 			warmup->arm_index = default_arm();
 			status = autotune_engram_point_measure(
 				context->disk, trace, context->autotune,
@@ -1329,7 +1529,7 @@ points_run(struct engram_context *context,
 		struct autotune_engram_point *const point =
 			&state->points[state->point_count];
 		memset(point, 0, sizeof(*point));
-		autotune_engram_arm_of(arm_index, &point->arm);
+		state_arm(state, arm_index, &point->arm);
 		point->arm_index = arm_index;
 		point->phase = phase;
 		status = autotune_engram_point_measure(context->disk, trace,
@@ -1343,11 +1543,10 @@ points_run(struct engram_context *context,
 			measured++;
 		}
 	}
-	/* the process's first flight did not open: this host's io_uring refuses step I/O */
+	/* the process's first flight did not open: this host refused step I/O */
 	if (status == STATUS_UNSUPPORTED && measured == 0)
-		(void)autotune_refused(
-			"step I/O cannot start (io_uring refused: serving keeps per-row gathers)",
-			context->admitted[0]);
+		(void)autotune_refused("step I/O cannot start (method refused)",
+				       context->admitted[0]);
 	if (status == STATUS_OK && refusal != NULL) {
 		(void)autotune_refused(refusal, state_path);
 		status = STATUS_UNSUPPORTED;
@@ -1360,8 +1559,10 @@ static void arm_json(FILE *output, const char *name,
 {
 	(void)fprintf(output,
 		      "\"%s\":{\"threads_per_copy\":%" PRIu32
-		      ",\"spin_us\":%" PRIu32 ",\"pin\":%" PRIu32 "}",
-		      name, arm->threads_per_copy, arm->spin_us, arm->pin);
+		      ",\"spin_us\":%" PRIu32 ",\"pin\":%" PRIu32
+		      ",\"method\":%u}",
+		      name, arm->threads_per_copy, arm->spin_us, arm->pin,
+		      arm->method + 1u);
 }
 
 static void point_json(FILE *output, const struct autotune_engram_point *point,
@@ -1370,9 +1571,10 @@ static void point_json(FILE *output, const struct autotune_engram_point *point,
 	(void)fprintf(output,
 		      "{\"phase\":\"%s\",\"threads_per_copy\":%" PRIu32
 		      ",\"spin_us\":%" PRIu32 ",\"pin\":%" PRIu32
-		      ",\"rotation\":%" PRIu32 ",\"levels\":[",
+		      ",\"method\":%u,\"rotation\":%" PRIu32 ",\"levels\":[",
 		      phase_names[point->phase], point->arm.threads_per_copy,
-		      point->arm.spin_us, point->arm.pin, point->rotation);
+		      point->arm.spin_us, point->arm.pin,
+		      point->arm.method + 1u, point->rotation);
 	for (uint32_t level = 0; level < AUTOTUNE_ENGRAM_LEVELS; level++) {
 		const struct autotune_engram_level *const record =
 			&point->levels[level];
@@ -1438,17 +1640,19 @@ static void section_json(FILE *output, const struct engram_context *context,
 		prepare_json_text(output, context->filesystems[copy]);
 		(void)fputc('}', output);
 	}
-	(void)fprintf(output,
-		      "],\"shape\":{\"interface\":\"" STORAGE_ENGRAM_INTERFACE
-		      "\",\"steps\":%" PRIu32 ",\"slots\":%" PRIu32
-		      ",\"read_limit_ns\":%" PRIu64
-		      ",\"ram_percent\":0,\"cache_bytes\":0,\"decode_rows\":%u,"
-		      "\"prefill_rows\":%u,\"levels\":[",
-		      state->steps, state->slots,
-		      engram_steps_read_limit_within(
-			      context->autotune->card_wait_limit_nanoseconds,
-			      state->copy_count),
-		      ENGRAM_TUNE_DECODE_ROWS, ENGRAM_TUNE_PREFILL_ROWS);
+	(void)fprintf(
+		output,
+		"],\"shape\":{\"interface\":\"" STORAGE_ENGRAM_INTERFACE
+		"\",\"steps\":%" PRIu32 ",\"slots\":%" PRIu32
+		",\"read_limit_ns\":%" PRIu64
+		",\"ram_percent\":0,\"cache_bytes\":0,\"decode_rows\":%u,"
+		"\"prefill_rows\":%u,\"front_rows\":%u,\"front_cards\":%u,\"front_slots\":%u,\"levels\":[",
+		state->steps, state->slots,
+		engram_steps_read_limit_within(
+			context->autotune->card_wait_limit_nanoseconds,
+			state->copy_count),
+		ENGRAM_TUNE_DECODE_ROWS, ENGRAM_TUNE_PREFILL_ROWS,
+		AUTOTUNE_ENGRAM_FRONT_ROWS, FRONT_CARDS, ENGRAM_FRONT_SLOTS);
 	for (uint32_t level = 0; level < AUTOTUNE_ENGRAM_LEVELS; level++)
 		(void)fprintf(output, "%s\"%s\"", level == 0 ? "" : ",",
 			      level_names[level]);
@@ -1461,12 +1665,14 @@ static void section_json(FILE *output, const struct engram_context *context,
 		      trace->unique_blocks);
 	(void)fprintf(output,
 		      "\"threads_per_copy\":%" PRIu32 ",\"spin_us\":%" PRIu32
-		      ",\"pin\":%" PRIu32 "},\"scan\":{\"threads_per_copy\":%u,"
+		      ",\"pin\":%" PRIu32
+		      ",\"method\":%u},\"scan\":{\"threads_per_copy\":%u,"
 		      "\"bytes\":%" PRIu64 ",\"nanoseconds\":%" PRIu64
 		      "},\"warmups\":%" PRIu32 ",\"measurements\":[",
 		      winner->threads_per_copy, winner->spin_us, winner->pin,
-		      ENGRAM_DISK_SCAN_THREADS_DEFAULT, context->scan_bytes,
-		      context->scan_ns, state->warmup_count);
+		      winner->method + 1u, ENGRAM_DISK_SCAN_THREADS_DEFAULT,
+		      context->scan_bytes, context->scan_ns,
+		      state->warmup_count);
 	for (uint32_t side = 0; side < AUTOTUNE_ENGRAM_WARMUP_SIDES; side++) {
 		point_json(output, &state->warmups[side], state->copy_count);
 		(void)fputc(',', output);
@@ -1513,16 +1719,18 @@ static void section_json(FILE *output, const struct engram_context *context,
 			level_names[verdict->blocked_by] :
 			"");
 	bool first = true;
-	for (uint32_t arm = 0; arm < AUTOTUNE_ENGRAM_GRID_POINTS; arm++) {
+	for (uint32_t arm = 0; arm < grid_count(state); arm++) {
 		if (arm_quiet(state, arm, selection->measured) != NULL)
 			continue;
 		struct autotune_engram_arm excluded;
-		autotune_engram_arm_of(arm, &excluded);
+		state_arm(state, arm, &excluded);
 		(void)fprintf(output,
 			      "%s{\"threads_per_copy\":%" PRIu32
-			      ",\"spin_us\":%" PRIu32 ",\"pin\":%" PRIu32 "}",
+			      ",\"spin_us\":%" PRIu32 ",\"pin\":%" PRIu32
+			      ",\"method\":%u}",
 			      first ? "" : ",", excluded.threads_per_copy,
-			      excluded.spin_us, excluded.pin);
+			      excluded.spin_us, excluded.pin,
+			      excluded.method + 1u);
 		first = false;
 	}
 	(void)fputs("]}}", output);
@@ -1541,8 +1749,8 @@ section_publish(const struct engram_context *context,
 		return STATUS_INVALID_ARGUMENT;
 	const struct autotune_engram_verdict verdict = selection.verdict;
 	struct autotune_engram_arm arms[ABBA_ARMS];
-	autotune_engram_arm_of(selection.challenger, &arms[0]);
-	autotune_engram_arm_of(default_arm(), &arms[1]);
+	state_arm(state, selection.challenger, &arms[0]);
+	state_arm(state, default_arm(), &arms[1]);
 	const struct autotune_engram_arm *const winner =
 		&arms[verdict.default_holds ? 1u : 0u];
 	char *text = NULL;
@@ -1587,9 +1795,11 @@ section_publish(const struct engram_context *context,
 		stderr,
 		"storage: engram stage selects threads %" PRIu32
 		" spin %" PRIu32 " us pin %" PRIu32
-		"%s (A D D A cost %.1f us against the default's %.1f us, margin %+.2f %%, spread %.2f %%%s%s); a "
+		" method %u%s (A D D A cost %.1f us against the default's %.1f us, "
+		"margin %+.2f %%, spread %.2f %%%s%s); a "
 		"candidate until --qualify\n",
 		winner->threads_per_copy, winner->spin_us, winner->pin,
+		winner->method + 1u,
 		verdict.default_holds ? ", the default" : "",
 		verdict.challenger_cost / NANOSECONDS_PER_MICROSECOND,
 		verdict.default_cost / NANOSECONDS_PER_MICROSECOND,
@@ -1649,14 +1859,6 @@ bool storage_autotune_engram_current(
 	free(state);
 	return current;
 }
-
-static const char engram_usage[] =
-	"usage: anemone autotune PACK --stage=engram --tokens=TOKEN_IDS_U32 [--tokens=... (at most 16)] "
-	"[--profile=ABSOLUTE] [--seconds=1..1650 (1650)] [--points_per_run=N (0: all)] [--replica_external=0|1] "
-	"[--plan] [--qualify]\n"
-	"The Engram stage tunes serving's step I/O (threads a copy, spin, pin) over the copies serving's disk store "
-	"reads, replaying real prompts (token ids, a case a file), and writes the profile's \"engram\" section as a "
-	"candidate; --qualify enables it. Repeat the same command after exit75 to resume.\n";
 
 /* Refused by name: the copy stage's options and the load stage's. */
 static const char *const foreign_options[] = {
@@ -1745,10 +1947,6 @@ int storage_autotune_engram_cli(int count, char **arguments,
 			valid = autotune_refused(
 				"not an option of the Engram stage", argument);
 	}
-	if (valid && !help && token_files == 0 && !qualify)
-		valid = autotune_refused(
-			"the Engram stage replays real prompts: give --tokens=TOKEN_IDS_U32",
-			"--tokens");
 	char default_profile[PATH_MAX], real_source[PATH_MAX],
 		state_path[PATH_MAX], folder[PATH_MAX];
 	if (valid && !help && profile == NULL) {
@@ -1826,6 +2024,10 @@ int storage_autotune_engram_cli(int count, char **arguments,
 				      state);
 	}
 	if (status == STATUS_OK && !qualify) {
+		if (!token_files)
+			(void)fputs(
+				"storage: engram uses the built-in sample from help text (synthetic)\n",
+				stderr);
 		uint32_t failed = 0;
 		status = autotune_engram_trace_open(
 			tokens, token_files, context->engram, &trace, &failed);
@@ -1845,8 +2047,16 @@ int storage_autotune_engram_cli(int count, char **arguments,
 			       (int)ENGRAM_TUNE_SEED_DIGITS, trace.identity);
 		state->seed = strtoull(seed_digits, NULL, ENGRAM_TUNE_HEX_BASE);
 	}
-	if (status == STATUS_OK && !qualify)
-		autotune_engram_state_resume(state_path, state);
+	if (status == STATUS_OK && !qualify) {
+		state->methods = methods_available(context->reader);
+		if (!state->methods) {
+			(void)autotune_refused(
+				"io_uring and Linux AIO unavailable",
+				real_source);
+			status = STATUS_UNSUPPORTED;
+		} else
+			autotune_engram_state_resume(state_path, state);
+	}
 	const uint64_t deadline = autotune_now_nanoseconds() +
 				  (uint64_t)seconds * NANOSECONDS_PER_SECOND;
 	if (status == STATUS_OK && plan_only) {
@@ -1854,12 +2064,12 @@ int storage_autotune_engram_cli(int count, char **arguments,
 			"{\"valid\":true,\"stage\":\"engram\",\"copies\":%" PRIu32
 			",\"cases\":%" PRIu32 ",\"tokens\":%" PRIu32
 			",\"rows\":%" PRIu64 ",\"unique_blocks\":%" PRIu64
-			",\"levels\":%u,\"grid_points\":%u,\"adda_points\":%u,\"points_done\":%" PRIu32
+			",\"levels\":%u,\"methods\":%u,\"grid_points\":%u,\"adda_points\":%u,\"points_done\":%" PRIu32
 			"}\n",
 			state->copy_count, trace.cases, trace.tokens,
 			(uint64_t)trace.tokens * trace.references_per_token,
 			trace.unique_blocks, AUTOTUNE_ENGRAM_LEVELS,
-			AUTOTUNE_ENGRAM_GRID_POINTS,
+			state->methods, grid_count(state),
 			AUTOTUNE_ENGRAM_ABBA_POINTS, state->point_count);
 	} else if (status == STATUS_OK && qualify) {
 		status = section_qualify(context, state, profile, real_source);

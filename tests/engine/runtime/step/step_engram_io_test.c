@@ -3,7 +3,8 @@
  * the test pack, engram_step.h) destroys every step record before it frees or retires any staging, without a pipeline
  * and with one: step I/O's threads write rows into that staging. One store holds the records of a serve's two drivers,
  * the second the decode lane's, each at the deepest pipeline. The backend's staging release counts the step records
- * still alive. With checking hooks: a pipeline step whose n-gram read never returns lands within
+ * still alive. Prompt fronts find their rows of the tables, read ahead or gathered from RAM. With checking hooks: a
+ * pipeline step whose n-gram read never returns lands within
  * the driver's wait limit, its read deadline sized from that limit; and a driver torn down while a read of
  * its record never returned keeps that staging, neither freed nor retired, until the close joins the I/O threads:
  * without a pipeline, and with one (a pipeline slot's record, issued through the checking-only slot hook). */
@@ -39,6 +40,12 @@
 	2u /* the one-copy store's second read: table 1's (table 0's is the first) */
 #define CORRUPT_BYTE 100u
 #define TOKEN_STRIDE 7u
+#define OTHER_TOKEN_STRIDE 5u
+#define FRONT_HALVES 2u
+#define FRONT_WITH_FORECAST 2u
+#define RESTORED_FRONT 3u
+#define FRONT_WIDE_ROWS 4u /* a card's rows, in two halves */
+#define FRONT_ROWS (CARDS * FRONT_WIDE_ROWS)
 #define RECORDED_MOST 64u
 #define NANOSECONDS_PER_SECOND 1000000000ull
 #define HOLD_SETTLE_POLL_NANOSECONDS \
@@ -270,10 +277,220 @@ static void two_pipelines_case(struct disk_fixture *disk)
 						  STEP_PIPELINE_MOST),
 			      STATUS_OK, "its deepest pipeline starts");
 	}
-	expect(engram_steps_live(disk->steps) == STEP_SERVE_ENGRAM_RECORDS,
-	       "the two take every record of a serve");
+	expect(engram_steps_live(disk->steps) + STEP_FRONT_ENGRAM_RECORDS ==
+		       STEP_SERVE_ENGRAM_RECORDS,
+	       "the two take every record of a serve but the fronts'");
 	for (uint32_t index = 0; index < SERVE_DRIVERS; index++)
 		step_driver_destroy(drivers[index]);
+	expect(engram_steps_live(disk->steps) == 0,
+	       "every step record is destroyed");
+	cards_close();
+}
+
+#if CHECKING_HOOKS_ENABLED
+static uint64_t elapsed_since(const struct timespec *start);
+static bool recorded_holds(const unsigned char *block);
+#endif
+
+static void front_context_destroy(void *context)
+{
+	(void)context;
+}
+
+/* The rows of a front and of its forecast, from position first on, and the tokens of the session up to them. */
+static void front_rows_fill(struct step_front *front, uint32_t first,
+			    uint32_t stride)
+{
+	for (uint32_t position = 0;
+	     position < first + FRONT_WITH_FORECAST * FRONT_ROWS; position++)
+		history[0][position] = (position * stride + 1u) % VOCABULARY;
+	for (uint32_t row = 0; row < FRONT_WITH_FORECAST * FRONT_ROWS; row++)
+		front->rows[row] = (struct step_row_record){
+			(int32_t)(first + row),
+			(int32_t)history[0][first + row], 0, 0
+		};
+}
+
+/* Takes both tables of the front, holds every card's rows to the pack's bytes, and asks for the next front's. */
+static void front_tables_hold(struct step_driver *driver)
+{
+	const struct step_front *const front = driver->front;
+	const struct step_front_supply *const supply = front->program.supply;
+	for (uint32_t table = 0; table < TABLES; table++)
+		expect_status(supply->request(supply->context, table,
+					      STEP_TABLE_CONSUME),
+			      STATUS_OK, "the front's table is in place");
+	const uint32_t half = FRONT_WIDE_ROWS / FRONT_HALVES;
+	uint32_t wrong = 0;
+	for (uint32_t index = 0; index < FRONT_ROWS; index++) {
+		/* each card takes its part of the first half, then its part of the second */
+		const uint32_t card = index / half % CARDS;
+		const uint32_t local =
+			index / (half * CARDS) * half + index % half;
+		uint64_t row_ids[TABLES] = { 0 };
+		expect_status(engram_row_ids_entry(
+				      engram, history[0], NULL,
+				      (uint64_t)front->rows[index].position,
+				      row_ids),
+			      STATUS_OK, "the row has n-gram rows");
+		for (uint32_t table = 0; table < TABLES; table++)
+			wrong += memcmp(arena_of(card) + FAR_OFFSET +
+						((size_t)table *
+							 FRONT_WIDE_ROWS +
+						 local) *
+							ENGRAM_ROW_BYTES,
+					engram_pack_row(table, row_ids[table]),
+					ENGRAM_ROW_BYTES) != 0 ?
+					 1u :
+					 0u;
+	}
+	expect(wrong == 0, "every card holds its rows of the front");
+	for (uint32_t table = 0; table < TABLES; table++)
+		expect_status(supply->request(supply->context, table,
+					      STEP_TABLE_NEXT),
+			      STATUS_OK, "the next front's is asked for");
+}
+
+/* The tables of prompt fronts (step_front_transfers.c), gathered from RAM and read ahead from disk: a
+ * first front, the next one from its forecast, and two other prompts', each after a forecast dropped with its reads
+ * out. */
+enum held_read { HOLD_NONE, HOLD_FRONT, HOLD_DRIVER };
+static void front_tables_case(struct disk_fixture *disk, bool on_drive,
+			      enum held_read hold)
+{
+	context_text = on_drive ? "prompt fronts' tables on the drives" :
+				  "prompt fronts' tables in RAM";
+	struct fixture fixture;
+	struct step_driver *driver = NULL;
+	struct backend_operations backend = test_host_memory_backend;
+#if CHECKING_HOOKS_ENABLED
+	if (hold) {
+		backend.staging_allocate = recorded_staging_allocate;
+		backend.staging_free = recorded_staging_free;
+		backend.staging_retire = recorded_staging_retire;
+	}
+#else
+	(void)hold;
+#endif
+	fixture_build(&fixture, cards_open());
+	expect_status(step_driver_create(
+			      &backend, cards, fixture.pointers, PROGRAMS,
+			      on_drive ? disk->engram : engram,
+			      &test_step_model_numbers, WAIT_LIMIT, &driver),
+		      STATUS_OK, "a driver is made");
+	struct execution_program wide = *fixture.pointers[0];
+	wide.row_count = FRONT_WIDE_ROWS;
+	struct step_front_supply supply = {
+		.offset = { FAR_OFFSET, FAR_OFFSET, FAR_OFFSET },
+		.table_bytes = (uint64_t)FRONT_WIDE_ROWS * ENGRAM_ROW_BYTES
+	};
+	const uint32_t rows = FRONT_WITH_FORECAST * FRONT_ROWS;
+	struct step_front *const front =
+		calloc(1, sizeof(*front) + rows * sizeof(front->rows[0]));
+	expect(driver != NULL && front != NULL, "its front is there");
+	if (driver == NULL || front == NULL) {
+		free(front);
+		step_driver_destroy(driver);
+		cards_close();
+		return;
+	}
+	front->program =
+		(struct step_front_program){ .wide = &wide,
+					     .supply = &supply,
+					     .interleaved_halves = true,
+					     .destroy = front_context_destroy };
+	front->capacity = front->count = front->lookahead = FRONT_ROWS;
+	driver->front = front; /* destroyed with it */
+	if (on_drive && !hold) {
+		struct engram_step *taken[STEP_RECORDS] = { NULL };
+		const uint32_t count = STEP_RECORDS - CARDS * TABLES;
+		for (uint32_t i = 0; i < count; i++)
+			expect_status(engram_step_create(disk->steps,
+							 &taken[i]),
+				      STATUS_OK,
+				      "take all but the last front record");
+		expect_status(step_front_transfers_open(driver, front),
+			      STATUS_BUSY_VALUE,
+			      "a missing last record refuses the front");
+		step_front_transfers_close(driver, front);
+		expect(!front->transfers && !supply.request &&
+			       engram_steps_live(disk->steps) == count + 1u,
+		       "no partial front is published or kept");
+		for (uint32_t i = 0; i < count; i++)
+			expect(engram_step_destroy(taken[i]),
+			       "put back the record");
+	}
+	expect_status(step_front_transfers_open(driver, front), STATUS_OK,
+		      "its front's transfers open");
+	expect(engram_steps_live(disk->steps) ==
+		       (on_drive ? 1u + CARDS * TABLES : 0u),
+	       "on the drives, a step record a card and table");
+	front_rows_fill(front, 0, TOKEN_STRIDE);
+#if CHECKING_HOOKS_ENABLED
+	if (hold) {
+		void *const banks = recorded[recorded_count - 1u];
+		expect(fault_arm("storage_flight_hold", 1),
+		       "hold the forecast's first read");
+		void *const ordinary = driver->staging;
+		if (hold == HOLD_DRIVER) {
+			unsigned char *destinations[ENGRAM_MAXIMUM_TABLES] = {
+				ordinary,
+				(unsigned char *)ordinary + ENGRAM_ROW_BYTES
+			};
+			const uint64_t ids[TABLES] = { 0 };
+			expect_status(engram_step_issue(driver->engram_step,
+							ids, 1, destinations),
+				      STATUS_OK, "issue an ordinary read");
+		} else
+			for (uint32_t table = 0; table < TABLES; table++)
+				expect_status(supply.request(driver, table,
+							     STEP_TABLE_NEXT),
+					      STATUS_OK, "ask for both tables");
+		const struct storage_flight *const flight =
+			engram_steps_flight(disk->steps);
+		struct timespec start;
+		(void)clock_gettime(CLOCK_MONOTONIC, &start);
+		const struct timespec slice = {
+			.tv_nsec = HOLD_SETTLE_POLL_NANOSECONDS
+		};
+		while (storage_flight_reads(flight, 0) > 1u &&
+		       elapsed_since(&start) < HOLD_SETTLE_LIMIT_NANOSECONDS)
+			(void)nanosleep(&slice, NULL);
+		expect(fault_disarm() != 0 &&
+			       storage_flight_reads(flight, 0) == 1u,
+		       "only the held read is out");
+		step_front_transfers_reset(front);
+		expect(fault_arm("engram_step_wait_short", 1),
+		       "cut the drain short");
+		step_driver_destroy(driver);
+		expect(fault_disarm() != 0 &&
+			       engram_steps_live(disk->steps) == 1u &&
+			       recorded_holds(banks) == (hold == HOLD_FRONT) &&
+			       recorded_holds(ordinary) ==
+				       (hold == HOLD_DRIVER),
+		       "only the writer's staging stays allocated");
+		cards_close();
+		return;
+	}
+#endif
+	front_tables_hold(driver);
+	front_rows_fill(front, FRONT_ROWS, TOKEN_STRIDE);
+	front_tables_hold(driver);
+	front->admission++;
+	/* Same slot, length and position as the forecast, different admission. */
+	front_rows_fill(front, FRONT_WITH_FORECAST * FRONT_ROWS,
+			OTHER_TOKEN_STRIDE);
+	memcpy(driver->histories, history[0], sizeof(history[0]));
+	front_tables_hold(driver);
+	/* A prefix restore can also reuse every key, including admission. */
+	step_front_transfers_reset(front);
+	front_rows_fill(front, RESTORED_FRONT * FRONT_ROWS, TOKEN_STRIDE);
+	memcpy(driver->histories, history[0], sizeof(history[0]));
+	front_tables_hold(driver);
+	front->admission++;
+	front_rows_fill(front, 0, TOKEN_STRIDE);
+	front_tables_hold(driver);
+	step_driver_destroy(driver);
 	expect(engram_steps_live(disk->steps) == 0,
 	       "every step record is destroyed");
 	cards_close();
@@ -544,12 +761,28 @@ int main(void)
 		teardown_case(&disk, PIPELINE_DEPTH,
 			      "a driver with a pipeline");
 		two_pipelines_case(&disk);
+		front_tables_case(&disk, false, HOLD_NONE);
+		front_tables_case(&disk, true, HOLD_NONE);
 #if CHECKING_HOOKS_ENABLED
 		pipeline_hold_case(&disk);
 #endif
 	}
 	disk_close(&disk);
 #if CHECKING_HOOKS_ENABLED
+	struct disk_fixture forecast = { 0 };
+	const bool forecast_open = disk_open(&forecast, 1, "forecast",
+					     KEPT_READ_LIMIT_NANOSECONDS);
+	expect(forecast_open, "one copy for a dropped forecast");
+	if (forecast_open)
+		front_tables_case(&forecast, true, HOLD_FRONT);
+	disk_close(&forecast);
+	struct disk_fixture ordinary = { 0 };
+	const bool ordinary_open = disk_open(&ordinary, 1, "ordinary",
+					     KEPT_READ_LIMIT_NANOSECONDS);
+	expect(ordinary_open, "one copy for a driver with an idle front");
+	if (ordinary_open)
+		front_tables_case(&ordinary, true, HOLD_DRIVER);
+	disk_close(&ordinary);
 	struct disk_fixture kept;
 	memset(&kept, 0, sizeof(kept));
 	const bool kept_opened =

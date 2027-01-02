@@ -1502,8 +1502,7 @@ static void driver_ended(struct step_driver *driver)
 	const bool engram_drained = engram_step_destroy(driver->engram_step);
 	driver->engram_step = NULL;
 	if (driver->front)
-		step_front_transfers_close(driver, driver->front,
-					   engram_drained);
+		step_front_transfers_close(driver, driver->front);
 	step_pipeline_free(driver, staging_is_read);
 	step_images_free(driver, staging_is_read);
 	step_pool_host_free(driver, staging_is_read);
@@ -1935,7 +1934,7 @@ result_status step_front_attach(struct step_driver *driver,
 		const result_status status =
 			step_front_transfers_open(driver, front);
 		if (status != OK) {
-			step_front_transfers_close(driver, front, true);
+			step_front_transfers_close(driver, front);
 			free(front);
 			return status;
 		}
@@ -2036,6 +2035,11 @@ result_status step_front_run(struct step_driver *driver, bool refresh)
 	driver->expected_count = 0;
 	driver->sequence++;
 	result_status status = OK;
+	/* Start the first gate's drive reads before uploading the step blocks.
+	 * A matching forecast makes this a no-op. */
+	if (!front->stage && front->transfers && driver->engram_step)
+		status = front->program.supply->request(driver, 0,
+							STEP_TABLE_CURRENT);
 	for (uint32_t card = 0; card < wide->card_count && status == OK; card++)
 		status = front_upload(driver, front, card, tables);
 	if (tables && driver->staged_ids)

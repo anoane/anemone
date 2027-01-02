@@ -1804,6 +1804,7 @@ static uint32_t tail_rows_default(const struct engine_option_values *values)
 static void scheduling_defaults(const struct engine_option_values *values,
 				struct engine_scheduling *scheduling)
 {
+	scheduling->front_tables = ds41f_prefill_row_owners != 0;
 	scheduling->tail_applies = tail_program_applies(values);
 	if (scheduling->prefill_tail_rows == MODEL_DEFAULT_AUTO)
 		scheduling->prefill_tail_rows = tail_rows_default(values);

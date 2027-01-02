@@ -14,7 +14,7 @@ struct engram_step;
 MUST_CHECK result_status step_front_transfers_open(struct step_driver *driver,
 						   struct step_front *front);
 void step_front_transfers_close(struct step_driver *driver,
-				struct step_front *front, bool drained);
+				struct step_front *front);
 void step_front_transfers_reset(struct step_front *front);
 
 #define STEP_PAUSE_REGIONS \

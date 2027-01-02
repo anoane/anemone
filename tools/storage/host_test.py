@@ -97,6 +97,26 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(result.stderr.count(expected), 1)
         self.assertNotEqual(result.returncode, 0)  # Tiny invalid pack stops before any backend/card opens.
 
+    def test_staged_report_and_startup(self):
+        path = self.root / 'stages.json'
+        stage = dict(schema=1, enabled=1, pack=dict(header_digest='0000000000000001',
+                     file_byte_count=len(self.data)), copies=[dict(key=self.key)],
+                     tp=dict(readers_per_copy=4, piece_bytes=1 << 24, host_threads=16, split='steal'))
+        for sections, reason in [({}, 'no_sections'), ({'load': {}}, 'load_section_malformed'),
+                                 ({'engram': {'schema': 1}}, 'engram_section_stale_schema'),
+                                 ({'load': stage}, 'copies_unopened')]:
+            manager.atomic_json(path, dict(schema=3, source=str(self.source), **sections))
+            report = subprocess.run([ENGINE, 'storage-report', str(path)], capture_output=True,
+                                    text=True, timeout=20)
+            self.assertEqual(report.returncode, 1)
+            self.assertEqual(json.loads(report.stdout)['reason'], reason)
+        # This source is deliberately short. The pack open fails before any card opens.
+        start = subprocess.run([ENGINE, 'load', '--storage_profile=' + str(path), str(self.source)],
+                               capture_output=True, text=True, timeout=20)
+        self.assertEqual(start.returncode, 1)
+        self.assertNotIn('schema_mismatch', start.stderr)
+        self.assertIn('stage profile', start.stderr)
+
     def test_real_reload_and_no_benchmark(self):
         # Poison executable search. The engine validator cannot spawn a benchmark or helper.
         sentinel = self.root / 'benchmark-was-started'

@@ -6,6 +6,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <linux/magic.h>
+#include <errno.h>
+#include <stddef.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
@@ -3913,13 +3919,25 @@ static bool engram_store_open(char paths[TEST_STEP_COPIES][TEST_PATH_BYTES],
 	return status == STATUS_OK;
 }
 
-/* Step I/O as serving starts it (engram_steps_start): a read's deadline puts its re-reads on every other copy inside
- * half the cards' wait limit (before, the storage limit, 180 s a read against the 10 s a pipeline waits
- * for progress). It holds the step records of two drivers with the deepest pipelines, a serve's and its decode lane's
- * (before v0.0.24-beta one driver's: a pipeline with a lane did not start beside a disk store). With checking hooks, a
- * flight the host refuses (its ring) makes the default fall back to per-row gathers and an explicit
- * --engram_step_io=1 fail, through the real open. */
-static bool engram_steps_start_cases(void)
+/* Deny setup in this child only. A refusal of both methods leaves the
+ * default on per-row reads. An explicit method must fail instead. */
+static bool refuse_setup(unsigned number)
+{
+	struct sock_filter instructions[] = {
+		BPF_STMT(BPF_LD | BPF_W | BPF_ABS,
+			 offsetof(struct seccomp_data, nr)),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, number, 0, 1),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW)
+	};
+	struct sock_fprog filter = { .len = sizeof(instructions) /
+					    sizeof(instructions[0]),
+				     .filter = instructions };
+	return prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0 &&
+	       prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &filter) == 0;
+}
+
+static bool engram_steps_start_cases(bool refuse_both)
 {
 	const pid_t child = fork();
 	if (child == 0) {
@@ -3931,46 +3949,69 @@ static bool engram_steps_start_cases(void)
 		engram_io_threads = 1;
 		engram_io_pin = 0;
 		engram_step_io = 1;
-#if CHECKING_HOOKS_ENABLED
 		engram_step_io_default = true;
-		passed = passed && fault_arm("storage_flight_ring", 1) &&
-			 engram_steps_start_or_fall_back() == STATUS_OK &&
-			 engram_step_io == 0 && engram_steps == NULL &&
-			 fault_disarm() != 0;
-		engram_step_io = 1;
-		engram_step_io_default = false;
-		passed = passed && fault_arm("storage_flight_ring", 1) &&
+		passed = passed && refuse_setup(SYS_io_uring_setup);
+		engram_io_method = 1u;
+		passed = passed &&
 			 engram_steps_start_or_fall_back() ==
 				 STATUS_UNSUPPORTED &&
-			 engram_step_io == 1 && fault_disarm() != 0;
-		engram_steps_close(engram_steps);
-		engram_steps = NULL;
+			 !engram_steps;
+		engram_io_method = 0;
+		if (refuse_both) {
+			engram_step_io_default = false;
+			passed = passed && refuse_setup(SYS_io_setup) &&
+				 engram_steps_start_or_fall_back() ==
+					 STATUS_UNSUPPORTED &&
+				 !engram_steps;
+			engram_step_io_default = true;
+			passed = passed &&
+				 engram_steps_start_or_fall_back() ==
+					 STATUS_OK &&
+				 !engram_steps && !engram_step_io;
+		} else {
+#if CHECKING_HOOKS_ENABLED
+			engram_io_method = STORAGE_FLIGHT_AIO + 1u;
+			passed = passed &&
+				 fault_arm("storage_flight_ring", 1) &&
+				 engram_steps_start_or_fall_back() ==
+					 STATUS_UNSUPPORTED &&
+				 fault_disarm() != 0;
+			engram_io_method = 0;
 #endif
-		passed = passed && engram_steps_start() == STATUS_OK;
-		const uint64_t limit =
-			passed ? storage_flight_read_limit(
-					 engram_steps_flight(engram_steps)) :
-				 UINT64_MAX;
-		passed = passed &&
-			 limit <= CARD_WAIT_LIMIT_NANOSECONDS /
-					  (TEST_STEP_WAIT_SHARE *
-					   ((uint64_t)TEST_STEP_COPIES + 1u)) &&
-			 limit != 0;
-		/* a serve's driver and its decode lane's, each at the deepest pipeline, and no record more */
-		struct engram_step *records[STEP_SERVE_ENGRAM_RECORDS] = {
-			NULL
-		};
-		struct engram_step *beyond = NULL;
-		for (uint32_t record = 0;
-		     record < STEP_SERVE_ENGRAM_RECORDS && passed; record++)
-			passed = engram_step_create(engram_steps,
-						    &records[record]) ==
-				 STATUS_OK;
-		passed = passed && engram_step_create(engram_steps, &beyond) ==
-					   STATUS_BUSY_VALUE;
-		for (uint32_t record = 0; record < STEP_SERVE_ENGRAM_RECORDS;
-		     record++)
-			passed = engram_step_destroy(records[record]) && passed;
+			passed = passed &&
+				 engram_steps_start_or_fall_back() ==
+					 STATUS_OK &&
+				 engram_step_io == 1 && engram_steps;
+			const uint64_t limit =
+				passed ? storage_flight_read_limit(
+						 engram_steps_flight(
+							 engram_steps)) :
+					 UINT64_MAX;
+			passed = passed &&
+				 limit <= CARD_WAIT_LIMIT_NANOSECONDS /
+						  (TEST_STEP_WAIT_SHARE *
+						   ((uint64_t)TEST_STEP_COPIES +
+						    1u)) &&
+				 limit != 0;
+			/* a serve's driver and its decode lane's, each at the deepest pipeline, and no record more */
+			struct engram_step
+				*records[STEP_SERVE_ENGRAM_RECORDS] = { NULL };
+			struct engram_step *beyond = NULL;
+			for (uint32_t record = 0;
+			     record < STEP_BOTH_DRIVERS_ENGRAM_RECORDS &&
+			     passed;
+			     record++)
+				passed = engram_step_create(engram_steps,
+							    &records[record]) ==
+					 STATUS_OK;
+			passed = passed &&
+				 engram_step_create(engram_steps, &beyond) ==
+					 STATUS_BUSY_VALUE;
+			for (uint32_t record = 0;
+			     record < STEP_SERVE_ENGRAM_RECORDS; record++)
+				passed = engram_step_destroy(records[record]) &&
+					 passed;
+		}
 		engram_close(engram);
 		engram_steps_close(engram_steps);
 		engram_disk_close(engram_disk);
@@ -5023,6 +5064,7 @@ static bool focus_knob_case(const char *split, const char *focus,
 		arguments[count++] = tables;
 		arguments[count++] = weights;
 		struct axis_arguments_record expanded = { 0 };
+		parse_given_words(count, arguments);
 		const bool is_taken =
 			axis_expand(count, arguments, &expanded) &&
 			parse_arguments(expanded.count, expanded.values);
@@ -5481,6 +5523,18 @@ static bool focus_knob_cases(void)
 		 focus_knob_case("tp4_fitq2", FITQ2_FOLDER,
 				 "--prefill_row_owners=1",
 				 &ds41f_prefill_row_owners, 1, false) &&
+		 focus_knob_case("tp4_fitq2", FITQ2_FOLDER,
+				 "--prefill_row_owners=1", &engram_io_threads,
+				 ENGRAM_FRONT_IO_THREADS, false) &&
+		 focus_knob_case("tp4_fitq2", FITQ2_FOLDER,
+				 "--engram_io_method=2", &engram_io_method,
+				 STORAGE_FLIGHT_AIO + 1u, false) &&
+		 focus_knob_case("tp4_fitq2", FITQ2_FOLDER,
+				 "--engram_io_method=3", &engram_io_method, 0,
+				 true) &&
+		 focus_knob_case("tp4_fitq2", FITQ2_FOLDER, NULL,
+				 &engram_io_threads,
+				 ENGRAM_STEP_IO_THREADS_DEFAULT, false) &&
 		 focus_knob_case("tp4_fitq2", FITQ2_FOLDER,
 				 "--prefill_row_owners=2",
 				 &ds41f_prefill_row_owners, 0, true) &&
@@ -10184,7 +10238,8 @@ int main(void)
 		 passed;
 	passed = reported(engram_fallback_cases(), "engram fallback cases") &&
 		 passed;
-	passed = reported(engram_steps_start_cases(),
+	passed = reported(engram_steps_start_cases(false) &&
+				  engram_steps_start_cases(true),
 			  "engram steps start cases") &&
 		 passed;
 	passed = reported(sampling_parser_cases(), "sampling parser cases") &&

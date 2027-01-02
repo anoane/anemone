@@ -111,6 +111,14 @@ bool storage_engram_section_read(const char *path,
 					&profile, &section, result.source,
 					reason))
 		return false;
+	uint32_t schema = 0;
+	if (prepare_document_field(&profile, section, "schema", UINT32_MAX,
+				   &schema) &&
+	    schema != STORAGE_ENGRAM_SECTION_SCHEMA) {
+		prepare_document_close(&profile);
+		return storage_profile_reason_set(
+			reason, "engram_section_stale_schema");
+	}
 	const struct json_value shape =
 		prepare_document_member(&profile, section, "shape");
 	const struct json_value step_io =
@@ -139,7 +147,11 @@ bool storage_engram_section_read(const char *path,
 				       ENGRAM_STEP_SPIN_US_MOST,
 				       &result.spin_us) &&
 		prepare_document_field(&profile, step_io, "pin", 1,
-				       &result.pin);
+				       &result.pin) &&
+		prepare_document_field(&profile, step_io, "method",
+				       STORAGE_FLIGHT_METHODS,
+				       &result.method) &&
+		result.method != 0;
 	prepare_document_close(&profile);
 	if (!valid)
 		return storage_profile_reason_set(reason,
@@ -212,4 +224,7 @@ void storage_engram_section_apply(const struct storage_engram_serving *serving,
 	storage_engram_choose(usable ? &section : NULL, serving->ram_percent,
 			      serving->explicit_threads, serving->explicit_spin,
 			      serving->explicit_pin, choice);
+	choice->method_from_profile = usable && !serving->explicit_method;
+	if (choice->method_from_profile)
+		choice->method = section.method;
 }

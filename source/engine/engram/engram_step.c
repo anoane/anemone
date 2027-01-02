@@ -67,7 +67,7 @@ struct planned_block {
 };
 struct engram_step {
 	struct engram_steps *steps;
-	uint32_t base_slot;
+	uint32_t base_slot, lanes;
 	struct planned_block *blocks;
 	uint32_t block_count, *miss_order, miss_count;
 	uint32_t *next_reference, *reference_row;
@@ -336,6 +336,8 @@ void engram_steps_close(struct engram_steps *steps)
 	for (uint32_t index = 0; index < steps->options.steps; index++)
 		if (steps->records[index] != NULL) {
 			(void)pthread_mutex_destroy(
+				&steps->records[index]->failing.lock);
+			(void)pthread_mutex_destroy(
 				&steps->records[index]->fallback_lock);
 			step_free(steps->records[index]);
 		}
@@ -431,6 +433,7 @@ result_status engram_steps_open(struct engram_disk *disk,
 		return STATUS_OUT_OF_MEMORY;
 	}
 	struct storage_flight_options flight = {
+		.method = options->method,
 		.threads_per_copy = options->threads_per_copy,
 		.slots = options->steps * options->slots_per_step +
 			 steps->copy_count,
@@ -513,9 +516,9 @@ static uint64_t wait_limit(const struct engram_steps *steps)
  * time counts that the process runs, and at most a second of each fallback block, whose reads have limits of their
  * own. */
 MUST_CHECK static bool table_drain(struct engram_step *step, uint32_t table,
-				   bool read)
+				   bool read, struct counted_wait *wait)
 {
-	struct counted_wait wait = counted_wait_begun(monotonic_nanoseconds());
+	wait->last = monotonic_nanoseconds();
 	const uint64_t spin = step->steps->options.spin_nanoseconds;
 	const uint64_t limit = FAULT_POINT(engram_step_wait_short) ?
 				       WAIT_SLICE_NANOSECONDS :
@@ -524,8 +527,14 @@ MUST_CHECK static bool table_drain(struct engram_step *step, uint32_t table,
 		step->fallback_bytes + (uint64_t)table * PACK_BLOCK_BYTES;
 	for (;;) {
 		const uint32_t pending = atomic_load(&step->pending[table]);
-		if (pending == 0)
+		if (pending == 0) {
+			(void)counted_wait_look(wait, monotonic_nanoseconds());
 			return true;
+		}
+		const uint64_t waited =
+			counted_wait_look(wait, monotonic_nanoseconds());
+		if (waited >= limit)
+			return false;
 		const uint32_t fallback = fallback_take(step);
 		if (fallback != NONE) {
 			fallback_serve(step, fallback, buffer,
@@ -533,10 +542,6 @@ MUST_CHECK static bool table_drain(struct engram_step *step, uint32_t table,
 						       STATUS_OK);
 			continue;
 		}
-		const uint64_t waited =
-			counted_wait_look(&wait, monotonic_nanoseconds());
-		if (waited >= limit)
-			return false;
 		if (waited < spin) {
 			cpu_relax();
 			continue;
@@ -568,12 +573,20 @@ static void step_free(struct engram_step *step)
  * answers keeps the step allocated, and the caller its destinations (an I/O thread may still write into them). */
 bool engram_step_destroy(struct engram_step *step)
 {
+	return engram_step_destroy_within(step, &(struct counted_wait){ 0 });
+}
+
+bool engram_step_destroy_within(struct engram_step *step,
+				struct counted_wait *wait)
+{
 	if (step == NULL)
 		return true;
+	if (!wait)
+		return false;
 	for (uint32_t table = 0; table < step->steps->description.table_count;
 	     table++)
 		if ((atomic_load(&step->issued) >> table & 1u) != 0 &&
-		    !table_drain(step, table, false)) {
+		    !table_drain(step, table, false, wait)) {
 			LOG_ERROR(
 				"engram step: a read did not return; its records stay allocated");
 			return false;
@@ -603,7 +616,12 @@ result_status engram_step_create(struct engram_steps *steps,
 		return STATUS_OUT_OF_MEMORY;
 	const uint32_t references = steps->references_most;
 	step->steps = steps;
+#if CHECKING_HOOKS_ENABLED
+	/* Exercise the generation rollover on the second issue. */
+	step->stamp = UINT32_MAX - 1u;
+#endif
 	step->base_slot = index * steps->options.slots_per_step;
+	step->lanes = steps->options.slots_per_step;
 	step->dedupe_capacity = 1;
 	while (step->dedupe_capacity < (uint64_t)references * DEDUPE_FACTOR)
 		step->dedupe_capacity <<= 1u;
@@ -648,15 +666,32 @@ result_status engram_step_create(struct engram_steps *steps,
 	return STATUS_OK;
 }
 
+result_status engram_step_create_front(struct engram_steps *steps,
+				       struct engram_step **step_out)
+{
+	const result_status status = engram_step_create(steps, step_out);
+	if (status == STATUS_OK && (*step_out)->lanes > ENGRAM_FRONT_SLOTS)
+		(*step_out)->lanes = ENGRAM_FRONT_SLOTS;
+	return status;
+}
+
 result_status engram_step_wait(struct engram_step *step, uint32_t table)
 {
-	if (step == NULL || table >= step->steps->description.table_count)
+	return engram_step_wait_within(step, table,
+				       &(struct counted_wait){ 0 });
+}
+
+result_status engram_step_wait_within(struct engram_step *step, uint32_t table,
+				      struct counted_wait *wait)
+{
+	if (step == NULL || wait == NULL ||
+	    table >= step->steps->description.table_count)
 		return STATUS_INVALID_ARGUMENT;
 	if ((atomic_load_explicit(&step->issued, memory_order_acquire) >>
 		     table &
 	     1u) == 0)
 		return STATUS_OK;
-	if (!table_drain(step, table, true))
+	if (!table_drain(step, table, true, wait))
 		return STATUS_TIMED_OUT;
 	(void)atomic_fetch_and_explicit(&step->issued, ~(1u << table),
 					memory_order_release);
@@ -806,7 +841,7 @@ static void misses_start(struct engram_steps *steps, struct engram_step *step,
 {
 	uint32_t usable = 0;
 	for (uint32_t offset = 0;
-	     offset < steps->options.slots_per_step &&
+	     usable < step->lanes && offset < steps->options.slots_per_step &&
 	     atomic_load(&step->next_miss) < step->miss_count;
 	     offset++) {
 		const uint32_t slot = step->base_slot + offset;
@@ -839,8 +874,9 @@ engram_step_issue(struct engram_step *step, const uint64_t *row_ids,
 		return STATUS_INVALID_ARGUMENT;
 	for (uint32_t table = 0; table < tables; table++)
 		if ((atomic_load(&step->issued) >> table & 1u) != 0) {
-			/* an earlier use nobody waited for */
-			if (!table_drain(step, table, true))
+			/* Discard a forecast. Join its writers without fetching its missing blocks. */
+			if (!table_drain(step, table, false,
+					 &(struct counted_wait){ 0 }))
 				return STATUS_TIMED_OUT;
 			(void)atomic_fetch_and(&step->issued, ~(1u << table));
 		}
@@ -859,6 +895,11 @@ engram_step_issue(struct engram_step *step, const uint64_t *row_ids,
 	step->failing.wait = (struct counted_wait){ 0 };
 	(void)pthread_mutex_unlock(&step->failing.lock);
 	step->stamp++;
+	if (step->stamp == 0) {
+		memset(step->dedupe_stamps, 0,
+		       step->dedupe_capacity * sizeof(*step->dedupe_stamps));
+		step->stamp = 1;
+	}
 	step->block_count = 0;
 	step->miss_count = 0;
 	atomic_store(&step->fallback_head, NONE);

@@ -166,15 +166,15 @@ uint32_t engram_io;
 uint32_t turbo_nvme_engrams;
 /* step I/O (engram_step.h), the default serving a split whose policy says so (engram_step_io_default) from disk
  * tables: one deduplicated read of a step's blocks at submit, on I/O threads per copy that verify and scatter rows;
- * threads per copy, their busy-poll window, and pinning to the drive's completion CPU (its first I/O queue's vector
- * and that CPU's SMT sibling)
+ * the flight method, threads per copy, their busy-poll window and pinning to the drive's completion CPUs.
  */
 uint32_t engram_step_io;
 /* engram_step_io not given: it is its default (1 serving those splits from the disk store, else 0) */
-bool engram_step_io_default;
+bool engram_step_io_default, engram_front_tables;
 uint32_t engram_io_threads = ENGRAM_STEP_IO_THREADS_DEFAULT;
 uint32_t engram_spin_us = ENGRAM_STEP_SPIN_US_DEFAULT;
-uint32_t engram_io_pin = 1;
+uint32_t engram_io_pin = 1, engram_io_method;
+bool explicit_engram_method;
 /* Step I/O's parameters given as knobs (each wins over the profile's engram section), and the disk store's admitted
  * copies in their order (engram_sources_prepare), which the section must name by their device keys. */
 bool explicit_engram_threads, explicit_engram_spin, explicit_engram_pin;
@@ -1384,6 +1384,9 @@ bool parse_arguments_table(int argument_count, char **arguments, FILE *table)
 		{ "--engram_spin_us=", &engram_spin_us, 0,
 		  ENGRAM_STEP_SPIN_US_MOST, 1,
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
+		{ "--engram_io_method=", &engram_io_method, 0,
+		  STORAGE_FLIGHT_METHODS, 1,
+		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--engram_io_pin=", &engram_io_pin, 0, 1, 1,
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--engram_scan_threads=", &engram_scan_threads, 0,
@@ -2084,6 +2087,9 @@ bool parse_arguments_table(int argument_count, char **arguments, FILE *table)
 		.prefill_decode_share = prefill_decode_share
 	};
 	model_options()->scheduling_defaults(&recipe_values, &scheduling);
+	engram_front_tables = scheduling.front_tables;
+	if (engram_front_tables && !word_given("--engram_io_threads="))
+		engram_io_threads = ENGRAM_FRONT_IO_THREADS;
 	tail_rows_given = prefill_tail_rows != TAIL_ROWS_AUTO;
 	prefill_tail_rows = scheduling.prefill_tail_rows;
 	prefill_decode_rows = scheduling.prefill_decode_rows;

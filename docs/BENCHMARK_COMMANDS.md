@@ -8,6 +8,1541 @@ The cards are counted in PCI order (`CUDA_DEVICE_ORDER=PCI_BUS_ID`): 0, 1, 3 and
 
 Program: v0.0.24-beta, SHA-256 `be38aacd00067341c73c6b437d3ef022b76929eef7100783f1c76de3572f066a`.
 
+## v0.0.28-beta
+
+The program has SHA-256 `7842c432ff3b29b0638603d74ab297eda7b8001c3f5e0596efb51f871d87fe11`. The comparison uses v0.0.27-beta (`fdd7d76c…`).
+The 2.60 map is in `fitq2_260`. Each command below keeps its server's port. The client
+asks for temperature 0. The copies on the second and third drives have the same table offsets.
+The second is a verified replica. The third is a sparse file containing only the header, index
+and host tables, for `--engram_sources` alone.
+
+The one-drive profile is `main.json` and the two-drive profile is `two.json`. Each has a qualified
+load and Engram section for its copies. The Linux AIO runs used a system call filter on the server
+process that returned `EPERM` for `io_uring_setup`. The server chose Linux AIO automatically.
+
+### TP4_FITQ2, row owners, all in RAM, v0.0.27-beta
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --prefill_row_owners=1 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=52207 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=100 \
+    --turbo_load=0 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### TP4_FITQ2, row owners, all in RAM
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --prefill_row_owners=1 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=50475 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=100 \
+    --turbo_load=0 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### TP4_FITQ2, row owners, all in RAM, second visit
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --prefill_row_owners=1 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=51919 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=100 \
+    --turbo_load=0 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### TP4_FITQ2, row owners, all in RAM, v0.0.27-beta, second visit
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --prefill_row_owners=1 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=56689 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=100 \
+    --turbo_load=0 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### TP4_FITQ2, row owners, 14% in RAM, one drive
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --prefill_row_owners=1 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=43869 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=14 \
+    --turbo_load=0 \
+    --engram_sources=/opt/anemone/data_1214/original.anemone \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### TP4_FITQ2, row owners, 14% in RAM, one drive, v0.0.27-beta
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --prefill_row_owners=1 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=56381 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=14 \
+    --turbo_load=0 \
+    --engram_sources=/opt/anemone/data_1214/original.anemone \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### TP4_FITQ2, row owners, none in RAM, one drive
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --prefill_row_owners=1 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=55429 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=0 \
+    --turbo_load=0 \
+    --engram_sources=/opt/anemone/data_1214/original.anemone \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### TP4_FITQ2, row owners, none in RAM, two drives
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --prefill_row_owners=1 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=58103 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=0 \
+    --engram_sources=/opt/anemone/data_1214/original.anemone,/srv/nvme2/anemone_engram_rnd/replicas/f81aecee94fad268.anemone \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### TP4_FITQ2, row owners, 14% in RAM, two drives
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --prefill_row_owners=1 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=47705 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=14 \
+    --engram_sources=/opt/anemone/data_1214/original.anemone,/srv/nvme2/anemone_engram_rnd/replicas/f81aecee94fad268.anemone \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### TP4_FITQ2, row owners, none in RAM, three drives
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --prefill_row_owners=1 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=33975 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=0 \
+    --engram_sources=/opt/anemone/data_1214/original.anemone,/srv/nvme2/anemone_engram_rnd/replicas/f81aecee94fad268.anemone,/srv/nvme3/tables.anemone \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### TP4_FITQ2, row owners, 50% in RAM, one drive
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --prefill_row_owners=1 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=39555 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=50 \
+    --turbo_load=0 \
+    --engram_sources=/opt/anemone/data_1214/original.anemone \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### TP4_FITQ2, row owners, none in RAM, one drive, Linux AIO
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --prefill_row_owners=1 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=43931 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=0 \
+    --turbo_load=0 \
+    --engram_sources=/opt/anemone/data_1214/original.anemone \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### TP4_FITQ2, row owners, 14% in RAM, one drive, Linux AIO
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --prefill_row_owners=1 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=45635 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=14 \
+    --turbo_load=0 \
+    --engram_sources=/opt/anemone/data_1214/original.anemone \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### TP4_FITQ2, row owners, 14% in RAM, two drives, profile
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --prefill_row_owners=1 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=55157 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=/opt/anemone/profiles/two.json \
+    --engram_ram_percent=14 \
+    --engram_sources=/opt/anemone/data_1214/original.anemone,/srv/nvme2/anemone_engram_rnd/replicas/f81aecee94fad268.anemone \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### TP4_FITQ2, all in RAM, v0.0.27-beta
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=32789 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=100 \
+    --turbo_load=0 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### TP4_FITQ2, all in RAM
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=51529 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=100 \
+    --turbo_load=0 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### TP4_FITQ2, all in RAM, second visit
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=41419 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=100 \
+    --turbo_load=0 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### TP4_FITQ2, all in RAM, v0.0.27-beta, second visit
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=43783 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=100 \
+    --turbo_load=0 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### TP4_FITQ2, 14% in RAM, one drive
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=53969 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=14 \
+    --turbo_load=0 \
+    --engram_sources=/opt/anemone/data_1214/original.anemone \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### TP4_FITQ2, row owners, 14% in RAM, one drive, profile
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --prefill_row_owners=1 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=46117 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=/opt/anemone/profiles/main.json \
+    --engram_ram_percent=14 \
+    --turbo_load=0 \
+    --engram_sources=/opt/anemone/data_1214/original.anemone \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### PP4_FITQ2, all in RAM, startup, v0.0.27-beta
+
+```bash
+anemone serve \
+    --placement=pp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --concurrency=balanced \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=42907 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=100 \
+    --turbo_load=0 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### PP5, all in RAM, v0.0.27-beta
+
+```bash
+anemone serve \
+    --placement=pp5 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=45023 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=100 \
+    --turbo_load=0 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### PP5, all in RAM
+
+```bash
+anemone serve \
+    --placement=pp5 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=52967 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=100 \
+    --turbo_load=0 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### PP5, all in RAM, second visit
+
+```bash
+anemone serve \
+    --placement=pp5 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=33695 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=100 \
+    --turbo_load=0 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### PP5, all in RAM, v0.0.27-beta, second visit
+
+```bash
+anemone serve \
+    --placement=pp5 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=52191 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=100 \
+    --turbo_load=0 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### PP4_FITQ2, all in RAM, startup, folders
+
+```bash
+anemone serve \
+    --placement=pp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --concurrency=balanced \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=52975 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=100 \
+    --turbo_load=0 \
+    --model_dir=/opt/anemone/data_1214 \
+    --safetensors_dir=/opt/anemone/data_1214/official
+```
+
+### PP5, none in RAM, one drive
+
+```bash
+anemone serve \
+    --placement=pp5 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=34419 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=0 \
+    --turbo_load=0 \
+    --engram_sources=/opt/anemone/data_1214/original.anemone \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### PP5, 14% in RAM, one drive
+
+```bash
+anemone serve \
+    --placement=pp5 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=37729 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=14 \
+    --turbo_load=0 \
+    --engram_sources=/opt/anemone/data_1214/original.anemone \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### PP5, none in RAM, two drives
+
+```bash
+anemone serve \
+    --placement=pp5 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=47293 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=0 \
+    --engram_sources=/opt/anemone/data_1214/original.anemone,/srv/nvme2/anemone_engram_rnd/replicas/f81aecee94fad268.anemone \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### PP5, 14% in RAM, one drive, four writers, v0.0.27-beta
+
+```bash
+anemone serve \
+    --placement=pp5 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=55605 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=14 \
+    --turbo_load=0 \
+    --engram_sources=/opt/anemone/data_1214/original.anemone \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### PP5, none in RAM, one drive, four writers, v0.0.27-beta
+
+```bash
+anemone serve \
+    --placement=pp5 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=36785 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=0 \
+    --turbo_load=0 \
+    --engram_sources=/opt/anemone/data_1214/original.anemone \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### PP5_FITQ2, all in RAM, startup, 3.25, v0.0.27-beta
+
+```bash
+anemone serve \
+    --placement=pp5_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_325 \
+    --concurrency=balanced \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=47623 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=100 \
+    --turbo_load=0 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### PP5_FITQ2, all in RAM, startup, 3.25, folders
+
+```bash
+anemone serve \
+    --placement=pp5_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_325 \
+    --concurrency=balanced \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=41441 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=100 \
+    --turbo_load=0 \
+    --model_dir=/opt/anemone/data_1214 \
+    --safetensors_dir=/opt/anemone/data_1214/official
+```
+
+### PP5_FITQ2, all in RAM, v0.0.27-beta
+
+```bash
+anemone serve \
+    --placement=pp5_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=56819 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=100 \
+    --turbo_load=0 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### PP5_FITQ2, all in RAM
+
+```bash
+anemone serve \
+    --placement=pp5_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=60377 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=100 \
+    --turbo_load=0 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### PP5_FITQ2, all in RAM, second visit
+
+```bash
+anemone serve \
+    --placement=pp5_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=57065 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=100 \
+    --turbo_load=0 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### PP5_FITQ2, all in RAM, v0.0.27-beta, second visit
+
+```bash
+anemone serve \
+    --placement=pp5_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=42241 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=100 \
+    --turbo_load=0 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### PP5_FITQ2, 14% in RAM, one drive
+
+```bash
+anemone serve \
+    --placement=pp5_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=33783 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=14 \
+    --turbo_load=0 \
+    --engram_sources=/opt/anemone/data_1214/original.anemone \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### PP5_FITQ2, 14% in RAM, one drive, four writers, v0.0.27-beta
+
+```bash
+anemone serve \
+    --placement=pp5_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=34755 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=14 \
+    --turbo_load=0 \
+    --engram_sources=/opt/anemone/data_1214/original.anemone \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### PP5, 14% in RAM, one drive, four writers, v0.0.27-beta, second visit
+
+```bash
+anemone serve \
+    --placement=pp5 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=44117 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=14 \
+    --turbo_load=0 \
+    --engram_sources=/opt/anemone/data_1214/original.anemone \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### TP4_FITQ2, row owners, all in RAM, four writers, v0.0.27-beta
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --prefill_row_owners=1 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=51937 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=100 \
+    --turbo_load=0 \
+    --session_pool=elastic \
+    --session_slots=5 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### TP4_FITQ2, row owners, all in RAM, four writers
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --prefill_row_owners=1 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=49459 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=100 \
+    --turbo_load=0 \
+    --session_pool=elastic \
+    --session_slots=5 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### TP4_FITQ2, row owners, 14% in RAM, one drive, four writers, v0.0.27-beta
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --prefill_row_owners=1 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=48509 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=14 \
+    --turbo_load=0 \
+    --session_pool=elastic \
+    --session_slots=5 \
+    --engram_sources=/opt/anemone/data_1214/original.anemone \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### TP4_FITQ2, row owners, 14% in RAM, one drive, four writers
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --prefill_row_owners=1 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=45377 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=14 \
+    --turbo_load=0 \
+    --session_pool=elastic \
+    --session_slots=5 \
+    --engram_sources=/opt/anemone/data_1214/original.anemone \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### TP4_FITQ2, all in RAM, four writers, v0.0.27-beta
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=35663 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=100 \
+    --turbo_load=0 \
+    --session_pool=elastic \
+    --session_slots=5 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### TP4_FITQ2, all in RAM, four writers
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=46615 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=100 \
+    --turbo_load=0 \
+    --session_pool=elastic \
+    --session_slots=5 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### TP4_FITQ2, 14% in RAM, one drive, four writers, v0.0.27-beta
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=58955 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=14 \
+    --turbo_load=0 \
+    --session_pool=elastic \
+    --session_slots=5 \
+    --engram_sources=/opt/anemone/data_1214/original.anemone \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### TP4_FITQ2, 14% in RAM, one drive, four writers
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=34183 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=14 \
+    --turbo_load=0 \
+    --session_pool=elastic \
+    --session_slots=5 \
+    --engram_sources=/opt/anemone/data_1214/original.anemone \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### PP5, 14% in RAM, one drive, four writers
+
+```bash
+anemone serve \
+    --placement=pp5 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=47245 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=14 \
+    --turbo_load=0 \
+    --engram_sources=/opt/anemone/data_1214/original.anemone \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### PP5, none in RAM, one drive, four writers
+
+```bash
+anemone serve \
+    --placement=pp5 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=41701 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=0 \
+    --turbo_load=0 \
+    --engram_sources=/opt/anemone/data_1214/original.anemone \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### PP4_FITQ2, all in RAM, startup, 3.25, v0.0.27-beta
+
+```bash
+anemone serve \
+    --placement=pp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_325 \
+    --concurrency=single \
+    --wide_rows=2048 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=55851 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=100 \
+    --turbo_load=0 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### PP4_FITQ2, all in RAM, startup, 3.25, folders
+
+```bash
+anemone serve \
+    --placement=pp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_325 \
+    --concurrency=single \
+    --wide_rows=2048 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=52001 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=100 \
+    --turbo_load=0 \
+    --model_dir=/opt/anemone/data_1214 \
+    --safetensors_dir=/opt/anemone/data_1214/official
+```
+
+### TP4_FITQ2, row owners, all in RAM, startup
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --prefill_row_owners=1 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=38941 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=100 \
+    --turbo_load=0 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### TP4_FITQ2, row owners, all in RAM, startup, profile
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --prefill_row_owners=1 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=52197 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=/opt/anemone/profiles/main.json \
+    --engram_ram_percent=100 \
+    --turbo_load=0 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### TP4_FITQ2, row owners, all in RAM, startup, profile, second visit
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --prefill_row_owners=1 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=52713 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=/opt/anemone/profiles/main.json \
+    --engram_ram_percent=100 \
+    --turbo_load=0 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### TP4_FITQ2, row owners, all in RAM, startup, second visit
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --prefill_row_owners=1 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=33171 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=100 \
+    --turbo_load=0 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### TP4_FITQ2, row owners, all in RAM, startup, folders
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --prefill_row_owners=1 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=46217 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=100 \
+    --turbo_load=0 \
+    --model_dir=/opt/anemone/data_1214 \
+    --safetensors_dir=/opt/anemone/data_1214/official
+```
+
+### TP4_FITQ2, row owners, all in RAM, startup, folders, profile
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --prefill_row_owners=1 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=44397 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=/opt/anemone/profiles/main.json \
+    --engram_ram_percent=100 \
+    --turbo_load=0 \
+    --model_dir=/opt/anemone/data_1214 \
+    --safetensors_dir=/opt/anemone/data_1214/official
+```
+
+### TP4_FITQ2, row owners, all in RAM, two drives, startup
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --prefill_row_owners=1 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=38983 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=100 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### TP4_FITQ2, row owners, all in RAM, two drives, startup, profile
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --prefill_row_owners=1 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=48805 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=/opt/anemone/profiles/two.json \
+    --engram_ram_percent=100 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### TP4_FITQ2, all in RAM, startup, 3.25, v0.0.27-beta
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_325 \
+    --concurrency=multiple \
+    --wide_rows=2048 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=56903 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=100 \
+    --turbo_load=0 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### TP4_FITQ2, all in RAM, startup, 3.25, folders
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_325 \
+    --concurrency=multiple \
+    --wide_rows=2048 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=58513 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=100 \
+    --turbo_load=0 \
+    --model_dir=/opt/anemone/data_1214 \
+    --safetensors_dir=/opt/anemone/data_1214/official
+```
+
+### PP5_FITQ2, 14% in RAM, one drive, four writers
+
+```bash
+anemone serve \
+    --placement=pp5_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=40313 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=14 \
+    --turbo_load=0 \
+    --engram_sources=/opt/anemone/data_1214/original.anemone \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### TP4_FITQ2, all in RAM, four writers, second visit
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=33097 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=100 \
+    --turbo_load=0 \
+    --session_pool=elastic \
+    --session_slots=5 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### TP4_FITQ2, all in RAM, four writers, v0.0.27-beta, second visit
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=50857 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=100 \
+    --turbo_load=0 \
+    --session_pool=elastic \
+    --session_slots=5 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### TP4_FITQ2, row owners, 14% in RAM, one drive, writing only
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --prefill_row_owners=1 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=44231 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=14 \
+    --turbo_load=0 \
+    --engram_sources=/opt/anemone/data_1214/original.anemone \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### TP4_FITQ2, row owners, 14% in RAM, one drive, writing only, v0.0.27-beta
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --prefill_row_owners=1 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=57767 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=14 \
+    --turbo_load=0 \
+    --engram_sources=/opt/anemone/data_1214/original.anemone \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### PP5, none in RAM, one drive, four writers, v0.0.27-beta, second visit
+
+```bash
+anemone serve \
+    --placement=pp5 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=48707 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=0 \
+    --turbo_load=0 \
+    --engram_sources=/opt/anemone/data_1214/original.anemone \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+### TP4_FITQ2, row owners, all in RAM, startup, folders, 32 threads and 8 MiB
+
+```bash
+anemone serve \
+    --placement=tp4_fitq2 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    --prefill_row_owners=1 \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=58805 \
+    --metrics=1 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --engram_ram_percent=100 \
+    --turbo_load=0 \
+    --tp_load_host_threads=32 \
+    --load_piece_mib=8 \
+    --model_dir=/opt/anemone/data_1214 \
+    --safetensors_dir=/opt/anemone/data_1214/official
+```
+
 ## v0.0.27-beta
 
 Program: v0.0.27-beta, SHA-256 `fdd7d76cab7ee4c137b211f1e53ac73ed42d3021ecb5a58536d5d3593a9cf424`. The first tokens of TP4_FITQ2, ten prompt lengths, one prompt at a time, nothing reused. Two starts each with the same command.

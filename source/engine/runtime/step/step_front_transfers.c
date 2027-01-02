@@ -2,7 +2,11 @@
 /* Private table uploads for interleaved WIDE fronts. The scheduler may
  * forecast one more contiguous front, but never commits it. A different
  * admission, discontinuity or prefix restore discards the forecast.
- * Ordinary steps and writers do not use these arena ranges or queues. */
+ * Ordinary steps and writers do not use these arena ranges or queues.
+ * Rows from RAM are gathered and uploaded at the request. Rows from a
+ * drive are only asked for there, for all cards at once, each card with a
+ * step record of its own, and uploaded when the front reads the table: the
+ * drives work while the cards do. */
 #include <stdlib.h>
 #include "step_driver.h"
 #include "engine/engram/engram_step.h"
@@ -22,6 +26,8 @@ struct table_copy {
 	uint64_t admission;
 	uint32_t slot, first, count, bank;
 	uint64_t ticket[BANKS][BACKEND_MAXIMUM_CARDS];
+	struct engram_step *step[BACKEND_MAXIMUM_CARDS]; /* tables on a drive */
+	bool reading; /* asked of the drives, not uploaded yet */
 };
 
 struct step_front_transfers {
@@ -38,12 +44,19 @@ void step_front_transfers_reset(struct step_front *front)
 }
 
 void step_front_transfers_close(struct step_driver *driver,
-				struct step_front *front, bool drained)
+				struct step_front *front)
 {
 	struct step_front_transfers *const feeds = front->transfers;
 	if (!feeds)
 		return;
 	const struct backend_operations *ops = driver->backend;
+	bool drained = true;
+	struct counted_wait wait = { 0 };
+	for (uint32_t t = 0; t < TABLES; t++)
+		for (uint32_t r = 0; r < front->program.wide->card_count; r++)
+			if (!engram_step_destroy_within(feeds->copy[t].step[r],
+							&wait))
+				drained = false;
 	for (uint32_t r = 0; r < front->program.wide->card_count; r++)
 		if (feeds->queue[r] &&
 		    !ops->card_close(feeds->queue[r],
@@ -57,10 +70,11 @@ void step_front_transfers_close(struct step_driver *driver,
 }
 
 /* Index into the chronological rows, including the previous front for
- * lookahead. Both the RAM and step-I/O paths gather just this table. */
+ * lookahead. Just this table is gathered, or read into out by step. */
 static MUST_CHECK result_status gather(struct step_driver *driver,
 				       uint32_t table, uint32_t start,
 				       uint32_t card, uint32_t count,
+				       struct engram_step *step,
 				       unsigned char *out)
 {
 	const struct step_front *front = driver->front;
@@ -71,12 +85,10 @@ static MUST_CHECK result_status gather(struct step_driver *driver,
 				 start + card * span +
 					 i * front->program.wide->card_count,
 				 span, driver->row_ids + (uint64_t)i * stride));
-	if (driver->engram_step) {
+	if (step) {
 		unsigned char *dest[ENGRAM_MAXIMUM_TABLES] = { NULL };
 		dest[table] = out;
-		TRY(engram_step_issue(driver->engram_step, driver->row_ids,
-				      count, dest));
-		return engram_step_wait(driver->engram_step, table);
+		return engram_step_issue(step, driver->row_ids, count, dest);
 	}
 	const uint32_t n = driver->rows_per_token;
 	const uint64_t *ids = driver->row_ids + (uint64_t)table * n;
@@ -88,6 +100,49 @@ static MUST_CHECK result_status gather(struct step_driver *driver,
 			driver->engram, table, ids + (uint64_t)i * stride, n,
 			out + (uint64_t)i * n * driver->engram_row_bytes));
 	return STATUS_OK;
+}
+
+/* One card's share of a table, from the bank that is being filled */
+static MUST_CHECK result_status upload(struct step_driver *driver,
+				       uint32_t table, uint32_t card)
+{
+	const struct step_front *const front = driver->front;
+	struct step_front_transfers *const feeds = front->transfers;
+	struct table_copy *const copy = feeds->copy + table;
+	const struct step_front_supply *const supply = front->program.supply;
+	const uint32_t cards = front->program.wide->card_count;
+	const uint64_t size = supply->table_bytes;
+	struct device_card *const queue = feeds->queue[card];
+	TRY(driver->backend->upload_begin(
+		queue, supply->offset[card] + table * size,
+		(unsigned char *)feeds->pinned +
+			((copy->bank * TABLES + table) * cards + card) * size,
+		(uint64_t)(copy->count / cards) * driver->rows_per_token *
+			driver->engram_row_bytes,
+		&copy->ticket[copy->bank][card]));
+	return driver->backend->mark_record(queue, table);
+}
+
+/* The drives' rows of a table, once they are all in place. An error leaves
+ * nothing a later front could take; its next issue drains what is out. */
+static MUST_CHECK result_status land(struct step_driver *driver, uint32_t table)
+{
+	struct table_copy *const copy = driver->front->transfers->copy + table;
+	if (!copy->reading)
+		return STATUS_OK;
+	copy->reading = false;
+	struct counted_wait wait = { 0 };
+	result_status status = STATUS_OK;
+	for (uint32_t r = 0;
+	     r < driver->front->program.wide->card_count && status == STATUS_OK;
+	     r++) {
+		status = engram_step_wait_within(copy->step[r], table, &wait);
+		if (status == STATUS_OK)
+			status = upload(driver, table, r);
+	}
+	if (status != STATUS_OK)
+		copy->count = 0;
+	return status;
 }
 
 static MUST_CHECK result_status issue(struct step_driver *driver,
@@ -104,6 +159,7 @@ static MUST_CHECK result_status issue(struct step_driver *driver,
 	    copy->first == first && copy->slot == row->session_slot)
 		return STATUS_OK;
 	copy->count = 0;
+	copy->reading = false;
 	const uint32_t cards = front->program.wide->card_count;
 	const uint32_t local = count / cards;
 	const uint64_t size = supply->table_bytes;
@@ -114,28 +170,32 @@ static MUST_CHECK result_status issue(struct step_driver *driver,
 	    local * cards != count)
 		return STATUS_INVALID_ARGUMENT;
 	copy->bank = (copy->bank + 1u) % BANKS;
-	for (uint32_t r = 0; r < cards; r++) {
-		struct device_card *const queue = feeds->queue[r];
-		uint64_t *const ticket = &copy->ticket[copy->bank][r];
-		/* Retire only the previous reader of this pinned range. */
-		if (*ticket)
-			TRY(driver->backend->upload_wait(
-				queue, *ticket,
-				driver->wait_limit_nanoseconds));
-		unsigned char *const source =
-			(unsigned char *)feeds->pinned +
-			((copy->bank * TABLES + table) * cards + r) * size;
-		TRY(gather(driver, table, start, r, local, source));
-		TRY(driver->backend->upload_begin(
-			queue, supply->offset[r] + table * size, source, bytes,
-			ticket));
-		TRY(driver->backend->mark_record(queue, table));
-	}
 	copy->admission = front->admission;
 	copy->slot = row->session_slot;
 	copy->first = first;
 	copy->count = count;
-	return STATUS_OK;
+	result_status status = STATUS_OK;
+	for (uint32_t r = 0; r < cards && status == STATUS_OK; r++) {
+		const uint64_t ticket = copy->ticket[copy->bank][r];
+		/* Retire only the previous reader of this pinned range. */
+		if (ticket)
+			status = driver->backend->upload_wait(
+				feeds->queue[r], ticket,
+				driver->wait_limit_nanoseconds);
+		if (status == STATUS_OK)
+			status = gather(
+				driver, table, start, r, local, copy->step[r],
+				(unsigned char *)feeds->pinned +
+					((copy->bank * TABLES + table) * cards +
+					 r) * size);
+		if (status == STATUS_OK && !copy->step[r])
+			status = upload(driver, table, r);
+	}
+	if (status != STATUS_OK)
+		copy->count = 0;
+	else
+		copy->reading = copy->step[0] != NULL;
+	return status;
 }
 
 static MUST_CHECK result_status request(void *context, uint32_t table,
@@ -156,11 +216,12 @@ static MUST_CHECK result_status request(void *context, uint32_t table,
 		  front->count == STEP_FRONT_MOVED_ROWS ?
 			  front->count + STEP_FULL_GRANULE_ROWS :
 			  front->count));
-	if (use == STEP_TABLE_CONSUME)
-		for (uint32_t r = 0; r < front->program.wide->card_count; r++)
-			TRY(driver->backend->mark_follow(
-				driver->cards[r], front->transfers->queue[r],
-				table));
+	if (use != STEP_TABLE_CONSUME)
+		return STATUS_OK;
+	TRY(land(driver, table));
+	for (uint32_t r = 0; r < front->program.wide->card_count; r++)
+		TRY(driver->backend->mark_follow(
+			driver->cards[r], front->transfers->queue[r], table));
 	return STATUS_OK;
 }
 
@@ -189,6 +250,10 @@ result_status step_front_transfers_open(struct step_driver *driver,
 			return STATUS_UNSUPPORTED;
 		TRY(ops->queue_open(driver->cards[r], BACKEND_QUEUE_IMAGES,
 				    &front->transfers->queue[r]));
+		for (uint32_t t = 0; driver->engram_step && t < TABLES; t++)
+			TRY(engram_step_create_front(
+				engram_steps_of(driver->engram),
+				&front->transfers->copy[t].step[r]));
 	}
 	supply->context = driver;
 	supply->request = request;

@@ -84,9 +84,13 @@
 	(64ull << 30u) /* page-locked host experts: a 64 GiB card's worth */
 #define STEP_PIPELINE_MOST 8u /* steps in flight at once */
 /* The Engram step records (engram_step_create) of one driver at most: its own, for steps without a pipeline, and one a
- * slot of its pipeline. A serve's driver and its decode lane's take them from one flight. */
+ * slot of its pipeline. A serve's driver and its decode lane's take them from one flight, and the prompt fronts of four
+ * cards one a card and table. */
 #define STEP_DRIVER_ENGRAM_RECORDS (1u + STEP_PIPELINE_MOST)
-#define STEP_SERVE_ENGRAM_RECORDS (2u * STEP_DRIVER_ENGRAM_RECORDS)
+#define STEP_FRONT_ENGRAM_RECORDS 8u
+#define STEP_BOTH_DRIVERS_ENGRAM_RECORDS (2u * STEP_DRIVER_ENGRAM_RECORDS)
+#define STEP_SERVE_ENGRAM_RECORDS \
+	(STEP_BOTH_DRIVERS_ENGRAM_RECORDS + STEP_FRONT_ENGRAM_RECORDS)
 
 struct step_driver;
 

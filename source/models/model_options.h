@@ -222,7 +222,7 @@ static const unsigned int prefill_decode_default_waiters = 0u;
 struct engine_scheduling {
 	uint32_t prefill_tail_rows, prefill_decode_rows, prefill_decode_rounds,
 		prefill_decode_waiters, prefill_decode_share;
-	bool tail_applies, bounded_batch;
+	bool tail_applies, bounded_batch, front_tables;
 	bool cold_wide_map; /* this default also requires the split's wide map */
 	uint32_t cold_slots; /* fitted sessions required for the cold prompt defaults, or zero */
 };

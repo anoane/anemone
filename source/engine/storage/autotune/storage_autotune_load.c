@@ -1182,6 +1182,13 @@ int storage_autotune_load_cli(int count, char **arguments,
 		 autotune_refused(
 			 "the source path is no UTF-8, so the profile cannot record it",
 			 real_source));
+	struct stat source_status;
+	if (valid && stat(real_source, &source_status) == 0 &&
+	    S_ISDIR(source_status.st_mode))
+		valid = autotune_refused(
+			"give a pack file to --stage=load or serve the folder directly with "
+			"--safetensors_dir or --fitq2_dir",
+			real_source);
 	const int state_length = valid ? snprintf(state_path,
 						  sizeof(state_path), "%s%s",
 						  profile, STATE_SUFFIX) :

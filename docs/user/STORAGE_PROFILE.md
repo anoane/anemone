@@ -50,6 +50,12 @@ host memory with the n-gram and front-end tables, through the loader itself (`tp
 anemone autotune /srv/model.anemone --stage=load --profile=/srv/runtime/storage-profile.json
 ```
 
+**Starting from folders.** The load stage needs a flat pack. A start from `--safetensors_dir` and
+`--fitq2_dir` uses no pack's load section. For TP the host read uses `--tp_load_host_threads` (16 by default)
+and `--load_piece_mib` (16 by default). `--reader_threads_per_copy` is a PP setting. On the 2.60 map the four
+host extents took 16.26 and 16.26 s at the defaults. The fastest pair in a first sweep, 32 threads and 8 MiB,
+took 17.28 and 16.50 s on the repeat. These are direct reads of the host tables alone.
+
 - **Copies.** The copies are the ones serving would read: the source, then the receipted replicas that the replica
   search finds and that open beside it (`replicas_reader_open`). `--replica_external=0|1` is the search's policy.
 - **Parameters.** Two parameters are tuned: the host arena's readers a copy (a cap on the host arena's own reads, 0 =
@@ -134,7 +140,14 @@ the default. The startup line `TP load read: R readers a copy (knob|profile|defa
 applied (`profile = default` when the section's value is the default's), and when the section was not applied, why: `missing`, `not_a_stage_profile`, `no_load_section`,
 `load_section_malformed`, `load_section_candidate`, `load_section_stale_pack`, `load_section_stale_copies` or
 `load_section_stale_shape`.
-Without a profile the TP load reads exactly as before.
+Without a profile the TP load reads exactly as before. With a FITQ 2.0 map over a flat pack, both stages
+use the identity of the pack that supplies the original tables. A map that supplies its own tables
+cannot use the original pack's measurements for them.
+
+Run `anemone storage-report PROFILE` to check the saved sections against the pack and copies a new run
+would find. It names each current section as a candidate or qualified and gives the reason for a stale
+one. A candidate still needs `--qualify`. The start checks each section against the copies it actually
+uses. For example, `--turbo_load=0` can leave a start with fewer copies than the report found.
 
 `--stage=engram` runs the Engram stage alone. It tunes serving's step I/O, the path that reads the n-gram tables'
 blocks from the drives when the Engram fit puts tables on disk (`--engram_step_io`, the default for disk Engram on
@@ -150,30 +163,38 @@ anemone autotune /srv/model.anemone --stage=engram --tokens=/srv/prompt1_ids.u32
 - **The store.** It opens as serving opens it with no RAM share and no cache, so every block is read from a drive:
   the worst case, whose per-read path a store with a RAM share runs for fewer reads. The digest scan it runs at open
   is timed and recorded (`"scan"`).
-- **Parameters.** Three parameters are tuned, each an existing serving knob: the I/O threads a copy
-  (`--engram_io_threads`, 1 to 4), their busy-poll window after the last read (`--engram_spin_us`, 0, 50, 200 or
-  1000 µs) and pinning (`--engram_io_pin`, 0 or 1): 32 arms, serving's default (2, 200 µs, pinned) among them. The RAM
-  share is never tuned: where the tables go is the RAM fit's decision.
-- **The trace.** `--tokens=FILE` (at most 16 files, 1 MiB together) gives real prompts as little-endian uint32 token
-  ids, a case a file; there is no synthetic input. Make them from public prompts with
+- **Methods.** The stage tries io_uring and Linux native AIO. It measures each that opens, 32 settings apiece.
+  With step I/O on, `--engram_io_method=1` requires io_uring and 2 requires AIO. Automatic (0) tries io_uring
+  first, then AIO if setup fails, for instance under a system call filter. If neither opens, serving keeps
+  per-row gathers unless `--engram_step_io=1` was given. `--engram_step_io=0` always reads row by row.
+- **Settings.** Each method runs with 1 to 4 I/O threads a copy (`--engram_io_threads`), a busy-poll window
+  of 0, 50, 200 or 1000 µs (`--engram_spin_us`) and pinning off or on (`--engram_io_pin`). Serving defaults to
+  four threads on TP4_FITQ2 with `--prefill_row_owners=1` and two elsewhere, 200 µs and pinned. The comparison
+  arm is the first available method with two threads, 200 µs and pinning. The fit decides the RAM share.
+- **The trace.** `anemone autotune PACK --stage=engram` alone uses a repeatable sample of 8,192 ids made
+  from letter groups in the command's help. The sample is synthetic. For your prompts give `--tokens=FILE`
+  (at most 16 files, 1 MiB together), one case of little-endian uint32 token ids per file. Make them with
   `tools/models/deepseek_v41_flash/measure/engram_trace tokenize TOKENIZER_TABLES MESSAGES_JSON OUTPUT_U32` (`make -f
   tools/models/deepseek_v41_flash/measure/engram_trace.mk`), for example the prompts of the golden dataset
   ([anoane/anemone-ds41f1017-golden](https://huggingface.co/datasets/anoane/anemone-ds41f1017-golden)), one
   messages file a prompt. The rows come from the pack's hashing constants, as serving computes them. The profile
   records the files' digest, cases, tokens, rows and distinct blocks, never a token.
 - **Points.** Each point opens a flight in the shape of one serving pipeline (9 steps of 1024 slots, serving's read
-  limit), with its I/O threads pinned where serving pins them when the arm pins, and replays the trace at seven levels: D1, D2, D4 and
-  D8 (1, 2, 4 and 8 streams of 8-token decode steps), P1 and P2 (1 and 2 streams of 1024-token prefill chunks) and M
-  (4 decode streams beside a prefill stream, the decode recorded). Every stream replays the trace once from its own
-  first case; a level stops after 4 s. A step records the time to its first table's rows (table 0 is read at layer 1,
-  the wait serving exposes) and to every table's: p50, p99 and p99.9, with the rows a second, the process's cores
-  (CPU over wall), each copy's reads, the flight's counts and each NVMe drive's temperature before and after.
-  - Point k reads the trace moved by k × 7919 whole blocks, so no point reads a block an earlier one read, and the
-    real repeats and spread of the prompts stay.
+  limit). It replays the trace at eight levels. D1, D2, D4 and D8 run 1, 2, 4 and 8 streams of 8-token
+  decode steps. P1 and P2 run 1 and 2 streams of 1,024-token chunks. M records four decode streams beside
+  a prefill stream. F reads an 8,192-row prompt front. Each of four cards takes two stripes of 1,024 rows
+  and a separate record per table. All eight records issue before the first wait, with up to 128 reads
+  outstanding apiece. A short last chunk repeats its own rows to fill the front.
+  Each stream walks the trace once from its own first case, for up to 4 s. The stage records p50, p99 and
+  p99.9 times to the first table (needed at layer 1) and to all tables. It also records rows a second, CPU time
+  over wall time, reads per copy, flight counts and drive temperatures before and after the point.
+  - Point k shifts the trace by k × 7,919 whole blocks to vary which blocks the drive reads while keeping
+    the repeats within the prompt.
   - After its levels every point reads the first steps of each level and a prefill chunk again through the per-row
-    path and compares the rows byte for byte; a difference refuses the run, naming the point, level, table and step.
+    path and compares the rows byte for byte. F checks both ends of each stripe. A difference stops the run
+    and names the point, level, table and step.
 - **Order.** An unmeasured warm-up of the default arm runs before the first point a process measures and again
-  before its first A D D A point. The grid's 32 arms run in an order seeded by the trace. A point with a retired ring,
+  before its first A D D A point. The trace seeds the order of the grid. A point with a retired ring,
   a failed read, a copy left failed or a drive over 75 °C is disturbed and measured again after the grid; an arm
   disturbed twice is left out, and the run is refused when it is the default's. A drive over 75 °C before a point
   ends the run with exit 75.
@@ -181,7 +202,7 @@ anemone autotune /srv/model.anemone --stage=engram --tokens=/srv/prompt1_ids.u32
   time: a disturbed A D D A point is measured again in its slot, the order kept, and when a slot is disturbed twice
   the A D D A ends and the default holds, named in the section (`"adda_disturbed_twice":1`) and on the selection
   line.
-  - An arm's cost is the geometric mean over the seven levels of the first table's p50, each level the mean of the
+  - An arm's cost is the geometric mean over the eight levels of the first table's p50, each level the mean of the
     arm's two A D D A points, so each level counts by its relative change (they range from microseconds to tens of
     milliseconds).
   - The lower cost wins, even inside the noise, unless a level of the challenger is slower than the default's by
@@ -192,22 +213,20 @@ anemone autotune /srv/model.anemone --stage=engram --tokens=/srv/prompt1_ids.u32
 
 Progress is kept in `<profile>.engram-state` after every point. A lease (`--seconds`, 1 to 1650, default 1650) or
 `--points_per_run=N` that ends first exits 75, and the same command resumes; the progress is resumed only for the
-same pack, copies (their device keys in order), trace and flight shape, and is removed once the section is written.
-`--plan` prints the copies, the trace's cases, tokens, rows and distinct blocks, the levels and the points done
-without opening the store, so it reads no table byte. The stage refuses the copy stage's options and the load
-stage's (`--window_gib`) by name, and the retired `--prompt`, and runs only with `--tokens` ("the Engram stage
-replays real prompts"); a `--tokens` file that does not read is refused by its own path, and a host whose io_uring
-refuses the first flight by name ("step I/O cannot start"). The run is a timing measurement: run it while no model
-loads, no GPU job runs and no other copy or tuning reads the drives.
+same pack, ordered copies, trace, available methods and flight shape. The stage removes it after writing the
+section. Older or mismatched state prints `stale or invalid Engram state` and starts a fresh grid.
+`--plan` probes setup without reading the tables. Its `methods` field is 1 for io_uring, 2 for AIO or 3 for both.
+It also reports copies, trace counts, levels, grid size and points done. The stage refuses unreadable token files,
+a host where neither method opens, options of other stages and the retired `--prompt`. Measure on idle drives.
 
-**The engram section.** The stage writes the `"engram"` member of the schema 3 profile, with its own schema 1;
-`"load"` and every other byte of the file stay. A schema 2 profile or another source's is refused by name before any
+**The engram section.** The stage writes the `"engram"` member of the schema 3 profile with its own schema 2.
+The `"load"` member and every other byte stay. A schema 2 profile or another source's is refused by name before any
 point, as for the load stage.
 - The pack's header digest and size; the copies' device keys, paths and filesystems.
-- `"shape"`: the interface (`"uring_step"`), the steps and slots, the read limit, the RAM share (0) and cache (0) it
-  was measured with, the decode and prefill rows and the levels.
+- `"shape"`: the interface (`"flight_step"`), the steps and slots, the read limit, the RAM share (0) and cache (0) it
+  was measured with, the decode, prefill and front sizes, cards, front slots and levels.
 - `"trace"`: its identity, cases, tokens, rows and distinct blocks.
-- `"step_io"`: `threads_per_copy`, `spin_us` and `pin`.
+- `"step_io"` holds `method` (1 or 2), `threads_per_copy`, `spin_us` and `pin`.
 - `"scan"`: the startup digest scan's readers a copy, bytes and time.
 - Every point (warm-ups, grid, re-measures, A D D A) with each level's numbers, cores, per-copy reads, retirements,
   fallbacks, its disturbance and temperatures.
@@ -218,9 +237,8 @@ point, as for the load stage.
 
 The section is a candidate: `"enabled":0,"qualification":"candidate"`. `anemone autotune PACK --stage=engram
 --qualify` enables it once it names this pack, these copies and the flight shape of one of serving's step pipelines
-(9 steps of 1,024 rows; a serve keeps records for two pipelines, and the profile's shape stays that of one). When the default holds,
-enabling it changes nothing; when another arm wins, enable it only after a serving check of that arm (PP5 and
-TP4_PRO with `--engram_ram_percent=0`, every stream identical to all-RAM).
+(9 steps of 1,024 slots). Check the choice on your own workload before enabling it. An enabled profile can
+override the four-thread default. If its method no longer opens, serving tries the other and prints why.
 
 Serving applies an enabled section where step I/O starts, only while tables are read from disk (`--engram_ram_percent`
 below 100, by the knob or the fit) and only while it names this pack, exactly the disk store's copies by their device
@@ -229,7 +247,8 @@ parameter is taken from its knob when one is given, then from the section, then 
 never the section's. The startup line `engram step io: N copies, T threads a copy (knob|profile|profile =
 default|default), spin S us (...), pin P (...), ...` says which applied, and then `engram section applied` or `engram
 section not applied: REASON`, one of `profile_off`, `missing`, `not_a_stage_profile`, `no_engram_section`,
-`engram_section_malformed`, `engram_section_candidate`, `engram_section_stale_pack`, `engram_section_stale_copies` or
+`engram_section_stale_schema` (including earlier sections), `engram_section_malformed`,
+`engram_section_candidate`, `engram_section_stale_pack`, `engram_section_stale_copies` or
 `engram_section_stale_shape`. With every table in RAM no step I/O starts and the section is not read.
 
 The load and Engram stages share only the schema 3 profile's container (a member's splice, the writable check and the
@@ -237,6 +256,31 @@ qualify flip, by the member's name), the pack and copy identity reader and match
 size, the copies' device keys in order: they name the pack and the replicas, and are no tuning parameter,
 measurement or decision), the drives' temperature reader and the clock helpers; each stage's parameters, mechanism,
 measurement, state, the schema of its own fields and its selection are its own.
+
+## N-gram tables on NVMe
+
+Use a flat pack for tables on disk. Set `--engram_ram_percent=0` for all on disk, 100 for all
+in memory, or a percentage between them. To read several drives, give the pack paths in
+`--engram_sources` separated by commas. A start from the two folders alone needs all the tables in RAM.
+
+First token of a cold prompt in ms (tok/s), median of three visits, v0.0.28-beta on 2 January 2027.
+Four CMP 170HX cards, TP4_FITQ2 with the 2.60 map, `--prefill_row_owners=1` and prefix reuse off.
+Writing is one user alone. The third drive holds just the header, index and host tables.
+The Linux AIO rows used a filter that refused io_uring.
+
+| Tables in RAM | NVMe drives | Method | 8,000 | 60,000 | 120,000 | Writing, tok/s |
+| ---: | ---: | --- | ---: | ---: | ---: | ---: |
+| 100% | 0 | — | 1,744 (4,588) | 6,696 (8,961) | 12,845 (9,342) | 183.89 |
+| 50% | 1 | io_uring | 1,928 (4,148) | 6,812 (8,807) | 12,982 (9,244) | 179.62 |
+| 14% | 1 | io_uring | 2,002 (3,997) | 6,955 (8,627) | 13,091 (9,166) | 177.48 |
+| 0% | 1 | io_uring | 2,043 (3,915) | 6,942 (8,643) | 13,139 (9,133) | 177.19 |
+| 14% | 2 | io_uring | 1,916 (4,175) | 6,783 (8,845) | 12,927 (9,283) | 176.50 |
+| 0% | 2 | io_uring | 1,922 (4,163) | 6,821 (8,796) | 12,947 (9,268) | 176.63 |
+| 0% | 3 | io_uring | 1,893 (4,226) | 6,790 (8,837) | 12,904 (9,300) | 176.80 |
+| 14% | 1 | Linux AIO | 2,048 (3,907) | 6,938 (8,648) | 13,130 (9,140) | 177.30 |
+| 0% | 1 | Linux AIO | 2,060 (3,884) | 6,951 (8,632) | 13,142 (9,131) | 177.16 |
+
+[All placements and checks](../VALIDATION.md#v0028-beta).
 
 <a id="the-run-without-stage"></a>
 **The run without --stage.** `anemone autotune PACK` without `--stage` runs the copy, then the load stage, then the
@@ -556,7 +600,7 @@ not contradict each other. A source, `--profile` or `--manifest` path that is no
 UTF-8 refuses autotune before any copy.
 No prompt, request, credential or serial
 is printed. Model-free `anemone storage-device PATH`, `storage-room PATH BYTES`,
-`storage-scan [--replica_external=1]` and `storage-report PROFILE` expose the same
+`storage-scan [--replica_external=1]` and `storage-report PROFILE` for the older schema 2 expose the same
 live policy and saved-profile revalidation without opening a model/CUDA context.
 Report revalidation reads full replica hashes; schedule that I/O appropriately.
 `storage-report PROFILE --metrics=1` emits the bounded info family documented in

@@ -4,7 +4,7 @@
  *   - the A D D A verdict: the lower geometric mean wins inside the noise, a level's loss beyond its own spread blocks
  *     the challenger and names the level, an exact tie goes to fewer cores and then to the default, the spread flag;
  *   - knob over profile over default, a parameter at a time; no section, or every table in RAM, changes nothing;
- *   - the stage's options: the other stages' refused by name, --tokens required, the ranges, before any file opens;
+ *   - the stage's options: the other stages' refused by name, --tokens optional, the ranges, before any file opens;
  *   - the section's read, write, replacement and qualification, every other member of the profile ("load" among
  *     them) kept byte for byte; a schema 2 profile or another source's refused; each stale and malformed reason;
  *   - the schedule (the seeded grid, the disturbed points again, the A D D A) and the state's resume on its identity;
@@ -120,8 +120,8 @@
 #define COMPARE_ROTATION 3u
 #define SEARCH_FOLDER "anemone_engram_rnd"
 #define POINTS_FIRST_RUN 5u
-#define STAGE_POINTS                   \
-	(AUTOTUNE_ENGRAM_GRID_POINTS + \
+#define STAGE_POINTS                 \
+	(AUTOTUNE_ENGRAM_GRID_MOST + \
 	 AUTOTUNE_ENGRAM_ABBA_POINTS) /* a quiet run */
 #define FIRST_TABLE_BLOCK \
 	3u /* the test pack's tables: from block 3, each a run of whole blocks (engram_pack.c) */
@@ -201,7 +201,9 @@ static uint32_t occurrences(const char *text, const char *searched)
 static bool choice_same(const struct storage_engram_choice *first,
 			const struct storage_engram_choice *second)
 {
-	return first->threads_per_copy == second->threads_per_copy &&
+	return first->method == second->method &&
+	       first->method_from_profile == second->method_from_profile &&
+	       first->threads_per_copy == second->threads_per_copy &&
 	       first->spin_us == second->spin_us && first->pin == second->pin &&
 	       first->threads_from_profile == second->threads_from_profile &&
 	       first->spin_from_profile == second->spin_from_profile &&
@@ -277,7 +279,7 @@ static bool section_text(char *output, size_t capacity, uint32_t threads,
 		"\",\"file_byte_count\":%" PRIu64 "},"
 		"\"copies\":[{\"key\":\"%s\",\"path\":\"/x\",\"filesystem\":\"xfs\"}],"
 		"\"shape\":{\"interface\":\"%s\",\"steps\":%u,\"slots\":%u},"
-		"\"step_io\":{\"threads_per_copy\":%u,\"spin_us\":%u,\"pin\":%u}}",
+		"\"step_io\":{\"threads_per_copy\":%u,\"spin_us\":%u,\"pin\":%u,\"method\":2}}",
 		STORAGE_ENGRAM_SECTION_SCHEMA, (uint64_t)FIXTURE_DIGEST,
 		(uint64_t)FIXTURE_FILE_BYTES, key, interface, FIXTURE_STEPS,
 		FIXTURE_SLOTS, threads, spin_us, FIXTURE_PIN);
@@ -333,6 +335,15 @@ static void reason_cases(const char *profile)
 			       strcmp(reason, "engram_section_malformed") == 0,
 		       malformed[index].what);
 	}
+	(void)unlink(profile);
+	static const char old_section[] =
+		"{\"schema\":3,\"source\":\"" FIXTURE_SOURCE
+		"\",\"engram\":{\"schema\":1}}\n";
+	expect(file_write(profile, old_section, sizeof(old_section) - 1u) &&
+		       !storage_engram_section_read(profile, &section,
+						    reason) &&
+		       strcmp(reason, "engram_section_stale_schema") == 0,
+	       "a pre-front section is stale");
 	(void)unlink(profile);
 	static const char no_section[] =
 		"{\"schema\":3,\"source\":\"" FIXTURE_SOURCE "\"" LOAD_MEMBER
@@ -460,7 +471,8 @@ static void serving_cases(const char *folder)
 					     &refusal) == STATUS_OK,
 	       "the serving cases' section is qualified");
 	storage_engram_section_apply(&serving, &choice, reason);
-	expect(reason[0] == '\0' &&
+	expect(reason[0] == '\0' && choice.method == STORAGE_FLIGHT_AIO + 1u &&
+		       choice.method_from_profile &&
 		       choice.threads_per_copy == FIXTURE_THREADS &&
 		       choice.spin_us == FIXTURE_SPIN_US &&
 		       choice.pin == FIXTURE_PIN &&
@@ -523,6 +535,13 @@ static void serving_cases(const char *folder)
 			       !choice.spin_from_profile &&
 			       choice.threads_per_copy == FIXTURE_THREADS &&
 			       choice.pin == FIXTURE_PIN;
+	serving = base;
+	serving.explicit_method = true;
+	choice = knobs;
+	storage_engram_section_apply(&serving, &choice, reason);
+	expect(choice.method == 0 && !choice.method_from_profile &&
+		       choice.threads_from_profile && choice.pin_from_profile,
+	       "explicit automatic selection overrides just the profile method");
 	serving = base;
 	serving.explicit_pin = true;
 	choice = knobs;
@@ -843,10 +862,8 @@ static void option_cases(const char *folder)
 	expect(engram_captured((int)(sizeof(no_tokens) / sizeof(no_tokens[0])),
 			       no_tokens, capture, text,
 			       sizeof(text)) == EXIT_FAILURE &&
-		       strstr(text,
-			      "autotune: refused: the Engram stage replays real prompts: give "
-			      "--tokens=TOKEN_IDS_U32: --tokens") != NULL,
-	       "without --tokens the stage is refused by name: it replays real prompts");
+		       strstr(text, "the pack does not resolve") != NULL,
+	       "without --tokens the stage reaches the pack");
 	char *many[TOKENS_ABOVE_MOST + CLI_FIXED_ARGUMENTS] = { program,
 								command, source,
 								stage };
@@ -933,6 +950,21 @@ static uint32_t point_appended(struct autotune_engram_state *state,
  * twice ends it and holds the default, by name. */
 static void adda_cases(struct autotune_engram_state *state)
 {
+	state_build(state, 0);
+	state->methods = (1u << STORAGE_FLIGHT_URING) |
+			 (1u << STORAGE_FLIGHT_AIO);
+	uint32_t methods[STORAGE_FLIGHT_METHODS] = { 0 };
+	for (uint32_t index = 0; index < AUTOTUNE_ENGRAM_GRID_MOST; index++) {
+		uint32_t kind = 0;
+		(void)point_appended(state, AUTOTUNE_ENGRAM_QUIET, &kind);
+		if (kind == AUTOTUNE_ENGRAM_GRID &&
+		    state->points[index].arm.method < STORAGE_FLIGHT_METHODS)
+			methods[state->points[index].arm.method]++;
+	}
+	expect(methods[STORAGE_FLIGHT_URING] == AUTOTUNE_ENGRAM_GRID_POINTS &&
+		       methods[STORAGE_FLIGHT_AIO] ==
+			       AUTOTUNE_ENGRAM_GRID_POINTS,
+	       "the shuffle measures every setting of both available methods");
 	uint32_t phase = 0, arm = 0;
 	const char *refusal = NULL;
 	struct autotune_engram_selection selection;
@@ -1244,6 +1276,12 @@ static void trace_cases(const char *folder, const struct engram_record *engram)
 	       "a stream from the second case takes it first, each case once, in chunks of at most 1024 tokens");
 	if (opened)
 		autotune_engram_trace_close(&trace);
+	expect(autotune_engram_trace_open(NULL, 0, engram, &trace, &failed) ==
+			       STATUS_OK &&
+		       trace.tokens == AUTOTUNE_ENGRAM_FRONT_ROWS &&
+		       trace.cases == 1u && trace.unique_blocks > 1u,
+	       "the built-in sample fills a front");
+	autotune_engram_trace_close(&trace);
 	const uint32_t outside = OUT_OF_VOCABULARY;
 	const char *const bad_names[] = { paths[0], bad };
 	expect(joined(bad, sizeof(bad), folder, "/bad.u32") &&
@@ -1379,10 +1417,25 @@ static void point_cases(const char *folder, const unsigned char *bytes)
 				point->levels[level].first_p50_ns != 0 &&
 				point->levels[level].all_p50_ns >=
 					point->levels[level].first_p50_ns;
+		const struct autotune_engram_level *front =
+			&point->levels[AUTOTUNE_ENGRAM_LEVELS - 1u];
+		expect(front->steps == TRACE_CASES &&
+			       front->rows ==
+				       (uint64_t)TRACE_CASES *
+					       AUTOTUNE_ENGRAM_FRONT_ROWS,
+		       "a short case fills all eight front records");
 		expect(every && point->disturbance == AUTOTUNE_ENGRAM_QUIET &&
 			       point->answered != 0 &&
 			       point->copy_reads[0] + point->copy_reads[1] != 0,
 		       "a point of serving's default arm reads every level and passes the identity check");
+		point->arm.method = STORAGE_FLIGHT_AIO;
+		expect(autotune_engram_point_measure(
+			       store.disk, &trace, &cli_autotune_context, 0,
+			       true, point) == STATUS_OK &&
+			       front->steps == TRACE_CASES && point->answered &&
+			       point->disturbance == AUTOTUNE_ENGRAM_QUIET,
+		       "Linux AIO reads the same bytes over both copies");
+		point->arm.method = STORAGE_FLIGHT_URING;
 		/* D2 replays the trace once a stream: twice its decode steps */
 		struct autotune_engram_walk walk = { .rows_per_step =
 							     DECODE_ROWS };
@@ -1423,6 +1476,15 @@ static void point_cases(const char *folder, const unsigned char *bytes)
 				       true, point) == STATUS_CORRUPT_PACK &&
 			       fault_disarm() != 0,
 		       "a byte of the step path's rows that differs from the per-row path's refuses the point");
+		memset(point, 0, sizeof(*point));
+		point->arm.threads_per_copy = 1;
+		expect(fault_arm("engram_tune_front_compare", 1) &&
+			       autotune_engram_point_measure(
+				       store.disk, &trace,
+				       &cli_autotune_context, COMPARE_ROTATION,
+				       true, point) == STATUS_CORRUPT_PACK &&
+			       fault_disarm() != 0,
+		       "a wrong byte in the front alone refuses the point");
 #endif
 	}
 	autotune_engram_trace_close(&trace);
@@ -1584,7 +1646,7 @@ static void stage_case(const char *folder, const char *second)
 	expect(status == EXIT_SUCCESS && profiled && access(state, F_OK) != 0 &&
 		       strstr(written, LOAD_MEMBER ",\"engram\":{") != NULL &&
 		       occurrences(written, "\"phase\":\"grid\"") ==
-			       AUTOTUNE_ENGRAM_GRID_POINTS &&
+			       AUTOTUNE_ENGRAM_GRID_MOST &&
 		       occurrences(written, "\"phase\":\"adda\"") ==
 			       AUTOTUNE_ENGRAM_ABBA_POINTS &&
 		       occurrences(written, "\"key\":") == STORE_COPIES &&

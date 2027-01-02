@@ -509,6 +509,10 @@ Use this when changing the planned chunk/tail path; compare cold-prefill and TTF
 
 **When to use it.** For a server whose prompts mostly have more than 8,000 tokens. Prompts of up to 6,381 tokens do not use the larger chunks, and short ones take longer than without the switch, because [`--prefill_pairs`](../../USAGE.md#knob-prefill_pairs) stays off. While another session writes, a prompt is read in ordinary chunks too: a larger chunk that has begun is finished, with the other session's steps between its stages, and the rest of the prompt takes ordinary ones. A prompt whose client leaves in the middle of a larger chunk leaves nothing for a later request to reuse, and its text is read anew; without the switch the part already read can be reused.
 
+**Tables on disk.** The four cards read their own rows together and ask for the next chunk's rows ahead of time.
+This switch sets the default to four I/O threads per copy, even when a start uses ordinary chunks.
+See [how the tables are read](ENGRAM_PLACEMENT.md) for the controls and the fallback when io_uring is refused.
+
 **Memory.** The token embedding moves to page-locked host memory and the cards share the index keys ([`--tp_embedding_in_host`](#knob-tp_embedding_in_host), [`--tp_index_key_shares`](#knob-tp_index_key_shares)), which makes the room for the copies. Where a card still lacks it, the server starts as without the switch. The start's log says `TP prompt fronts ready, 8192 rows in 5 stages` or why they are not. The 3.25 map and the other splits refuse the switch: their cards have no room for the copies. Admission: G0; T.
 
 **Precision class:** same bits. **Four-axis mapping:** none; give it by hand.

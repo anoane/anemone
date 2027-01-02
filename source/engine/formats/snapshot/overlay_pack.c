@@ -484,6 +484,9 @@ MUST_CHECK static result_status pack_fill(struct builder *builder)
 		return STATUS_OUT_OF_MEMORY;
 	pack->matrix_count = base->matrix_count;
 	pack->table_count = base->table_count;
+	/* snapshot_pack_of_file has no memory segments. Its header still names the tables unless replaced. */
+	if (base->memory == NULL && request->table_count == 0)
+		pack->table_source = *header;
 	memcpy(pack->tables, base->tables, sizeof(pack->tables));
 	for (uint32_t table = 0; table < request->table_count; table++) {
 		struct snapshot_table *const added =

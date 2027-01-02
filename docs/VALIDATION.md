@@ -1,6 +1,155 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Validation and evidence boundaries
 
+## v0.0.28-beta
+
+Built on 1 January 2027 and tested on 1 and 2 January. The changes concern reads of the n-gram tables
+from NVMe and the load and Engram sections of the storage profile.
+
+- Build with `make release` for `znver4`. The executable has SHA-256 `7842c432ff3b29b0638603d74ab297eda7b8001c3f5e0596efb51f871d87fe11`.
+  `make header_check`, `make check_generated` and `make release_audit` passed.
+- On four CMP 170HX cards and, for PP5, the RTX PRO 6000, with contexts of 1,048,576 tokens, temperature 0
+  and prefix reuse off. The maps are 2.60 bpw except where marked. The plain PP5 start uses original weights.
+  The text and token counts of each answer were compared with v0.0.27-beta with the tables in RAM on
+  the same placement. The tables below include only runs whose replies matched byte for byte.
+- First token in ms (tok/s) of one cold prompt, three visits a length unless marked. The client asks
+  for 12 tokens, and for 400 on the separate writing test. Each row gives the median of one start.
+  With the tables in RAM the order was old, new, new, old. Row owners means `--prefill_row_owners=1`.
+
+  | Placement | 8,000 | 60,000 | 120,000 | Writing, tok/s |
+  | --- | ---: | ---: | ---: | ---: |
+  | TP4_FITQ2, row owners, all in RAM, v0.0.27-beta | 1,734 (4,613) | 6,666 (9,001) | 12,794 (9,379) | 184.36 |
+  | TP4_FITQ2, row owners, all in RAM | 1,744 (4,588) | 6,696 (8,961) | 12,845 (9,342) | 183.89 |
+  | TP4_FITQ2, row owners, all in RAM, second visit | 1,743 (4,590) | 6,677 (8,985) | 12,843 (9,344) | 183.73 |
+  | TP4_FITQ2, row owners, all in RAM, v0.0.27-beta, second visit | 1,749 (4,575) | 6,688 (8,971) | 12,848 (9,340) | 183.82 |
+  | TP4_FITQ2, row owners, 14% in RAM, one drive | 2,002 (3,997) | 6,955 (8,627) | 13,091 (9,166) | 177.48 |
+  | TP4_FITQ2, row owners, 14% in RAM, one drive, v0.0.27-beta | 2,270 (3,525) | 9,125 (6,575) | 17,678 (6,788) | 177.23 |
+  | TP4_FITQ2, row owners, none in RAM, one drive | 2,043 (3,915) | 6,942 (8,643) | 13,139 (9,133) | 177.19 |
+  | TP4_FITQ2, row owners, none in RAM, two drives | 1,922 (4,163) | 6,821 (8,796) | 12,947 (9,268) | 176.63 |
+  | TP4_FITQ2, row owners, 14% in RAM, two drives | 1,916 (4,175) | 6,783 (8,845) | 12,927 (9,283) | 176.50 |
+  | TP4_FITQ2, row owners, none in RAM, three drives | 1,893 (4,226) | 6,790 (8,837) | 12,904 (9,300) | 176.80 |
+  | TP4_FITQ2, row owners, 50% in RAM, one drive | 1,928 (4,148) | 6,812 (8,807) | 12,982 (9,244) | 179.62 |
+  | TP4_FITQ2, row owners, none in RAM, one drive, Linux AIO | 2,060 (3,884) | 6,951 (8,632) | 13,142 (9,131) | 177.16 |
+  | TP4_FITQ2, row owners, 14% in RAM, one drive, Linux AIO | 2,048 (3,907) | 6,938 (8,648) | 13,130 (9,140) | 177.30 |
+  | TP4_FITQ2, row owners, 14% in RAM, two drives, profile | 1,919 (4,168) | 6,773 (8,859) | 12,935 (9,277) | 176.35 |
+  | TP4_FITQ2, all in RAM, v0.0.27-beta | 1,886 (4,242) | 9,449 (6,350) | 18,519 (6,480) | 184.29 |
+  | TP4_FITQ2, all in RAM | 1,885 (4,243) | 9,483 (6,327) | 18,537 (6,473) | 184.06 |
+  | TP4_FITQ2, all in RAM, second visit | 1,887 (4,240) | 9,487 (6,324) | 18,536 (6,474) | 184.09 |
+  | TP4_FITQ2, all in RAM, v0.0.27-beta, second visit | 1,889 (4,235) | 9,479 (6,330) | 18,545 (6,471) | 183.71 |
+  | TP4_FITQ2, 14% in RAM, one drive | 2,497 (3,204) | 13,701 (4,379) | 26,977 (4,448) | 178.80 |
+  | TP4_FITQ2, row owners, 14% in RAM, one drive, profile | 1,997 (4,007) | 6,918 (8,673) | 13,101 (9,160) | 177.26 |
+  | PP5, all in RAM, v0.0.27-beta | 2,070 (3,866) | 10,230 (5,865) | 20,083 (5,975) | 125.46 |
+  | PP5, all in RAM | 2,088 (3,832) | 10,296 (5,828) | 20,150 (5,955) | 125.39 |
+  | PP5, all in RAM, second visit | 2,090 (3,828) | 10,305 (5,822) | 20,172 (5,949) | 125.25 |
+  | PP5, all in RAM, v0.0.27-beta, second visit | 2,093 (3,822) | 10,308 (5,821) | 20,174 (5,948) | 125.21 |
+  | PP5, none in RAM, one drive | 2,230 (3,588) | 10,386 (5,777) | 20,244 (5,928) | 121.05 |
+  | PP5, 14% in RAM, one drive | 2,216 (3,610) | 10,406 (5,766) | 20,314 (5,907) | 121.07 |
+  | PP5, none in RAM, two drives | 2,160 (3,704) | 10,349 (5,798) | 20,189 (5,944) | 121.61 |
+  | PP5_FITQ2, all in RAM, v0.0.27-beta | 1,793 (4,461) | 10,029 (5,982) | 20,145 (5,957) | 124.03 |
+  | PP5_FITQ2, all in RAM | 1,798 (4,448) | 10,099 (5,941) | 20,180 (5,946) | 124.13 |
+  | PP5_FITQ2, all in RAM, second visit | 1,798 (4,450) | 10,120 (5,929) | 20,186 (5,945) | 124.17 |
+  | PP5_FITQ2, all in RAM, v0.0.27-beta, second visit | 1,797 (4,453) | 10,112 (5,934) | 20,188 (5,944) | 124.04 |
+  | PP5_FITQ2, 14% in RAM, one drive | 1,956 (4,089) | 10,273 (5,841) | 20,273 (5,919) | 119.67 |
+
+- Four writers beside one 60,000-token prompt. The longest gap is between successive pieces of text
+  received by one client. The last column counts gaps that overlap the wait for the first token.
+  TP uses five elastic slots for these runs. With row owners the startup log names the return to
+  ordinary chunks because the larger chunks need four slots. Every writer produced text during the wait.
+
+  | Placement | First token of 60,000 | Longest gap, ms | During the prompt, ms |
+  | --- | ---: | ---: | ---: |
+  | PP5, all in RAM, v0.0.27-beta | 19,741 (3,039) | 60.5 | 60.5 |
+  | PP5, all in RAM | 19,881 (3,018) | 60.0 | 60.0 |
+  | PP5, none in RAM, one drive | 19,320 (3,106) | 67.1 | 67.1 |
+  | PP5, 14% in RAM, one drive | 19,544 (3,070) | 68.8 | 68.8 |
+  | PP5, none in RAM, two drives | 19,752 (3,038) | 64.8 | 64.8 |
+  | PP5, 14% in RAM, one drive, four writers, v0.0.27-beta | 19,144 (3,134) | 66.4 | 66.4 |
+  | PP5, none in RAM, one drive, four writers, v0.0.27-beta | 19,053 (3,149) | 66.2 | 66.2 |
+  | PP5_FITQ2, all in RAM, v0.0.27-beta | 19,702 (3,045) | 58.5 | 58.5 |
+  | PP5_FITQ2, all in RAM | 19,773 (3,034) | 59.6 | 59.6 |
+  | PP5_FITQ2, 14% in RAM, one drive | 19,699 (3,046) | 61.1 | 61.1 |
+  | PP5_FITQ2, 14% in RAM, one drive, four writers, v0.0.27-beta | 19,526 (3,073) | 60.2 | 60.2 |
+  | PP5, 14% in RAM, one drive, four writers, v0.0.27-beta, second visit | 18,974 (3,162) | 66.9 | 66.9 |
+  | TP4_FITQ2, row owners, all in RAM, four writers, v0.0.27-beta | 15,965 (3,758) | 369.8 | 369.8 |
+  | TP4_FITQ2, row owners, all in RAM, four writers | 15,959 (3,760) | 371.3 | 371.3 |
+  | TP4_FITQ2, row owners, 14% in RAM, one drive, four writers, v0.0.27-beta | 22,227 (2,699) | 455.8 | 455.8 |
+  | TP4_FITQ2, row owners, 14% in RAM, one drive, four writers | 20,433 (2,936) | 440.2 | 440.2 |
+  | TP4_FITQ2, all in RAM, four writers, v0.0.27-beta | 15,922 (3,768) | 369.9 | 369.9 |
+  | TP4_FITQ2, all in RAM, four writers | 15,988 (3,753) | 378.4 | 378.4 |
+  | TP4_FITQ2, 14% in RAM, one drive, four writers, v0.0.27-beta | 22,201 (2,703) | 466.2 | 466.2 |
+  | TP4_FITQ2, 14% in RAM, one drive, four writers | 22,218 (2,701) | 457.9 | 457.9 |
+  | PP5, 14% in RAM, one drive, four writers | 19,026 (3,154) | 70.4 | 70.4 |
+  | PP5, none in RAM, one drive, four writers | 19,008 (3,156) | 70.7 | 70.7 |
+  | PP5_FITQ2, 14% in RAM, one drive, four writers | 19,170 (3,130) | 59.4 | 59.4 |
+  | TP4_FITQ2, all in RAM, four writers, second visit | 15,942 (3,764) | 371.1 | 371.1 |
+  | TP4_FITQ2, all in RAM, four writers, v0.0.27-beta, second visit | 16,025 (3,744) | 378.1 | 378.1 |
+  | PP5, none in RAM, one drive, four writers, v0.0.27-beta, second visit | 18,641 (3,219) | 95.8 | 95.8 |
+
+  The longest gap grew in some comparisons. For example, on PP5 with 14% in memory, starting
+  the writers just after the warm-up gave 70.37 ms against 66.89 ms with v0.0.27-beta.
+  No read missed its deadline in either run.
+
+- A first repeat with 14% in RAM, three starts a version and four rounds a start, gave a mean longest gap of 69.85 ms against
+  67.43 ms with v0.0.27-beta, and over rounds that met its rule for a slowdown (p = 0.014). So few starts cannot tell a version from a start.
+- We then repeated the PP5 comparison with more starts, the same warm-up and four writers beside a 60,000-token
+  prompt. Each start ran three rounds. We counted a gap on any of the four streams if the gap
+  overlapped the wait for first text. We averaged each statistic over the three rounds and then
+  over starts. The table gives gaps in ms and prompt times in ms (tok/s). All replies matched
+  the earlier in-memory reference byte for byte. All starts kept six sessions of 1,048,576 tokens.
+  We reused the [PP5 commands](BENCHMARK_COMMANDS.md#v0028-beta) with fresh ports.
+  The rebuilt v0.0.27-beta executable had the same SHA-256 as the installed copy.
+
+  | In RAM | Version | Starts | Longest | 99% | 99.9% | Mean | First token of 60,000 |
+  | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+  | 14% | v0.0.27-beta | 9 | 67.919 | 55.717 | 63.273 | 19.172 | 19,212 (3,123) |
+  | 14% | v0.0.27-beta rebuilt | 9 | 67.966 | 55.976 | 63.381 | 19.201 | 19,256 (3,116) |
+  | 14% | v0.0.28-beta | 9 | 67.887 | 55.922 | 63.479 | 19.223 | 19,274 (3,113) |
+  | 100% | v0.0.27-beta | 6 | 59.953 | 52.186 | 56.518 | 18.653 | 19,745 (3,039) |
+  | 100% | v0.0.28-beta | 6 | 59.292 | 52.226 | 56.427 | 18.665 | 19,744 (3,039) |
+
+  We counted a slowdown if either the longest gap or the 99th percentile had a higher mean
+  with p < 0.05. We set the rule before the repeat. Each exact one-sided permutation test
+  reassigned whole starts between two builds. The table gives p against the installed
+  v0.0.27-beta.
+
+  | In RAM | Comparison | Longest | 99% |
+  | --- | --- | ---: | ---: |
+  | 14% | v0.0.27-beta rebuilt | 0.4713 | 0.0727 |
+  | 14% | v0.0.28-beta | 0.5223 | 0.1272 |
+  | 100% | v0.0.28-beta | 0.7673 | 0.4221 |
+
+  Neither setting met the rule for a slowdown. With 14% in RAM and one drive, the change in
+  each measure was smaller than the difference between the two runs of the same v0.0.27-beta
+  executable. The three builds had the same mean position in the order. The installed copy
+  went first in three of the four groups of starts. We kept every start.
+
+- From launching the server to the first piece of text of an eight-token prompt, 2.60 map with row owners.
+  The one-drive order was default, profile, profile, default. The other rows have one start per entry.
+  The folders keep their defaults and name the mismatch with the pack's profile.
+
+  | Start, seconds | Default | With profile |
+  | --- | ---: | ---: |
+  | Pack, one drive | 48.53 and 48.51 | 48.16 and 47.90 |
+  | Pack, two drives | 48.03 | 47.62 |
+  | Folders | 48.22 | 48.52 |
+
+- Autotune measured 78 load points on one drive and 78 on two. The load stage chose no reader cap
+  and 8 MiB on one drive, with a 7.49% margin and 27.22% spread. On two it kept the default 16 MiB.
+  The Engram stage measured 32 settings each of io_uring and Linux native AIO and four comparison points
+  per run. Its built-in sample selected four unpinned io_uring threads per copy and a 200 µs spin.
+  The geometric mean cost across the eight levels fell from 9.925 to 4.389 ms on one drive and from 5.856 to 3.152 ms on two.
+  A separate prompt of 7,996 ids selected 50 µs on one drive, with a spread of 20.77%.
+  The copy stage wrote and verified all 517,258,440,704 bytes. Resume after an interrupt, qualification,
+  stale profiles and the run without `--stage` were checked.
+- Host tests passed in release, profile, thread-checker, debug with the address and undefined-behaviour
+  checkers and plain debug, 257 programs each, and 176 without models. Three replica fixtures and the
+  storage manager tests used a private scratch directory name.
+- The other parts of `make check` passed, including lint, cppcheck, clang-tidy, layering, Python tests,
+  the second model and the self-test of the GPU checks. Python skipped the external conformance vectors,
+  a separate replica fixture and two checks that need the official client library.
+- These tests did not run `make card_tests`, compare rows of logits or repeat the quality sets.
+  [Server commands](BENCHMARK_COMMANDS.md#v0028-beta).
+
 ## v0.0.27-beta
 
 Built and tested on 1 January 2027. The changes concern prompts on TP4_FITQ2; the other placements run the code of v0.0.26-beta.

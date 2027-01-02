@@ -62,7 +62,7 @@ or writes the operator's own. The suite also passes without one: `anemone
 autotune` names a missing default profile (no `XDG_CONFIG_HOME` or `HOME`) and its
 own option refusals first, where v0.0.3-alpha printed the usage alone and a case of
 `replica_prepare_test` failed under `env -i`.
-The SHA256 of the `v0.0.27-beta` executable is in [VALIDATION.md](docs/VALIDATION.md).
+The SHA256 of the `v0.0.28-beta` executable is in [VALIDATION.md](docs/VALIDATION.md).
 The `v0.0.24-beta` tag marks the published source snapshot. Its build inputs are
 those of the release source named above, which is not in the
 published repository; [VALIDATION.md](docs/VALIDATION.md) gives the scope. Since that source the published

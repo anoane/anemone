@@ -339,7 +339,8 @@ int main(int argument_count, char **arguments)
 						copy < copies ?
 					storage_flight_queue_cpu(
 						engram_disk_reader(disk), copy,
-						thread) :
+						thread,
+						options.threads_per_copy) :
 					STORAGE_FLIGHT_CPU_FREE;
 	status = status == STATUS_OK ?
 			 engram_steps_open(disk, &options, &steps) :

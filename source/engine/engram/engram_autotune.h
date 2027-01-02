@@ -11,7 +11,7 @@
 
 #include "engine/storage/profile/storage_profile.h"
 #include "engine/storage/autotune/storage_autotune.h"
-#include "engram_disk.h"
+#include "engine/storage/io/storage_flight.h"
 #include "common/status.h"
 #include "engram.h"
 #include "engine/storage/storage_seam.h"
@@ -27,14 +27,17 @@ int storage_autotune_engram_cli(int count, char **arguments,
 				const struct storage_autotune_context *autotune);
 #define AUTOTUNE_ENGRAM_TRACES_MOST \
 	16u /* --tokens files: the stage's own most */
-#define AUTOTUNE_ENGRAM_LEVELS 7u /* D1, D2, D4, D8, P1, P2, M */
+#define AUTOTUNE_ENGRAM_LEVELS 8u /* D1, D2, D4, D8, P1, P2, M, F */
+#define AUTOTUNE_ENGRAM_FRONT_ROWS 8192u
 #define AUTOTUNE_ENGRAM_ABBA_POINTS 4u
 /* one lease bound for the Engram stage: its default is its most */
 #define AUTOTUNE_ENGRAM_SECONDS_MOST AUTOTUNE_SECONDS_DEFAULT
 #define AUTOTUNE_ENGRAM_GRID_POINTS \
 	32u /* threads 1-4 x spin 0, 50, 200, 1000 us x pin 0, 1 */
+#define AUTOTUNE_ENGRAM_GRID_MOST \
+	(STORAGE_FLIGHT_METHODS * AUTOTUNE_ENGRAM_GRID_POINTS)
 #define AUTOTUNE_ENGRAM_POINTS_MOST \
-	(2u * AUTOTUNE_ENGRAM_GRID_POINTS + 2u * AUTOTUNE_ENGRAM_ABBA_POINTS)
+	(2u * AUTOTUNE_ENGRAM_GRID_MOST + 2u * AUTOTUNE_ENGRAM_ABBA_POINTS)
 #define AUTOTUNE_ENGRAM_WARMUP_SIDES \
 	2u /* before grid and re-measured points, before the A D D A */
 #define AUTOTUNE_ENGRAM_SPREAD_BOUND \
@@ -64,7 +67,7 @@ void autotune_engram_verdict(const double first_ns[AUTOTUNE_ENGRAM_ABBA_POINTS *
 						   AUTOTUNE_ENGRAM_LEVELS],
 			     const double cores[AUTOTUNE_ENGRAM_ABBA_POINTS],
 			     struct autotune_engram_verdict *verdict);
-/* The trace: real prompts as token ids (--tokens files, little-endian uint32, a case each), their row ids from the
+/* With no paths use the sample. The trace holds token ids (little-endian uint32, one case per file), rows from the
  * pack's hashing constants ([token][table][rows a token], engram_row_ids_entry's order, every case from its own start),
  * the distinct (table, block) pairs they read, and the identity of the files (the SHA-256 of their SHA-256s in
  * order). No token is recorded anywhere else. A refusal names the file at fault: *failed is its index (count when
@@ -95,7 +98,7 @@ uint64_t autotune_engram_rotated(uint64_t row_id, uint64_t shift_blocks,
 				 uint64_t row_count);
 /* One arm of the grid, by its index: threads a copy, the completion spin window, pinning. */
 struct autotune_engram_arm {
-	uint32_t threads_per_copy, spin_us, pin;
+	uint32_t threads_per_copy, spin_us, pin, method;
 };
 void autotune_engram_arm_of(uint32_t arm_index,
 			    struct autotune_engram_arm *arm);
@@ -142,6 +145,7 @@ MUST_CHECK result_status autotune_engram_point_measure(
  * point. */
 struct autotune_engram_state {
 	uint32_t schema, copy_count, steps, slots, point_count, warmup_count;
+	uint32_t methods; /* one bit per available flight method */
 	char pack_identity[SHA256_HEX_BYTES], trace_identity[SHA256_HEX_BYTES];
 	char keys[STORAGE_MAXIMUM_COPIES][SHA256_HEX_BYTES];
 	uint64_t file_byte_count, seed;

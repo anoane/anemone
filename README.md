@@ -1,6 +1,8 @@
-# Anemone v0.0.27-beta
+# Anemone v0.0.28-beta
 
 SPDX-License-Identifier: AGPL-3.0-or-later
+
+With row owners, TP4_FITQ2 now [reads n-gram tables ahead on NVMe](docs/user/STORAGE_PROFILE.md#n-gram-tables-on-nvme).
 
 TP4_FITQ2 reads short prompts sooner than v0.0.26-beta, and with [one new switch](docs/models/deepseek_v41_flash/SERVING.md#knob-prefill_row_owners) long ones too: 60,000 tokens with the 2.60 map
 in 6,478 ms (9,262 tok/s) in place of 9,496 ms (6,319 tok/s). The answers are the same in every bit. Everything else is as fast as v0.0.24-beta, whose figures this
@@ -247,8 +249,9 @@ The commands assume `anemone` is on your path. Replace `/srv/model.anemone` with
    anemone autotune /srv/model.anemone --stage=load --profile=/srv/runtime/storage-profile.json --qualify
    ```
 4. **Tune the Engram step I/O (optional).** It matters only when the Engram fit puts tables on disk. The Engram
-   stage replays real prompts through serving's step I/O on these copies and writes a candidate section into the
-   profile. To make the token files, use a messages file for each prompt, for example from the
+   stage measures the available read methods on these copies, including full 8,192-row fronts, and writes a
+   candidate section. Run `anemone autotune PACK --stage=engram` for the built-in sample. To use your own
+   prompts, make a token file from each messages file, for example from the
    [1214 golden dataset](https://huggingface.co/datasets/anoane/anemone-ds41f1214-golden).
    ```sh
    make -f tools/models/deepseek_v41_flash/measure/engram_trace.mk

@@ -51,6 +51,7 @@
 #include "cli_golden_capture.h"
 
 #include "cli_state.h"
+#include "cli_autotune.h"
 
 static bool explicit_tp_reads_per_copy, explicit_load_piece;
 static const char *tuned_paths[STORAGE_MAXIMUM_COPIES];
@@ -72,13 +73,18 @@ static const char *turbo_copy_paths[STORAGE_MAXIMUM_COPIES];
 void load_section_apply(void)
 {
 	struct storage_load_section section;
+	const struct pack_header *const header = table_source_header();
+	const char *const *paths = copy_paths;
+	const uint32_t count = header == pack_header_of(pack) ?
+				       copy_count :
+				       fitq2_original_paths(&paths);
 	char reason[STORAGE_PROFILE_REASON_BYTES] = "profile_off";
 	bool usable = storage_profile_resolved[0] != '\0' &&
 		      storage_load_section_read(storage_profile_resolved,
 						&section, reason) &&
 		      storage_load_section_matches(
-			      &section, pack_header_of(pack), copy_paths,
-			      copy_count, replica_external != 0,
+			      &section, header, paths, count,
+			      replica_external != 0,
 			      tp_load_host_threads != 0 ? tp_load_host_threads :
 							  tp_load_threads,
 			      tp_load_copy_split, reason) &&
@@ -217,6 +223,71 @@ bool turbo_load_copies(const struct pack_header *header)
 	return true;
 }
 
+/* Startup identifies the container only. Each stage checks its own member against the actual start later.
+ * The report checks every member present against the copies a new autotune would find, without measuring. */
+bool stage_profile_open(const char *path, int *report_exit)
+{
+	struct prepare_document document;
+	if (!prepare_document_open(path, &document))
+		return false;
+	uint32_t schema = 0;
+	const bool staged = prepare_document_field(&document, document.root,
+						   "schema", UINT32_MAX,
+						   &schema) &&
+			    schema == STORAGE_PROFILE_STAGES_SCHEMA;
+	if (staged && report_exit != NULL) {
+		char source[REPLICA_PATH_CAPACITY],
+			reason[STORAGE_PROFILE_REASON_BYTES] = "no_sections";
+		const bool named =
+			prepare_document_text(&document,
+					      prepare_document_member(
+						      &document, document.root,
+						      "source"),
+					      source, sizeof(source)) &&
+			source[0] == '/';
+		bool valid = named, any = false;
+		for (size_t index = 0; named && index < CLI_AUTOTUNE_STAGES;
+		     index++) {
+			const struct storage_autotune_stage *const stage =
+				&cli_autotune_stages[index];
+			const struct json_value member =
+				prepare_document_member(
+					&document, document.root, stage->name);
+			if (member.text == NULL)
+				continue;
+			any = true;
+			uint32_t enabled = 0;
+			char why[STORAGE_PROFILE_REASON_BYTES] = "";
+			const bool current =
+				stage->current(source, path, false,
+					       &cli_autotune_context, why);
+			const bool qualified =
+				prepare_document_field(&document, member,
+						       "enabled", 1,
+						       &enabled) &&
+				enabled != 0;
+			(void)fprintf(stderr, "storage: %s section: %s\n",
+				      stage->name,
+				      !current	? why :
+				      qualified ? "qualified" :
+						  "candidate");
+			if (valid && !current)
+				(void)snprintf(reason, sizeof(reason), "%s",
+					       why);
+			valid = valid && current;
+		}
+		valid = valid && any;
+		(void)printf("{\"valid\":%s,\"schema\":%u,\"reason\":\"%s\"}\n",
+			     valid ? "true" : "false", schema,
+			     !named ? "invalid_source" :
+			     valid  ? "current" :
+				      reason);
+		*report_exit = valid ? EXIT_SUCCESS : EXIT_FAILURE;
+	}
+	prepare_document_close(&document);
+	return staged;
+}
+
 /* Profile preparation runs once before model loading; it never tunes or changes the machine. */
 void storage_profile_apply(int argument_count, char **arguments)
 {
@@ -239,6 +310,10 @@ void storage_profile_apply(int argument_count, char **arguments)
 			explicit_engram_spin ||
 			strncmp(arguments[index], "--engram_spin_us=",
 				strlen("--engram_spin_us=")) == 0;
+		explicit_engram_method =
+			explicit_engram_method ||
+			strncmp(arguments[index], "--engram_io_method=",
+				strlen("--engram_io_method=")) == 0;
 		explicit_engram_pin = explicit_engram_pin ||
 				      strncmp(arguments[index],
 					      "--engram_io_pin=",
@@ -290,6 +365,14 @@ void storage_profile_apply(int argument_count, char **arguments)
 	if (!storage_profile_read(path, &storage_engram_member,
 				  &tuned_engram_legacy, &tuned_storage,
 				  reason)) {
+		if (strcmp(reason, "schema_mismatch") == 0 &&
+		    stage_profile_open(path, NULL)) {
+			storage_profile_is_valid = true;
+			(void)fputs(
+				"storage profile: stage profile, each section checked when used\n",
+				stderr);
+			return;
+		}
 		(void)fprintf(stderr, "storage profile: fallback %s\n", reason);
 		return;
 	}

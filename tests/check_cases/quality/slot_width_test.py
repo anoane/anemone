@@ -82,6 +82,8 @@ KINDS = {
 # The image decoders' field widths and table indices and the experts' packed scale codes have local meanings. Keep generic
 # names such as width, type and form scoped to their files. The lexical matcher includes the closing ] of the cache array.
 FILE_SHIFTS = {
+    # One bit per available read method. The method count sets the upper bound of the mask.
+    'source/engine/engram/engram_autotune.c': {'method', 'STORAGE_FLIGHT_AIO', 'STORAGE_FLIGHT_METHODS'},
     # the looks' field in the word of a due line, a fixed width
     'source/engine/backend/call_watch.c': {'DUE_LOOKS_BITS'},
     # A pipeline's downloaded round table uses the drafting turn, below SHARED_STEP_MOST_USERS (4),

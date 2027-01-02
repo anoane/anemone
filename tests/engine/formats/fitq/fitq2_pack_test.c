@@ -401,6 +401,9 @@ static void read_checked(const unsigned char *base_bytes, bool last_is_kept)
 	       "every matrix of the experts not kept from the container");
 	if (status != STATUS_OK)
 		return;
+	expect(memcmp(&pack->table_source, pack_header_of(request.base),
+		      sizeof(pack->table_source)) == 0,
+	       "the host tables still name the original pack for both storage stages");
 	unsigned char *const whole = malloc((size_t)pack->byte_count);
 	storage_snapshot_use(pack, folder);
 	expect(whole != NULL &&

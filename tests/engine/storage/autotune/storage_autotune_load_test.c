@@ -534,6 +534,20 @@ static void option_cases(const char *folder)
 			       NULL &&
 		       strstr(text, "refused") == NULL,
 	       "--stage=load --help without --profile= prints the usage alone and exits 0");
+	char directory[PATH_MAX], profile[PATH_MAX], plan[] = "--plan";
+	char *folder_run[] = {
+		program, command, directory, stage, plan, profile
+	};
+	expect(joined(directory, sizeof(directory), folder, "/") &&
+		       joined(profile, sizeof(profile),
+			      "--profile=", directory) &&
+		       autotune_captured((int)(sizeof(folder_run) /
+					       sizeof(folder_run[0])),
+					 folder_run, capture, text,
+					 sizeof(text)) == EXIT_FAILURE &&
+		       strstr(text, "give a pack file") != NULL &&
+		       strstr(text, "--safetensors_dir") != NULL,
+	       "the load stage tells a folder user how to start");
 }
 
 static bool section_text(char *output, size_t capacity, uint32_t readers,

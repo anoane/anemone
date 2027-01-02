@@ -784,7 +784,7 @@ int storage_autotune_cli(int count, char **arguments,
 			"[--copy_workers=1..32 (24)] [--copy_hash_pairs=0|1 (1)]\n"
 			"       anemone autotune PACK --stage=copy [the same options without --tokens and --retune]\n"
 			"       anemone autotune PACK --stage=load [--help: the load stage's own options]\n"
-			"       anemone autotune PACK --stage=engram --tokens=TOKEN_IDS_U32 "
+			"       anemone autotune PACK --stage=engram [--tokens=TOKEN_IDS_U32] "
 			"[--help: the Engram stage's own options]\n"
 			"Without --stage: the copy, then the load stage, then the Engram stage (skipped without "
 			"--tokens); a stage whose section names this pack and these copies is skipped unless "

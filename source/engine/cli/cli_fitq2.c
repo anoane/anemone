@@ -87,6 +87,15 @@ uint32_t fitq2_original_paths(const char *const **paths_out)
 	return original_count;
 }
 
+/* The stages tune the pack that supplies the host tables. The combined pack has its own size and digest. */
+const struct pack_header *table_source_header(void)
+{
+	return fitq2_source != NULL &&
+			       fitq2_source->table_source.file_byte_count != 0 ?
+		       &fitq2_source->table_source :
+		       pack_header_of(pack);
+}
+
 /* The layers whose on-demand units the choice names, as ranges. */
 static void layers_write(const struct pack_record *base,
 			 const bool *unit_is_original, bool original,

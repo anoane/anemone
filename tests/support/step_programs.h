@@ -216,23 +216,27 @@ static struct step_driver *driver_of(const struct fixture *fixture,
 	return driver;
 }
 
+/* The bytes of a table's row in the test pack. */
+static const unsigned char *engram_pack_row(uint32_t table, uint64_t row_id)
+{
+	const struct pack_extent *const extents =
+		(const void *)(engram_pack + PACK_BLOCK_BYTES);
+	return engram_pack + extents[table + 1u].byte_offset +
+	       row_id / ENGRAM_ROWS_PER_BLOCK * PACK_BLOCK_BYTES +
+	       row_id % ENGRAM_ROWS_PER_BLOCK * ENGRAM_ROW_BYTES;
+}
+
 /* The n-gram rows of a step's row r as card holds them, against the engram's ids and the tables' bytes. */
 static bool engram_rows_hold(const struct step_row_record *row,
 			     uint32_t row_index)
 {
 	uint64_t row_ids[TABLES] = { 0 };
-	const struct pack_extent *const extents =
-		(const void *)(engram_pack + PACK_BLOCK_BYTES);
 	bool holds = engram_row_ids_entry(engram, history[row->session_slot],
 					  NULL, (uint64_t)row->position,
 					  row_ids) == STATUS_OK;
 	for (uint32_t table = 0; table < TABLES && holds; table++) {
 		const unsigned char *const expected =
-			engram_pack + extents[table + 1u].byte_offset +
-			row_ids[table] / ENGRAM_ROWS_PER_BLOCK *
-				PACK_BLOCK_BYTES +
-			row_ids[table] % ENGRAM_ROWS_PER_BLOCK *
-				ENGRAM_ROW_BYTES;
+			engram_pack_row(table, row_ids[table]);
 		/* card 0 reads both tables (k = table), card 2 table 1 (k = 0) */
 		holds = memcmp(arena_of(0) + ENGRAM_OFFSET +
 				       ((size_t)table * LIMIT_ROWS +

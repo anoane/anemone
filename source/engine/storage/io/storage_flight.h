@@ -4,12 +4,13 @@
  *
  * Contract:
  *   - storage_flight_open starts threads_per_copy threads for every copy of the reader, each pinned to a CPU the caller
- *     names (or left free) and each owning one io_uring of that copy only: one submitter, its task work deferred to
- *     its own waits where the kernel has that. The copy's descriptor and the flight's block arena are registered with
+ *     names (or left free) and each owning one io_uring or Linux AIO context of that copy only.
+ *     On io_uring one submitter defers task work to its own waits where the kernel allows.
+ *     The copy's descriptor and the flight's block arena are registered with
  *     the ring where the kernel allows it; a ring that refuses either (a locked-memory limit) reads with the plain
  *     descriptor and addresses instead. A ring the kernel refuses with the setup flags is set up again with fewer;
  *     one it refuses entirely fails the open. storage_flight_plain_rings counts the rings set up without the arena
- *     registered.
+ *     registered. Linux AIO submits batches of IOCB_CMD_PREAD and takes completions with io_getevents.
  *   - A read is one block (PACK_BLOCK_BYTES) at a logical pack offset, from a copy the caller picks, into a slot of
  *     the flight's page-locked arena that storage_flight_slot names. storage_flight_submit hands reads to the copy's
  *     threads and returns at once; the thread that completes a read calls the caller's completion with it there.
@@ -59,6 +60,11 @@
 #define STORAGE_FLIGHT_AGE_FIRST_NANOSECONDS \
 	1024ull /* bucket b counts ages below this times 2^b (the last, any age above) */
 
+enum storage_flight_method {
+	STORAGE_FLIGHT_URING,
+	STORAGE_FLIGHT_AIO,
+	STORAGE_FLIGHT_METHODS
+};
 struct storage_flight;
 struct storage_flight_read {
 	uint64_t offset; /* logical pack offset of the block */
@@ -69,6 +75,7 @@ struct storage_flight_read {
 typedef void (*storage_flight_completion)(void *context,
 					  struct storage_flight_read *read);
 struct storage_flight_options {
+	enum storage_flight_method method;
 	uint32_t threads_per_copy;
 	uint32_t slots; /* blocks of the arena: reads in flight at once, over every copy */
 	uint32_t ring_entries; /* per thread */
@@ -126,9 +133,10 @@ void storage_flight_counts(const struct storage_flight *flight,
 uint64_t storage_flight_age_quantile(const struct storage_flight_counts *counts,
 				     uint64_t parts, uint64_t part);
 /* Where a copy's thread is best pinned: thread 0 on the CPU that completes the drive's first I/O queue (its
- * interrupt vector's effective CPU), thread 1 on that CPU's SMT sibling, any other thread (or a copy on no NVMe
- * drive, or a figure that cannot be read) STORAGE_FLIGHT_CPU_FREE. Reads /sys and /proc only. */
+ * interrupt vector's effective CPU), thread 1 on its SMT sibling. With more than two workers use successive
+ * I/O queues instead. Missing or disallowed CPUs leave the thread free. Reads /sys and /proc only. */
 int32_t storage_flight_queue_cpu(const struct storage_reader *reader,
-				 uint32_t copy, uint32_t thread);
+				 uint32_t copy, uint32_t thread,
+				 uint32_t threads);
 
 #endif

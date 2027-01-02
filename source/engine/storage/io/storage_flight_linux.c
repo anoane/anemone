@@ -1,12 +1,12 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * storage_flight_linux.c: storage_flight.h on Linux io_uring, raw system calls only.
+ * storage_flight_linux.c: storage_flight.h on Linux io_uring and native AIO, raw system calls only.
  *
  * Each thread owns one ring of one copy (registered where the kernel allows: the copy's descriptor, the whole arena as
  * fixed buffers) and an inbox the submitters fill under a mutex. Its loop: move the inbox into the submission queue,
  * submit what the queue holds, reap and call the completion, check every read's own deadline (by the time the thread
  * ran: a process that was stopped goes on where it was, common/counted_wait.h), then spin for the
- * arm's window and sleep in io_uring_enter (or on the inbox futex when nothing is in flight) for a slice. A read's
+ * arm's window and sleep in io_uring_enter, io_getevents or on the idle inbox futex for a slice. A read's
  * user data is its slot; flight->slot_reads[slot] names the read while it flies. A retired ring's thread completes
  * what it held, keeps the ring open (the kernel may still write into the quarantined slots) and parks until it is
  * reinstated with a fresh ring or the flight closes. Running or parked, it reaps its retired rings: a late completion
@@ -17,6 +17,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <linux/aio_abi.h>
 #include <linux/futex.h>
 #include <linux/io_uring.h>
 #include <linux/time_types.h>
@@ -58,7 +59,7 @@
 	8192u /* a line of /proc/interrupts on a host of a few hundred CPUs */
 #define DECIMAL_BASE 10
 #define NVME_PREFIX "nvme"
-#define FIRST_QUEUE_SUFFIX "q1" /* nvmeXq0 is the admin queue */
+#define PAIRED_THREADS 2u
 #define SIBLING_FIELDS 2
 #define AGE_SCAN_NANOSECONDS \
 	1000000ull /* a thread looks for a read past its deadline this often, busy or not */
@@ -87,6 +88,7 @@ static const uint32_t setup_flag_sets[SETUP_FLAG_SETS] = {
 };
 
 struct flight_ring {
+	aio_context_t aio;
 	int descriptor;
 	uint32_t flags, entries, completion_entries;
 	bool fixed_file,
@@ -120,6 +122,8 @@ struct flight_thread {
 	struct retired_ring graveyard
 		[STORAGE_FLIGHT_RETIRED_RINGS_MOST]; /* a live ring has a place left here for its retirement */
 	uint32_t graveyard_count, ring_serial;
+	struct iocb *batch[SUBMIT_BATCH_MOST];
+	uint32_t queued;
 	bool *unsent; /* scratch of thread_retire: slots whose submission entries the kernel never took */
 	uint64_t last_grave_scan_ns;
 	/* counts this thread alone writes (relaxed: storage_flight_counts reads them at any time) */
@@ -129,8 +133,9 @@ struct flight_thread {
 		reinstatements;
 	int file; /* the copy's descriptor */
 	pthread_mutex_t lock;
-	uint32_t *inbox, inbox_head,
-		inbox_tail; /* slots, flight->slots of room */
+	uint32_t *inbox;
+	/* The number of slots includes the probes and need not divide 2^32. */
+	uint64_t inbox_head, inbox_tail;
 	_Atomic uint32_t signal, ready, reinstate;
 	/* this thread's slots in flight (flying[position[slot]] == slot) and when each was given to the ring; only this
 	 * thread reads or writes them */
@@ -145,6 +150,7 @@ struct storage_flight {
 	storage_flight_completion completion;
 	void *context;
 	unsigned char *arena;
+	struct iocb *requests; /* native AIO only, one control block per slot */
 	uint64_t arena_bytes;
 	uint32_t slots, copy_count, threads_per_copy;
 	uint64_t spin_nanoseconds;
@@ -215,6 +221,9 @@ static long ring_enter(const struct flight_ring *ring, unsigned to_submit,
 
 static void ring_close(struct flight_ring *ring)
 {
+	/* io_destroy(2) can block if a read is outstanding. Only empty rings come here. */
+	if (ring->aio && syscall(SYS_io_destroy, ring->aio) != 0)
+		LOG_WARNING_ENTRY("storage flight: io_destroy failed");
 	if (ring->sqe_memory != NULL && ring->sqe_memory != MAP_FAILED)
 		(void)munmap(ring->sqe_memory, ring->sqe_bytes);
 	if (ring->ring_memory != NULL && ring->ring_memory != MAP_FAILED)
@@ -236,6 +245,22 @@ MUST_CHECK static result_status ring_open(struct flight_thread *self,
 	ring->descriptor = RING_INVALID;
 	if (FAULT_POINT(storage_flight_ring))
 		return STATUS_UNSUPPORTED;
+	if (flight->requests) {
+		/* io_setup(2), io_submit(2), io_getevents(2). Probe both operations
+		 * before accepting any buffer, including under syscall filters. */
+		if (syscall(SYS_io_setup, entries, &ring->aio) != 0)
+			return STATUS_UNSUPPORTED;
+		struct io_event event;
+		struct timespec timeout = { 0 };
+		if (syscall(SYS_io_submit, ring->aio, 0, self->batch) != 0 ||
+		    syscall(SYS_io_getevents, ring->aio, 0, 1, &event,
+			    &timeout) != 0) {
+			ring_close(ring);
+			return STATUS_UNSUPPORTED;
+		}
+		ring->completion_entries = entries;
+		return STATUS_OK;
+	}
 	for (uint32_t set = 0; set < SETUP_FLAG_SETS && ring->descriptor < 0;
 	     set++) {
 		memset(&parameters, 0, sizeof(parameters));
@@ -244,7 +269,8 @@ MUST_CHECK static result_status ring_open(struct flight_thread *self,
 			(int)syscall(__NR_io_uring_setup, entries, &parameters);
 	}
 	if (ring->descriptor < 0 ||
-	    (parameters.features & IORING_FEAT_SINGLE_MMAP) == 0)
+	    (parameters.features & IORING_FEAT_SINGLE_MMAP) == 0 ||
+	    ring_enter(ring, 0, 0, 0, NULL, 0) < 0)
 		return STATUS_UNSUPPORTED;
 	ring->flags = parameters.flags;
 	const size_t submission_bytes =
@@ -375,9 +401,12 @@ static bool thread_submit(struct flight_thread *self, uint64_t ran)
 	}
 	if (atomic_load_explicit(&self->signal, memory_order_acquire) != 0) {
 		(void)pthread_mutex_lock(&self->lock);
-		const unsigned head =
-			__atomic_load_n(ring->sq_head, __ATOMIC_ACQUIRE);
-		uint32_t room = ring->entries - (ring->local_tail - head);
+		uint32_t room = SUBMIT_BATCH_MOST - self->queued;
+		if (!ring->aio) {
+			const unsigned head = __atomic_load_n(ring->sq_head,
+							      __ATOMIC_ACQUIRE);
+			room = ring->entries - (ring->local_tail - head);
+		}
 		const uint32_t completions =
 			ring->completion_entries - self->in_flight;
 		room = room < completions ? room : completions;
@@ -399,6 +428,24 @@ static bool thread_submit(struct flight_thread *self, uint64_t ran)
 			}
 			if (FAULT_POINT(storage_flight_hold)) {
 				added++; /* flying, never submitted: only its deadline ends it */
+				continue;
+			}
+			late = late || FAULT_POINT(storage_flight_late);
+			if (ring->aio) {
+				struct iocb *const request =
+					&flight->requests[slot];
+				*request = (struct iocb){
+					.aio_data = slot,
+					.aio_lio_opcode = IOCB_CMD_PREAD,
+					.aio_fildes = (uint32_t)self->file,
+					.aio_buf = (uint64_t)(uintptr_t)
+						storage_flight_slot(flight,
+								    slot),
+					.aio_nbytes = PACK_BLOCK_BYTES,
+					.aio_offset = (int64_t)physical
+				};
+				self->batch[self->queued++] = request;
+				added++;
 				continue;
 			}
 			const unsigned index = ring->local_tail &
@@ -425,26 +472,44 @@ static bool thread_submit(struct flight_thread *self, uint64_t ran)
 				ring->sq_array[index] = index;
 			ring->local_tail++;
 			added++;
-			late = late || FAULT_POINT(storage_flight_late);
 		}
 		if (self->inbox_head == self->inbox_tail)
 			atomic_store_explicit(&self->signal, 0,
 					      memory_order_release);
 		(void)pthread_mutex_unlock(&self->lock);
 	}
-	__atomic_store_n(ring->sq_tail, ring->local_tail, __ATOMIC_RELEASE);
-	const unsigned unsent =
-		ring->local_tail -
-		__atomic_load_n(ring->sq_head, __ATOMIC_ACQUIRE);
+	unsigned unsent = self->queued;
+	if (!ring->aio) {
+		__atomic_store_n(ring->sq_tail, ring->local_tail,
+				 __ATOMIC_RELEASE);
+		unsent = ring->local_tail -
+			 __atomic_load_n(ring->sq_head, __ATOMIC_ACQUIRE);
+	}
 	long sent = 0;
 	if (unsent != 0) {
 		if (FAULT_POINT(storage_flight_enter_busy)) {
 			sent = -1;
 			errno = EAGAIN;
+		} else if (ring->aio) {
+			/* Exercise the same pending suffix as an io_submit that takes only the first read. */
+			if (unsent > 1u && FAULT_POINT(storage_flight_partial))
+				unsent = 1u;
+			sent = syscall(SYS_io_submit, ring->aio, unsent,
+				       self->batch);
+			if (sent > 0) {
+				self->queued -= (uint32_t)sent;
+				if (self->queued)
+					memmove((void *)self->batch,
+						(const void *)(self->batch +
+							       sent),
+						(size_t)self->queued *
+							sizeof(*self->batch));
+			}
 		} else {
 			sent = ring_enter(ring, unsent, 0, 0, NULL, 0);
 		}
-		if (sent < 0 && errno != EAGAIN && errno != EBUSY)
+		if (sent < 0 && errno != EAGAIN && errno != EBUSY &&
+		    errno != EINTR)
 			ring_retiring(self, false);
 	}
 	/* as past its deadline, while the kernel serves the read */
@@ -483,25 +548,66 @@ static void age_count(struct flight_thread *self, uint64_t age)
 				      memory_order_relaxed);
 }
 
-static uint32_t thread_reap(struct flight_thread *self)
+/* io_getevents(2) consumes the returned events. io_uring exposes them
+ * directly and consumes one at a time as the head advances. */
+struct completions {
+	struct io_event events[SUBMIT_BATCH_MOST];
+	unsigned head, tail;
+};
+static bool completions_take(struct flight_ring *ring,
+			     struct completions *batch, bool wait)
+{
+	if (ring->aio) {
+		struct timespec timeout = {
+			.tv_nsec = wait ? (long)WAIT_SLICE_NANOSECONDS : 0
+		};
+		const long count = syscall(SYS_io_getevents, ring->aio,
+					   wait ? 1 : 0, SUBMIT_BATCH_MOST,
+					   batch->events, &timeout);
+		batch->head = 0;
+		batch->tail = count > 0 ? (unsigned)count : 0;
+		return count >= 0 || errno == EINTR;
+	}
+	if ((ring->flags &
+	     (IORING_SETUP_DEFER_TASKRUN | IORING_SETUP_COOP_TASKRUN)) != 0)
+		(void)ring_enter(ring, 0, 0, IORING_ENTER_GETEVENTS, NULL, 0);
+	batch->head = *ring->cq_head;
+	batch->tail = __atomic_load_n(ring->cq_tail, __ATOMIC_ACQUIRE);
+	return true;
+}
+
+static uint64_t completion_next(struct flight_ring *ring,
+				struct completions *batch, int64_t *result)
+{
+	const unsigned head = batch->head++;
+	if (ring->aio) {
+		*result = batch->events[head].res;
+		return batch->events[head].data;
+	}
+	const struct io_uring_cqe *const entry =
+		&ring->cqes[head & *ring->cq_mask];
+	const uint64_t slot = entry->user_data;
+	*result = entry->res;
+	__atomic_store_n(ring->cq_head, batch->head, __ATOMIC_RELEASE);
+	return slot;
+}
+
+static uint32_t thread_reap(struct flight_thread *self, bool wait)
 {
 	struct flight_ring *const ring = &self->ring;
 	struct storage_flight *const flight = self->flight;
-	if ((ring->flags &
-	     (IORING_SETUP_DEFER_TASKRUN | IORING_SETUP_COOP_TASKRUN)) != 0 &&
-	    self->in_flight != 0)
-		(void)ring_enter(ring, 0, 0, IORING_ENTER_GETEVENTS, NULL, 0);
-	unsigned head = *ring->cq_head;
-	const unsigned tail = __atomic_load_n(ring->cq_tail, __ATOMIC_ACQUIRE);
-	const uint64_t ran = head != tail ? thread_ran(self) : 0u;
+	if (!self->in_flight || atomic_load(&self->retired))
+		return 0;
+	struct completions batch;
+	if (!completions_take(ring, &batch, wait)) {
+		ring_retiring(self, false);
+		return 0;
+	}
+	const uint64_t ran = batch.head != batch.tail ? thread_ran(self) : 0u;
 	uint32_t reaped = 0;
-	while (head != tail && !atomic_load(&self->retired)) {
-		const struct io_uring_cqe *const entry =
-			&ring->cqes[head & *ring->cq_mask];
-		head++;
-		const uint64_t slot = entry->user_data;
-		const int result = entry->res;
-		__atomic_store_n(ring->cq_head, head, __ATOMIC_RELEASE);
+	while (batch.head != batch.tail && !atomic_load(&self->retired)) {
+		int64_t result = 0;
+		const uint64_t slot = completion_next(ring, &batch, &result);
 		if (slot >= flight->slots || flight->slot_reads[slot] == NULL ||
 		    self->in_flight == 0 ||
 		    self->flying[self->position[slot]] != slot) {
@@ -559,6 +665,9 @@ static void thread_retire(struct flight_thread *self)
 	(void)pthread_mutex_lock(&self->lock);
 	atomic_store(&self->retired, true);
 	(void)pthread_mutex_unlock(&self->lock);
+	for (uint32_t index = 0; index < self->queued; index++)
+		self->unsent[self->batch[index]->aio_data] = true;
+	self->queued = 0;
 	if (ring->descriptor >= 0)
 		for (unsigned entry =
 			     __atomic_load_n(ring->sq_head, __ATOMIC_ACQUIRE);
@@ -629,19 +738,12 @@ static void thread_graves(struct flight_thread *self, uint64_t now)
 		struct flight_ring *const ring = &grave->ring;
 		const uint64_t tag = owner_tag(self, grave->serial);
 		if (grave->trusted && grave->owed != 0) {
-			if ((ring->flags & (IORING_SETUP_DEFER_TASKRUN |
-					    IORING_SETUP_COOP_TASKRUN)) != 0)
-				(void)ring_enter(ring, 0, 0,
-						 IORING_ENTER_GETEVENTS, NULL,
-						 0);
-			unsigned head = *ring->cq_head;
-			const unsigned tail = __atomic_load_n(ring->cq_tail,
-							      __ATOMIC_ACQUIRE);
-			while (head != tail && grave->trusted) {
+			struct completions batch;
+			grave->trusted = completions_take(ring, &batch, false);
+			while (grave->trusted && batch.head != batch.tail) {
+				int64_t result = 0;
 				const uint64_t slot =
-					ring->cqes[head & *ring->cq_mask]
-						.user_data;
-				head++;
+					completion_next(ring, &batch, &result);
 				if (slot < flight->slots && grave->owed != 0 &&
 				    __atomic_load_n(&flight->quarantined[slot],
 						    __ATOMIC_ACQUIRE) &&
@@ -655,7 +757,6 @@ static void thread_graves(struct flight_thread *self, uint64_t now)
 					grave->trusted = false;
 				}
 			}
-			__atomic_store_n(ring->cq_head, head, __ATOMIC_RELEASE);
 		}
 		if (grave->owed == 0) {
 			ring_close(ring);
@@ -729,7 +830,7 @@ static void *flight_thread_run(void *argument)
 		const uint64_t ran = counted_wait_look_within(
 			&self->ran, now, TURN_NANOSECONDS_MOST);
 		const bool submitted = thread_submit(self, ran);
-		const uint32_t reaped = thread_reap(self);
+		const uint32_t reaped = thread_reap(self, false);
 		thread_deadlines(self, ran);
 		thread_graves(self, now);
 		if (submitted || reaped != 0) {
@@ -744,6 +845,11 @@ static void *flight_thread_run(void *argument)
 			continue;
 		}
 		if (self->in_flight != 0) {
+			if (self->ring.aio) {
+				if (thread_reap(self, true))
+					last_work = now;
+				continue;
+			}
 			struct __kernel_timespec timeout = {
 				.tv_sec = 0,
 				.tv_nsec = (long long)WAIT_SLICE_NANOSECONDS
@@ -958,7 +1064,7 @@ void storage_flight_close(struct storage_flight *flight)
 				&flight->threads[copy][index];
 			if (!self->started)
 				continue;
-			if (self->ring.descriptor >= 0)
+			if (self->ring.descriptor >= 0 || self->ring.aio)
 				ring_close(&self->ring);
 			for (uint32_t grave = 0; grave < self->graveyard_count;
 			     grave++)
@@ -988,8 +1094,9 @@ result_status storage_flight_open(const struct storage_reader *reader,
 {
 	struct storage_description description;
 	if (reader == NULL || options == NULL || completion == NULL ||
-	    flight_out == NULL || options->slots == 0 ||
-	    options->threads_per_copy == 0 ||
+	    flight_out == NULL ||
+	    (unsigned)options->method >= STORAGE_FLIGHT_METHODS ||
+	    options->slots == 0 || options->threads_per_copy == 0 ||
 	    options->threads_per_copy > STORAGE_FLIGHT_THREADS_PER_COPY_MOST ||
 	    storage_direct.reader_describe(reader, &description) != STATUS_OK ||
 	    description.copy_count == 0 ||
@@ -1011,9 +1118,16 @@ result_status storage_flight_open(const struct storage_reader *reader,
 	flight->read_limit_ns = options->read_limit_nanoseconds != 0 ?
 					options->read_limit_nanoseconds :
 					READ_LIMIT_NANOSECONDS;
-	flight->arena_bytes = ((uint64_t)options->slots * PACK_BLOCK_BYTES +
-			       HUGE_PAGE_BYTES - 1u) /
-			      HUGE_PAGE_BYTES * HUGE_PAGE_BYTES;
+	/* An outstanding control block lives exactly as long as its slot,
+	 * including when the ring is still owed a completion at close. */
+	const uint64_t data_bytes = (uint64_t)options->slots * PACK_BLOCK_BYTES;
+	const uint64_t control_bytes =
+		options->method == STORAGE_FLIGHT_AIO ?
+			(uint64_t)options->slots * sizeof(struct iocb) :
+			0;
+	flight->arena_bytes =
+		(data_bytes + control_bytes + HUGE_PAGE_BYTES - 1u) /
+		HUGE_PAGE_BYTES * HUGE_PAGE_BYTES;
 	flight->arena = mmap(NULL, flight->arena_bytes, PROT_READ | PROT_WRITE,
 			     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	flight->slot_reads = (struct storage_flight_read **)calloc(
@@ -1034,6 +1148,10 @@ result_status storage_flight_open(const struct storage_reader *reader,
 		(void)madvise(flight->arena, flight->arena_bytes,
 			      MADV_HUGEPAGE);
 		memset(flight->arena, 0, flight->arena_bytes);
+		if (control_bytes)
+			flight->requests =
+				(void *)((unsigned char *)flight->arena +
+					 data_bytes);
 		if (mlock(flight->arena, flight->arena_bytes) != 0)
 			LOG_WARNING_ENTRY(
 				"storage flight: the block arena is not page-locked");
@@ -1192,11 +1310,13 @@ static int32_t vector_number(const char *name)
 }
 
 int32_t storage_flight_queue_cpu(const struct storage_reader *reader,
-				 uint32_t copy, uint32_t thread)
+				 uint32_t copy, uint32_t thread,
+				 uint32_t threads)
 {
 	struct stat file;
 	const int descriptor = storage_direct_descriptor(reader, copy);
-	if (thread > 1u || descriptor < 0 || fstat(descriptor, &file) != 0)
+	if (thread >= threads || descriptor < 0 ||
+	    fstat(descriptor, &file) != 0)
 		return STORAGE_FLIGHT_CPU_FREE;
 	char path[PATH_MAX], resolved[PATH_MAX], vector[PATH_MAX];
 	(void)snprintf(path, sizeof(path), "/sys/dev/block/%u:%u",
@@ -1217,16 +1337,26 @@ int32_t storage_flight_queue_cpu(const struct storage_reader *reader,
 			NULL;
 	if (namespace == NULL)
 		return STORAGE_FLIGHT_CPU_FREE;
-	(void)snprintf(vector, sizeof(vector), "%.*s%s",
-		       (int)(namespace - name), name, FIRST_QUEUE_SUFFIX);
+	/* Queue zero is administrative. With more than two workers, spreading
+	 * them across queues avoids making an SMT pair the slowest readers. */
+	const bool paired = threads <= PAIRED_THREADS;
+	const uint32_t queue = paired ? 1u : thread + 1u;
+	if (snprintf(vector, sizeof(vector), "%.*sq%u", (int)(namespace - name),
+		     name, queue) >= (int)sizeof(vector))
+		return STORAGE_FLIGHT_CPU_FREE;
 	const int32_t number = vector_number(vector);
 	if (number < 0)
 		return STORAGE_FLIGHT_CPU_FREE;
 	(void)snprintf(path, sizeof(path),
 		       "/proc/irq/%d/effective_affinity_list", number);
 	const int32_t cpu = first_number(path);
-	if (thread == 0 || cpu < 0)
-		return cpu;
+	cpu_set_t allowed;
+	if (cpu < 0 || sched_getaffinity(0, sizeof(allowed), &allowed) != 0)
+		return STORAGE_FLIGHT_CPU_FREE;
+	if (!paired || thread == 0)
+		return CPU_ISSET((size_t)cpu, &allowed) ?
+			       cpu :
+			       STORAGE_FLIGHT_CPU_FREE;
 	(void)snprintf(
 		path, sizeof(path),
 		"/sys/devices/system/cpu/cpu%d/topology/thread_siblings_list",
@@ -1240,6 +1370,7 @@ int32_t storage_flight_queue_cpu(const struct storage_reader *reader,
 	if (found != SIBLING_FIELDS)
 		return STORAGE_FLIGHT_CPU_FREE;
 	const unsigned sibling = first == (unsigned)cpu ? second : first;
-	return sibling <= (unsigned)INT32_MAX ? (int32_t)sibling :
-						STORAGE_FLIGHT_CPU_FREE;
+	return sibling <= (unsigned)INT32_MAX && CPU_ISSET(sibling, &allowed) ?
+		       (int32_t)sibling :
+		       STORAGE_FLIGHT_CPU_FREE;
 }

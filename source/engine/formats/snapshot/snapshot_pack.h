@@ -114,6 +114,8 @@ struct snapshot_location {
 };
 struct snapshot_pack {
 	struct safetensors_folder folder;
+	/* A flat pack supplying the host tables under an overlay, for the two storage stages. Zero otherwise. */
+	struct pack_header table_source;
 	/* further copies: [copy - 1][file], copy_count - 1 of them in use; NULL and 0 for none */
 	struct snapshot_location *locations;
 	uint32_t copy_count;

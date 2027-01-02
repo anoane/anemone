@@ -1347,6 +1347,13 @@ int run_program(int argument_count, char **arguments,
 	if (argument_count > 1 && strcmp(arguments[1], "keygen") == 0) {
 		return server_keygen_cli(argument_count, arguments);
 	}
+	if (argument_count == ARGUMENTS_BEFORE_THE_OPTIONS + 1 &&
+	    strcmp(arguments[1], "storage-report") == 0) {
+		int report_exit = EXIT_FAILURE;
+		if (stage_profile_open(arguments[ARGUMENTS_BEFORE_THE_OPTIONS],
+				       &report_exit))
+			return report_exit;
+	}
 	if (argument_count > 1 &&
 	    (strcmp(arguments[1], "storage-profile") == 0 ||
 	     strcmp(arguments[1], "storage-device") == 0 ||

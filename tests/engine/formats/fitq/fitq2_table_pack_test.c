@@ -281,7 +281,8 @@ static void code_checked(enum fitq2_code code, const unsigned char *base_bytes)
 	problem[0] = '\0';
 	const result_status status =
 		fitq2_pack_build(&request, &pack, &summary, problem);
-	expect(status == STATUS_OK && summary.tables.matrix_count == TABLES &&
+	expect(status == STATUS_OK && pack->table_source.file_byte_count == 0 &&
+		       summary.tables.matrix_count == TABLES &&
 		       summary.table_code == code &&
 		       summary.on_demand.matrix_count == 0 &&
 		       summary.rest.matrix_count == 0,

@@ -31,7 +31,7 @@
  *   - engram_step_wait returns once every row of the table is in place (STATUS_OK), when a block failed on every copy
  *     (its status), or after the flight's read limit times (copies + 1) (STATUS_TIMED_OUT): longer than a stalled
  *     read's own deadline, so its re-read on another copy lands first. It busy-polls for spin_nanoseconds, then sleeps
- *     on the step's counter. A step is issued again only after every table it read was waited for.
+ *     on the step's counter. A new issue drains any unconsumed tables first, discarding their fallback reads.
  *   - engram_step_destroy drains what the step still has in flight (blocks left to the waiters are finished unread)
  *     and returns true; false only when a read did not return in the waiter's limit (whatever a block's status): the
  *     step stays allocated, and so must every destination it writes into (an I/O thread may still write there).
@@ -57,8 +57,11 @@
 
 #define ENGRAM_STEP_SLOTS \
 	1024u /* block reads a step keeps in flight: 4 MiB of the page-locked arena */
+#define ENGRAM_FRONT_SLOTS \
+	128u /* eight records share the depth of one ordinary step */
 #define ENGRAM_STEP_IO_THREADS_DEFAULT \
 	2u /* per copy: the bench's best (two a drive) */
+#define ENGRAM_FRONT_IO_THREADS 4u /* per copy with row owners */
 #define ENGRAM_STEP_SPIN_US_DEFAULT \
 	200u /* busy-poll window after the last work, then sleep */
 #define ENGRAM_STEP_SPIN_US_MOST 100000u
@@ -72,6 +75,7 @@
 struct engram_steps;
 struct engram_step;
 struct engram_steps_options {
+	enum storage_flight_method method;
 	uint32_t threads_per_copy, steps, slots_per_step, rows_most;
 	uint64_t spin_nanoseconds;
 	uint64_t read_limit_nanoseconds; /* the flight's per-read deadline; 0: STORAGE_READ_LIMIT_SECONDS */
@@ -88,12 +92,22 @@ uint64_t engram_steps_read_limit_within(uint64_t wait_limit_nanoseconds,
 					uint32_t copies);
 MUST_CHECK result_status engram_step_create(struct engram_steps *steps,
 					    struct engram_step **step_out);
+/* A prompt front issues one record per card and table. Limit its share of the FIFO ahead of other readers. */
+MUST_CHECK result_status engram_step_create_front(
+	struct engram_steps *steps, struct engram_step **step_out);
 MUST_CHECK bool engram_step_destroy(struct engram_step *step);
 MUST_CHECK result_status engram_step_issue(
 	struct engram_step *step, const uint64_t *row_ids, uint32_t row_count,
 	unsigned char *const destinations[ENGRAM_MAXIMUM_TABLES]);
 MUST_CHECK result_status engram_step_wait(struct engram_step *step,
 					  uint32_t table);
+
+/* Accumulate the waits of several records against one limit. Start with a zeroed counter. */
+MUST_CHECK result_status engram_step_wait_within(struct engram_step *step,
+						 uint32_t table,
+						 struct counted_wait *wait);
+MUST_CHECK bool engram_step_destroy_within(struct engram_step *step,
+					   struct counted_wait *wait);
 
 /* engram.c: the steps a driver creates its step records from (borrowed; detached by closing the engram). */
 MUST_CHECK result_status engram_attach_steps(struct engram_record *engram,

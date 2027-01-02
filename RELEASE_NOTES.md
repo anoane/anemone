@@ -1,6 +1,35 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Release notes
 
+## v0.0.28-beta
+
+On TP4_FITQ2 with [`--prefill_row_owners=1`](docs/models/deepseek_v41_flash/SERVING.md#knob-prefill_row_owners)
+the four cards now ask for their n-gram rows together.
+While one 8,192-token chunk runs, the engine reads ahead for the next. A new request at the same
+position gets its own rows. Packs, maps and the context limit are unchanged.
+
+- **Disk tables.** The default with row owners is four I/O threads per copy. A knob or an enabled storage
+  profile still wins. Other placements keep their thread counts.
+- **Hosts that refuse io_uring.** Automatic step I/O tries Linux native AIO next, then per-row reads.
+  `--engram_io_method=0` is automatic, 1 requires io_uring and 2 requires AIO when step I/O is on.
+  `--engram_step_io=0` keeps per-row reads. Startup prints the choice.
+- **[Storage profile](docs/user/STORAGE_PROFILE.md).** `anemone autotune PACK --stage=engram` measures
+  the available methods, including full 8,192-row chunks. It uses a built-in sample or your `--tokens` files.
+  Rerun this stage for older Engram sections. With a map over a pack, the load and Engram stages
+  now match the pack that supplies the tables. `storage-report` checks both sections.
+
+First token of a cold prompt of 60,000 tokens on four CMP 170HX cards with the 2.60 map,
+`--prefill_row_owners=1` and one drive. Each time is the median of three prompts with prefix reuse off.
+The last row used a system call filter that refused io_uring.
+
+| Tables in RAM | v0.0.27-beta, ms (tok/s) | v0.0.28-beta, ms (tok/s) |
+| --- | ---: | ---: |
+| 100% | 6,666 (9,001) | 6,696 (8,961) |
+| 14%, io_uring | 9,125 (6,575) | 6,955 (8,627) |
+| 14%, Linux AIO | — | 6,938 (8,648) |
+
+[One, two and three drives](docs/user/STORAGE_PROFILE.md#n-gram-tables-on-nvme) · [Checks](docs/VALIDATION.md#v0028-beta).
+
 ## v0.0.27-beta
 
 Prompts are read sooner on TP4_FITQ2: short ones by themselves, long ones with one new switch. The answers are the same in

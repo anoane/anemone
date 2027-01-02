@@ -144,6 +144,14 @@
     "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
   },
   {
+    "name": "engram_io_method",
+    "variable": "&engram_io_method",
+    "least": "0",
+    "most": "STORAGE_FLIGHT_METHODS",
+    "count": "1",
+    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
+  },
+  {
     "name": "engram_io_pin",
     "variable": "&engram_io_pin",
     "least": "0",

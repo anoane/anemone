@@ -20,14 +20,14 @@
 /* The Engram stage's section of a schema 3 profile (anemone autotune PACK --stage=engram;
  * docs/user/STORAGE_PROFILE.md), its own schema: its identity as the load section's (the pack, the copies' device keys
  * in order), the flight shape it was measured in (interface STORAGE_ENGRAM_INTERFACE, steps of slots) and its step I/O
- * selection (threads a copy, spin, pin), enabled 0 for a candidate. storage_engram_section_read: false with reason
+ * selection (method, threads a copy, spin, pin), enabled 0 for a candidate. storage_engram_section_read: reason
  * missing, not_a_stage_profile, no_engram_section or engram_section_malformed. storage_engram_section_matches: whether
  * it names this pack and exactly these copies, by their device keys (storage_device_key_for; an empty key matches
  * none) in order, and this shape (false:
  * engram_section_stale_pack, _stale_copies or _stale_shape). It never holds a RAM share: the tables' place is the RAM
  * fit's. */
-#define STORAGE_ENGRAM_SECTION_SCHEMA 1u
-#define STORAGE_ENGRAM_INTERFACE "uring_step"
+#define STORAGE_ENGRAM_SECTION_SCHEMA 2u
+#define STORAGE_ENGRAM_INTERFACE "flight_step"
 /* The section's member of the schema 3 container (storage_profile.h), the stage's own, with its legacy reader: a schema
  * 2 profile's STORAGE_ENGRAM_LEGACY_NAME member (enabled, the tables' RAM share below ENGRAM_RAM_PERCENT, the disk
  * block cache to STORAGE_ENGRAM_LEGACY_CACHE_MIB_MOST, the step I/O and the mechanism it names) into struct
@@ -46,7 +46,7 @@ struct storage_engram_section {
 	char keys[STORAGE_MAXIMUM_COPIES][SHA256_HEX_BYTES];
 	uint64_t file_byte_count;
 	uint32_t copy_count, enabled, steps, slots, threads_per_copy, spin_us,
-		pin;
+		pin, method;
 };
 bool storage_engram_section_read(const char *path,
 				 struct storage_engram_section *output,
@@ -62,8 +62,9 @@ bool storage_engram_section_matches(const struct storage_engram_section *section
  * the tables are read from disk (ram_percent below ENGRAM_RAM_PERCENT): with every table in RAM no step I/O starts and
  * the section is not applied. */
 struct storage_engram_choice {
-	uint32_t threads_per_copy, spin_us, pin;
-	bool threads_from_profile, spin_from_profile, pin_from_profile;
+	uint32_t threads_per_copy, spin_us, pin, method;
+	bool threads_from_profile, spin_from_profile, pin_from_profile,
+		method_from_profile;
 };
 void storage_engram_choose(const struct storage_engram_section *section,
 			   uint32_t ram_percent, bool explicit_threads,
@@ -81,7 +82,7 @@ struct storage_engram_serving {
 	const struct pack_header *header;
 	const char (*copy_keys)[SHA256_HEX_BYTES];
 	uint32_t copy_count, steps, slots, ram_percent;
-	bool explicit_threads, explicit_spin, explicit_pin;
+	bool explicit_threads, explicit_spin, explicit_pin, explicit_method;
 };
 void storage_engram_section_apply(const struct storage_engram_serving *serving,
 				  struct storage_engram_choice *choice,

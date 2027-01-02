@@ -88,9 +88,10 @@ extern uint32_t engram_cache_mib;
 extern uint32_t engram_io;
 extern uint32_t turbo_nvme_engrams;
 extern uint32_t engram_step_io;
-extern bool engram_step_io_default;
+extern bool engram_step_io_default, engram_front_tables;
 extern uint32_t engram_io_threads;
-extern uint32_t engram_io_pin;
+extern uint32_t engram_io_pin, engram_io_method;
+extern bool explicit_engram_method;
 extern const char *engram_sources_text;
 extern uint32_t card_memory_kept_free_mib;
 extern uint32_t kernel_stack_release;
@@ -188,6 +189,7 @@ MUST_CHECK result_status fitq2_source_open(bool for_fit_only);
 void fitq2_source_close(void);
 bool fitq2_source_is_open(void);
 uint32_t fitq2_original_paths(const char *const **paths_out);
+const struct pack_header *table_source_header(void);
 uint32_t load_readers_per_copy(uint32_t given, bool from_folder);
 bool prefix_cold_plan_is_qualified(void);
 bool prefix_thin_is_qualified(void);
@@ -319,6 +321,8 @@ extern uint32_t (*turbo_load_search)(const char *const *copies,
  * copies:` line naming each copy and whether it was given or found by the search (none for a tuned load: the profile's
  * copies, which its storage load: line names). False when the search's step failed (its line names the failure). */
 MUST_CHECK bool turbo_load_copies(const struct pack_header *header);
+/* A stage profile, with a live check for storage-report only. False leaves the legacy reader its turn. */
+bool stage_profile_open(const char *path, int *report_exit);
 MUST_CHECK bool engram_settings_resolve(void);
 MUST_CHECK result_status engram_steps_start(void);
 MUST_CHECK result_status engram_steps_start_or_fall_back(void);
@@ -452,7 +456,7 @@ MUST_CHECK result_status plan_grown(struct model_plan *grown_plan);
 
 /* REUSE-IgnoreStart: the tag below is the printed notice's, not this file's */
 #define PROGRAM_ATTRIBUTION_NOTICE                                                               \
-	"Anemone v0.0.27-beta\nCopyright (C) 2026 Fabiano Anemone <fabiano.anemone@gmail.com>\n" \
+	"Anemone v0.0.28-beta\nCopyright (C) 2026 Fabiano Anemone <fabiano.anemone@gmail.com>\n" \
 	"SPDX-License-Identifier: AGPL-3.0-or-later\n" /* REUSE-IgnoreEnd */
 #define NANOSECONDS_PER_SECOND 1e9
 #define DECIMAL_BASE 10

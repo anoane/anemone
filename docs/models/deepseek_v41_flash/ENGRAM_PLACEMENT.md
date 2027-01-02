@@ -30,7 +30,8 @@ paired serving qualification is pending.\*
 | `--engram_sources=PACK[,PACK...]` | Optional independent flat table sources. Source model weights are ignored. |
 | `--turbo-nvme-engrams=1` | Interleave runtime reads among table sources on distinct physical devices. Default 0. Requires disk placement and at least two sources. |
 | `--engram_step_io=1` | Read a step's blocks at once when its row ids are known, on I/O threads per copy that verify each block and fall back to another copy. The default when serving PP5, TP4_PRO, TP4_EXL3, PP4_FITQ2, PP5_FITQ2 or TP4_FITQ2 from disk tables; `--engram_step_io=0` keeps the per-row gathers, the default elsewhere. The startup line `engram step io:` names the path. |
-| `--engram_io_threads=1..4`, `--engram_spin_us=0..100000`, `--engram_io_pin=0\|1` | Step I/O threads per copy (default 2), their busy-poll window after the last read before sleeping (default 200 µs), and pinning to each drive's completion CPU and its sibling (default 1). A value not given as a knob comes from the storage profile's enabled engram section when it names this pack, these copies and this flight shape (`anemone autotune PACK --stage=engram`), else from the default. |
+| `--engram_io_method=0\|1\|2` | Automatic (0) tries io_uring, then Linux native AIO, then per-row gathers. An explicit `--engram_step_io=1` requires a working method. With step I/O on, 1 requires io_uring and 2 requires AIO. The startup line gives the method and reason. |
+| `--engram_io_threads=1..4`, `--engram_spin_us=0..100000`, `--engram_io_pin=0\|1` | Threads a copy (four on TP4_FITQ2 with row owners, two elsewhere), spin before sleeping (200 µs) and pinning (1). Up to two workers use the first completion CPU and its sibling. With more, each follows a successive drive queue. A missing or disallowed CPU leaves its worker free. |
 | `--engram_hot_set=FILE --engram_hot_sha256=HEX [--engram_hot_mib=N]` | A static hot set of table blocks held in RAM and served like the RAM prefix (default none, at most 512 MiB). |
 
 `TP4_A4NX`, `PP5_A4NX` and `TP4_FITQ` still exist in this release and will be removed. See [HISTORY.md](../../HISTORY.md).
@@ -42,14 +43,13 @@ all-RAM and at four and eight sessions equal, on about 0.8 cores of I/O.\*
 \* outdated: measured with a development build for v0.0.3-alpha on 8–9 November 2026 (checkpoint 1017).
 
 
-The step I/O defaults were measured on an earlier set of drives. The Engram stage of autotune measures them on this
-host's drives through serving's own step I/O, replaying real prompts at seven decode and prefill levels, and writes
-its choice into the storage profile's `"engram"` section as a candidate ([storage
-preparation](../../user/STORAGE_PROFILE.md)). Serving applies an enabled section only while tables are read from disk, a
-parameter at a time (knob, then profile, then default), and never its RAM share: that stays the fit's. The startup
-line names each parameter's source and whether the section was applied, and why not: `engram step io: 2 copies, 2
-threads a copy (profile = default), spin 200 us (profile = default), pin 1 (profile = default), ...; engram section
-applied`.
+With [prompt fronts](SERVING.md#knob-prefill_row_owners) each card reads 2,048 rows of each table. The four cards read
+together, also for the next 8,192-row front. A forecast belongs to one request. A new request at the same
+position discards it. Each of the eight records can have 128 blocks outstanding, leaving room for writers.
+
+`anemone autotune PACK --stage=engram` measures both methods where available, including a full front.
+It uses a built-in sample or your `--tokens` files. A knob wins over the [enabled profile](../../user/STORAGE_PROFILE.md),
+then the default applies. The profile never changes the RAM share.
 
 Step I/O gives each block read its own deadline: the cards' 10 s wait limit over twice (copies + 1), 1.25 s with
 three copies, so a stalled read is read again on another copy before a pipeline that sees no progress fails the step.

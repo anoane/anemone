@@ -247,10 +247,12 @@ static void fixture_close(struct fixture *fixture)
 	(void)rmdir(fixture->directory);
 }
 
+static enum storage_flight_method method;
 static struct engram_steps_options options_of(uint32_t threads_per_copy,
 					      uint32_t slots_per_step)
 {
 	struct engram_steps_options options = {
+		.method = method,
 		.threads_per_copy = threads_per_copy,
 		.steps = STEPS,
 		.slots_per_step = slots_per_step,
@@ -1320,26 +1322,73 @@ static void ring_cap_cases(struct fixture *fixture)
 	store_close(&store);
 }
 
+/* No late fallback for a discarded forecast. Retire the only copy, leave a
+ * block to the waiter and replace the request before waiting. */
+static void discarded_case(struct fixture *fixture)
+{
+	struct store store = { 0 };
+	struct engram_steps *steps = NULL;
+	struct engram_step *step = NULL;
+	const struct engram_steps_options options = options_of(1, 1);
+	uint64_t ids[ENGRAM_MAXIMUM_TABLES * ENGRAM_MAXIMUM_ROWS_PER_TOKEN] = {
+		0
+	};
+	unsigned char staging[ENGRAM_MAXIMUM_ROWS_PER_TOKEN *
+			      ENGRAM_ROW_BYTES] = { 0 };
+	unsigned char *destinations[ENGRAM_MAXIMUM_TABLES] = { staging };
+	bool opened = store_open(fixture, fixture->names, 1, &store) &&
+		      engram_steps_open(store.disk, &options, &steps) ==
+			      STATUS_OK &&
+		      engram_step_create(steps, &step) == STATUS_OK;
+	expect(fault_arm("storage_flight_retire", 1),
+	       "retire the forecast's copy");
+	expect(opened && engram_step_issue(step, ids, 1, destinations) ==
+				 STATUS_OK,
+	       "ask for the forecast");
+	/* The next issue drains the first and finds no live ring. Its block
+	 * is already on the synchronous list when the waiter arrives. */
+	expect(engram_step_issue(step, ids, 1, destinations) == STATUS_OK,
+	       "replace it on the retired copy");
+	struct counted_wait used = { .waited = UINT64_MAX -
+					       COUNTED_LOOK_NANOSECONDS };
+	expect(engram_step_wait_within(step, 0, &used) == STATUS_TIMED_OUT,
+	       "a later card cannot restart the wait or take a fallback");
+	destinations[0] = NULL;
+	expect(engram_step_issue(step, ids, 1, destinations) == STATUS_OK,
+	       "discard the forecast");
+	expect(fault_disarm() != 0, "the ring retired before submit");
+	expect(opened && engram_disk_copy_verified(store.disk, 0) == 0,
+	       "a discarded block was not read synchronously");
+	expect(engram_step_destroy(step), "destroy the new record");
+	engram_steps_close(steps);
+	store_close(&store);
+}
+
 /* The flight's other faults (findings 2, 7 and 8, and 9 with a kept step). */
 static void flight_cases(struct fixture *fixture)
 {
 	struct engram_steps *steps = NULL;
 	struct engram_step *step = NULL;
-	struct engram_steps_options options = options_of(1, SOME_SLOTS);
+	struct engram_steps_options options = options_of(
+		1, method == STORAGE_FLIGHT_AIO ? ROWS_MOST : SOME_SLOTS);
 	options.read_limit_nanoseconds = SHORT_READ_LIMIT_NANOSECONDS;
 	options.reinstate_backoff_nanoseconds = LONG_BACKOFF_NANOSECONDS;
 	uint64_t state = SEED_FLIGHT;
 	/* a refused buffer registration: the ring reads with plain addresses */
-	expect(fault_arm("storage_flight_register", 1),
-	       "the registration fault arms");
+	if (method == STORAGE_FLIGHT_URING)
+		expect(fault_arm("storage_flight_register", 1),
+		       "the registration fault arms");
 	bool opened = engram_steps_open(fixture->disk, &options, &steps) ==
 			      STATUS_OK &&
 		      engram_step_create(steps, &step) == STATUS_OK;
-	expect(fault_disarm() != 0, "the registration fault point is reached");
-	expect(opened, "a ring without registered buffers opens");
-	expect(opened && storage_flight_plain_rings(
-				 engram_steps_flight(steps)) == 1u,
-	       "the flight counts the ring that reads without registered buffers");
+	if (method == STORAGE_FLIGHT_URING) {
+		expect(fault_disarm() != 0,
+		       "the registration fault point is reached");
+		expect(opened, "a ring without registered buffers opens");
+		expect(opened && storage_flight_plain_rings(
+					 engram_steps_flight(steps)) == 1u,
+		       "the flight counts the ring that reads without registered buffers");
+	}
 	for (uint32_t round = 0; opened && round < ROUNDS / STEPS; round++)
 		expect(round_once(fixture, step, &state, 1),
 		       "plain reads: every row right");
@@ -1353,6 +1402,15 @@ static void flight_cases(struct fixture *fixture)
 	expect(fault_disarm() != 0, "the busy fault point is reached");
 	expect(elapsed_since(&start) < SHORT_READ_LIMIT_NANOSECONDS,
 	       "the refused reads go in before any deadline");
+	if (method == STORAGE_FLIGHT_AIO) {
+		expect(fault_arm("storage_flight_partial", 1),
+		       "the partial submit arms");
+		expect(opened && round_once(fixture, step, &state, 1),
+		       "a partial submit keeps every remaining read");
+		expect(fault_disarm() != 0 &&
+			       copies_retired(steps, COPIES) == 0,
+		       "the AIO batch continued after the first read without retiring a copy");
+	}
 	/* a ring retired with reads still in its inbox completes them, unquarantined */
 	expect(fault_arm("storage_flight_retire", 1), "the retire fault arms");
 	expect(opened && round_once(fixture, step, &state, 1),
@@ -1449,6 +1507,7 @@ static void faults(struct fixture *fixture)
 		probe_isolation_case(fixture);
 		damping_case(fixture);
 		ring_cap_cases(fixture);
+		discarded_case(fixture);
 		flight_cases(fixture);
 	}
 	engram_disk_close(bare);
@@ -1570,25 +1629,30 @@ int main(void)
 {
 	(void)alarm(TEST_SECONDS);
 	test_stopped_process();
-	struct fixture fixture;
-	memset(&fixture, 0, sizeof(fixture));
-	const bool opened = fixture_open(&fixture);
-	expect(opened,
-	       "three copies of the test pack, one corrupt, open as a disk store");
-	if (opened) {
-		rows_round_trip(
-			&fixture, 1, 1,
-			"one thread a copy, one slot: every block through the refill chain");
-		rows_round_trip(&fixture, SOME_THREADS_PER_COPY, SOME_SLOTS,
-				"two threads a copy, four slots");
-		rows_round_trip(&fixture, STORAGE_FLIGHT_THREADS_PER_COPY_MOST,
-				ROWS_MOST, "the most threads a copy");
-		concurrent_waits(&fixture);
-		refusals(&fixture);
-		away_store(&fixture, 0, away_cases);
-		faults(&fixture);
+	for (method = STORAGE_FLIGHT_URING; method < STORAGE_FLIGHT_METHODS;
+	     method++) {
+		struct fixture fixture;
+		memset(&fixture, 0, sizeof(fixture));
+		const bool opened = fixture_open(&fixture);
+		expect(opened,
+		       "three copies of the test pack, one corrupt, open as a disk store");
+		if (opened) {
+			rows_round_trip(
+				&fixture, 1, 1,
+				"one thread a copy, one slot: every block through the refill chain");
+			rows_round_trip(&fixture, SOME_THREADS_PER_COPY,
+					SOME_SLOTS,
+					"two threads a copy, four slots");
+			rows_round_trip(&fixture,
+					STORAGE_FLIGHT_THREADS_PER_COPY_MOST,
+					ROWS_MOST, "the most threads a copy");
+			concurrent_waits(&fixture);
+			refusals(&fixture);
+			away_store(&fixture, 0, away_cases);
+			faults(&fixture);
+		}
+		fixture_close(&fixture);
 	}
-	fixture_close(&fixture);
 	if (failures != 0) {
 		(void)fprintf(stderr, "engram_step_test: %u failures\n",
 			      failures);

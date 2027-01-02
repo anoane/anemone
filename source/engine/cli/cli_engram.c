@@ -205,7 +205,7 @@ static void engram_section_apply(char reason[STORAGE_PROFILE_REASON_BYTES],
 	}
 	const struct storage_engram_serving serving = {
 		.profile = storage_profile_resolved,
-		.header = pack_header_of(pack),
+		.header = table_source_header(),
 		.copy_keys = (const char (*)[SHA256_HEX_BYTES])keys,
 		.copy_count = engram_copy_count,
 		.steps = STEP_DRIVER_ENGRAM_RECORDS, /* as the autotune's */
@@ -213,12 +213,14 @@ static void engram_section_apply(char reason[STORAGE_PROFILE_REASON_BYTES],
 		.ram_percent = engram_ram_percent,
 		.explicit_threads = explicit_engram_threads,
 		.explicit_spin = explicit_engram_spin,
-		.explicit_pin = explicit_engram_pin
+		.explicit_pin = explicit_engram_pin,
+		.explicit_method = explicit_engram_method
 	};
 	*choice = (struct storage_engram_choice){ .threads_per_copy =
 							  engram_io_threads,
 						  .spin_us = engram_spin_us,
-						  .pin = engram_io_pin };
+						  .pin = engram_io_pin,
+						  .method = engram_io_method };
 	storage_engram_section_apply(&serving, choice, reason);
 	engram_io_threads = choice->threads_per_copy;
 	engram_spin_us = choice->spin_us;
@@ -239,7 +241,8 @@ MUST_CHECK result_status engram_steps_start(void)
 	engram_section_apply(reason, &choice);
 	struct engram_steps_options options = {
 		.threads_per_copy = engram_io_threads,
-		.steps = STEP_SERVE_ENGRAM_RECORDS,
+		.steps = STEP_BOTH_DRIVERS_ENGRAM_RECORDS +
+			 (engram_front_tables ? STEP_FRONT_ENGRAM_RECORDS : 0u),
 		.slots_per_step = ENGRAM_STEP_SLOTS,
 		.rows_most = effective_row_capacity(),
 		.spin_nanoseconds =
@@ -257,25 +260,47 @@ MUST_CHECK result_status engram_steps_start(void)
 				engram_io_pin != 0 &&
 						copy < engram_disk_copy_count(
 							       engram_disk) ?
-					storage_flight_queue_cpu(engram_reader,
-								 copy, thread) :
+					storage_flight_queue_cpu(
+						engram_reader, copy, thread,
+						options.threads_per_copy) :
 					STORAGE_FLIGHT_CPU_FREE;
+	/* The knob and section number the two methods from one. Zero asks for
+	 * the first available method. A profile can outlive a host policy. */
+	options.method = choice.method ? choice.method - 1u :
+					 STORAGE_FLIGHT_URING;
+	const char *why = choice.method_from_profile ? "profile" :
+			  choice.method		     ? "knob" :
+						       "automatic";
 	result_status status =
 		engram_steps_open(engram_disk, &options, &engram_steps);
+	if (status != STATUS_OK &&
+	    (!choice.method || choice.method_from_profile)) {
+		if (options.method == STORAGE_FLIGHT_URING) {
+			why = "io_uring could not start";
+			options.method = STORAGE_FLIGHT_AIO;
+		} else {
+			why = "profile AIO could not start";
+			options.method = STORAGE_FLIGHT_URING;
+		}
+		status =
+			engram_steps_open(engram_disk, &options, &engram_steps);
+	}
 	if (status == STATUS_OK)
 		status = engram_attach_steps(engram, engram_steps);
 	if (status == STATUS_OK) {
 		(void)fprintf(
 			stderr,
 			"engram step io: %u copies, %u threads a copy (%s), spin %u us (%s), pin %u (%s), %u steps "
-			"of %u slots, cpus",
+			"of %u slots, %s (%s), cpus",
 			engram_disk_copy_count(engram_disk),
 			options.threads_per_copy,
 			engram_source_tag(
 				choice.threads_from_profile,
 				explicit_engram_threads,
 				engram_io_threads ==
-					ENGRAM_STEP_IO_THREADS_DEFAULT),
+					(engram_front_tables ?
+						 ENGRAM_FRONT_IO_THREADS :
+						 ENGRAM_STEP_IO_THREADS_DEFAULT)),
 			engram_spin_us,
 			engram_source_tag(
 				choice.spin_from_profile, explicit_engram_spin,
@@ -284,7 +309,10 @@ MUST_CHECK result_status engram_steps_start(void)
 			engram_source_tag(choice.pin_from_profile,
 					  explicit_engram_pin,
 					  engram_io_pin == 1u),
-			options.steps, options.slots_per_step);
+			options.steps, options.slots_per_step,
+			options.method == STORAGE_FLIGHT_AIO ? "Linux AIO" :
+							       "io_uring",
+			why);
 		for (uint32_t copy = 0;
 		     copy < engram_disk_copy_count(engram_disk); copy++)
 			for (uint32_t thread = 0;
@@ -347,7 +375,8 @@ void engram_steps_report(void)
 MUST_CHECK result_status engram_steps_start_or_fall_back(void)
 {
 	const result_status status = engram_steps_start();
-	if (status == STATUS_OK || !engram_step_io_default)
+	if (status == STATUS_OK || !engram_step_io_default ||
+	    engram_io_method != 0)
 		return status;
 	engram_steps_close(
 		engram_steps); /* open or attach failed: nothing is attached */
@@ -355,7 +384,7 @@ MUST_CHECK result_status engram_steps_start_or_fall_back(void)
 	engram_step_io = 0;
 	(void)fprintf(
 		stderr,
-		"engram step io: off, per-row gathers at each card's visit (the default could not start: %s)\n",
+		"engram step io: off, per-row gathers (io_uring and Linux AIO could not start: %s)\n",
 		status_text(status));
 	return STATUS_OK;
 }
