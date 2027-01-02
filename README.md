@@ -2,7 +2,8 @@
 
 SPDX-License-Identifier: AGPL-3.0-or-later
 
-With row owners, TP4_FITQ2 now [reads n-gram tables ahead on NVMe](docs/user/STORAGE_PROFILE.md#n-gram-tables-on-nvme).
+TP4_FITQ2 now reads n-gram tables ahead from NVMe: with 14% of them in memory and `--prefill_row_owners=1`, 60,000 tokens take 6,955 ms (8,627 tok/s) in place of 9,125 ms (6,575 tok/s)
+in v0.0.27-beta. [All figures](#n-gram-tables-in-memory-and-on-nvme) · [copies on several drives and autotune](#first-time-setup-replicas-and-autotune).
 
 TP4_FITQ2 reads short prompts sooner than v0.0.26-beta, and with [one new switch](docs/models/deepseek_v41_flash/SERVING.md#knob-prefill_row_owners) long ones too: 60,000 tokens with the 2.60 map
 in 6,478 ms (9,262 tok/s) in place of 9,496 ms (6,319 tok/s). The answers are the same in every bit. Everything else is as fast as v0.0.24-beta, whose figures this
@@ -16,7 +17,7 @@ This is beta software. Vision support is experimental.
 Copyright (C) 2026 Fabiano Anemone <fabiano.anemone@gmail.com>.
 
 [Start the server](#start-the-server) · [Build](#build) · [Model files](#prepare-models-and-serve) ·
-[Sessions and memory](#sessions-and-context) · [Quality](#quality-on-checkpoint-1214) ·
+[Copies and autotune](#first-time-setup-replicas-and-autotune) · [Sessions and memory](#sessions-and-context) · [Quality](#quality-on-checkpoint-1214) ·
 [150 W and 250 W](#four-cmp-cards-at-150-w-and-250-w) · [Earlier results](docs/HISTORY.md) ·
 [Contributions by users](#contributions-by-users)
 
@@ -226,45 +227,152 @@ are required to compile or run native host tests. See [BUILD.md](BUILD.md).
 
 ## First-time setup: replicas and autotune
 
-If you use replicas, run this once per machine and again after adding or replacing a drive.
-The commands assume `anemone` is on your path. Replace `/srv/model.anemone` with the path to your pack.
-[STORAGE_PROFILE.md](docs/user/STORAGE_PROFILE.md) has every option.
+One copy of the model is enough. Further copies on other NVMe drives let a start read several drives at once, and give
+n-gram tables that stay on NVMe more drives to read from. Copies and tuning never change an answer: every
+block is checked against the model's own digests, and a wrong one is read again from another copy.
 
-1. **Prepare the model packs** ([MODEL_DATA.md](docs/models/deepseek_v41_flash/MODEL_DATA.md)) and build ([BUILD.md](BUILD.md)).
-   To start without a pack, serve the downloaded Hugging Face folder as it is with `--safetensors_dir`
-   ([MODEL_FILES.md](docs/models/deepseek_v41_flash/MODEL_FILES.md) says which files each route needs).
-2. **Copy the pack to your other NVMe drives.** The copy stage finds the local drives, copies the pack and verifies
-   every chunk. The server uses the receipts to find the copies.
-   ```sh
-   anemone autotune /srv/model.anemone --stage=copy --profile=/srv/runtime/storage-profile.json
-   ```
-   Copies live in `<mount>/anemone_engram_rnd/replicas/`, owned by the user that runs the engine. On a mount whose
-   root that user cannot write, create `<mount>/anemone_engram_rnd` once and give it to that user (`sudo mkdir`,
-   `sudo chown`). Give `--target=<mount>/anemone_engram_rnd/replicas/<name>.anemone` to choose drives yourself. A run
-   that stops resumes when you run the same command again.
-3. **Tune the load (optional).** The load stage measures the TP host load on these copies and writes a candidate
-   section into the profile. `--qualify` enables it.
-   ```sh
-   anemone autotune /srv/model.anemone --stage=load --profile=/srv/runtime/storage-profile.json
-   anemone autotune /srv/model.anemone --stage=load --profile=/srv/runtime/storage-profile.json --qualify
-   ```
-4. **Tune the Engram step I/O (optional).** It matters only when the Engram fit puts tables on disk. The Engram
-   stage measures the available read methods on these copies, including full 8,192-row fronts, and writes a
-   candidate section. Run `anemone autotune PACK --stage=engram` for the built-in sample. To use your own
-   prompts, make a token file from each messages file, for example from the
-   [1214 golden dataset](https://huggingface.co/datasets/anoane/anemone-ds41f1214-golden).
-   ```sh
-   make -f tools/models/deepseek_v41_flash/measure/engram_trace.mk
-   build/release/engram_trace tokenize "$DATA/tokenizer.bin" prompt1.json /srv/prompt1_ids.u32
-   build/release/engram_trace tokenize "$DATA/tokenizer.bin" prompt2.json /srv/prompt2_ids.u32
-   anemone autotune /srv/model.anemone --stage=engram --tokens=/srv/prompt1_ids.u32 --tokens=/srv/prompt2_ids.u32 --profile=/srv/runtime/storage-profile.json
-   anemone autotune /srv/model.anemone --stage=engram --profile=/srv/runtime/storage-profile.json --qualify
-   ```
-   `anemone autotune /srv/model.anemone --tokens=... --profile=...` without `--stage` runs steps 2, 3 and 4 in order
-   and skips a stage whose section already names this pack and these copies (`--retune` measures it again).
-5. **[Start the server](#start-the-server).** The startup lines `turbo load: copy N <path>` identify the verified
-   copies. The Engram fit prints where the tables go. The engine numbers the visible cards by PCI address.
-   [Card placement](INSTALL.md#card-placement) explains visible devices and `--card_order`.
+| Copy | Size, checkpoint 1214 | What it speeds up | How a start gets it |
+| --- | ---: | --- | --- |
+| [The whole model](#copy-the-whole-model), a `.anemone` pack | 517.3 GB | loading on every preset, n-gram tables on NVMe | finds it by itself |
+| [Only weights](#copy-only-the-weights), a FITQ 2.0 map folder | 181.4 GB for the 2.60 map | loading on the FITQ 2.0 presets | `--fitq2_dir=FOLDER,COPY` |
+| [Only n-gram tables](#copy-only-the-n-gram-tables) | 209.7 GB | n-gram tables on NVMe | `--engram_sources=PACK,COPY` |
+
+Each copy must lie on its own physical drive. Two copies on one drive count as one. The official safetensors
+folder is read from one place. To copy the original weights, copy the whole pack.
+
+The commands assume that `anemone` is on your path. `/srv/model.anemone` is your pack, `/mnt/second` and `/mnt/third` are
+other NVMe drives. [STORAGE_PROFILE.md](docs/user/STORAGE_PROFILE.md) has every option.
+
+### The pack is optional
+
+Every preset with the original or a FITQ 2.0 map starts from the folders as downloaded, with `--safetensors_dir` and `--fitq2_dir`
+([which files](docs/models/deepseek_v41_flash/MODEL_FILES.md)). Make a [pack](docs/models/deepseek_v41_flash/MODEL_DATA.md) if you want one of these:
+
+- copies of the whole model that a start finds and reads together,
+- n-gram tables partly or wholly on NVMe, for a computer with less memory,
+- a load tuned by autotune. Starts from folders use the built-in settings, which were the fastest we measured for them.
+
+**How long a start takes,** from the command until the server is ready, in seconds. Two starts each on 2 January 2027, v0.0.28-beta, PCIe 5.0 drives, the files dropped from
+the page cache before each start, the same answers every time:
+
+| Preset | Where the files are | Start, s |
+| --- | --- | ---: |
+| TP4_FITQ2, 2.60 map, with the pack | pack and map on one drive | 51.4 and 53.1 |
+| | the map on a second drive, no copies | 38.7 and 37.8 |
+| | a copy of the map on a second drive | 34.1 and 37.1 |
+| | a copy of the pack on a second drive | 50.7 and 53.8 |
+| | a copy of the map and a copy of the pack, each on its own drive | 33.0 and 37.5 |
+| TP4_FITQ2, 2.60 map, from the folders | both folders on one drive | 51.0 and 52.9 |
+| | a copy of the map on a second drive | 37.7 and 37.8 |
+| PP5, original weights | the pack on one drive | 51.2 and 51.6 |
+| | a copy of the pack on a second drive | 35.1 and 37.3 |
+| TP4_FITQ2, no tables in memory | the pack on one drive | 75.0 and 72.6 |
+| | a copy of only the tables on a second drive | 56.4 and 56.5 |
+
+With a FITQ 2.0 map, first put the map and the model on different drives. That needs no copy and gains most of it. A copy of the pack alone did not help
+there, because this version still reads the n-gram tables from the first drive. A start with a new map folder also checks it against its SHA-256 list. With
+two new folders it took 62.8 s. With tables on NVMe each start reads them once to check them, which takes longer than loading them into memory.
+
+Full commands: [starts with copies on several drives](docs/BENCHMARK_COMMANDS.md#starts-with-copies-on-several-drives).
+
+### Copy the whole model
+
+```sh
+anemone autotune /srv/model.anemone --stage=copy --profile=/srv/runtime/storage-profile.json
+```
+
+This copies the pack to every other local NVMe drive with room, leaves 20% of each drive free, and reads every byte back. Our 517.3 GB took
+322 s to one drive. A run that stops goes on when you repeat the command. To choose the drives, name the files:
+`--target=/mnt/second/anemone_engram_rnd/replicas/model.anemone`, once for each drive.
+
+Copies live in `<drive>/anemone_engram_rnd/replicas/` and belong to the user that runs Anemone. On a drive where that user
+cannot make folders, create it once:
+
+```sh
+sudo mkdir /mnt/second/anemone_engram_rnd
+sudo chown "$USER": /mnt/second/anemone_engram_rnd
+```
+
+Already have a copy on another drive? `anemone replicate --adopt=/mnt/second/model.anemone /srv/model.anemone` checks it and takes it in without copying.
+The next start prints `turbo load: copy 1 <path>` for each copy it reads. `--turbo_load=0` leaves them out.
+To remove a copy, stop the server and delete the file together with the files beside it that begin with its name.
+
+### Copy only the weights
+
+The FITQ 2.0 presets read their routed experts from the map's folder. Copy that folder to a second drive and name both, the
+original first:
+
+```sh
+cp -rL /srv/fitq2 /mnt/second/fitq2
+anemone serve --placement=tp4_fitq2 --fitq2_dir=/srv/fitq2,/mnt/second/fitq2 /srv/tokenizer.bin /srv/model.anemone
+```
+
+Up to four folders are allowed. The first needs the manifest and every shard. The others may hold only some of the shards. The first start checks each new
+folder against the manifest's SHA-256 list. This also works without a pack, beside `--safetensors_dir`.
+
+### Copy only the n-gram tables
+
+This helps when part of the tables stays on NVMe (`--engram_ram_percent` below 100). In the pack of checkpoint 1214 they are the last 209.7 GB. These
+commands make a file that holds the pack's header, index and tables. The weights are left as a hole that takes no space. With any other pack nothing happens, because the
+offsets fit this one only:
+
+```sh
+P=/srv/model.anemone
+T=/mnt/third/tables.anemone
+[ "$(stat -c %s "$P")" = 517258440704 ] &&
+truncate -s 517258440704 "$T" &&
+dd if="$P" of="$T" bs=5398528 count=1 iflag=fullblock conv=notrunc &&
+dd if="$P" of="$T" bs=16M iflag=fullblock,skip_bytes,direct oflag=seek_bytes,direct conv=notrunc skip=307533492224 seek=307533492224 status=progress
+anemone serve --placement=tp4_fitq2 --prefill_row_owners=1 --fitq2_dir=/srv/fitq2 --engram_ram_percent=14 --engram_sources="$P","$T" /srv/tokenizer.bin "$P"
+```
+
+The second `dd` took 115 s here. Every start checks the tables of each source. Give such a file to `--engram_sources` only, never as the model.
+
+### Autotune the load
+
+```sh
+anemone autotune /srv/model.anemone --stage=load --profile=/srv/runtime/storage-profile.json
+anemone storage-report /srv/runtime/storage-profile.json
+anemone autotune /srv/model.anemone --stage=load --profile=/srv/runtime/storage-profile.json --qualify
+```
+
+The first command tries 35 combinations of readers and piece sizes twice on your pack and its copies, then compares the best one with the
+default again: 78 readings. It concerns the part of the load that fills memory with the n-gram tables on the TP4 presets. The report shows the result. The last
+command enables it. Use idle drives.
+
+### Autotune the n-gram tables
+
+Only tables on NVMe are affected. This stage is separate from the load and has its own settings:
+
+```sh
+anemone autotune /srv/model.anemone --stage=engram --profile=/srv/runtime/storage-profile.json
+anemone autotune /srv/model.anemone --stage=engram --profile=/srv/runtime/storage-profile.json --qualify
+```
+
+It measures io_uring and Linux AIO with 32 settings each: threads per copy, how long a thread polls, and pinning. The reads follow real decode steps, prompt chunks and
+full 8,192-row fronts. Without `--tokens` it uses a built-in sample. To tune on your own prompts, turn messages files into token files, for example from the
+[1214 golden dataset](https://huggingface.co/datasets/anoane/anemone-ds41f1214-golden):
+
+```sh
+make -f tools/models/deepseek_v41_flash/measure/engram_trace.mk
+build/release/engram_trace tokenize /srv/tokenizer.bin prompt1.json /srv/prompt1_ids.u32
+anemone autotune /srv/model.anemone --stage=engram --tokens=/srv/prompt1_ids.u32 --profile=/srv/runtime/storage-profile.json
+```
+
+For both stages:
+
+- **Exit code 75** means that the time given by `--seconds` is over. Repeat the same command and it goes on.
+- **Use the result** with `--storage_profile=/srv/runtime/storage-profile.json` at the next start. Without `--qualify` a result is saved but not applied.
+- **Run it again** after you add, remove or replace a copy or a drive. A start ignores a section measured with other copies and says so.
+  `anemone storage-report` names what is out of date.
+- **Everything in one go:** `anemone autotune /srv/model.anemone --tokens=/srv/prompt1_ids.u32 --profile=/srv/runtime/storage-profile.json` copies, then tunes the load, then the tables, and
+  skips what is up to date. `--retune` measures again. Enable the results with the two `--qualify` commands.
+
+On our drives the defaults were already close. The load stage chose pieces of 8 MiB on one drive: a start took 48.0 s in place of 48.5 s. With two copies it kept the default. The
+table stage chose four unpinned io_uring threads. Its average time to the first table fell from 9.9 to 4.4 ms on one drive and from 5.9 to
+3.2 ms on two, and prompts came at most 1% sooner. Slower or more drives can gain more.
+
+Then [start the server](#start-the-server). [Card placement](INSTALL.md#card-placement) explains visible devices and `--card_order`.
 
 ## Measured performance and limits
 
@@ -497,6 +605,60 @@ What each profile sets. A word of the command wins over its profile:
 16. `pp4_fitq2`, category/exactness/concurrency/focus = balanced/balanced/single/balanced; it sets `--prefill_cone=1`, `--step_graphs=1`, `--speculative=2`, `--pipeline_order=diagonal`, `--pipeline_arrival=front`, `--prefill_prompt_chunks=1`, `--prefix_reuse_tokens=0`, `--rows=8`, `--draft_block=7`, `--draft_positions=7`, `--draft_sampled_block=5`, `--draft_policy=2`, `--draft_base_us=14430`, `--draft_tail_us=1600`, `--draft_row_us=1450`, `--draft_round_steps=2`, `--draft_session_acceptance=0`
 
 </details>
+
+### n-gram tables in memory and on NVMe
+
+v0.0.28-beta, 2 January 2027. First token of one cold prompt in ms (tok/s), median of three prompts, prefix reuse off. Writing is one user alone. Four CMP cards at 150 W, for
+PP5 with the RTX PRO 6000. The share in RAM is `--engram_ram_percent`, a percentage of 209.7 GB: 14% takes 29.4 GB of memory.
+Every answer was the same as with all tables in RAM.
+
+**TP4_FITQ2, 2.60 map, `--prefill_row_owners=1`.** This preset reads the rows of the next 8,192 tokens while the cards work on the present ones.
+
+| Tables in RAM | NVMe drives | 8,000 | 60,000 | 120,000 | Writing, tok/s |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 100% | 0 | 1,744 (4,588) | 6,696 (8,961) | 12,845 (9,342) | 183.9 |
+| 50% | 1 | 1,928 (4,148) | 6,812 (8,807) | 12,982 (9,244) | 179.6 |
+| 14% | 1 | 2,002 (3,997) | 6,955 (8,627) | 13,091 (9,166) | 177.5 |
+| 0% | 1 | 2,043 (3,915) | 6,942 (8,643) | 13,139 (9,133) | 177.2 |
+| 14% | 2 | 1,916 (4,175) | 6,783 (8,845) | 12,927 (9,283) | 176.5 |
+| 0% | 2 | 1,922 (4,163) | 6,821 (8,796) | 12,947 (9,268) | 176.6 |
+| 0% | 3 | 1,893 (4,226) | 6,790 (8,837) | 12,904 (9,300) | 176.8 |
+| 14%, Linux AIO | 1 | 2,048 (3,907) | 6,938 (8,648) | 13,130 (9,140) | 177.3 |
+| 0%, Linux AIO | 1 | 2,060 (3,884) | 6,951 (8,632) | 13,142 (9,131) | 177.2 |
+| 14%, v0.0.27-beta | 1 | 2,270 (3,525) | 9,125 (6,575) | 17,678 (6,788) | 177.2 |
+
+On two drives each held the whole pack. The third drive held [only the tables](#copy-only-the-n-gram-tables). Linux AIO takes over by itself where io_uring is not allowed.
+
+**The other presets**
+
+| Preset | Tables in RAM | NVMe drives | 8,000 | 60,000 | 120,000 | Writing, tok/s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| TP4_FITQ2, 2.60 map, usual | 100% | 0 | 1,885 (4,243) | 9,483 (6,327) | 18,537 (6,473) | 184.1 |
+| TP4_FITQ2, 2.60 map, usual | 14% | 1 | 2,497 (3,204) | 13,701 (4,379) | 26,977 (4,448) | 178.8 |
+| PP5, original weights | 100% | 0 | 2,088 (3,832) | 10,296 (5,828) | 20,150 (5,955) | 125.4 |
+| PP5, original weights | 14% | 1 | 2,216 (3,610) | 10,406 (5,766) | 20,314 (5,907) | 121.1 |
+| PP5, original weights | 0% | 1 | 2,230 (3,588) | 10,386 (5,777) | 20,244 (5,928) | 121.1 |
+| PP5, original weights | 0% | 2 | 2,160 (3,704) | 10,349 (5,798) | 20,189 (5,944) | 121.6 |
+| PP5_FITQ2, 2.60 map | 100% | 0 | 1,798 (4,448) | 10,099 (5,941) | 20,180 (5,946) | 124.1 |
+| PP5_FITQ2, 2.60 map | 14% | 1 | 1,956 (4,089) | 10,273 (5,841) | 20,273 (5,919) | 119.7 |
+
+On TP4_FITQ2 with tables on NVMe, use `--prefill_row_owners=1`. Without it a prompt of 60,000 tokens takes 13,701 ms (4,379 tok/s) in place of 6,955 ms (8,627 tok/s).
+
+**Four users write while a prompt of 60,000 tokens is read.** The longest gap is the longest time between two pieces of text that one of them sees.
+
+| Preset | Tables in RAM | First token of the prompt, ms (tok/s) | Longest gap, ms |
+| --- | ---: | ---: | ---: |
+| TP4_FITQ2, 2.60 map | 100% | 15,959 (3,760) | 371 |
+| TP4_FITQ2, 2.60 map | 14%, one drive | 20,433 (2,936) | 440 |
+| PP5, original weights | 100% | 19,881 (3,018) | 60 |
+| PP5, original weights | 14%, one drive | 19,026 (3,154) | 70 |
+| PP5, original weights | 0%, two drives | 19,752 (3,038) | 65 |
+| PP5_FITQ2, 2.60 map | 100% | 19,773 (3,034) | 60 |
+| PP5_FITQ2, 2.60 map | 14%, one drive | 19,170 (3,130) | 59 |
+
+One start each. TP4_FITQ2 ran with five sessions and `--prefill_row_owners=1`; with five sessions it reads the prompt in ordinary chunks.
+
+[Full server commands, profiles and topology](docs/BENCHMARK_COMMANDS.md#v0028-beta) · [every run and check](docs/VALIDATION.md#v0028-beta)
 
 ### Writing for one or several users
 

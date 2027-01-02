@@ -147,6 +147,10 @@ from NVMe and the load and Engram sections of the storage profile.
 - The other parts of `make check` passed, including lint, cppcheck, clang-tidy, layering, Python tests,
   the second model and the self-test of the GPU checks. Python skipped the external conformance vectors,
   a separate replica fixture and two checks that need the official client library.
+- Later on 2 January, with the same program: 23 starts with the files on one, two or three drives. The kinds of copies were a whole pack, a map folder and a file with the
+  n-gram tables alone, made with the commands in the [README](../README.md#first-time-setup-replicas-and-autotune) and compared with their source byte for byte. Each start answered a short prompt, one of
+  8,000 tokens and one of 60,000. All answers of a preset were the same. The README has the start times.
+  [Server commands](BENCHMARK_COMMANDS.md#starts-with-copies-on-several-drives).
 - These tests did not run `make card_tests`, compare rows of logits or repeat the quality sets.
   [Server commands](BENCHMARK_COMMANDS.md#v0028-beta).
 

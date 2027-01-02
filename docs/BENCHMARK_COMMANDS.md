@@ -1543,6 +1543,234 @@ anemone serve \
     --safetensors_dir=/opt/anemone/data_1214/official
 ```
 
+### Starts with copies on several drives
+
+The start times in the README, 2 January 2027, v0.0.28-beta (the same program). The pack, its folders and the map lie on one drive, the copy of the map and the file
+with the tables alone on a second one, the copy of the pack on a third one, where the search finds it (`<drive>/anemone_engram_rnd/replicas/`). All are PCIe 5.0 NVMe drives. Before each start the
+files were dropped from the page cache. `CUDA_DEVICE_ORDER=PCI_BUS_ID` was set. The ports changed from start to start.
+
+#### Pack and map on one drive
+
+```bash
+anemone serve \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=54543 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --placement=tp4_fitq2 \
+    --prefill_row_owners=1 \
+    --engram_ram_percent=100 \
+    --turbo_load=0 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+#### The map on a second drive
+
+```bash
+anemone serve \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=37003 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --placement=tp4_fitq2 \
+    --prefill_row_owners=1 \
+    --engram_ram_percent=100 \
+    --turbo_load=0 \
+    --fitq2_dir=/mnt/second/fitq2 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+#### A copy of the map on a second drive
+
+```bash
+anemone serve \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=46203 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --placement=tp4_fitq2 \
+    --prefill_row_owners=1 \
+    --engram_ram_percent=100 \
+    --turbo_load=0 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260,/mnt/second/fitq2 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+#### A copy of the pack on a second drive
+
+```bash
+anemone serve \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=48217 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --placement=tp4_fitq2 \
+    --prefill_row_owners=1 \
+    --engram_ram_percent=100 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+#### A copy of the pack and a copy of the map
+
+```bash
+anemone serve \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=45861 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --placement=tp4_fitq2 \
+    --prefill_row_owners=1 \
+    --engram_ram_percent=100 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260,/mnt/second/fitq2 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+#### The two folders, no pack
+
+```bash
+anemone serve \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=34637 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --placement=tp4_fitq2 \
+    --prefill_row_owners=1 \
+    --safetensors_dir=/opt/anemone/data_1214/official \
+    --model_dir=/opt/anemone/data_1214 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260
+```
+
+#### The two folders and a copy of the map
+
+```bash
+anemone serve \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=41717 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --placement=tp4_fitq2 \
+    --prefill_row_owners=1 \
+    --safetensors_dir=/opt/anemone/data_1214/official \
+    --model_dir=/opt/anemone/data_1214 \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260,/mnt/second/fitq2
+```
+
+#### PP5, one pack
+
+```bash
+anemone serve \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=34103 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --placement=pp5 \
+    --turbo_load=0 \
+    --engram_ram_percent=100 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+#### PP5, a copy of the pack on a second drive
+
+```bash
+anemone serve \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=49723 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --placement=pp5 \
+    --engram_ram_percent=100 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+#### n-gram tables on one drive
+
+```bash
+anemone serve \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=43725 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --placement=tp4_fitq2 \
+    --prefill_row_owners=1 \
+    --turbo_load=0 \
+    --engram_ram_percent=0 \
+    --engram_sources=/opt/anemone/data_1214/original.anemone \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
+#### n-gram tables on two drives, the second with the tables alone
+
+```bash
+anemone serve \
+    --model_alias=anemone \
+    --bind_address=127.0.0.1 \
+    --port=36039 \
+    --temperature=0 \
+    --top_p=1 \
+    --prefix_reuse=0 \
+    --reasoning_effort=0 \
+    --storage_profile=off \
+    --placement=tp4_fitq2 \
+    --prefill_row_owners=1 \
+    --turbo_load=0 \
+    --engram_ram_percent=0 \
+    --engram_sources=/opt/anemone/data_1214/original.anemone,/mnt/third/tables.anemone \
+    --fitq2_dir=/opt/anemone/data_1214/fitq2_260 \
+    /opt/anemone/data_1214/tokenizer.bin \
+    /opt/anemone/data_1214/original.anemone
+```
+
 ## v0.0.27-beta
 
 Program: v0.0.27-beta, SHA-256 `fdd7d76cab7ee4c137b211f1e53ac73ed42d3021ecb5a58536d5d3593a9cf424`. The first tokens of TP4_FITQ2, ten prompt lengths, one prompt at a time, nothing reused. Two starts each with the same command.
