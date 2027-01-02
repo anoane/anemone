@@ -6,6 +6,11 @@ Hugging Face folder the weights came in. EXL3 adds that checkpoint's expert file
 2.0 folder is added as it is.
 Sizes are checkpoint 1214's; how each file is made, with its hashes, is in [MODEL_DATA.md](MODEL_DATA.md).
 
+For extra local copies use [Copies of a model](../../user/STORAGE_PROFILE.md#copies-of-a-model).
+`anemone replicas create /srv/model.anemone --parts=engrams --plan=1` previews a sparse copy of the n-gram
+rows. Use `--parts=weights` for the rest or omit `--parts` for the entire file. A FITQ 2.0 folder
+uses its own manifest and shards. An official safetensors folder must first be converted to a pack.
+
 | File | What it holds | Size | Made by | Needed for |
 | --- | --- | ---: | --- | --- |
 | Official snapshot (`model-000NN-of-00048.safetensors`, `config.json`, `model.safetensors.index.json`, the tokenizer's files) | The published weights, as downloaded | 510,310,748,806 B (62 files) | DeepSeek; `snapshot_download` | Making the two files below, once; or serving directly, with `--safetensors_dir` |

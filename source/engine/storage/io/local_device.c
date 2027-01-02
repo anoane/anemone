@@ -65,7 +65,8 @@ static const char *const reason_names[REPLICA_REASON_COUNT] = {
 	"invalid_decision",
 	"automount_not_mounted",
 	"foreign_partial_kept",
-	"copy_in_progress"
+	"copy_in_progress",
+	"part_copy_skipped"
 };
 
 const char *local_device_reason_name(enum local_device_reason reason)

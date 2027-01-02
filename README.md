@@ -1,4 +1,4 @@
-# Anemone v0.0.28-beta
+# Anemone v0.0.28.1-beta
 
 SPDX-License-Identifier: AGPL-3.0-or-later
 
@@ -231,17 +231,18 @@ One copy of the model is enough. Further copies on other NVMe drives let a start
 n-gram tables that stay on NVMe more drives to read from. Copies and tuning never change an answer: every
 block is checked against the model's own digests, and a wrong one is read again from another copy.
 
-| Copy | Size, checkpoint 1214 | What it speeds up | How a start gets it |
+| Copy | Size, checkpoint 1214 | What it speeds up | Command |
 | --- | ---: | --- | --- |
-| [The whole model](#copy-the-whole-model), a `.anemone` pack | 517.3 GB | loading on every preset, n-gram tables on NVMe | finds it by itself |
-| [Only weights](#copy-only-the-weights), a FITQ 2.0 map folder | 181.4 GB for the 2.60 map | loading on the FITQ 2.0 presets | `--fitq2_dir=FOLDER,COPY` |
-| [Only n-gram tables](#copy-only-the-n-gram-tables) | 209.7 GB | n-gram tables on NVMe | `--engram_sources=PACK,COPY` |
+| The whole model, a `.anemone` pack | 517.3 GB | loading on every preset, n-gram tables on NVMe | `anemone replicas create /srv/model.anemone` |
+| Only the weights of the pack | 307.5 GB | loading | the same with `--parts=weights` |
+| Only the n-gram tables of the pack | 209.7 GB | n-gram tables on NVMe, loading them into memory | the same with `--parts=engrams` |
+| The folder of a FITQ 2.0 map | 181.4 GB for the 2.60 map | loading on the FITQ 2.0 presets | `anemone replicas create /srv/fitq2` |
 
-Each copy must lie on its own physical drive. Two copies on one drive count as one. The official safetensors
-folder is read from one place. To copy the original weights, copy the whole pack.
+A start finds all of them by itself. Each copy must lie on its own physical drive. Two copies on one drive count as one. The official safetensors
+folder is read from one place. To copy the original weights, copy the pack.
 
-The commands assume that `anemone` is on your path. `/srv/model.anemone` is your pack, `/mnt/second` and `/mnt/third` are
-other NVMe drives. [STORAGE_PROFILE.md](docs/user/STORAGE_PROFILE.md) has every option.
+The commands assume that `anemone` is on your path. `/srv/model.anemone` is your pack, `/srv/fitq2` the folder of your map, `/mnt/second` another NVMe drive.
+[Copies of a model](docs/user/STORAGE_PROFILE.md#copies-of-a-model) has every option.
 
 ### The pack is optional
 
@@ -252,81 +253,79 @@ Every preset with the original or a FITQ 2.0 map starts from the folders as down
 - n-gram tables partly or wholly on NVMe, for a computer with less memory,
 - a load tuned by autotune. Starts from folders use the built-in settings, which were the fastest we measured for them.
 
-**How long a start takes,** from the command until the server is ready, in seconds. Two starts each on 2 January 2027, v0.0.28-beta, PCIe 5.0 drives, the files dropped from
-the page cache before each start, the same answers every time:
+**How long a start takes,** from the command until the server is ready, in seconds. Two starts each on 2 January 2027, v0.0.28.1-beta, PCIe 5.0 drives, the files dropped from
+the page cache before each start, the same answers every time. The start of 68.4 s checked the map and its new copy once, 32.3 s of it:
 
 | Preset | Where the files are | Start, s |
 | --- | --- | ---: |
-| TP4_FITQ2, 2.60 map, with the pack | pack and map on one drive | 51.4 and 53.1 |
-| | the map on a second drive, no copies | 38.7 and 37.8 |
-| | a copy of the map on a second drive | 34.1 and 37.1 |
-| | a copy of the pack on a second drive | 50.7 and 53.8 |
-| | a copy of the map and a copy of the pack, each on its own drive | 33.0 and 37.5 |
-| TP4_FITQ2, 2.60 map, from the folders | both folders on one drive | 51.0 and 52.9 |
-| | a copy of the map on a second drive | 37.7 and 37.8 |
-| PP5, original weights | the pack on one drive | 51.2 and 51.6 |
-| | a copy of the pack on a second drive | 35.1 and 37.3 |
-| TP4_FITQ2, no tables in memory | the pack on one drive | 75.0 and 72.6 |
-| | a copy of only the tables on a second drive | 56.4 and 56.5 |
+| TP4_FITQ2, 2.60 map, with the pack | pack and map on one drive | 51.1 and 48.5 |
+| | the map on a second drive, no copies | 38.2 and 36.1 |
+| | a copy of the pack on a second drive | 36.9 and 36.8 |
+| | a copy of the map on a second drive | 38.4 and 36.9 |
+| | a copy of the pack and a copy of the map, each on its own drive | 36.0 (the first one 68.4) |
+| TP4_FITQ2, 2.60 map, from the folders | both folders on one drive | 52.0 and 51.2 |
+| | a copy of the map on a second drive | 36.9 and 37.9 |
+| PP5, original weights | the pack on one drive | 53.8 and 50.0 |
+| | a copy of the pack on a second drive | 34.3 and 33.6 |
+| TP4_FITQ2, 2.60 map, no tables in memory | the pack on one drive | 67.5 and 67.9 |
+| | a copy of only the tables on a second drive | 52.6 and 52.7 |
+| | a copy of the pack and a copy of only the tables, each on its own drive | 44.7 and 45.0 |
 
-With a FITQ 2.0 map, first put the map and the model on different drives. That needs no copy and gains most of it. A copy of the pack alone did not help
-there, because this version still reads the n-gram tables from the first drive. A start with a new map folder also checks it against its SHA-256 list. With
-two new folders it took 62.8 s. With tables on NVMe each start reads them once to check them, which takes longer than loading them into memory.
+One more drive gives most of the gain. On TP4_FITQ2 it hardly matters whether that drive holds the map itself, a copy of the map or a copy of the pack, so a second drive helps even without
+any copy. With v0.0.28-beta a copy of the pack did not shorten these starts. With tables on NVMe each start reads them once to check them, which takes longer than loading them into memory.
 
-Full commands: [starts with copies on several drives](docs/BENCHMARK_COMMANDS.md#starts-with-copies-on-several-drives).
+Full commands: [starts with copies, v0.0.28.1-beta](docs/BENCHMARK_COMMANDS.md#starts-with-copies-made-by-anemone-replicas).
 
-### Copy the whole model
-
-```sh
-anemone autotune /srv/model.anemone --stage=copy --profile=/srv/runtime/storage-profile.json
-```
-
-This copies the pack to every other local NVMe drive with room, leaves 20% of each drive free, and reads every byte back. Our 517.3 GB took
-322 s to one drive. A run that stops goes on when you repeat the command. To choose the drives, name the files:
-`--target=/mnt/second/anemone_engram_rnd/replicas/model.anemone`, once for each drive.
-
-Copies live in `<drive>/anemone_engram_rnd/replicas/` and belong to the user that runs Anemone. On a drive where that user
-cannot make folders, create it once:
+### Create copies
 
 ```sh
-sudo mkdir /mnt/second/anemone_engram_rnd
-sudo chown "$USER": /mnt/second/anemone_engram_rnd
+anemone replicas list
+anemone replicas create /srv/model.anemone --plan=1
+anemone replicas create /srv/model.anemone
 ```
 
-Already have a copy on another drive? `anemone replicate --adopt=/mnt/second/model.anemone /srv/model.anemone` checks it and takes it in without copying.
-The next start prints `turbo load: copy 1 <path>` for each copy it reads. `--turbo_load=0` leaves them out.
-To remove a copy, stop the server and delete the file together with the files beside it that begin with its name.
-
-### Copy only the weights
-
-The FITQ 2.0 presets read their routed experts from the map's folder. Copy that folder to a second drive and name both, the
-original first:
+`list` shows your drives, the free space and every copy. `--plan=1` shows where a copy would go and writes nothing. Without it the command copies to every other
+local NVMe drive with room, leaves 20% of each drive free, and reads every byte back before a start can use the copy. More examples:
 
 ```sh
-cp -rL /srv/fitq2 /mnt/second/fitq2
-anemone serve --placement=tp4_fitq2 --fitq2_dir=/srv/fitq2,/mnt/second/fitq2 /srv/tokenizer.bin /srv/model.anemone
+# one copy, on the drive you name
+anemone replicas create /srv/model.anemone --drives=/mnt/second
+# only the n-gram tables, or only the weights
+anemone replicas create /srv/model.anemone --parts=engrams --drives=/mnt/second
+anemone replicas create /srv/model.anemone --parts=weights --drives=/mnt/second
+# a pack and a map together, one copy of each on the best drive
+anemone replicas create /srv/model.anemone /srv/fitq2 --copies=1
+# read all copies of a model again and check them
+anemone replicas verify /srv/model.anemone
 ```
 
-Up to four folders are allowed. The first needs the manifest and every shard. The others may hold only some of the shards. The first start checks each new
-folder against the manifest's SHA-256 list. This also works without a pack, beside `--safetensors_dir`.
+- **A run that stops goes on** when you repeat the command. Exit code 75 means that the time given by `--seconds` is over.
+- **Asking for the other part** of an existing copy completes it to a whole one.
+- **No permission on a drive?** The command prints the two `sudo` lines that make the folder. Copies live in `<drive>/anemone_engram_rnd/replicas/` or
+  `<drive>/anemone/replicas/` and belong to the user that runs Anemone.
+- **Already have a copy** of the pack there? `anemone replicate --adopt=/mnt/second/model.anemone /srv/model.anemone` checks it and takes it in without copying.
+- **Leave the copies out** of one start with `--turbo_load=0`.
+- **Name them yourself** if you prefer: `--fitq2_dir=/srv/fitq2,/mnt/second/fitq2` takes up to eight folders, `--engram_sources` the packs for tables on NVMe.
 
-### Copy only the n-gram tables
+On our drives a copy of the n-gram tables took 149 s, of the weights 249 s and of the 2.60 map 305 s, each from one PCIe 5.0 drive to another with the check included.
+To check a copy later took 18 s, 27 s and 187 s.
 
-This helps when part of the tables stays on NVMe (`--engram_ram_percent` below 100). In the pack of checkpoint 1214 they are the last 209.7 GB. These
-commands make a file that holds the pack's header, index and tables. The weights are left as a hole that takes no space. With any other pack nothing happens, because the
-offsets fit this one only:
+The first start with a new copy of a map reads the copy once more, checks it and remembers that. Map and copy together took 32 s here. Later starts skip it.
 
-```sh
-P=/srv/model.anemone
-T=/mnt/third/tables.anemone
-[ "$(stat -c %s "$P")" = 517258440704 ] &&
-truncate -s 517258440704 "$T" &&
-dd if="$P" of="$T" bs=5398528 count=1 iflag=fullblock conv=notrunc &&
-dd if="$P" of="$T" bs=16M iflag=fullblock,skip_bytes,direct oflag=seek_bytes,direct conv=notrunc skip=307533492224 seek=307533492224 status=progress
-anemone serve --placement=tp4_fitq2 --prefill_row_owners=1 --fitq2_dir=/srv/fitq2 --engram_ram_percent=14 --engram_sources="$P","$T" /srv/tokenizer.bin "$P"
-```
+### Delete copies
 
-The second `dd` took 115 s here. Every start checks the tables of each source. Give such a file to `--engram_sources` only, never as the model.
+Each command prints what it would delete and how much space that frees. **Nothing changes until you add `--yes=1`.** The original is never deleted.
+
+| To delete | Command |
+| --- | --- |
+| all copies of one model | `anemone replicas delete /srv/model.anemone` |
+| only the n-gram tables in its copies | `anemone replicas delete /srv/model.anemone --parts=engrams` |
+| only its copies on one drive | `anemone replicas delete /srv/model.anemone --drives=/mnt/second` |
+| copies whose original is gone or has changed | `anemone replicas delete --all_models=1 --stale=1` |
+| all copies of all models | `anemone replicas delete --all_models=1` |
+
+Deleting one part of a whole copy frees its space and keeps the other part. A copy that a server or another program has open is refused. If the original is gone, give the
+digest that `list` prints in place of the path.
 
 ### Autotune the load
 
@@ -365,7 +364,7 @@ For both stages:
 - **Use the result** with `--storage_profile=/srv/runtime/storage-profile.json` at the next start. Without `--qualify` a result is saved but not applied.
 - **Run it again** after you add, remove or replace a copy or a drive. A start ignores a section measured with other copies and says so.
   `anemone storage-report` names what is out of date.
-- **Everything in one go:** `anemone autotune /srv/model.anemone --tokens=/srv/prompt1_ids.u32 --profile=/srv/runtime/storage-profile.json` copies, then tunes the load, then the tables, and
+- **Everything in one go:** `anemone autotune /srv/model.anemone --tokens=/srv/prompt1_ids.u32 --profile=/srv/runtime/storage-profile.json` copies the whole pack to every suitable drive, then tunes the load, then the tables, and
   skips what is up to date. `--retune` measures again. Enable the results with the two `--qualify` commands.
 
 On our drives the defaults were already close. The load stage chose pieces of 8 MiB on one drive: a start took 48.0 s in place of 48.5 s. With two copies it kept the default. The
@@ -627,7 +626,7 @@ Every answer was the same as with all tables in RAM.
 | 0%, Linux AIO | 1 | 2,060 (3,884) | 6,951 (8,632) | 13,142 (9,131) | 177.2 |
 | 14%, v0.0.27-beta | 1 | 2,270 (3,525) | 9,125 (6,575) | 17,678 (6,788) | 177.2 |
 
-On two drives each held the whole pack. The third drive held [only the tables](#copy-only-the-n-gram-tables). Linux AIO takes over by itself where io_uring is not allowed.
+On two drives each held the whole pack. The third drive held [only the tables](#create-copies). Linux AIO takes over by itself where io_uring is not allowed.
 
 **The other presets**
 

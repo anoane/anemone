@@ -13,6 +13,7 @@
  */
 #include "engine/storage/storage_seam.h"
 #include "storage_direct.h"
+#include "storage_parts.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -52,6 +53,7 @@
 #define DECIMAL_BASE 10
 
 struct storage_reader {
+	struct storage_parts parts[STORAGE_MAXIMUM_COPIES];
 	struct storage_description
 		description; /* copy_count: during open, the copies that are open so far */
 	int descriptors[STORAGE_MAXIMUM_COPIES];
@@ -213,6 +215,10 @@ MUST_CHECK static result_status copy_open(struct storage_reader *reader,
 			  alignment_bytes);
 		return STATUS_CORRUPT_PACK;
 	}
+	if (!storage_parts_read(descriptor, &reader->parts[copy_index]))
+		return STATUS_CORRUPT_PACK;
+	if (reader->parts[copy_index].held != 0)
+		description->parts = reader->parts;
 	description->byte_count = file_status.stx_size;
 	if (copy_index == 0 && (file_status.stx_mask & STATX_INO) != 0) {
 		description->first_device = makedev(file_status.stx_dev_major,
@@ -327,6 +333,10 @@ direct_reader_read(const struct storage_reader *reader, uint32_t copy_index,
 	     (reader->description.block_alignment_bytes - 1)) != 0) {
 		return STATUS_INVALID_ARGUMENT;
 	}
+	if (reader->description.parts != NULL &&
+	    !storage_parts_cover(&reader->parts[copy_index], byte_offset,
+				 byte_count))
+		return STATUS_INVALID_ARGUMENT;
 	uint64_t physical_offset = 0;
 	if (!table_offset(reader, copy_index, byte_offset, byte_count,
 			  &physical_offset))

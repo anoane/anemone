@@ -420,6 +420,37 @@ static bool engine_checkpoint(const struct prepare_copy_options *options,
 	return prepare_replicas(&stopped) == STATUS_TIMED_OUT &&
 	       access(partial, F_OK) == 0 && access(journal, F_OK) == 0;
 }
+/* Source validation supplies the direct-I/O alignment. A missing source must stop
+ * before any buffer is allocated or target is opened. */
+static void missing_source(void)
+{
+	struct prepare_manifest *manifest = calloc(1, sizeof(*manifest));
+	if (manifest == NULL) {
+		expect(false, "source fixture");
+		return;
+	}
+	manifest->bytes = PACK_BLOCK_BYTES;
+	manifest->chunks = 1;
+	manifest->chunk_bytes = PACK_BLOCK_BYTES;
+	(void)snprintf(manifest->source, sizeof(manifest->source),
+		       "/nonexistent/anemone-no-pack");
+	struct prepare_target target = { 0 };
+	const struct prepare_copy_options job = {
+		.manifest = manifest,
+		.targets = &target,
+		.manifest_path = "/nonexistent/no-manifest",
+		.workers = 1,
+		.count = 1,
+		.deadline_ns = deadline()
+	};
+	result_status status = STATUS_OK;
+	char text[CAPTURE_BYTES];
+	expect(run_captured(&job, &status, text, sizeof(text)) &&
+		       status == STATUS_INPUT_OUTPUT_ERROR && !target.included,
+	       "unopenable source reaches neither worker buffers nor targets");
+	free(manifest);
+}
+
 static void pure_cases(void)
 {
 	expect(prepare_available_with_credit(CREDIT_TOTAL, CREDIT_AVAILABLE_LOW,
@@ -1545,6 +1576,7 @@ static void search_receipt_case(const struct prepare_copy_options *options,
 int main(void)
 {
 	pure_cases();
+	missing_source();
 	destination_cases();
 	stage_option_cases();
 	homeless_cases();

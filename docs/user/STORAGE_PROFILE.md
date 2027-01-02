@@ -1,6 +1,183 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Persistent storage tuning and replica policy
 
+## Copies of a model
+
+Use `anemone replicas` to spread reads across local drives. Start with the inventory and a plan.
+Replace the example paths with your pack, FITQ 2.0 folder and a **mount point** from the list.
+The commands below scope each change to that drive. A plan writes nothing.
+
+```sh
+PACK=/srv/model.anemone
+DRIVE=/mnt/second
+anemone replicas list
+anemone replicas list "$PACK" --drives="$DRIVE" --json=1
+anemone replicas create "$PACK" --parts=engrams --drives="$DRIVE" --plan=1
+anemone replicas create "$PACK" --parts=engrams --drives="$DRIVE"
+anemone replicas verify "$PACK" --parts=engrams --drives="$DRIVE"
+```
+
+| What you need | What to copy |
+| --- | --- |
+| Another drive for n-gram reads, including with `--engram_ram_percent` below 100 | `--parts=engrams` copies the pack header, index and host n-gram rows. |
+| Another drive for the rest of the model | `--parts=weights` copies everything except those rows. This includes the constants used to look up a row. |
+| Both on the same drive | `--parts=all` is the default. Asking for the other part of an existing copy also completes it. |
+| Another drive for a FITQ 2.0 overlay | Give the folder as MODEL. The original pack and overlay have separate digests and can go on different drives. |
+
+A partial selection has the same length and offsets as the source pack. Holes stand in for the omitted
+ranges. Use the disk column to budget space. For checkpoint 1214 the pack is about 517.3 GB and the
+n-gram selection takes about 209.7 GB. Keep the original and the tokenizer. A copy can be removed or
+become stale and is unsuitable as the only backup.
+
+### List and verify
+
+`list [MODEL]` and `verify [MODEL]` accept the source path or the digest printed by list. Omit MODEL to
+inspect every model. Both accept several paths or digests. A pack digest has 16 lowercase hex digits.
+A FITQ 2.0 digest has 64. Use the digest after the source moves or disappears. All four commands take `--parts=all|weights|engrams` and
+`--drives=auto|MOUNT[,MOUNT...]`. The parts filter includes a whole copy that contains the requested part.
+
+The table reports decimal GB. Drive rows show available space and eligibility. Source rows identify the
+original. A copy row reports allocated space and what removing its name can free. A second hard link
+makes that zero. `--json=1` writes one array with the same rows and exact `disk_bytes`, `freeable_bytes`
+and `available_bytes`. The default is `--json=0`.
+
+- **ready** means the receipt and file agree. Run `verify` to read the held extents and check their digests,
+  or the manifest and copied shards for FITQ. A failed check exits 1 and leaves the copy in place.
+- **partial** marks an unfinished operation or inconsistent metadata. Repeat the interrupted operation.
+- **stale** means the recorded source is gone or its identity changed.
+- **in use** means a lock or open file prevents exclusive access. Stop the reader or let the writer finish.
+- **adopted** means another hard link exists. An **orphan** is a receipt left after unlinking a file.
+
+### Create and resume
+
+```sh
+PACK=/srv/model.anemone
+MAP=/srv/fitq2_map
+DRIVE=/mnt/second
+anemone replicas create "$PACK" "$MAP" --parts=weights --drives="$DRIVE" --plan=1
+anemone replicas create "$PACK" --parts=weights --drives="$DRIVE" --copies=1 --plan=1
+anemone replicas create "$PACK" --parts=weights --drives="$DRIVE" --copies=1
+anemone replicas create "$MAP" --parts=weights --drives="$DRIVE" --plan=1
+anemone replicas create "$MAP" --parts=weights --drives="$DRIVE"
+anemone replicas verify "$MAP" --drives="$DRIVE"
+```
+
+Give `create` one or more packs and FITQ 2.0 folders in the order you want them copied. Options apply
+to each model. The command rejects duplicate paths and aliases before making any copy. A plan deducts
+the space for earlier selections on each drive. All models share the `--seconds` budget. A failed
+model sets exit 1 and the command still tries later models while time remains.
+
+Without a drive list, `create MODEL` considers distinct eligible drives, internal first and then by
+available space. It skips the source drive and drives that already hold the requested parts. The default
+is one copy on each remaining drive. `--copies=N` limits each model to 1 through 64 new or completed copies.
+`--plan=1` prints the destination, additional space needed and projected free space. The default is 0.
+
+The search checks `$HOME/anemone_engram_rnd/replicas` when HOME is on that filesystem, then
+`MOUNT/anemone_engram_rnd/replicas` and `MOUNT/anemone/replicas`. Creation uses an existing copy
+or the first usable directory. If no directory is writable, review the printed setup commands with the
+drive owner. Linux must support direct reads, user extended attributes, unnamed temporary files and
+file leases. Trimming a pack also needs hole punching.
+
+- `--replica_floor_percent=20` keeps 20 percent of the filesystem free. Values range from 0 to 99.
+  `--replica_external=1` opts into external devices for creation. The default is 0. Network and virtual filesystems
+  and internal rotating drives remain excluded. Use the same override at startup for an external copy.
+- `--copy_workers=24` sets 1 to 32 workers. `--rate_mib=0` leaves reads uncapped. A positive integer
+  spaces reads at the requested MiB/s. The copy stage flushes and reads back the bytes before publication.
+- `--seconds=1650` sets the copy time budget. Exit 75 means repeat the same command. Finishing outstanding
+  writes, flushing and final verification can take additional time. A checkpoint stays outside the search
+  until verification succeeds.
+
+A FITQ 2.0 copy contains `fitq_manifest.json` and the present shards for the selected records. Shards
+are indivisible. A shared shard stays while either part needs it. `--parts=engrams` requires the folder's
+own packed n-gram rows for `--fitq2_tables=1`. For a map without them, select the original pack instead.
+Official safetensors folders currently lack the stable extent digests required for a second copy.
+Convert to a pack first. Keep using `anemone replicate` for EXL3 maps. Their receipted copies appear in
+the inventory and can be deleted by digest.
+
+### What startup reads
+
+Start with the same source arguments as usual. The default `--turbo_load=1` finds receipted copies and
+reports the role of each part copy. `--turbo_load=0` uses only the supplied locations. Automatic disk
+lookups skip weights-only files. An explicit `--engram_sources` still selects its own files. With one
+`--fitq2_dir` the search can add a verified second folder. With a pack under a FITQ overlay,
+`--tp_load_copy_split=2` or `1` prefers the host and card locations that minimize the largest number
+of bytes delivered by any one drive. Ties keep the usual first host and last card copies. Value 0
+continues to choose by expected finish time.
+
+In the FITQ load report each copy number describes a set of file locations. A read of a shard or
+pack range absent from that set goes to the original location. The per-copy card and host totals
+can therefore include bytes delivered by the original drive. The disk n-gram reader counts only
+actual table sources.
+
+Whole packs keep the original version 1 receipt. A part uses version 2 and a range map on the inode.
+The v0.0.28-beta search skips it. In a private test that beta's `autotune --stage=copy` reported
+`finalized_replica_unverified`, left the part in place and exited 0. Current `autotune --stage=copy`
+and `replicate` skip part copies. Use `replicas create` to complete one. The existing `replicate --adopt`
+and `--prune` options remain available.
+
+### Times on NVMe
+
+For checkpoint 1214 the pack and 2.60 bpw map shared an 8 TB NVMe drive. A fresh copy on a 4 TB
+NVMe drive took **149.466 seconds for tables** (209.7 GB) or **249.199 seconds for weights**
+(307.5 GB), including verification. The two measurements started from empty destinations, with
+`--copy_workers=8` and `--replica_floor_percent=3`. The latter was a test setting. The default keeps
+20 percent free. Running both commands on the same destination would complete a whole copy.
+
+The table shows seconds to `/health` for one start per setting. The last two rows share their
+baseline. A whole copy remained on a second, 2 TB NVMe drive throughout. Turning off discovery
+left only the supplied files in use.
+
+| Additional file on the 4 TB drive | TP4_FITQ2 off | TP4_FITQ2 on | PP5 off | PP5 on |
+| --- | ---: | ---: | ---: | ---: |
+| None | 48.093 | 37.900 | 49.304 | 33.101 |
+| Tables only | 48.835 | 35.212 | 48.809 | 31.783 |
+| Whole pack | 48.085 | 34.615 | 48.809 | 26.448 |
+| Weights only | 48.085 | 36.426 | 48.809 | 28.114 |
+
+With the tables-only file present and discovery on, TP4_FITQ2 took 40.443 seconds with all
+tables on disk. The reader used all three drives.
+
+Copying the 181.4 GB FITQ 2.0 map to the 4 TB drive took 304.547 seconds with eight workers
+and a 3 percent floor. A separate verification took 186.727 seconds. With the whole pack copy on
+the 2 TB drive and the map copy on the 4 TB drive, TP4_FITQ2 reached `/health` in 47.706 seconds
+with discovery off and 32.338 seconds with discovery on. Each time is from one start after the
+engine had checked the shards.
+
+See [Validation](../VALIDATION.md#copies-of-a-model-2-january-2027) for the setup and byte comparisons.
+
+### Remove a copy or reclaim one part
+
+First review the plan. A nonempty plan exits **2** and prints the command to repeat with `--yes=1`.
+Check the source, digest, mount and freeable space before confirming. The following examples are plans.
+
+```sh
+PACK=/srv/model.anemone
+MAP=/srv/fitq2_map
+DRIVE=/mnt/second
+DIGEST=f81aecee94fad268
+anemone replicas delete "$PACK" --drives="$DRIVE" --parts=engrams
+anemone replicas delete "$PACK" --drives="$DRIVE"
+anemone replicas delete "$MAP" --drives="$DRIVE"
+anemone replicas delete "$DIGEST" --stale=1
+anemone replicas delete --all_models=1 --parts=weights
+anemone replicas delete --all_models=1
+```
+
+Choose exactly one MODEL or `--all_models=1`. Omitting `--drives` includes all eligible drives.
+`--stale=1` limits removal to stale entries. The default is 0. Without `--yes=1` nothing changes.
+An empty selection prints `nothing to delete` and exits 0. A confirmed run continues past refusals and
+exits 1 if any operation failed.
+
+Removing engrams unlinks a tables-only copy or frees just the row ranges of a whole pack. Removing
+weights does the reverse. The smaller receipt is durable before the first hole. Repeat after interruption.
+`--parts=all` also removes the command's abandoned partials and orphan receipts. Only owned, receipted
+entries under the search directories are eligible. Open copies and held locks prevent removal. An adopted
+copy can only be unlinked as a whole, leaving the other name and all its bytes. Review affected profiles
+and run `anemone autotune /srv/model.anemone --retune` with the original profile and token arguments if needed.
+That command can create missing replicas again.
+
+## Tune storage
+
 The owner recommends running `anemone autotune` once before serving, and again
 after hardware changes. The engine discovers devices, copies missing replicas,
 tunes the two actions and atomically saves a profile for later automatic reload.

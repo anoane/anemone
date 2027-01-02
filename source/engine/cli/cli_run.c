@@ -445,12 +445,19 @@ MUST_CHECK static result_status tensor_cards_load(const void *tables,
 						  uint64_t table_bytes)
 {
 	load_section_apply();
+	/* A FITQ reader has one logical path but can load from several locations.
+     * Report bytes and failed reads for each, including the host's preferred copy. */
+	const struct snapshot_pack *overlay =
+		fitq2_source_is_open() ? storage_snapshot_in_use() : NULL;
 	const struct model_tensor_load_request request = {
 		.backend = &backend_cuda_value,
 		.cards = cards,
 		.card_order = card_order,
 		.card_count = card_count,
-		.copy_count = copy_count,
+		.copy_count = overlay != NULL &&
+					      overlay->copy_count > copy_count ?
+				      overlay->copy_count :
+				      copy_count,
 		.storage = storage_operations,
 		.reader = reader,
 		.external_host_extents =
@@ -1367,6 +1374,8 @@ int run_program(int argument_count, char **arguments,
 					    cli_autotune_stages,
 					    CLI_AUTOTUNE_STAGES,
 					    &cli_autotune_context);
+	if (argument_count > 1 && strcmp(arguments[1], "replicas") == 0)
+		return replicas_cli(argument_count, arguments);
 	if (argument_count > 1 && strcmp(arguments[1], "replicate") == 0) {
 		return replicate_cli(argument_count, arguments);
 	}

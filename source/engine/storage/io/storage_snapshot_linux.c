@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* storage_snapshot_linux.c: contract in storage_snapshot.h. */
 #include "storage_snapshot.h"
+#include "storage_parts.h"
+#include "local_device.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -86,6 +88,7 @@ struct learning {
 	uint32_t extent_count;
 };
 struct storage_reader {
+	struct storage_parts original[STORAGE_MAXIMUM_COPIES];
 	const struct snapshot_pack *pack;
 	/* [copy][file], the first opened_count of them; below 0: the file lies at copy 0's place alone */
 	int *descriptors;
@@ -221,6 +224,140 @@ static const char *file_path(const struct snapshot_pack *pack, uint32_t place)
 				    pack->locations[place - file_count].path;
 }
 
+/* Start with the conventional pair. Change it only for a strictly smaller maximum per drive. */
+struct storage_roles storage_snapshot_roles(const struct snapshot_work *work,
+					    uint32_t copies)
+{
+	struct storage_roles best = { 0 };
+	if (work == NULL || copies <= 1 || copies > STORAGE_MAXIMUM_COPIES)
+		return best;
+	uint64_t least = UINT64_MAX;
+	for (uint32_t host = 0; host < copies; host++)
+		for (uint32_t last = copies; last > 0; last--) {
+			uint32_t cards = last - 1u;
+			if (host == cards)
+				continue;
+			uint64_t peak = 0;
+			for (uint32_t drive = 0; drive < SNAPSHOT_DRIVES_MOST;
+			     drive++) {
+				uint64_t weights = work->cards[cards][drive],
+					 tables = work->host[host][drive];
+				uint64_t total = weights > UINT64_MAX - tables ?
+							 UINT64_MAX :
+							 weights + tables;
+				if (total > peak)
+					peak = total;
+			}
+			if (peak < least) {
+				least = peak;
+				best = (struct storage_roles){ .host = host,
+							       .cards = cards };
+			}
+		}
+	return best;
+}
+
+struct drive_lookup {
+	uint64_t device[SNAPSHOT_DRIVES_MOST], physical[SNAPSHOT_DRIVES_MOST];
+	uint32_t count;
+};
+static uint32_t drive_of(struct drive_lookup *lookup,
+			 const struct snapshot_pack *pack, uint32_t copy,
+			 uint32_t file)
+{
+	uint32_t count = pack->folder.file_count;
+	uint32_t place = copy * count + file;
+	if (file_path(pack, place) == NULL)
+		place = file;
+	uint64_t device = place < count ? pack->folder.files[file].device :
+					  pack->locations[place - count].device;
+	uint32_t index = 0;
+	while (index < lookup->count && lookup->device[index] != device)
+		index++;
+	if (index == lookup->count) {
+		if (index >= SNAPSHOT_DRIVES_MOST ||
+		    local_device_identity(file_path(pack, place),
+					  &lookup->physical[index]) !=
+			    STATUS_OK)
+			return SNAPSHOT_DRIVES_MOST;
+		lookup->device[index] = device;
+		lookup->count++;
+	}
+	uint32_t first = 0;
+	while (first < index &&
+	       lookup->physical[first] != lookup->physical[index])
+		first++;
+	return first;
+}
+
+/* The original pack supplies the rows and some weights. Shards without another location still
+ * come from their original drive. Count their bytes there even when a different copy was selected. */
+void storage_snapshot_balance(struct snapshot_pack *pack,
+			      const struct pack_record *original)
+{
+	if (pack == NULL || pack->copy_count <= 1 ||
+	    pack->copy_count > STORAGE_MAXIMUM_COPIES ||
+	    pack->table_source.file_byte_count == 0 || original == NULL ||
+	    pack->folder.file_count == 0)
+		return;
+	struct storage_parts layout;
+	if (!storage_parts_layout(original, &layout) || layout.count == 0)
+		return;
+	layout.held = STORAGE_ENGRAMS;
+	uint64_t host = 0, weights = 0;
+	for (uint32_t index = 0; index < pack->segment_count; index++) {
+		const struct snapshot_segment *segment = &pack->segments[index];
+		if (segment->kind != SNAPSHOT_FILE_BYTES ||
+		    segment->file_index != 0)
+			continue;
+		if (storage_parts_cover(&layout, segment->file_offset,
+					segment->byte_count))
+			host += segment->byte_count;
+		else
+			weights += segment->byte_count;
+	}
+	if (host == 0)
+		return;
+	struct snapshot_work work = { 0 };
+	struct drive_lookup drives = { 0 };
+	uint32_t base = drive_of(&drives, pack, 0, 0);
+	if (base == SNAPSHOT_DRIVES_MOST)
+		return;
+	for (uint32_t copy = 0; copy < pack->copy_count; copy++) {
+		uint32_t drive = drive_of(&drives, pack, copy, 0);
+		if (drive == SNAPSHOT_DRIVES_MOST)
+			return;
+		struct storage_parts parts = { 0 };
+		const char *path =
+			file_path(pack, copy * pack->folder.file_count);
+		if (copy != 0 && path != NULL) {
+			int descriptor =
+				open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+			if (descriptor < 0)
+				return;
+			bool good = storage_parts_read(descriptor, &parts);
+			(void)close(descriptor);
+			if (!good)
+				return;
+		}
+		work.host[copy][parts.held == STORAGE_WEIGHTS ? base : drive] =
+			host;
+		work.cards[copy][parts.held == STORAGE_ENGRAMS ? base : drive] =
+			weights;
+		for (uint32_t file = 1; file < pack->folder.file_count;
+		     file++) {
+			drive = drive_of(&drives, pack, copy, file);
+			if (drive == SNAPSHOT_DRIVES_MOST ||
+			    pack->folder.files[file].byte_count >
+				    UINT64_MAX - work.cards[copy][drive])
+				return;
+			work.cards[copy][drive] +=
+				pack->folder.files[file].byte_count;
+		}
+	}
+	pack->preferred = storage_snapshot_roles(&work, pack->copy_count);
+}
+
 /* Whole blocks of a file from offset on, of which at least needed bytes exist: a file may end inside its last. */
 MUST_CHECK static result_status
 blocks_read(const struct storage_reader *reader, uint32_t copy, uint32_t file,
@@ -228,7 +365,11 @@ blocks_read(const struct storage_reader *reader, uint32_t copy, uint32_t file,
 	    uint64_t needed)
 {
 	const uint32_t other = copy * reader->pack->folder.file_count + file;
-	const uint32_t place = reader->descriptors[other] < 0 ? file : other;
+	const bool absent =
+		file == 0 &&
+		!storage_parts_cover(&reader->original[copy], offset, needed);
+	const uint32_t place = reader->descriptors[other] < 0 || absent ? file :
+									  other;
 	uint64_t delivered = 0;
 	TIMER_BEGIN(snapshot_read);
 	while (delivered < needed) {
@@ -867,6 +1008,10 @@ MUST_CHECK static result_status file_open(struct storage_reader *reader,
 	if (descriptor < 0)
 		descriptor = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
 	reader->descriptors[place] = descriptor;
+	if (descriptor >= 0 && place % file_count == 0 &&
+	    !storage_parts_read(descriptor,
+				&reader->original[place / file_count]))
+		return STATUS_CORRUPT_PACK;
 	if (descriptor < 0 || fstat(descriptor, &status) != 0 ||
 	    status.st_dev != (other == NULL ? file->device : other->device) ||
 	    status.st_ino != (other == NULL ? file->inode : other->inode) ||
@@ -976,6 +1121,7 @@ snapshot_describe(const struct storage_reader *reader,
 	if (reader == NULL || description_out == NULL)
 		return STATUS_INVALID_ARGUMENT;
 	*description_out = (struct storage_description){
+		.preferred = reader->pack->preferred,
 		.byte_count = reader->pack->byte_count,
 		.copy_count = reader->copy_count +
 			      (reader->flat != NULL ?

@@ -43,4 +43,14 @@ bool storage_snapshot_is(const char *path);
 MUST_CHECK result_status storage_snapshot_learn(struct storage_reader *reader,
 						struct pack_record *pack);
 
+/* Bytes supplied by each physical drive for each possible choice of a role's copy. */
+#define SNAPSHOT_DRIVES_MOST (STORAGE_MAXIMUM_COPIES * 2u)
+struct snapshot_work {
+	uint64_t host[STORAGE_MAXIMUM_COPIES][SNAPSHOT_DRIVES_MOST];
+	uint64_t cards[STORAGE_MAXIMUM_COPIES][SNAPSHOT_DRIVES_MOST];
+};
+struct storage_roles storage_snapshot_roles(const struct snapshot_work *work,
+					    uint32_t copies);
+void storage_snapshot_balance(struct snapshot_pack *pack,
+			      const struct pack_record *original);
 #endif

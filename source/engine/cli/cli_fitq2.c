@@ -18,6 +18,8 @@
 #include "engine/formats/snapshot/overlay_pack.h"
 #include "engine/storage/io/storage_exl3.h"
 #include "engine/storage/io/storage_snapshot.h"
+#include "engine/storage/load/tp_load.h"
+#include "engine/storage/replicas/storage_prepare.h"
 #include "engine/topology/gpu_splits.h"
 #include "models/model_options.h"
 #include "models/model_registry.h"
@@ -471,6 +473,20 @@ MUST_CHECK result_status fitq2_source_open(bool for_fit_only)
 	}
 	if (status == STATUS_OK)
 		status = container_fits(&container, problem);
+	if (status == STATUS_OK && !for_fit_only && folder_count == 1 &&
+	    turbo_load != 0) {
+		static char found_folders[REPLICAS_MOST][REPLICA_PATH_CAPACITY];
+		char digest[SHA256_HEX_BYTES];
+		prepare_digest_text(container.weights_sha256, digest);
+		FILE *mounts = fopen("/proc/self/mounts", "re");
+		uint32_t found = replicas_find_folders(
+			mounts, folders[0], digest, replica_external != 0,
+			found_folders, REPLICAS_MOST);
+		if (mounts != NULL)
+			(void)fclose(mounts);
+		for (uint32_t index = 0; index < found; index++)
+			folders[folder_count++] = found_folders[index];
+	}
 	if (status == STATUS_OK && !for_fit_only)
 		status = folders_check(&container, problem);
 	if (status == STATUS_OK)
@@ -499,6 +515,17 @@ MUST_CHECK result_status fitq2_source_open(bool for_fit_only)
 	}
 	if (status == STATUS_OK)
 		status = copies_locate(summary.base_file_count, problem);
+	if (status == STATUS_OK && !for_fit_only &&
+	    tp_load_copy_split != TP_LOAD_SPLIT_SOONEST &&
+	    summary.tables.matrix_count == 0) {
+		storage_snapshot_balance(fitq2_source, original.pack);
+		const struct storage_roles preferred = fitq2_source->preferred;
+		if (preferred.host != 0)
+			(void)fprintf(
+				stderr,
+				"turbo load: host tables prefer copy %u, card weights copy %u\n",
+				preferred.host, preferred.cards);
+	}
 	if (status == STATUS_OK) {
 		if (!for_fit_only)
 			source_print(&container, &summary, original.pack,

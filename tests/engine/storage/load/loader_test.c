@@ -31,6 +31,7 @@
 #include "common/status.h"
 
 #include "support/host_memory_backend.h"
+#include "support/sparse_storage.h"
 #include "support/memory_storage.h"
 #include "support/pack_builder.h"
 
@@ -746,6 +747,26 @@ static void expect_load_delivers(const char *name,
 	case_prepare(&load_case, reader_threads_per_copy);
 	expect_complete_load(&load_case, 0);
 	case_end(&load_case);
+}
+
+static void test_sparse(const struct fixture *fixture)
+{
+	for (uint32_t first = STORAGE_WEIGHTS; first <= STORAGE_ALL; first++)
+		for (uint32_t second = STORAGE_WEIGHTS; second <= STORAGE_ALL;
+		     second++) {
+			struct load_case item;
+			const uint32_t count = (first | second) == STORAGE_ALL ?
+						       COPY_COUNT - 1u :
+						       COPY_COUNT;
+			case_begin(&item, "sparse copies", fixture,
+				   small_placement, CARD_COUNT, count);
+			case_prepare(&item, THREADS_PER_COPY);
+			sparse_set(&fixture->extents[SMALL_UNIT_IN_HOST_MEMORY],
+				   first, second);
+			item.request.storage = &sparse_storage;
+			expect_complete_load(&item, 0);
+			case_end(&item);
+		}
 }
 
 static struct load_layout
@@ -1498,6 +1519,7 @@ int main(void)
 	test_external_host_extents(&large);
 	test_layout(&large);
 	test_complete_load(&large);
+	test_sparse(&small);
 	test_piece_sizes(&large);
 	test_whole_extents(&large);
 	test_tuned_load(&large);

@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-# Install and serve Anemone v0.0.28-beta
+# Install and serve Anemone v0.0.28.1-beta
 
 The owner recommends running `anemone autotune` once before serving, and again
 after hardware changes. Engine-native preparation copies replicas, tunes load
@@ -7,6 +7,11 @@ and Engram I/O separately and saves a profile that later starts automatically
 reload. See [storage preparation](docs/user/STORAGE_PROFILE.md) for real token-ID inputs, bounded/resumable
 leases and required native qualification before activating a candidate. Startup
 never runs this work implicitly.
+
+After copying the model onto the host, run `anemone replicas list` to see which local drives can
+help with reads. Preview one extra copy with `anemone replicas create /srv/model.anemone --copies=1 --plan=1`.
+Use `--parts=engrams` when only the host tables need a second drive. See
+[Copies of a model](docs/user/STORAGE_PROFILE.md#copies-of-a-model) for space, verification and removal.
 
 Build first using [BUILD.md](BUILD.md). **Every shell command, service command
 and configuration example on this page is not run in the snapshot test.**
@@ -25,7 +30,7 @@ depend on assigned layers. The serve-only prompt-chunk identity result is
 separate from the measured solo golden baseline and has no independent golden
 quality score. The [snapshot record](docs/VALIDATION.md) identifies current packaging
 and the versioned build/source identities; previous measurements retain their dates.
-The v0.0.28-beta executable tested on the cards has the SHA256 in [VALIDATION.md](docs/VALIDATION.md).
+The v0.0.28.1-beta executable tested on the cards has the SHA256 in [VALIDATION.md](docs/VALIDATION.md).
 The v0.0.24-beta release executable is built from source
 `fe8e9206f5d3b58bda692c53bb77fd1d52c7cb9c`; [BUILD.md](BUILD.md) records its expected
 SHA256. The v0.0.23-beta executable (source `9a10547`), the v0.0.22-beta executable (source `984c505`), the v0.0.21-beta executable (source `88897f0`), the v0.0.20-beta executable (source `c6df07b`), the v0.0.19-beta executable (source `d8aaf4c`), the v0.0.18-beta executable (source `3654aee`), the v0.0.17-beta executable (source `e9852cb`), the v0.0.16-beta executable (source `e982ee3`), the v0.0.15-beta executable (source `9806971`), the v0.0.14-beta executable (source `a424cee`), the v0.0.13-beta executable (source `519227b`), the v0.0.12-beta executable (source `8b4d8a7`), the v0.0.11-beta executable (source `8c2ea29`), the v0.0.10-beta executable (source `f4d79d1`), the v0.0.9-beta executable (source `587896d`), the v0.0.8-alpha executable (source `e4cd84e`), the v0.0.7-alpha executable (source `440bba1`), the v0.0.6-alpha executable (source `5047a71`), the v0.0.5-alpha executable (source `d208e01`), the v0.0.4-alpha executable (source `6ecf1bb`), the v0.0.3-alpha executable (source `f57d813`), the v0.0.2-alpha `spdx_04`

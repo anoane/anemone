@@ -21,6 +21,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "engine/storage/replicas/replicas.h"
+#include "engine/storage/replicas/storage_prepare.h"
+#include "support/engram_pack.h"
 #include "common/hooks.h"
 #include "common/sha256.h"
 #include "engine/formats/fitq/fitq2_container.h"
@@ -842,8 +845,134 @@ static void check_files(const char *folder)
 		       "holds no " MANIFEST_FILE);
 }
 
+/* Re-sign the existing fixture with the actual shard digest. The absent second shard
+ * holds its only packed table. It must not be copied or advertised as available. */
+#define CREATE_ONLY_WORDS 2
+#define PLAN_EXIT 2
+static bool folder_command(const char *mount, char *folder, const char *action,
+			   const char *option, int expected)
+{
+	char tool[] = "anemone", command[] = "replicas",
+	     floor[] = "--replica_floor_percent=0",
+	     workers[] = "--copy_workers=1";
+	char verb[TEXT_BYTES], flag[TEXT_BYTES];
+	(void)snprintf(verb, sizeof(verb), "%s", action);
+	(void)snprintf(flag, sizeof(flag), "%s", option);
+	char *words[] = { tool, command, verb, folder, flag, floor, workers };
+	FILE *mounts = tmpfile();
+	if (mounts == NULL)
+		return false;
+	(void)fprintf(mounts, "/dev/fixture %s ext4 rw 0 0\n", mount);
+	int argc = (int)COUNT_OF(words);
+	if (strcmp(action, "create") != 0)
+		argc -= CREATE_ONLY_WORDS;
+	bool good = fseek(mounts, 0, SEEK_SET) == 0 &&
+		    replicas_command(argc, words, mounts) == expected;
+	(void)fclose(mounts);
+	return expect(good, action, option);
+}
+static void search_copy(const char *mount, const char *folder,
+			uint32_t expected)
+{
+	char digest[SHA256_HEX_BYTES], paths[1][REPLICA_PATH_CAPACITY];
+	const char *at = strstr(manifest_text, WEIGHTS_KEY);
+	memcpy(digest, at + sizeof(WEIGHTS_KEY) - 1u, DIGEST_DIGITS);
+	digest[DIGEST_DIGITS] = '\0';
+	FILE *stream = tmpfile();
+	if (stream == NULL) {
+		(void)expect(false, "mount search", "copies");
+		return;
+	}
+	(void)fprintf(stream, "/dev/fixture %s ext4 rw 0 0\n", mount);
+	expect(fseek(stream, 0, SEEK_SET) == 0 &&
+		       replicas_find_folders(stream, folder, digest, false,
+					     paths, 1) == expected,
+	       "startup search", "copies");
+	(void)fclose(stream);
+}
+static void mixed_models(const char *mount, char *folder)
+{
+	char path[] = "/dev/shm/fitq-pack-XXXXXX";
+	int descriptor = mkstemp(path);
+	unsigned char *bytes = NULL;
+	struct engram_record *tables = NULL;
+	bool good = descriptor >= 0 &&
+		    test_engram_pack_open(&bytes, &tables) == STATUS_OK;
+	if (good) {
+		struct pack_header header;
+		memcpy(&header, bytes, sizeof(header));
+		good = write(descriptor, bytes,
+			     (size_t)header.file_byte_count) ==
+		       (ssize_t)header.file_byte_count;
+	}
+	if (descriptor >= 0)
+		good = close(descriptor) == 0 && good;
+	if (expect(good, "pack beside folder", "copies")) {
+		(void)folder_command(mount, folder, "create", path, 0);
+		(void)folder_command(mount, path, "verify", folder, 0);
+		(void)folder_command(mount, path, "delete", "--yes=1", 0);
+		search_copy(mount, folder, 1);
+	}
+	if (descriptor >= 0)
+		(void)unlink(path);
+	engram_close(tables);
+	free(bytes);
+}
+static void check_replica_folder(void)
+{
+	char folder[] = "/dev/shm/fitq-source-XXXXXX",
+	     mount[] = "/var/tmp/fitq-copy-XXXXXX";
+	if (!expect(mkdtemp(folder) != NULL && mkdtemp(mount) != NULL &&
+			    setenv("HOME", "/dev/shm", 1) == 0,
+		    "scratch", "copies"))
+		return;
+	char text[TEXT_BYTES] = { 0 }, path[PATH_BYTES];
+	unsigned char shard[SHARD_BYTES], digest[SHA256_DIGEST_BYTES];
+	char hex[SHA256_HEX_BYTES];
+	(void)snprintf(path, sizeof(path), "%s/" FIRST_SHARD, folder);
+	FILE *file = folder_write(folder, manifest_text, header_text) ?
+			     fopen(path, "rb") :
+			     NULL;
+	bool good = file != NULL &&
+		    fread(shard, 1, sizeof(shard), file) == sizeof(shard);
+	if (file != NULL)
+		(void)fclose(file);
+	(void)snprintf(text, sizeof(text), "%s", manifest_text);
+	char *at = strstr(text, "11111111");
+	good = good && at != NULL &&
+	       sha256_of(shard, sizeof(shard), digest) == STATUS_OK;
+	if (good) {
+		prepare_digest_text(digest, hex);
+		memcpy(at, hex, DIGEST_DIGITS);
+		good = sign(text) &&
+		       file_write(folder, MANIFEST_FILE, text, strlen(text));
+	}
+	if (expect(good, "signed source", "copies")) {
+		(void)folder_command(mount, folder, "create", "--parts=engrams",
+				     EXIT_FAILURE);
+		(void)folder_command(mount, folder, "create", "--plan=1", 0);
+		mixed_models(mount, folder);
+		(void)folder_command(mount, folder, "create", "--parts=weights",
+				     0);
+		(void)folder_command(mount, folder, "create", "--parts=all", 0);
+		search_copy(mount, folder, 1);
+		(void)folder_command(mount, folder, "list", "--json=1", 0);
+		(void)folder_command(mount, folder, "verify", "--parts=weights",
+				     0);
+		(void)folder_command(mount, folder, "delete", "--yes=0",
+				     PLAN_EXIT);
+		(void)folder_command(mount, folder, "delete", "--yes=1", 0);
+		search_copy(mount, folder, 0);
+	}
+	(void)unlink(path);
+	(void)snprintf(path, sizeof(path), "%s/" MANIFEST_FILE, folder);
+	(void)unlink(path);
+	expect(rmdir(folder) == 0 && rmdir(mount) == 0, "cleaned", "copies");
+}
+
 int main(void)
 {
+	check_replica_folder();
 	const char *const base = getenv("TMPDIR");
 	char folder[FOLDER_BYTES], path[PATH_BYTES];
 	(void)snprintf(folder, sizeof(folder), "%s/fitq2_container_XXXXXX",

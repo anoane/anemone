@@ -117,6 +117,16 @@ enum replica_adoption replicas_adopt(const char *path, const char *point,
 				     const char *real_source,
 				     const struct pack_header *header,
 				     uint32_t *differing_out);
+uint32_t replicas_find_parts(const char *const *copies, uint32_t count,
+			     const struct pack_header *header,
+			     char (*paths)[REPLICA_PATH_CAPACITY],
+			     uint32_t capacity, bool external);
+uint32_t replicas_find_folders(FILE *mounts, const char *source,
+			       const char *digest, bool external,
+			       char (*paths)[REPLICA_PATH_CAPACITY],
+			       uint32_t capacity);
+int replicas_cli(int count, char **arguments);
+int replicas_command(int count, char **arguments, FILE *mounts);
 int replicate_cli(int argument_count, char **arguments);
 
 #endif

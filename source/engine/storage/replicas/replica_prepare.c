@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 #include "replica_prepare.h"
 #include "common/hooks.h"
-#include "replicas.h"
+#include "replica_internal.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -22,6 +22,7 @@
 #include <sys/statvfs.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
+#include <sys/xattr.h>
 #include <time.h>
 #include <unistd.h>
 #define COPY_RING_DEPTH 64u
@@ -43,6 +44,7 @@
 #define EXTENT_PAGE 128u
 #define EXTENTS_MOST 65536u
 #define FRAGMENT_BASE 128u
+#define RATE_MIB_BYTES (1ull << 20u)
 #define GIB_BYTES (1ull << 30u)
 #define NS_SECOND 1000000000ull
 #define DECIMAL_GB 1000000000.0
@@ -79,7 +81,7 @@
 #define RECEIPT_TEMPORARY ".verified.new"
 #define SEARCH_RECEIPT_TEMPORARY \
 	REPLICA_RECEIPT_SUFFIX   \
-		".new" /* the search's receipt before its rename */
+	".new" /* the search's receipt before its rename */
 #define SEARCH_RECEIPT_BYTES \
 	(PATH_MAX +          \
 	 256u) /* replicas.h's receipt: the source's whole real path and two numbers */
@@ -183,6 +185,9 @@ static const char *const stage_names[COPY_STAGES] = {
 	"journal"
 };
 struct copy_shared {
+	const struct prepare_range *ranges;
+	uint64_t next_read_ns;
+	uint32_t rate_mib;
 	const struct prepare_copy_options *options;
 	struct copy_target targets[PREPARE_TARGETS_MOST];
 	int source;
@@ -875,6 +880,50 @@ static bool receipt_text(const struct stat *file,
 		digest, manifest->pack_identity, manifest->chunks);
 	return length > 0 && (size_t)length < capacity;
 }
+/* Accept only the copy stage's own records. An orphaned version 1 receipt has no inode,
+ * so the canonical pack identity and byte count must agree even after the payload is gone. */
+#define VERIFIED_FIELDS 9
+bool replica_copy_sidecar(int descriptor, bool journal, uint64_t inode,
+			  uint64_t bytes, const char *pack)
+{
+	struct stat file;
+	if (fstat(descriptor, &file) != 0 || !owned_file(&file) ||
+	    file.st_nlink != 1)
+		return false;
+	if (journal) {
+		struct copy_state state;
+		return file.st_size == (off_t)sizeof(state) &&
+		       read(descriptor, &state, sizeof(state)) ==
+			       (ssize_t)sizeof(state) &&
+		       state.schema == COPY_STATE_SCHEMA &&
+		       state.adopted == 0 && state.bytes == bytes &&
+		       state.chunk_bytes == PREPARE_CHUNK_BYTES &&
+		       state.chunks ==
+			       (bytes - 1u) / PREPARE_CHUNK_BYTES + 1u &&
+		       (inode == 0 || inode == state.inode) &&
+		       strncmp(state.pack, pack, sizeof(state.pack)) == 0;
+	}
+	char text[RECEIPT_BYTES] = { 0 }, key[SHA256_HEX_BYTES],
+	     hash[SHA256_HEX_BYTES], identity[SHA256_HEX_BYTES];
+	if (file.st_size <= 0 || file.st_size >= (off_t)sizeof(text) ||
+	    read(descriptor, text, sizeof(text)) != file.st_size)
+		return false;
+	uint32_t schema, chunks;
+	uint64_t number, size;
+	int64_t mtime, ctime;
+	int end = 0;
+	return sscanf(text,
+		      "anemone-verified %u key=%64[0-9a-f] inode=%" SCNu64
+		      " size=%" SCNu64 " mtime_ns=%" SCNd64 " ctime_ns=%" SCNd64
+		      " manifest=%64[0-9a-f] pack=%64[0-9a-f] chunks=%" SCNu32
+		      "\n%n",
+		      &schema, key, &number, &size, &mtime, &ctime, hash,
+		      identity, &chunks, &end) == VERIFIED_FIELDS &&
+	       end == file.st_size && schema == RECEIPT_SCHEMA &&
+	       (inode == 0 || number == inode) && size == bytes &&
+	       prepare_hex_key(key) && prepare_hex_key(hash) &&
+	       strcmp(identity, pack) == 0 && chunks != 0;
+}
 static bool receipt_name(char *output, size_t capacity, const char *name,
 			 const char *suffix)
 {
@@ -1204,6 +1253,15 @@ static bool target_open(struct copy_shared *shared, uint32_t index)
 				   AT_SYMLINK_NOFOLLOW) == 0;
 	if (!state->finalized && errno != ENOENT) {
 		target->reason = examine_refusal(errno);
+		return false;
+	}
+	if (state->finalized && S_ISREG(existing.st_mode) &&
+	    storage_part_at(state->directory, state->name)) {
+		target->reason = "part_copy_skipped";
+		(void)fprintf(
+			stderr,
+			"storage: part copy %s skipped. Complete it with replicas create.\n",
+			target->path);
 		return false;
 	}
 	if (!state->finalized && !copier_lock_take(state)) {
@@ -1550,6 +1608,11 @@ static void checkpoint_examine(const struct prepare_manifest *manifest,
 				 prior.adopted != 0;
 	}
 	const bool engine = value->kind == PREPARE_CHECKPOINT_ENGINE;
+	if (value->beside_final && S_ISREG(final_file.st_mode) &&
+	    storage_part_at(directory, name)) {
+		value->refusal = "part_copy_skipped";
+		return;
+	}
 	if (value->beside_final &&
 	    (!owned_file(&final_file) || final_file.st_size < 0 ||
 	     (uint64_t)final_file.st_size > manifest->bytes)) {
@@ -1804,7 +1867,13 @@ static bool journal_epoch(struct copy_shared *shared, uint32_t index,
 	const struct prepare_copy_options *const options = shared->options;
 	const char *const refusal = checkpoint_room(shared, index);
 	const uint64_t journal_started = copy_now();
-	const bool saved = refusal == NULL && state_save(target);
+	const bool saved =
+		refusal == NULL &&
+		(shared->ranges == NULL ?
+			 state_save(target) :
+			 fsetxattr(target->descriptor, PREPARE_PROGRESS,
+				   target->state.bitmap,
+				   sizeof(target->state.bitmap), 0) == 0);
 	stage_add(shared, STAGE_JOURNAL, journal_started, 0);
 	if (!saved) {
 		target->failed = true;
@@ -1841,7 +1910,7 @@ static void chunk_unclaim(struct copy_shared *shared, uint32_t index,
 static bool manifest_checkpoint(struct copy_shared *shared)
 {
 	const struct prepare_copy_options *const options = shared->options;
-	return !shared->manifest_changed ||
+	return shared->ranges != NULL || !shared->manifest_changed ||
 	       options->manifest->known % MANIFEST_CHECKPOINT_CHUNKS != 0 ||
 	       prepare_manifest_write(options->manifest_path,
 				      options->manifest) == STATUS_OK;
@@ -1858,11 +1927,16 @@ static bool chunk_write(struct copy_worker *worker, uint32_t chunk,
 	struct copy_shared *const shared = worker->shared;
 	const struct prepare_copy_options *const options = shared->options;
 	struct prepare_manifest *const manifest = options->manifest;
-	const uint64_t offset = (uint64_t)chunk * manifest->chunk_bytes;
+	const uint64_t offset = shared->ranges != NULL ?
+					shared->ranges[chunk].offset :
+					(uint64_t)chunk * manifest->chunk_bytes;
 	const size_t bytes =
-		(size_t)(manifest->bytes - offset < manifest->chunk_bytes ?
-				 manifest->bytes - offset :
-				 manifest->chunk_bytes);
+		shared->ranges != NULL ?
+			(size_t)shared->ranges[chunk].bytes :
+			(size_t)(manifest->bytes - offset <
+						 manifest->chunk_bytes ?
+					 manifest->bytes - offset :
+					 manifest->chunk_bytes);
 	bool needs[PREPARE_TARGETS_MOST] = { false },
 	     checked[PREPARE_TARGETS_MOST] = { false };
 	bool valid = true, source_needed = manifest->hashes[chunk][0] == '\0';
@@ -2028,7 +2102,10 @@ static bool chunk_readbacks(struct copy_worker *worker,
 	struct copy_shared *const shared = worker->shared;
 	const struct prepare_copy_options *const options = shared->options;
 	struct prepare_manifest *const manifest = options->manifest;
-	const uint64_t offset = (uint64_t)kept->chunk * manifest->chunk_bytes;
+	const uint64_t offset =
+		shared->ranges != NULL ?
+			shared->ranges[kept->chunk].offset :
+			(uint64_t)kept->chunk * manifest->chunk_bytes;
 	for (uint32_t index = 0; index < options->count; index++) {
 		if (!kept->targets[index])
 			continue;
@@ -2090,7 +2167,7 @@ static bool chunk_settle(struct copy_shared *shared,
 		}
 		options->targets[index].written += kept->bytes;
 		options->targets[index].verified += kept->bytes;
-		if (claim)
+		if (claim || shared->ranges != NULL)
 			chunk_claim(shared, index, kept->chunk);
 	}
 	const bool saved = valid && manifest_checkpoint(shared);
@@ -2360,6 +2437,51 @@ static void *copy_chunks(void *context)
 		} else if (!stopped && shared->next < chunks &&
 			   shared->free_count != 0) {
 			const uint32_t chunk = shared->next++;
+			if (shared->ranges != NULL) {
+				if ((shared->targets[0]
+					     .state.bitmap[chunk / COPY_BITS] &
+				     (1u << (chunk % COPY_BITS))) != 0)
+					continue;
+				if (shared->targets[0].failed) {
+					valid = false;
+					break;
+				}
+				if (shared->rate_mib != 0) {
+					const uint64_t now = copy_now();
+					if (shared->next_read_ns > now) {
+						shared->next--;
+						const uint64_t until =
+							shared->next_read_ns <
+									options->deadline_ns ?
+								shared->next_read_ns :
+								options->deadline_ns;
+						const struct timespec when = {
+							.tv_sec =
+								(time_t)(until /
+									 NS_SECOND),
+							.tv_nsec =
+								(long)(until %
+								       NS_SECOND)
+						};
+						(void)pthread_mutex_unlock(
+							&shared->mutex);
+						(void)clock_nanosleep(
+							CLOCK_MONOTONIC,
+							TIMER_ABSTIME, &when,
+							NULL);
+						(void)pthread_mutex_lock(
+							&shared->mutex);
+						continue;
+					}
+					shared->next_read_ns =
+						now +
+						shared->ranges[chunk].bytes *
+							NS_SECOND /
+							((uint64_t)shared
+								 ->rate_mib *
+							 RATE_MIB_BYTES);
+				}
+			}
 			void *const buffer =
 				shared->free_buffers[--shared->free_count];
 			shared->writing++;
@@ -2445,6 +2567,151 @@ result_status prepare_journal_claims(const char *target_path, uint32_t chunk,
 	*claimed_count = count;
 	return STATUS_OK;
 }
+static bool copy_workers_run(struct copy_shared *shared, bool memory_refused)
+{
+	const struct prepare_copy_options *options = shared->options;
+	if (FAULT_POINT(prepare_copy_pause))
+		shared->timed_out = true;
+	bool valid = !memory_refused;
+	if (valid && !shared->timed_out)
+		valid = buffers_open(shared, memory_available());
+	pthread_t threads[PREPARE_COPY_WORKERS_MOST];
+	struct copy_worker *workers[PREPARE_COPY_WORKERS_MOST] = { NULL };
+	uint32_t launched = 0;
+	for (uint32_t index = 0; valid && index < options->workers; index++) {
+		/* a worker already started may have seen the deadline: read under the lock it writes under */
+		(void)pthread_mutex_lock(&shared->mutex);
+		const bool stopped = shared->timed_out;
+		(void)pthread_mutex_unlock(&shared->mutex);
+		if (stopped)
+			break;
+		struct copy_worker *const worker = calloc(1, sizeof(*worker));
+		if (worker == NULL) {
+			valid = false;
+			break;
+		}
+		worker->shared = shared;
+		worker->ring.descriptor = -1;
+		if (posix_memalign(&worker->verify_buffer, shared->alignment,
+				   (size_t)options->manifest->chunk_bytes) !=
+		    0) {
+			free(worker);
+			valid = false;
+			break;
+		}
+		const bool ring_ready = ring_open(&worker->ring);
+		(void)fprintf(
+			stderr,
+			"storage: copy worker %u mechanism=%s buffer_bytes=%" PRIu64
+			" queue_depth=%u\n",
+			index,
+			ring_ready ? "direct_io_uring" :
+				     "threaded_direct_preadv_pwritev",
+			options->manifest->chunk_bytes, COPY_RING_DEPTH);
+		workers[launched] = worker;
+		if (pthread_create(&threads[launched], NULL, copy_chunks,
+				   worker) != 0) {
+			ring_close(&worker->ring);
+			free(worker->verify_buffer);
+			free(worker);
+			valid = false;
+			break;
+		}
+		launched++;
+	}
+	for (uint32_t index = 0; index < launched; index++) {
+		valid = pthread_join(threads[index], NULL) == 0 && valid;
+		struct copy_worker *const worker = workers[index];
+		if (worker->ring.poisoned) {
+			quarantined[quarantine_count++] = worker;
+			valid = false;
+		} else {
+			ring_close(&worker->ring);
+			free(worker->verify_buffer);
+			free(worker);
+		}
+	}
+	(void)fprintf(
+		stderr,
+		"storage: copy readbacks=%" PRIu32 " inside_lag=%" PRIu32
+		" lag_bytes=%" PRIu64 " retained_buffers=%" PRIu32
+		" (inside the lag: the run's last chunks, the oldest when every buffer waited, the chunks a stop "
+		"drained, or a resumed chunk its journal had not claimed)\n",
+		shared->readbacks, shared->inside_lag, shared->lag_bytes,
+		shared->buffer_count);
+	/* checking builds: a process killed once its chunks are verified, before the run's end settles its targets */
+	if (FAULT_POINT(prepare_copy_killed_verified))
+		(void)raise(SIGKILL);
+
+	return valid;
+}
+
+result_status prepare_ranges(const struct prepare_copy_options *options,
+			     int source, int directory, int target,
+			     const struct prepare_range *ranges,
+			     uint32_t rate_mib)
+{
+	if (options == NULL || options->manifest == NULL ||
+	    options->targets == NULL || options->count != 1 ||
+	    options->workers == 0 ||
+	    options->workers > PREPARE_COPY_WORKERS_MOST || ranges == NULL ||
+	    source < 0 || directory < 0 || target < 0 ||
+	    quarantine_count != 0 || options->manifest->chunks == 0 ||
+	    options->manifest->chunks > PREPARE_CHUNKS_MOST ||
+	    options->manifest->chunk_bytes != PREPARE_CHUNK_BYTES)
+		return STATUS_INVALID_ARGUMENT;
+	const struct prepare_manifest *manifest = options->manifest;
+	uint64_t end = 0;
+	for (uint32_t chunk = 0; chunk < manifest->chunks; chunk++) {
+		if (ranges[chunk].offset < end ||
+		    ranges[chunk].offset >= manifest->bytes ||
+		    ranges[chunk].bytes == 0 ||
+		    ranges[chunk].bytes > manifest->chunk_bytes ||
+		    ranges[chunk].bytes >
+			    manifest->bytes - ranges[chunk].offset)
+			return STATUS_INVALID_ARGUMENT;
+		end = ranges[chunk].offset + ranges[chunk].bytes;
+	}
+	struct copy_shared *shared = calloc(1, sizeof(*shared));
+	if (shared == NULL)
+		return STATUS_OUT_OF_MEMORY;
+	shared->ranges = ranges;
+	shared->rate_mib = rate_mib;
+	shared->options = options;
+	shared->source = source;
+	shared->alignment = PACK_BLOCK_BYTES;
+	struct copy_target *state = &shared->targets[0];
+	state->descriptor = target;
+	state->directory = directory;
+	state->fresh = true;
+	options->targets[0].included = true;
+	const ssize_t length = fgetxattr(target, PREPARE_PROGRESS,
+					 state->state.bitmap,
+					 sizeof(state->state.bitmap));
+	const bool progress = length == (ssize_t)sizeof(state->state.bitmap) ||
+			      (length < 0 && errno == ENODATA);
+	const bool locked = pthread_mutex_init(&shared->mutex, NULL) == 0;
+	const bool ready = locked &&
+			   pthread_cond_init(&shared->changed, NULL) == 0;
+	bool valid = progress && ready && copy_workers_run(shared, false) &&
+		     !shared->failure && !state->failed;
+	if (valid)
+		valid = journal_epoch(shared, 0, true) &&
+			fdatasync(target) == 0;
+	const result_status status =
+		valid ? (shared->timed_out ? STATUS_TIMED_OUT : STATUS_OK) :
+			STATUS_INPUT_OUTPUT_ERROR;
+	if (ready)
+		(void)pthread_cond_destroy(&shared->changed);
+	if (locked)
+		(void)pthread_mutex_destroy(&shared->mutex);
+	if (quarantine_count == 0) {
+		buffers_close(shared);
+		free(shared);
+	}
+	return status;
+}
+
 result_status prepare_replicas(const struct prepare_copy_options *options)
 {
 	if (options == NULL || options->manifest == NULL ||
@@ -2580,78 +2847,7 @@ result_status prepare_replicas(const struct prepare_copy_options *options)
 				   options->manifest->bytes,
 				   options->floor_percent, 0, 0);
 	}
-	if (FAULT_POINT(prepare_copy_pause))
-		shared->timed_out = true;
-	valid = valid && !memory_refused;
-	if (valid && !shared->timed_out)
-		valid = buffers_open(shared, memory_available());
-	pthread_t threads[PREPARE_COPY_WORKERS_MOST];
-	struct copy_worker *workers[PREPARE_COPY_WORKERS_MOST] = { NULL };
-	uint32_t launched = 0;
-	for (uint32_t index = 0; valid && index < options->workers; index++) {
-		/* a worker already started may have seen the deadline: read under the lock it writes under */
-		(void)pthread_mutex_lock(&shared->mutex);
-		const bool stopped = shared->timed_out;
-		(void)pthread_mutex_unlock(&shared->mutex);
-		if (stopped)
-			break;
-		struct copy_worker *const worker = calloc(1, sizeof(*worker));
-		if (worker == NULL) {
-			valid = false;
-			break;
-		}
-		worker->shared = shared;
-		worker->ring.descriptor = -1;
-		if (posix_memalign(&worker->verify_buffer, shared->alignment,
-				   (size_t)options->manifest->chunk_bytes) !=
-		    0) {
-			free(worker);
-			valid = false;
-			break;
-		}
-		const bool ring_ready = ring_open(&worker->ring);
-		(void)fprintf(
-			stderr,
-			"storage: copy worker %u mechanism=%s buffer_bytes=%" PRIu64
-			" queue_depth=%u\n",
-			index,
-			ring_ready ? "direct_io_uring" :
-				     "threaded_direct_preadv_pwritev",
-			options->manifest->chunk_bytes, COPY_RING_DEPTH);
-		workers[launched] = worker;
-		if (pthread_create(&threads[launched], NULL, copy_chunks,
-				   worker) != 0) {
-			ring_close(&worker->ring);
-			free(worker->verify_buffer);
-			free(worker);
-			valid = false;
-			break;
-		}
-		launched++;
-	}
-	for (uint32_t index = 0; index < launched; index++) {
-		valid = pthread_join(threads[index], NULL) == 0 && valid;
-		struct copy_worker *const worker = workers[index];
-		if (worker->ring.poisoned) {
-			quarantined[quarantine_count++] = worker;
-			valid = false;
-		} else {
-			ring_close(&worker->ring);
-			free(worker->verify_buffer);
-			free(worker);
-		}
-	}
-	(void)fprintf(
-		stderr,
-		"storage: copy readbacks=%" PRIu32 " inside_lag=%" PRIu32
-		" lag_bytes=%" PRIu64 " retained_buffers=%" PRIu32
-		" (inside the lag: the run's last chunks, the oldest when every buffer waited, the chunks a stop "
-		"drained, or a resumed chunk its journal had not claimed)\n",
-		shared->readbacks, shared->inside_lag, shared->lag_bytes,
-		shared->buffer_count);
-	/* checking builds: a process killed once its chunks are verified, before the run's end settles its targets */
-	if (FAULT_POINT(prepare_copy_killed_verified))
-		(void)raise(SIGKILL);
+	valid = valid && copy_workers_run(shared, memory_refused);
 	struct stat source_after;
 	const bool source_unchanged =
 		source_known && fstat(shared->source, &source_after) == 0 &&

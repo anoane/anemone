@@ -182,7 +182,7 @@ uint32_t (*turbo_load_search)(const char *const *copies, uint32_t copy_count,
 			      const struct pack_header *header,
 			      char (*paths)[REPLICA_PATH_CAPACITY],
 			      uint32_t capacity,
-			      bool external) = replicas_find_policy;
+			      bool external) = replicas_find_parts;
 
 /* Turbo load's search: the receipted replicas of the given copies' source on drives that hold none of them
  * (replicas.h), then replicas_found_add. */

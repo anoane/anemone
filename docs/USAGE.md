@@ -5,6 +5,23 @@
 [GOLDEN_METRICS.md](models/deepseek_v41_flash/results/GOLDEN_METRICS.md). The older measurements below are
 DeepSeek-V4.1-Flash-1017's unless they name 1214. An asterisk marks outdated figures.
 
+## Copies of a model
+
+Run `anemone replicas list` for the inventory, then
+`anemone replicas create /srv/model.anemone --drives=/mnt/second --plan=1` to preview a copy.
+Use `--parts=weights` for card loads, `--parts=engrams` for host n-gram reads, or the default
+`all` for both. Give a pack and folder together with
+`anemone replicas create /srv/model.anemone /srv/fitq2_map --drives=/mnt/second --plan=1`.
+Run `anemone replicas verify /srv/model.anemone`
+to check the bytes. See [Copies of a model](user/STORAGE_PROFILE.md#copies-of-a-model) for all options.
+
+**For automation and agents.** Show the plan and the mount first. Get the user's explicit approval
+for the exact selection before confirming any delete, trim or prune. Never remove the original,
+a tokenizer, another hard link or an unreceipted file. Keep `--all_models=1` for an explicit request
+covering every model. A delete plan with matches exits 2. Exit 75 during creation means resume.
+
+## Storage preparation
+
 The owner recommends running `anemone autotune` once before serving, and again
 after hardware changes. Engine-native preparation copies replicas, tunes load
 and Engram I/O separately and saves a profile that later starts automatically

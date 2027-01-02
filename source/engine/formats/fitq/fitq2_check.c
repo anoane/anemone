@@ -63,26 +63,15 @@ static bool receipt_write(const struct check *check, uint32_t shard,
 	return length > 0 && (uint32_t)length < RECEIPT_BYTES;
 }
 
-/* The file's digest against the manifest's, read from its start to its end. */
-MUST_CHECK static result_status shard_check(const struct check *check,
-					    uint32_t shard, void *buffer)
+MUST_CHECK static result_status
+digest_read(int descriptor, uint64_t byte_count, bool is_direct, void *buffer,
+	    unsigned char digest[SHA256_DIGEST_BYTES])
 {
-	const struct fitq2_shard *const file =
-		&check->request->container->shards[shard];
 	struct sha256_stream stream;
-	unsigned char digest[SHA256_DIGEST_BYTES];
-	char path[PATH_MAX];
 	uint64_t read_bytes = 0;
-	path_of(check, shard, path);
-	int descriptor = open(path, O_RDONLY | O_CLOEXEC | O_DIRECT);
-	const bool is_direct = descriptor >= 0;
-	if (!is_direct)
-		descriptor = open(path, O_RDONLY | O_CLOEXEC);
-	if (descriptor < 0)
-		return STATUS_INPUT_OUTPUT_ERROR;
 	sha256_begin(&stream);
 	result_status status = STATUS_OK;
-	while (status == STATUS_OK && read_bytes < file->byte_count) {
+	while (status == STATUS_OK && read_bytes < byte_count) {
 		errno = 0;
 		const ssize_t got = FAULT_POINT(fitq2_check_read) ?
 					    -1 :
@@ -98,13 +87,48 @@ MUST_CHECK static result_status shard_check(const struct check *check,
 					    POSIX_FADV_DONTNEED);
 		read_bytes += got > 0 ? (uint64_t)got : 0u;
 	}
+
+	if (status == STATUS_OK && read_bytes != byte_count)
+		return STATUS_CORRUPT_PACK;
+	return status == STATUS_OK ? sha256_finish(&stream, digest) : status;
+}
+
+result_status fitq2_file_digest(int descriptor, uint64_t byte_count,
+				unsigned char digest[SHA256_DIGEST_BYTES])
+{
+	if (descriptor < 0 || byte_count == 0 || byte_count > INT64_MAX ||
+	    digest == NULL)
+		return STATUS_INVALID_ARGUMENT;
+	void *buffer = aligned_alloc(READ_ALIGNMENT, READ_BYTES);
+	if (buffer == NULL)
+		return STATUS_OUT_OF_MEMORY;
+	const result_status status =
+		digest_read(descriptor, byte_count, true, buffer, digest);
+	free(buffer);
+	return status;
+}
+
+/* The file's digest against the manifest's, read from its start to its end. */
+MUST_CHECK static result_status shard_check(const struct check *check,
+					    uint32_t shard, void *buffer)
+{
+	const struct fitq2_shard *const file =
+		&check->request->container->shards[shard];
+	unsigned char digest[SHA256_DIGEST_BYTES];
+	char path[PATH_MAX];
+	path_of(check, shard, path);
+	int descriptor = open(path, O_RDONLY | O_CLOEXEC | O_DIRECT);
+	const bool is_direct = descriptor >= 0;
+	if (!is_direct)
+		descriptor = open(path, O_RDONLY | O_CLOEXEC);
+	if (descriptor < 0)
+		return STATUS_INPUT_OUTPUT_ERROR;
+	const result_status status = digest_read(descriptor, file->byte_count,
+						 is_direct, buffer, digest);
 	(void)close(descriptor);
-	if (status == STATUS_OK)
-		status = sha256_finish(&stream, digest);
 	if (status == STATUS_OK &&
-	    (read_bytes != file->byte_count ||
-	     memcmp(digest, file->sha256, sizeof(digest)) != 0))
-		status = STATUS_CORRUPT_PACK;
+	    memcmp(digest, file->sha256, sizeof(digest)) != 0)
+		return STATUS_CORRUPT_PACK;
 	return status;
 }
 

@@ -17,6 +17,7 @@
 #include "common/hooks.h"
 #include "engine/storage/io/storage_batch.h"
 #include "engine/storage/io/storage_direct.h"
+#include "engine/storage/io/storage_parts.h"
 #include "engram_step.h"
 #include "engram_hot.h"
 
@@ -1045,6 +1046,8 @@ result_status engram_disk_sources_open(const char *const *paths, uint32_t count,
 		tables.table_bytes[table] = extent->byte_count;
 	}
 	struct storage_reader *singles[STORAGE_MAXIMUM_COPIES] = { NULL };
+	struct pack_header original = *pack_header_of(logical_pack);
+	struct engram_description original_tables = *description;
 	for (uint32_t copy = 0; status == STATUS_OK && copy < count; copy++) {
 		struct pack_record *source_pack = NULL;
 		struct engram_record *source_engram = NULL;
@@ -1054,14 +1057,41 @@ result_status engram_disk_sources_open(const char *const *paths, uint32_t count,
 		if (status == STATUS_OK)
 			status = pack_open_entry(&storage_direct, single,
 						 &source_pack);
+		struct storage_description opened = { 0 };
 		if (status == STATUS_OK)
+			status =
+				storage_direct.reader_describe(single, &opened);
+		const struct engram_description *source_description = NULL;
+		if (status == STATUS_OK && opened.parts != NULL) {
+			/* A tables-only copy omits the hashing constants. Only the exact index of the pack whose
+			 * constants are already checked can stand in for them (the original under an overlay). */
+			struct storage_parts expected;
+			if (opened.parts->held != STORAGE_ENGRAMS ||
+			    memcmp(pack_header_of(source_pack), &original,
+				   sizeof(original)) != 0 ||
+			    !storage_parts_layout(source_pack, &expected))
+				status = STATUS_CORRUPT_PACK;
+			else {
+				expected.held = STORAGE_ENGRAMS;
+				if (memcmp(&expected, opened.parts,
+					   sizeof(expected)) != 0)
+					status = STATUS_CORRUPT_PACK;
+				source_description = &original_tables;
+			}
+		} else if (status == STATUS_OK) {
 			status = engram_open(&storage_direct, single,
 					     source_pack, &source_engram);
-		if (status == STATUS_OK &&
-		    !engram_hashing_equal(engram, source_engram))
-			status = STATUS_CORRUPT_PACK;
-		const struct engram_description *source_description =
-			engram_description_of(source_engram);
+			if (status == STATUS_OK &&
+			    !engram_hashing_equal(engram, source_engram))
+				status = STATUS_CORRUPT_PACK;
+			source_description =
+				engram_description_of(source_engram);
+			if (status == STATUS_OK && copy == 0 &&
+			    source_description != NULL) {
+				original = *pack_header_of(source_pack);
+				original_tables = *source_description;
+			}
+		}
 		for (uint32_t table = 0;
 		     status == STATUS_OK && table < description->table_count;
 		     table++) {

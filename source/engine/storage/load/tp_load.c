@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 #include "tp_load.h"
+#include "engine/storage/io/storage_parts.h"
 
 #include <pthread.h>
 #include <stdbool.h>
@@ -292,31 +293,63 @@ static bool copy_has_room(const struct tp_load_copies *copies, uint32_t copy,
 }
 
 /* The copy a role prefers (tp_load.h, split): the host arena's the first, the cards' the last. */
-static uint32_t role_copy(uint32_t role, uint32_t copy_count)
+static uint32_t role_copy(uint32_t role,
+			  const struct storage_description *storage)
 {
+	const uint32_t copy_count = storage->copy_count;
+	const struct storage_roles choice = storage->preferred;
+	if (choice.host < copy_count && choice.cards < copy_count &&
+	    choice.host != choice.cards)
+		return role == TP_LOAD_ROLE_HOST ? choice.host : choice.cards;
 	return role == TP_LOAD_ROLE_HOST ? 0 : copy_count - 1u;
 }
 
 /* Under the mutex: whether a read of role may begin on copy. Under STEAL the other role's preferred copy is held
  * for it while that role has reads left to claim and neither role's preferred copy has failed a read. */
 static bool copy_open_to(const struct tp_load_copies *copies,
-			 uint32_t copy_count, uint32_t copy, uint32_t role)
+			 const struct storage_description *storage,
+			 uint32_t copy, uint32_t role)
 {
 	const uint32_t other = TP_LOAD_ROLES - 1u - role;
-	const uint32_t held = role_copy(other, copy_count);
-	return copies->split != TP_LOAD_SPLIT_STEAL || copy_count <= 1u ||
-	       copy != held || copies->role_claimed[other] != 0 ||
+	const uint32_t held = role_copy(other, storage);
+	return copies->split != TP_LOAD_SPLIT_STEAL ||
+	       storage->copy_count <= 1u || copy != held ||
+	       copies->role_claimed[other] != 0 ||
 	       copies->failed_reads[held] != 0 ||
-	       copies->failed_reads[role_copy(role, copy_count)] != 0;
+	       copies->failed_reads[role_copy(role, storage)] != 0;
+}
+
+static uint32_t extent_copies(const struct storage_description *storage,
+			      const struct pack_extent *extent)
+{
+	uint32_t eligible = (1u << storage->copy_count) - 1u;
+	if (storage->parts != NULL)
+		for (uint32_t copy = 0; copy < storage->copy_count; copy++)
+			if (!storage_parts_cover(&storage->parts[copy],
+						 extent->byte_offset,
+						 extent->byte_count))
+				eligible &= ~(1u << copy);
+	return eligible;
+}
+
+/* A reserved drive must not stall the only reader with the requested part. */
+static bool can_read(const struct tp_load_copies *copies,
+		     const struct storage_description *storage, uint32_t copy,
+		     uint32_t role, uint32_t eligible)
+{
+	return (eligible & (1u << copy)) != 0 &&
+	       copy_has_room(copies, copy, role) &&
+	       (eligible != (1u << storage->copy_count) - 1u ||
+		copy_open_to(copies, storage, copy, role));
 }
 
 /* Under the mutex: whether some copy a read of role may use has room for it. */
 static bool role_has_room(const struct tp_load_copies *copies,
-			  uint32_t copy_count, uint32_t role)
+			  const struct storage_description *storage,
+			  uint32_t role, uint32_t eligible)
 {
-	for (uint32_t copy = 0; copy < copy_count; copy++) {
-		if (copy_has_room(copies, copy, role) &&
-		    copy_open_to(copies, copy_count, copy, role))
+	for (uint32_t copy = 0; copy < storage->copy_count; copy++) {
+		if (can_read(copies, storage, copy, role, eligible))
 			return true;
 	}
 	return false;
@@ -347,13 +380,16 @@ static void copy_begin_locked(struct tp_load_copies *copies, uint32_t copy,
 }
 
 /* The copy a read of role, of bytes, begins from (copies NULL: copy 0), now counted in flight. */
-static uint32_t copy_take(struct tp_load_copies *copies, uint32_t copy_count,
-			  uint64_t bytes, uint32_t role)
+static uint32_t copy_take(struct tp_load_copies *copies,
+			  const struct storage_description *storage,
+			  uint64_t bytes, uint32_t role, uint32_t eligible)
 {
 	if (copies == NULL)
-		return 0;
-	const uint32_t preferred = role_copy(role, copy_count);
-	if (copies->split == TP_LOAD_SPLIT_FIXED && copy_count > 1) {
+		return (uint32_t)__builtin_ctz(eligible);
+	const uint32_t copy_count = storage->copy_count;
+	const uint32_t preferred = role_copy(role, storage);
+	if (copies->split == TP_LOAD_SPLIT_FIXED &&
+	    (eligible & (1u << preferred)) != 0 && copy_count > 1) {
 		(void)pthread_mutex_lock(&copies->mutex);
 		const bool sound = copies->failed_reads[preferred] == 0;
 		while (sound && !copy_has_room(copies, preferred, role))
@@ -370,7 +406,7 @@ static uint32_t copy_take(struct tp_load_copies *copies, uint32_t copy_count,
 	double fastest = 0.0, soonest = 0.0;
 	uint32_t chosen = copy_count;
 	(void)pthread_mutex_lock(&copies->mutex);
-	while (!role_has_room(copies, copy_count, role))
+	while (!role_has_room(copies, storage, role, eligible))
 		(void)pthread_cond_wait(&copies->read_ended, &copies->mutex);
 	const uint64_t now = monotonic_nanoseconds();
 	for (uint32_t copy = 0; copy < copy_count; copy++) {
@@ -394,8 +430,7 @@ static uint32_t copy_take(struct tp_load_copies *copies, uint32_t copy_count,
 			(double)(copies->in_flight_bytes[copy] + bytes) / rate +
 			(copies->failed_reads[copy] != 0 ? COPY_FAILED_PENALTY :
 							   0.0);
-		if (copy_has_room(copies, copy, role) &&
-		    copy_open_to(copies, copy_count, copy, role) &&
+		if (can_read(copies, storage, copy, role, eligible) &&
 		    (chosen == copy_count || finish < soonest)) {
 			chosen = copy;
 			soonest = finish;
@@ -467,11 +502,15 @@ extent_read(const struct tp_load_request *request,
 {
 	result_status last_status = STATUS_INPUT_OUTPUT_ERROR;
 	bool wrong_digest = false;
-	const uint32_t first = copy_take(copies, storage->copy_count,
-					 extent->byte_count,
-					 TP_LOAD_ROLE_CARDS);
+	const uint32_t eligible = extent_copies(storage, extent);
+	if (eligible == 0)
+		return STATUS_INPUT_OUTPUT_ERROR;
+	const uint32_t first = copy_take(copies, storage, extent->byte_count,
+					 TP_LOAD_ROLE_CARDS, eligible);
 	for (uint32_t attempt = 0; attempt < storage->copy_count; attempt++) {
 		const uint32_t copy = copy_of_attempt(attempt, first);
+		if ((eligible & (1u << copy)) == 0)
+			continue;
 		if (attempt != 0)
 			copy_reading(copies, copy, extent->byte_count,
 				     TP_LOAD_ROLE_CARDS);
@@ -990,7 +1029,7 @@ result_status tp_load_run(const struct tp_load_request *request,
 		if (request->cards[description->jobs[index].card] == NULL)
 			return STATUS_INVALID_ARGUMENT;
 	}
-	struct storage_description storage;
+	struct storage_description storage = { 0 };
 	status = request->storage->reader_describe(request->reader, &storage);
 	if (status != STATUS_OK)
 		return status;
@@ -1164,9 +1203,15 @@ host_extent_read(const struct tp_host_load_request *request,
 {
 	result_status last_status = STATUS_INPUT_OUTPUT_ERROR;
 	bool wrong_digest = false;
+	const uint32_t eligible = extent_copies(storage, extent);
+	if (eligible == 0)
+		return STATUS_INPUT_OUTPUT_ERROR;
 	for (uint32_t copy = 0; copy < storage->copy_count; copy++) {
 		uint64_t digest = 0;
-		result->copy_retries += copy != 0 ? 1u : 0u;
+		if ((eligible & (1u << copy)) == 0)
+			continue;
+		result->copy_retries +=
+			(eligible & ((1u << copy) - 1u)) != 0 ? 1u : 0u;
 		for (uint64_t done = 0; done < extent->byte_count;) {
 			const uint64_t left = extent->byte_count - done;
 			const uint64_t bytes =
@@ -1198,11 +1243,12 @@ host_extent_read(const struct tp_host_load_request *request,
 
 /* What the threads reading one extent from one copy share. */
 struct host_shared {
+	uint32_t eligible;
 	const struct tp_host_load_request *request;
 	const struct pack_extent *extent;
 	unsigned char *destination;
 	uint32_t copy; /* unless striped: then each chunk's is copy_take's */
-	uint32_t copy_count;
+	const struct storage_description *storage;
 	bool striped;
 	pthread_mutex_t mutex; /* guards the four below */
 	uint64_t next_byte; /* where the next chunk to take begins, in the extent */
@@ -1232,9 +1278,10 @@ static void *host_chunks_read(void *context)
 			return NULL;
 		struct tp_load_copies *const copies = shared->request->copies;
 		const uint32_t copy =
-			shared->striped ? copy_take(copies, shared->copy_count,
-						    bytes, TP_LOAD_ROLE_HOST) :
-					  shared->copy;
+			shared->striped ?
+				copy_take(copies, shared->storage, bytes,
+					  TP_LOAD_ROLE_HOST, shared->eligible) :
+				shared->copy;
 		if (!shared->striped)
 			copy_reading(copies, copy, bytes, TP_LOAD_ROLE_HOST);
 		TIMER_BEGIN(tp_host_read);
@@ -1271,17 +1318,24 @@ host_extent_read_parallel(const struct tp_host_load_request *request,
 {
 	result_status last_status = STATUS_INPUT_OUTPUT_ERROR;
 	bool wrong_digest = false;
+	const uint32_t eligible = extent_copies(storage, extent);
+	if (eligible == 0)
+		return STATUS_INPUT_OUTPUT_ERROR;
 	/* turbo load: first every chunk from the copy soonest to deliver it; then, should that fail, copy by copy */
 	const bool striped = request->copies != NULL && storage->copy_count > 1;
 	for (uint32_t pass = striped ? 0u : 1u; pass <= storage->copy_count;
 	     pass++) {
 		const uint32_t copy = pass == 0 ? 0 : pass - 1u;
-		result->copy_retries += pass > 1u ? 1u : 0u;
-		struct host_shared shared = { .request = request,
+		if (pass != 0 && (eligible & (1u << copy)) == 0)
+			continue;
+		result->copy_retries +=
+			(eligible & ((1u << copy) - 1u)) != 0 ? 1u : 0u;
+		struct host_shared shared = { .eligible = eligible,
+					      .request = request,
 					      .extent = extent,
 					      .destination = destination,
 					      .copy = copy,
-					      .copy_count = storage->copy_count,
+					      .storage = storage,
 					      .striped = pass == 0,
 					      .read_status = STATUS_OK };
 		if (pthread_mutex_init(&shared.mutex, NULL) != 0)
@@ -1380,7 +1434,7 @@ result_status tp_host_extent_run(const struct tp_host_load_request *request,
 		    header->file_byte_count - extent->byte_offset ||
 	    extent->byte_count > request->host_arena_byte_count)
 		return STATUS_INVALID_ARGUMENT;
-	struct storage_description storage;
+	struct storage_description storage = { 0 };
 	struct tp_host_load_result result = { 0 };
 	result_status status = host_storage_describe(request, &storage);
 	if (status == STATUS_OK)
@@ -1408,7 +1462,7 @@ result_status tp_host_load_run(const struct tp_host_load_request *request,
 	    checked.host_byte_count > request->host_arena_byte_count ||
 	    (checked.host_byte_count != 0 && request->host_arena == NULL))
 		return STATUS_INVALID_ARGUMENT;
-	struct storage_description storage;
+	struct storage_description storage = { 0 };
 	status = host_storage_describe(request, &storage);
 	if (status != STATUS_OK)
 		return status;

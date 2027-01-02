@@ -1,7 +1,92 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Validation and evidence boundaries
 
+## v0.0.28.1-beta
+
+### Published build, 2 January 2027
+
+- Build with `make release` for `znver4`. The executable has SHA-256 `a8ae9435788b7437c30a0ccf8109f9a703ee6ad9f4405d48f1b1436f4a654259`.
+  `make lint`, `make header_check`, `make check_generated`, `make release_audit`, the static analysis and the Python suite passed.
+  The host suites passed 258 programs each, in release and in a debug build with address and undefined-behavior sanitizers.
+- On the cards, 32 starts with the files on one, two or three NVMe drives, five of them with v0.0.28-beta for comparison, one for each of TP4_FITQ2 with the 2.60 map, TP4_FITQ2 with
+  the 3.25 map, PP5, PP5_FITQ2 and TP4_EXL3. The copies were made with `anemone replicas create` and removed again with `anemone replicas delete`. Each start answered a short prompt,
+  one of 8,000 tokens and one of 60,000 at temperature 0. All answers of a preset were the same, also between the two versions.
+  The README has the [start times](../README.md#first-time-setup-replicas-and-autotune), here are the [server commands](BENCHMARK_COMMANDS.md#starts-with-copies-made-by-anemone-replicas).
+
+### Copies of a model, 2 January 2027
+
+With the cards hidden, the debug host tests used a small real-layout pack and a private mount table.
+The command tests covered creation, completion, verification, plans, deletion, source aliases and
+removal, adopted links, locks and an open reader without a lock. They interrupted publication, trimming
+and deletion with SIGKILL and injected space and sync errors. They checked refusals with a substituted
+symlink, a corrupt byte and a part receipt claiming the wrong part. The load tests tried all nine ordered
+pairs of whole, weights-only and tables-only copies beside the source, rejecting any missing-range read.
+The FITQ 2.0 fixture checked copying, discovery, verification and removal with an absent shard.
+
+The release and debug host suites each passed 258 programs. The debug build used address and
+undefined-behavior sanitizers. After the last planning change, nine storage tests passed again under
+the sanitizers. The new test counts the missing ranges on a copy with a separate metadata block.
+The two-drive native test passed with a 3 percent floor in its private fixture. Lint, standalone
+header compilation, generated-file checks, clang-tidy and cppcheck passed. The release audit
+checked 348 executables and 163 kernel modules. The Python suite passed
+with two optional client tests skipped because their SDK was absent.
+
+On a private copy, the released v0.0.28-beta reported `finalized_replica_unverified` for a tables-only
+pack in `autotune --stage=copy`. The updated command reported `part_copy_skipped`. Both left it intact.
+
+The new automatic search was compared with `--turbo_load=0` on checkpoint 1214. The source pack and
+2.60 bpw map shared an 8 TB NVMe drive. A 2 TB NVMe drive held a whole copy. TP4_FITQ2 used four
+CMP 170HX cards and PP5 also used the RTX PRO 6000. Each cell below is one fresh server start in
+seconds to `/health`, with 1,048,576 context tokens, temperature 0, prefix reuse off and storage profiles
+off. Each configuration also ran a separate teacher-forced capture. Both 129,280-value F32 rows
+matched byte for byte within each comparison, as did the chat reply, stop reason and completion count.
+
+| Extra copies found | Placement | Discovery off (s) | Discovery on (s) |
+| --- | --- | ---: | ---: |
+| Whole pack on 2 TB | TP4_FITQ2 | 48.093 | 37.900 |
+| Whole pack on 2 TB | PP5 | 49.304 | 33.101 |
+| Whole pack on 2 TB and tables on 4 TB | TP4_FITQ2 | 48.835 | 35.212 |
+| Whole pack on 2 TB and tables on 4 TB | PP5 | 48.809 | 31.783 |
+| Whole packs on 2 and 4 TB | TP4_FITQ2 | 48.085 | 34.615 |
+| Whole packs on 2 and 4 TB | PP5 | 48.809 | 26.448 |
+| Whole pack on 2 TB and weights on 4 TB | TP4_FITQ2 | 48.085 | 36.426 |
+| Whole pack on 2 TB and weights on 4 TB | PP5 | 48.809 | 28.114 |
+| Whole pack on 2 TB and FITQ 2.0 map on 4 TB | TP4_FITQ2 | 47.706 | 32.338 |
+
+The whole and weights-only trials shared one baseline per placement. Between them, the command
+removed the n-gram ranges from the 4 TB copy. The remaining weights passed a separate verification.
+
+With both copies present the released beta ignored the tables-only file. Its TP4_FITQ2 start took
+47.504 seconds. Setting `--engram_ram_percent=0` on the new build opened three table sources.
+That start took 40.443 seconds. The disk reader answered 1,056 requests with zero deadline misses.
+Both runs matched the same in-memory baseline, including both logit rows.
+
+Fresh copies from the 8 TB NVMe drive to the 4 TB NVMe drive used eight workers, no rate cap and
+a 3 percent free-space floor on the destination. Each started with an empty target and included readback
+and verification. These were separate runs. The weights measurement overlapped the release audit.
+
+| Part | Bytes copied | Seconds |
+| --- | ---: | ---: |
+| `engrams` | 209,726,844,928 | 149.466 |
+| `weights` | 307,536,994,304 | 249.199 |
+| FITQ 2.0 map (`weights`) | 181,408,509,732 | 304.547 |
+
+A separate `replicas verify` of the copied manifest and shards passed in 186.727 seconds.
+The capture checked all 45 copied shards against the manifest in 15.9 seconds. The timed server
+start reused that check. Both load locations reported zero failed reads.
+
+The two pack parts share 5,398,528 bytes of header and index. Completing the tables-only file copied
+307,531,595,776 bytes. The plan now counts actual held ranges even if the filesystem charges extra
+blocks for metadata. After removing the tables, verifying the remaining weights took 26.530 seconds.
+
+A separate resumable tables-only create used `--seconds=35 --rate_mib=1536 --copy_workers=4`. Four runs exited
+75 and the fifth exited 0. Together they wrote and checked 209,726,844,928 bytes. A separate verify
+took 17.972 seconds. A combined plan left 113,483,345,920 bytes after completing the pack and
+correctly refused the 181,408,509,732-byte map on the same drive.
+
 ## v0.0.28-beta
+
+### Published build, 1 January 2027
 
 Built on 1 January 2027 and tested on 1 and 2 January. The changes concern reads of the n-gram tables
 from NVMe and the load and Engram sections of the storage profile.

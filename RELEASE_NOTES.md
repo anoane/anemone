@@ -1,6 +1,23 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Release notes
 
+## v0.0.28.1-beta
+
+2 January 2027. An update of v0.0.28-beta. The work on the cards is unchanged, and so are the answers and the speed after the start.
+
+`anemone replicas` lists, creates, verifies and deletes copies of a model on other local drives:
+
+- **What to copy.** A whole pack, only its n-gram tables (`--parts=engrams`), everything else (`--parts=weights`), or the folder of a
+  FITQ 2.0 map. `create`, `list` and `verify` take several models in one command.
+- **Where.** Every suitable drive, or those named with `--drives`. `--copies` limits how many.
+- **Delete by model, part or drive,** or all copies of all models with `--all_models=1`. It prints a plan and changes nothing until you add `--yes=1`.
+  The original is never touched.
+- **A start finds the copies by itself,** also of a map folder and of only one part. `--turbo_load=0` turns this off.
+- **TP presets with a map** now read the n-gram tables and the weights from different drives when that shares the load better. v0.0.28-beta always
+  read the tables from the first drive, so a copy of the pack did not shorten these starts.
+
+[Copies of a model](docs/user/STORAGE_PROFILE.md#copies-of-a-model) has the examples and every option. v0.0.28-beta ignores copies of one part and leaves them in place.
+
 ## v0.0.28-beta
 
 On TP4_FITQ2 with [`--prefill_row_owners=1`](docs/models/deepseek_v41_flash/SERVING.md#knob-prefill_row_owners)

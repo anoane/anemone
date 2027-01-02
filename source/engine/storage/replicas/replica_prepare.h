@@ -135,4 +135,14 @@ prepare_replicas(const struct prepare_copy_options *options);
 MUST_CHECK result_status prepare_journal_claims(const char *target_path,
 						uint32_t chunk, bool *claimed,
 						uint32_t *claimed_count);
+/* Indexed chunks of a pre-opened sparse replica or a shard. The caller owns its directory, lock,
+ * checkpoint identity, space reservation and publication. A saved bitmap is only a hint. Before
+ * publication the caller checks the entire result against the pack or the shard digest. */
+struct prepare_range {
+	uint64_t offset, bytes;
+};
+#define PREPARE_PROGRESS "user.anemone.progress"
+MUST_CHECK result_status prepare_ranges(
+	const struct prepare_copy_options *options, int source, int directory,
+	int target, const struct prepare_range *ranges, uint32_t rate_mib);
 #endif

@@ -47,7 +47,15 @@
 /* What a stock Linux NVMe queue allows one read: its request timeout times its attempts. */
 #define STORAGE_READ_LIMIT_SECONDS 180
 
+/* Equal indices leave the normal order (host first, cards last) in effect. */
+struct storage_roles {
+	uint32_t host, cards;
+};
+
 struct storage_description {
+	struct storage_roles preferred;
+	const struct storage_parts
+		*parts; /* direct copies in order, NULL when all are whole */
 	uint64_t byte_count; /* the size of the pack: the same on every copy */
 	uint32_t copy_count; /* as given to reader_open */
 	uint32_t block_alignment_bytes; /* the largest of the copies'; a power of two */

@@ -40,4 +40,8 @@ fitq2_shards_check(const struct fitq2_check_request *request,
 		   struct fitq2_check_summary *summary_out,
 		   char problem[FITQ2_PROBLEM_BYTES]);
 
+/* Read the whole open shard or manifest with a single aligned buffer. */
+MUST_CHECK result_status
+fitq2_file_digest(int descriptor, uint64_t byte_count,
+		  unsigned char digest[SHA256_DIGEST_BYTES]);
 #endif

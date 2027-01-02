@@ -13,6 +13,7 @@
 #include "engine/formats/digest/pack_digest.h"
 #include "engine/storage/load/tp_load.h"
 #include "support/host_memory_backend.h"
+#include "support/sparse_storage.h"
 #include "support/memory_storage.h"
 #include "support/pack_builder.h"
 
@@ -1087,8 +1088,8 @@ static void striped_load(uint32_t split)
  * copy of three; once that run has claimed its last read they read copy 0 too (their first read goes there: the
  * copies are equally fast and none has a read in flight). Under FIXED they read only the last copy. Every extent is
  * verified and placed either way, and each run marks its role claimed. */
-static void role_split_load(uint32_t copy_count, uint32_t split,
-			    bool host_first)
+static void split_run(uint32_t copy_count, uint32_t split, bool host_first,
+		      uint32_t first, uint32_t second)
 {
 	fixture_copies = copy_count;
 	struct fixture fixture;
@@ -1100,6 +1101,11 @@ static void role_split_load(uint32_t copy_count, uint32_t split,
 		fixture_close(&fixture);
 		return;
 	}
+	if (first != 0) {
+		sparse_set(&pack_extents_of(fixture.pack)[TEST_HOST_EXTENT],
+			   first, second);
+		fixture.request.storage = &sparse_storage;
+	}
 	copies.split = split;
 	fixture.request.copies = &copies;
 	uint64_t offsets[TEST_UNITS];
@@ -1108,7 +1114,7 @@ static void role_split_load(uint32_t copy_count, uint32_t split,
 		aligned_alloc(PACK_BLOCK_BYTES, TEST_EXTENT_BYTES);
 	const struct tp_host_load_request host_request = {
 		.plan = &plan,
-		.storage = &test_memory_storage,
+		.storage = fixture.request.storage,
 		.reader = fixture.reader,
 		.host_arena = arena,
 		.host_arena_byte_count = TEST_EXTENT_BYTES,
@@ -1138,7 +1144,11 @@ static void role_split_load(uint32_t copy_count, uint32_t split,
 			       copies.role_claimed[TP_LOAD_ROLE_CARDS] == 1,
 		       "the cards' run places every extent, counts its bytes per copy and is claimed");
 		output_check(&fixture);
-		if (split == TP_LOAD_SPLIT_FIXED)
+		if (first != 0) {
+			for (uint32_t index = 0; index < copy_count; index++)
+				expect(copies.failed_reads[index] == 0,
+				       "no missing part read");
+		} else if (split == TP_LOAD_SPLIT_FIXED)
 			expect(cards[copy_count - 1u] ==
 				       result.source_bytes_read,
 			       "FIXED: the cards read only the last copy");
@@ -1167,6 +1177,26 @@ static void role_split_load(uint32_t copy_count, uint32_t split,
 	free(arena);
 	tp_load_copies_destroy(&copies);
 	fixture_close(&fixture);
+}
+
+static void role_split_load(uint32_t count, uint32_t split, bool first)
+{
+	split_run(count, split, first, 0, 0);
+}
+
+static void split_parts(void)
+{
+	for (uint32_t first = STORAGE_WEIGHTS; first <= STORAGE_ALL; first++)
+		for (uint32_t second = STORAGE_WEIGHTS; second <= STORAGE_ALL;
+		     second++) {
+			uint32_t count = (first | second) == STORAGE_ALL ?
+						 TEST_COPIES :
+						 TEST_MOST_COPIES;
+			split_run(count, TP_LOAD_SPLIT_STEAL, false, first,
+				  second);
+			split_run(count, TP_LOAD_SPLIT_FIXED, true, first,
+				  second);
+		}
 }
 
 /* A load section's readers cap the host arena's reads alone (tp_load.h host_reads_most): with the host role at that
@@ -1349,6 +1379,7 @@ int main(void)
 	suite();
 	for (uint32_t split = 0; split < TP_LOAD_SPLITS; split++)
 		striped_load(split);
+	split_parts();
 	for (uint32_t copies = TEST_COPIES; copies <= TEST_MOST_COPIES;
 	     copies++) {
 		role_split_load(copies, TP_LOAD_SPLIT_STEAL, false);

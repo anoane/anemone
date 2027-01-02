@@ -137,8 +137,8 @@ void wrong_usage(void)
 		" host arena's, the same bytes; 0: the serial loads)]"
 		" [--tp_load_reads_per_copy=0..%u (default %u; reads in flight a copy at most, 0: no limit)]"
 		" [--tp_load_host_threads=0..%u (default %u; the host arena's threads; 0: as many as"
-		" --tp_load_threads)] [--tp_load_copy_split=0..2 (default 2: the host arena's chunks prefer"
-		" copy 0, the cards' extents the last copy, and a role that has claimed its last read leaves"
+		" --tp_load_threads)] [--tp_load_copy_split=0..2 (default 2: prefer host first, cards last"
+		" or balance across FITQ drives. A role that has claimed its last read leaves"
 		" its copy to the other; 1: each role only its preferred copy; 0: each read from the copy"
 		" soonest to finish it)]"
 		" [--storage_profile=PATH|off (default auto reload; never auto tune)]"
@@ -150,7 +150,7 @@ void wrong_usage(void)
 		" [--engram_sources=PACK[,PACK...] (optional independent table sources)]"
 		" [--engram_io=0|1 (default 0; 1: prepared io_uring batches)]"
 		" [--engram_cache_mib=0..32768 (default 0; bounded disk block cache)]"
-		" [--turbo-nvme-engrams=0|1 (default 0; interleave admitted full replicas)]"
+		" [--turbo-nvme-engrams=0|1 (default 0; interleave admitted table sources)]"
 		" [--engram_step_io=0|1 (default 1 serving any split but tp4_a4nx and the TP2 ones from disk"
 		" tables, else 0; 1: a step's blocks read at once on I/O threads per copy)]"
 		" [--engram_io_threads=1..4 (4 with TP4_FITQ2 row owners, else 2)]"
@@ -162,7 +162,7 @@ void wrong_usage(void)
 		" [--engram_hot_set=FILE --engram_hot_sha256=HEX (a static hot set of table blocks, from"
 		" `engram_io_bench hot_build`, held in RAM and served like the RAM prefix; default none)]"
 		" [--engram_hot_mib=1..65536 (default 512: the most RAM the hot set may hold)]"
-		" [--turbo_load=0|1 (default 1: the source's receipted replicas, from `anemone replicate`,"
+		" [--turbo_load=0|1 (default 1: the source's receipted whole or part copies"
 		" on drives that hold none of the given copies are read beside them; 0: exactly the given"
 		" copies)]"
 		" [--load_tuned_weights=0|1 (default 0: with a storage profile the readers steal pieces;"
@@ -424,6 +424,13 @@ void wrong_usage(void)
 		" 1 continues after end-token draws to the token/context limit).\n",
 		stderr);
 	(void)fputs(
+		"       anemone replicas list [MODEL ...] [--json=0|1]\n"
+		"       anemone replicas create MODEL [MODEL ...] [--copies=N] [--plan=0|1] "
+		"[--copy_workers=24] [--seconds=1650]\n"
+		"           [--replica_external=0|1] [--replica_floor_percent=20] [--rate_mib=0]\n"
+		"       anemone replicas verify [MODEL ...]\n"
+		"       anemone replicas delete MODEL | --all_models=1 [--stale=0|1] [--yes=0|1]\n"
+		"           all four take [--parts=all|weights|engrams] [--drives=auto|MOUNT[,MOUNT...]]\n"
 		"       anemone replicate [--rate_mib=N] [--floor_gib=N] [--prune=0|1] SOURCE [DIRECTORY ...]"
 		" (turbo load's replicas: replicas.h)\n",
 		stderr);

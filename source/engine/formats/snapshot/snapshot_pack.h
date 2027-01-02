@@ -113,6 +113,7 @@ struct snapshot_location {
 	uint64_t device, inode;
 };
 struct snapshot_pack {
+	struct storage_roles preferred;
 	struct safetensors_folder folder;
 	/* A flat pack supplying the host tables under an overlay, for the two storage stages. Zero otherwise. */
 	struct pack_header table_source;

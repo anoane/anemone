@@ -54,6 +54,7 @@ enum local_device_reason {
 	REPLICA_AUTOMOUNT_NOT_MOUNTED,
 	REPLICA_FOREIGN_PARTIAL_KEPT,
 	REPLICA_COPY_IN_PROGRESS,
+	REPLICA_PART_COPY_SKIPPED,
 	REPLICA_REASON_COUNT
 };
 const char *local_device_reason_name(enum local_device_reason reason);

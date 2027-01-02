@@ -73,7 +73,7 @@ def generate():
     source += (ROOT / "generated/engine/cli/cli_axes.inc").read_text()
     for filename in ("cli_stats_metadata.c", "cli_run.c", "cli_model_source.c", "cli_engram.c", "cli_placement.c",
                      "cli_fit.c", "cli_load.c", "cli_engine_start.c", "cli_generate.c", "cli_serve.c",
-                     "cli_stats_client.c", "server_keys.c", "replicas.c", "storage_autotune.c",
+                     "cli_stats_client.c", "server_keys.c", "replicas.c", "replica_manage.c", "storage_autotune.c",
                      "storage_autotune_load.c", "engram_autotune.c", "cli_golden_capture.c", "cli_usage.c",
                      *MODEL_FACTS["cli_sources"]):
         source += next((ROOT / "source").rglob(filename)).read_text()

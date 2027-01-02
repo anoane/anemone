@@ -13,6 +13,7 @@
  * loader_layout_allocation, loader_state_allocation, loader_host_arena, loader_thread_create, loader_clock.
  */
 #include "loader.h"
+#include "engine/storage/io/storage_parts.h"
 
 #include <inttypes.h>
 #include <pthread.h>
@@ -78,6 +79,7 @@ struct lane {
 #define LOADER_MAXIMUM_TUNED_WEIGHT 1000000u
 
 struct loader {
+	const struct storage_parts *parts;
 	const struct load_request *request;
 	const struct pack_extent *extents;
 	uint32_t extent_count;
@@ -284,7 +286,8 @@ static struct slot *take_piece(struct loader *loader, struct slot *host_piece)
 	piece->byte_count = 0;
 	piece->state = SLOT_READING;
 	/* the next extent of the pack, when it goes to the same lane, follows this one in the file and in the lane */
-	while (piece->byte_count < byte_limit &&
+	while ((loader->parts == NULL || piece->byte_count == 0) &&
+	       piece->byte_count < byte_limit &&
 	       extent_index < loader->extent_count &&
 	       layout->card_of_extent[extent_index] == lane->destination &&
 	       (loader->request->external_host_extents == NULL ||
@@ -357,14 +360,27 @@ static void *transfer_and_check(void *argument)
 					}
 				}
 			}
-			for (uint32_t live_index = 0;
-			     live_index < loader->copy_count &&
-			     loader->copy_is_dropped[copy_index];
-			     live_index++) { /* the live copy with the lowest index takes over */
-				copy_index =
-					loader->copy_is_dropped[live_index] ?
-						copy_index :
-						live_index;
+			const uint32_t preferred = copy_index;
+			if (loader->copy_is_dropped[copy_index] ||
+			    (loader->parts != NULL &&
+			     !storage_parts_cover(&loader->parts[copy_index],
+						  piece->file_byte_offset,
+						  piece->byte_count))) {
+				copy_index = 0;
+				while (copy_index < loader->copy_count &&
+				       (loader->copy_is_dropped[copy_index] ||
+					(loader->parts != NULL &&
+					 !storage_parts_cover(
+						 &loader->parts[copy_index],
+						 piece->file_byte_offset,
+						 piece->byte_count))))
+					copy_index++;
+				if (copy_index == loader->copy_count) {
+					loader->status =
+						STATUS_INPUT_OUTPUT_ERROR;
+					piece->state = SLOT_FREE;
+					break;
+				}
 			}
 			void *const memory =
 				piece->card != NULL ?
@@ -419,6 +435,8 @@ static void *transfer_and_check(void *argument)
 						nanoseconds_since(0);
 				progress_told(loader);
 			}
+			if (loader->parts != NULL)
+				copy_index = preferred;
 			status = is_read_again ? STATUS_OK : status;
 			piece = is_read_again ? piece : NULL;
 		} else if (loader->bytes_not_delivered == 0) {
@@ -503,7 +521,12 @@ static void send_differing_extents_again(struct loader *loader)
 		     loader->extent_differs[extent_index] &&
 		     loader->status == STATUS_OK;
 		     copy_index++) {
-			if (!loader->copy_is_dropped[copy_index]) {
+			if (!loader->copy_is_dropped[copy_index] &&
+			    (loader->parts == NULL ||
+			     storage_parts_cover(
+				     &loader->parts[copy_index],
+				     loader->extents[extent_index].byte_offset,
+				     loader->extents[extent_index].byte_count))) {
 				lane->next_extent_index = extent_index;
 				lane->check_extent_index = extent_index;
 				lane->bytes_not_taken =
@@ -632,6 +655,7 @@ result_status load_run_entry(const struct load_request *request,
 	status = status == STATUS_OK && !reader_fits ? STATUS_INVALID_ARGUMENT :
 						       status;
 	loader->copy_count = storage.copy_count;
+	loader->parts = storage.parts;
 	for (uint32_t index = 0;
 	     status == STATUS_OK && index < storage.copy_count; index++) {
 		if (request->copy_weights[index] > LOADER_MAXIMUM_TUNED_WEIGHT)

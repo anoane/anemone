@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* replicas.c: turbo load's replicas of a pack (replicas.h): the replicate command and the search of a load. */
-#include "replicas.h"
+#include "replica_internal.h"
 #include "engine/storage/io/local_device.h"
 
 #include <dirent.h>
@@ -16,6 +16,7 @@
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <time.h>
+#include <sys/xattr.h>
 #include <unistd.h>
 
 #include "engine/formats/digest/pack_digest.h"
@@ -24,18 +25,12 @@
 
 #define REPLICA_DIRECTORY "anemone_engram_rnd/replicas"
 #define LEGACY_REPLICA_DIRECTORY "anemone/replicas" /* under a mount point */
-#define REPLICA_NAME_FORMAT \
-	"%016" PRIx64 ".anemone" /* the pack's header digest */
 #define RECEIPT_SUFFIX REPLICA_RECEIPT_SUFFIX
-#define RECEIPT_FORMAT                                 \
-	"anemone replica 1\nsource %s\nbytes %" PRIu64 \
-	"\nheader_digest %016" PRIx64 "\n"
-#define RECEIPT_CAPACITY (REPLICA_PATH_CAPACITY + 256)
 #define MOUNT_LINE_CAPACITY (2 * REPLICA_PATH_CAPACITY)
 #define MOUNT_DEVICE_PREFIX "/dev/"
 #define BOOT_PREFIX "/boot"
 #define MOUNT_ENTRIES_MOST 4096u
-#define MOUNTS_MOST 64u /* distinct filesystems looked at */
+
 #define PIECE_BYTES \
 	(64ull      \
 	 << 20u) /* one read and one write of the copy, one digest piece of the check */
@@ -49,8 +44,6 @@
 #define DECIMAL 10
 #define REPLICATE_FAILED 1
 #define REPLICATE_USAGE 2
-#define REPLICA_LAYOUTS \
-	3u /* the search's directories on one filesystem: HOME's, then the two under its mount point */
 #define NO_EXTENT \
 	UINT32_MAX /* a verification that failed before any extent differed */
 #define ADOPT_OPTION "--adopt="
@@ -74,8 +67,8 @@ static uint64_t now_nanoseconds(void)
 /* The next mount point a replica may live on, of a /dev-backed ext4, xfs or f2fs filesystem not seen before (no vfat,
  * exfat, optical, squashfs or cluster filesystem is looked at or takes a slot; a btrfs one is passed over with one
  * product line); false at the end of the table. Only the mount table and a stat of the point. */
-static bool next_mount_point(FILE *mounts, dev_t *seen, uint32_t *seen_count,
-			     char point[REPLICA_PATH_CAPACITY])
+bool next_mount_point(FILE *mounts, dev_t *seen, uint32_t *seen_count,
+		      char point[REPLICA_PATH_CAPACITY])
 {
 	char line[MOUNT_LINE_CAPACITY];
 	uint32_t examined = 0;
@@ -150,22 +143,124 @@ static bool receipt_text(char text[RECEIPT_CAPACITY], const char *real_source,
 				     header->header_digest);
 }
 
-static bool receipt_holds(const char *receipt_path, const char *expected)
+const char *replica_parts_name(uint32_t parts)
+{
+	return parts == STORAGE_ALL	? "all" :
+	       parts == STORAGE_ENGRAMS ? "engrams" :
+					  "weights";
+}
+bool replica_part_text(char text[RECEIPT_CAPACITY], const char *source,
+		       const struct pack_header *header, uint32_t parts,
+		       uint64_t inode)
+{
+	if (parts == STORAGE_ALL)
+		return receipt_text(text, source, header);
+	const int length = snprintf(text, RECEIPT_CAPACITY, PART_RECEIPT_FORMAT,
+				    source, header->file_byte_count,
+				    header->header_digest,
+				    replica_parts_name(parts), inode);
+	return length > 0 && length < RECEIPT_CAPACITY;
+}
+
+/* The source index is authoritative even when a receipt and its inode label agree.
+ * SEEK_HOLE also catches a changed label on a file whose advertised bytes were never written. */
+static bool ranges_present(int file, const struct storage_parts *parts,
+			   uint64_t size)
+{
+	uint64_t offset = 0;
+	for (uint32_t table = 0; table <= parts->count; table++) {
+		uint64_t end = table == parts->count ? size :
+						       parts->start[table];
+		if (end > size || end < offset)
+			return false;
+		if (parts->held == STORAGE_ENGRAMS)
+			end = table == 0 ? parts->index_end : offset;
+		if (end > offset &&
+		    lseek(file, (off_t)offset, SEEK_HOLE) < (off_t)end)
+			return false;
+		if (table == parts->count)
+			break;
+		offset = parts->end[table];
+		if (parts->held == STORAGE_ENGRAMS &&
+		    lseek(file, (off_t)parts->start[table], SEEK_HOLE) <
+			    (off_t)offset)
+			return false;
+	}
+	return true;
+}
+static bool ranges_valid(int file, const struct storage_parts *parts,
+			 const char *source)
+{
+	struct storage_reader *reader = NULL;
+	struct pack_record *pack = NULL;
+	struct storage_parts layout;
+	bool good =
+		storage_direct.reader_open(&source, 1, &reader) == STATUS_OK &&
+		pack_open_entry(&storage_direct, reader, &pack) == STATUS_OK &&
+		storage_parts_layout(pack, &layout);
+	if (good) {
+		layout.held = parts->held;
+		good = memcmp(parts, &layout, sizeof(layout)) == 0 &&
+		       ranges_present(file, parts,
+				      pack_header_of(pack)->file_byte_count);
+	}
+	pack_close(pack);
+	storage_direct.reader_close(reader);
+	return good;
+}
+static uint32_t receipt_parts(const char *path, const char *expected,
+			      const char *source,
+			      const struct pack_header *header,
+			      const char *payload)
 {
 	char found[RECEIPT_CAPACITY] = { 0 };
-	FILE *const receipt = fopen(receipt_path, "re");
-	if (receipt == NULL)
-		return false;
-	const size_t length = fread(found, 1, sizeof(found) - 1, receipt);
-	(void)fclose(receipt);
-	return length == strlen(expected) &&
-	       memcmp(found, expected, length) == 0;
+	int file = open(path, O_NOFOLLOW | O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+	if (file < 0)
+		return 0;
+	struct stat info;
+	const ssize_t length = fstat(file, &info) == 0 &&
+					       S_ISREG(info.st_mode) ?
+				       read(file, found, sizeof(found)) :
+				       -1;
+	(void)close(file);
+	if (length <= 0 || length >= (ssize_t)sizeof(found))
+		return 0;
+	if ((size_t)length == strlen(expected) &&
+	    memcmp(found, expected, (size_t)length) == 0) {
+		if (payload != NULL &&
+		    lgetxattr(payload, STORAGE_PARTS_ATTRIBUTE, NULL, 0) >= 0)
+			return 0;
+		return STORAGE_ALL;
+	}
+	if (source == NULL)
+		return 0;
+	struct storage_parts parts;
+	int copy =
+		open(payload, O_NOFOLLOW | O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+	if (copy < 0)
+		return 0;
+	char text[RECEIPT_CAPACITY];
+	const bool valid = fstat(copy, &info) == 0 && S_ISREG(info.st_mode) &&
+			   storage_parts_read(copy, &parts) &&
+			   parts.held != 0 &&
+			   parts.digest == header->header_digest &&
+			   replica_part_text(text, source, header, parts.held,
+					     info.st_ino) &&
+			   (size_t)length == strlen(text) &&
+			   memcmp(found, text, (size_t)length) == 0 &&
+			   ranges_valid(copy, &parts, source);
+	(void)close(copy);
+	return valid ? parts.held : 0;
+}
+static bool receipt_holds(const char *path, const char *expected)
+{
+	return receipt_parts(path, expected, NULL, NULL, NULL) == STORAGE_ALL;
 }
 
 /* The directories a replica search reads on the filesystem mounted at point, in order: autotune's under HOME when
  * HOME is on that filesystem (storage_autotune.c places the root filesystem's replicas there, as a mount point owned by
  * root takes none), then REPLICA_DIRECTORY and LEGACY_REPLICA_DIRECTORY under the point. Returns their number. */
-static uint32_t
+uint32_t
 replica_directories(const char *point,
 		    char directories[REPLICA_LAYOUTS][REPLICA_PATH_CAPACITY])
 {
@@ -194,11 +289,11 @@ static bool copy_comparable(const struct local_device_description *device)
 	       strcmp(device->filesystem, "ramfs") == 0;
 }
 
-uint32_t replicas_find_mounts(FILE *mounts, const char *const *copies,
-			      uint32_t copy_count,
-			      const struct pack_header *header,
-			      char (*paths)[REPLICA_PATH_CAPACITY],
-			      uint32_t capacity, bool external)
+uint32_t replicas_search_mounts(bool sparse, FILE *mounts,
+				const char *const *copies, uint32_t copy_count,
+				const struct pack_header *header,
+				char (*paths)[REPLICA_PATH_CAPACITY],
+				uint32_t capacity, bool external)
 {
 	char real_source[REPLICA_PATH_CAPACITY];
 	char expected[RECEIPT_CAPACITY];
@@ -236,18 +331,33 @@ uint32_t replicas_find_mounts(FILE *mounts, const char *const *copies,
 		for (uint32_t layout = 0; !receipted && layout < layouts;
 		     layout++) {
 			struct stat replica;
-			const bool holds =
+			const uint32_t parts =
 				path_join(receipt, directories[layout], name,
 					  RECEIPT_SUFFIX) &&
-				path_join(paths[found], directories[layout],
-					  name, "") &&
-				receipt_holds(receipt, expected) &&
-				strcmp(paths[found], real_source) != 0;
+						path_join(paths[found],
+							  directories[layout],
+							  name, "") &&
+						strcmp(paths[found],
+						       real_source) != 0 ?
+					receipt_parts(receipt, expected,
+						      sparse ? real_source :
+							       NULL,
+						      header, paths[found]) :
+					0;
+			const bool holds = parts != 0;
 			receipted = holds &&
 				    lstat(paths[found], &replica) == 0 &&
 				    S_ISREG(replica.st_mode) &&
 				    (uint64_t)replica.st_size ==
 					    header->file_byte_count;
+			if (receipted && parts != STORAGE_ALL)
+				(void)fprintf(
+					stderr,
+					"turbo load: replica %s holds %s (%s)\n",
+					paths[found], replica_parts_name(parts),
+					parts == STORAGE_ENGRAMS ?
+						"host n-gram rows" :
+						"weights, no n-gram rows");
 			stale_layouts |= holds && !receipted ? 1u << layout :
 							       0u;
 		}
@@ -365,6 +475,29 @@ replicas_reader_open(const struct storage_operations_record *operations,
 	return kept;
 }
 
+uint32_t replicas_find_mounts(FILE *mounts, const char *const *copies,
+			      uint32_t count, const struct pack_header *header,
+			      char (*paths)[REPLICA_PATH_CAPACITY],
+			      uint32_t capacity, bool external)
+{
+	return replicas_search_mounts(false, mounts, copies, count, header,
+				      paths, capacity, external);
+}
+
+uint32_t replicas_find_parts(const char *const *copies, uint32_t count,
+			     const struct pack_header *header,
+			     char (*paths)[REPLICA_PATH_CAPACITY],
+			     uint32_t capacity, bool external)
+{
+	FILE *mounts = fopen("/proc/self/mounts", "re");
+	if (mounts == NULL)
+		return 0;
+	uint32_t found = replicas_search_mounts(
+		true, mounts, copies, count, header, paths, capacity, external);
+	(void)fclose(mounts);
+	return found;
+}
+
 uint32_t replicas_find_policy(const char *const *copies, uint32_t copy_count,
 			      const struct pack_header *header,
 			      char (*paths)[REPLICA_PATH_CAPACITY],
@@ -390,6 +523,7 @@ uint32_t replicas_find(const char *source_path,
 /* ---- the replicate command ---- */
 
 struct verify_shared {
+	struct storage_parts parts;
 	const struct storage_reader *reader;
 	const struct pack_extent *extents;
 	uint32_t extent_count;
@@ -413,8 +547,13 @@ static void *verify_pieces(void *context)
 	for (;;) {
 		(void)pthread_mutex_lock(&shared->mutex);
 		while (shared->next_extent < shared->extent_count &&
-		       shared->next_byte ==
-			       shared->extents[shared->next_extent].byte_count) {
+		       (shared->next_byte ==
+				shared->extents[shared->next_extent].byte_count ||
+			!storage_parts_cover(
+				&shared->parts,
+				shared->extents[shared->next_extent].byte_offset,
+				shared->extents[shared->next_extent]
+					.byte_count))) {
 			shared->next_extent++;
 			shared->next_byte = 0;
 		}
@@ -451,9 +590,8 @@ static void *verify_pieces(void *context)
 /* Direct reads of the written replica: pack_open_entry checks its header and tables, then its header must be
  * the source's and every extent must have its digest. differing_out: the first extent whose digest differs, or
  * NO_EXTENT when none does (or the check failed before the digests: a header, a table or a read). */
-static bool replica_verified(const char *path,
-			     const struct pack_header *source_header,
-			     uint32_t *differing_out)
+bool replica_verified(const char *path, const struct pack_header *source_header,
+		      uint32_t *differing_out, uint32_t parts)
 {
 	*differing_out = NO_EXTENT;
 	struct storage_reader *reader = NULL;
@@ -469,6 +607,10 @@ static bool replica_verified(const char *path,
 		.extents = verified ? pack_extents_of(pack) : NULL,
 		.extent_count = verified ? source_header->extent_count : 0
 	};
+	if (verified && parts != STORAGE_ALL) {
+		verified = storage_parts_layout(pack, &shared.parts);
+		shared.parts.held = parts;
+	}
 	shared.digests = verified ? calloc(shared.extent_count,
 					   sizeof(shared.digests[0])) :
 				    NULL;
@@ -488,6 +630,11 @@ static bool replica_verified(const char *path,
 		verified = !shared.failed;
 		for (uint32_t index = 0;
 		     verified && index < shared.extent_count; index++) {
+			if (!storage_parts_cover(
+				    &shared.parts,
+				    shared.extents[index].byte_offset,
+				    shared.extents[index].byte_count))
+				continue;
 			verified = shared.digests[index] ==
 				   shared.extents[index].digest;
 			*differing_out = verified ? NO_EXTENT : index;
@@ -688,6 +835,13 @@ static int replicate_into(const char *directory, const char *real_source,
 			     floor_percent);
 		return false;
 	}
+	if (storage_part_at(AT_FDCWD, replica)) {
+		(void)fprintf(
+			stderr,
+			"replicate: part copy %s skipped. Complete it with replicas create.\n",
+			replica);
+		return 0;
+	}
 	if (prune)
 		stale_replicas_prune(directory, real_source, name);
 	struct stat completed;
@@ -731,7 +885,7 @@ static int replicate_into(const char *directory, const char *real_source,
 	}
 	const uint64_t copied = now_nanoseconds();
 	uint32_t differing = NO_EXTENT;
-	if (!replica_verified(partial, header, &differing)) {
+	if (!replica_verified(partial, header, &differing, STORAGE_ALL)) {
 		partial_remove(partial);
 		policy_print(directory, "verification_failed", 0,
 			     floor_percent);
@@ -910,9 +1064,9 @@ enum replica_adoption replicas_adopt(const char *path, const char *point,
 	}
 	const uint64_t started = now_nanoseconds();
 	/* every block read and checked before anything is written; the file must not change while it is read */
-	const bool verified = replica_verified(path, header, differing_out) &&
-			      lstat(path, &after) == 0 &&
-			      same_file_state(&before, &after);
+	const bool verified =
+		replica_verified(path, header, differing_out, STORAGE_ALL) &&
+		lstat(path, &after) == 0 && same_file_state(&before, &after);
 	if (!verified) {
 		policy_print(path, "verification_failed", 0,
 			     LOCAL_DEVICE_DEFAULT_FLOOR_PERCENT);

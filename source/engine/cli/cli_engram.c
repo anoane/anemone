@@ -21,6 +21,7 @@
 #include "engine/formats/digest/pack_digest.h"
 #include "engine/runtime/placement/placement.h"
 #include "engine/storage/replicas/replicas.h"
+#include "engine/storage/io/storage_parts.h"
 #include "engine/engram/engram_disk.h"
 #include "engine/engram/engram_fit.h"
 #include "engine/storage/io/local_device.h"
@@ -457,6 +458,18 @@ MUST_CHECK result_status engram_sources_prepare(void)
 	struct local_device_description devices[STORAGE_MAXIMUM_COPIES];
 	uint32_t accepted = 0;
 	for (uint32_t copy = 0; status == STATUS_OK && copy < count; copy++) {
+		int descriptor =
+			open(paths[copy], O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+		struct storage_parts parts;
+		const bool known = descriptor >= 0 &&
+				   storage_parts_read(descriptor, &parts);
+		if (descriptor >= 0)
+			(void)close(descriptor);
+		if (known && parts.held != 0 && engram_sources_text == NULL) {
+			turbo_nvme_engrams = 1;
+			if (parts.held == STORAGE_WEIGHTS)
+				continue;
+		}
 		struct local_device_description current = { 0 };
 		const result_status described =
 			local_device_describe(paths[copy], &current);
